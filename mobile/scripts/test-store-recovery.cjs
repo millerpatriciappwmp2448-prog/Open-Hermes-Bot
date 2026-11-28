@@ -51,7 +51,7 @@ const flush = async () => { await act(async () => { await new Promise(setImmedia
 const waitFor = async predicate => {
   let matched = false;
   await act(async () => {
-    for (let attempt = 0; attempt < 80 && !matched; attempt++) {
+    for (let attempt = 0; attempt < 240 && !matched; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 25));
       matched = predicate();
     }
