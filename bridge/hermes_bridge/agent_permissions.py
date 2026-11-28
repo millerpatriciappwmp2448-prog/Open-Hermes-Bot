@@ -22,6 +22,7 @@ import yaml
 from . import prefs, profiles
 from .devices import _write_private
 from .hermes import HermesError
+from .linked_accounts import LinkedAccounts
 from .profiles import BotError
 
 SERVER = profiles.AGENT_TOOLS
@@ -59,6 +60,7 @@ def collect_reply(stream, limit: int = MAX_REPLY) -> str:
 class AgentPermissions:
     def __init__(self, config, hermes):
         self.config, self.hermes = config, hermes
+        self.linked = LinkedAccounts(config)
         self.lock = threading.RLock()
         self.create_lock = threading.Lock()
         self.on_created = None
@@ -319,12 +321,14 @@ class AgentPermissions:
                            and not profiles.read_meta(self.config, profiles.profile_of(bot["id"]))["managed"]]
         if name == "list_agents":
             self._args(args, set())
-            return {"agents": [self._row(bot) for bot in visible()]}
+            return {"agents": [self._row(bot) for bot in visible()] + self.linked.accounts(connected_only=True)}
         if name == "list_created":
             self._args(args, set())
             return {"agents": [self._row(bot) for bot in visible() if bot.get("createdBy") == caller]}
         if name == "message_agent":
             args = self._args(args, {"agent", "message"}, {"agent", "message"})
+            if args['agent'].startswith('linked:'):
+                return self.linked.send('hermes:' + caller, args['agent'], args['message'])
             return self._message(caller, meta, args["agent"], args["message"])
         self._rate(caller)
         if name == "create_agent":
@@ -343,6 +347,18 @@ class AgentPermissions:
         profiles.delete_bot(self.config, bot["id"])
         self.forget(profiles.profile_of(bot["id"]))
         return {"deleted": bot["id"]}
+
+    def external_peers(self):
+        return [{'id': 'hermes:' + bot['id'], 'name': bot['name']} for bot in profiles.list_bots(self.config)
+                if bot['permissions'].get('crossSpace') and not bot.get('capabilities')
+                and not profiles.read_meta(self.config, bot['id'])['managed']]
+
+    def from_external(self, caller, agent, message):
+        if agent not in {peer['id'] for peer in self.external_peers()}:
+            raise BotError(403, 'not_allowed', 'This Hermes agent has not enabled cross-space communication.')
+        self.linked.validate_message(message)
+        target = agent.removeprefix('hermes:')
+        return self._message(caller, {'title': caller}, target, message)
 
     def _message(self, caller: str, meta: dict, agent: str, message: str) -> dict:
         target_bot = self._peer(agent)
@@ -365,7 +381,8 @@ class AgentPermissions:
             session = self.hermes.create_session(target, f"来自 {sender}")
             self._remember_session(session["id"])
             pick = prefs.read(self.config).get("picks", {}).get(target_bot["id"], {}) or {}
-            text = (f"[Message from another Hermes agent: {sender} ({caller}). It is not the user.]\n\n" + message)
+            origin = 'a linked external agent' if caller.startswith('linked:') else 'another Hermes agent'
+            text = (f"[Message from {origin}: {sender} ({caller}). It is not the user.]\n\n" + message)
             stream = self.hermes.stream_turn(target, session["id"], text, str(pick.get("model") or ""),
                                              str(pick.get("provider") or ""), self.instructions(target))
             reply = collect_reply(stream)

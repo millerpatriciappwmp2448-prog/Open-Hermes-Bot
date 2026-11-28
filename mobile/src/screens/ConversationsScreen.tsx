@@ -1,6 +1,7 @@
 import { t, useTranslation } from "../i18n";
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Bloub, BloubGroup } from '../components/Bloub';
 import { PlusIcon, SearchIcon, SettingsIcon } from '../components/Icons';
@@ -15,6 +16,7 @@ import { useAppNavigation } from '../nav';
 import { themedStyles } from '../theme';
 
 type SectionState = Record<string, boolean>; // section name -> collapsed
+const COLLAPSED_SECTIONS_KEY = 'hermes.mobile.collapsed-sections';
 
 /**
  * What a person opens the app on: the bots they keep close, and the
@@ -36,6 +38,21 @@ export function ConversationsScreen() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [collapsed, setCollapsed] = useState<SectionState>({});
+
+  useEffect(() => {
+    let active = true;
+    void SecureStore.getItemAsync(COLLAPSED_SECTIONS_KEY).then(raw => {
+      if (!active || !raw) return;
+      try {
+        const value = JSON.parse(raw) as unknown;
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+        setCollapsed(Object.fromEntries(Object.entries(value).filter(([, collapsed]) => collapsed === true)));
+      } catch {
+        // A corrupted preference should not affect the conversation list.
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   function closeMenu() {
     if (deleting) return;
@@ -83,7 +100,12 @@ export function ConversationsScreen() {
   }, [recent]);
 
   function toggleSection(name: string) {
-    setCollapsed(prev => ({ ...prev, [name]: !prev[name] }));
+    setCollapsed(prev => {
+      const next = { ...prev, [name]: !prev[name] };
+      if (!next[name]) delete next[name];
+      void SecureStore.setItemAsync(COLLAPSED_SECTIONS_KEY, JSON.stringify(next)).catch(() => undefined);
+      return next;
+    });
   }
 
   function faceOf(thread: Thread, size = 38) {
@@ -92,6 +114,7 @@ export function ConversationsScreen() {
         .map((id) => botById(id))
         .filter(Boolean)
         .map((bot) => ({ shape: bot!.shape, color: bot!.color }));
+      members.push(...(thread.nativeMembers || []).map(member => ({ shape: member.avatarShape || 'cercle' as const, color: member.avatarColor || '#8b5cf6' })));
       return <BloubGroup members={members} size={size} active={thread.typing} />;
     }
     const bot = botById(thread.botId);
@@ -164,7 +187,7 @@ export function ConversationsScreen() {
         </View>
       )}
 
-      {bots.length === 0 ? (
+      {bots.length === 0 && threads.length === 0 ? (
         <FirstRunBody
           onCreate={() => setCreating(true)}
           onSetup={() => navigation.navigate('Setup')}
@@ -317,7 +340,8 @@ export function ConversationsScreen() {
         onClose={() => setCreating(false)}
         onCreated={(threadId) => {
           setCreating(false);
-          navigation.navigate('Chat', { threadId });
+          if (threadId.startsWith('linked:')) navigation.navigate('LinkedAccounts', { accountId: threadId });
+          else navigation.navigate('Chat', { threadId });
         }}
       />
 

@@ -79,8 +79,18 @@ a computer reboot. It creates no public listener and does not enable a watch.
 For an existing installation, `companion/recover.ps1` starts either process if
 it is missing. Supply the same `-StateDirectory`, `-TunnelHost`, `-IdentityFile`,
 `-Socket`, and optional `-GroupReadable`/`-Port` used for the original setup.
-It can be run by a Windows scheduled task at login and every minute, under the
-same user as Codex with an interactive logon token. It locks each state directory
+For a Windows scheduled task that runs once at login, use the absolute path
+to **pythonw.exe** as its executable and the quoted absolute path to
+`companion/recover_hidden.pyw`, followed by the same recovery arguments.
+Do not schedule PowerShell directly: `-WindowStyle Hidden` can still flash a
+console at startup. The GUI Python launcher creates PowerShell with
+`CREATE_NO_WINDOW`, retains its exit status and writes bounded diagnostics to
+`recovery.log` in the state directory. Run as the same user as Codex with an
+interactive logon token and the task's multiple-instance policy set to IgnoreNew.
+Use only a logon trigger with no repetition; do not add a per-minute timer.
+The running SSH helper already reconnects when its connection exits. If the
+companion or tunnel helper itself exits, run the task manually or log in again.
+It locks each state directory
 to prevent duplicate starts and leaves existing processes and credentials alone.
 Disable that task before intentionally stopping the companion. This restores
 processes and SSH connectivity; a changed desktop app-tools pipe still requires
@@ -156,6 +166,7 @@ automatic network recovery available.
 
 ```powershell
 node --test companion/tests/*.test.cjs
+python companion/tests/test_windowless_recovery.py
 cd bridge
 python -m unittest discover -s tests
 ```

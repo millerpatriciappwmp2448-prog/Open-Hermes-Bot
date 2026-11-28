@@ -6,6 +6,7 @@ const path = require('node:path');
 const output = execFileSync(process.execPath, [
   require.resolve('expo/bin/cli'), 'config', '--type', 'introspect', '--json',
 ], { cwd: path.resolve(__dirname, '..'), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+const root = path.resolve(__dirname, '..');
 const config = JSON.parse(output);
 const properties = config._internal.modResults.ios.podfileProperties;
 assert.equal(properties['ios.buildReactNativeFromSource'], 'true',
@@ -13,4 +14,12 @@ assert.equal(properties['ios.buildReactNativeFromSource'], 'true',
 assert.equal(properties.EXPO_USE_PRECOMPILED_MODULES, 'false',
   'Expo modules must use the same source-built React Native');
 assert.equal(properties['ios.deploymentTarget'], '17.0');
+const linked = execFileSync(process.execPath, [
+  require.resolve('expo-modules-autolinking/bin/expo-modules-autolinking'), 'resolve', '--platform', 'apple', '--json',
+], { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+const linkedModules = JSON.parse(linked);
+assert(linkedModules.modules.some(module => module.packageName === '@hermes-bot/hermes-cue' && module.modules.some(entry => entry.class === 'HermesCueModule')),
+  'The direct Cue account adapter must be autolinked into the iOS target');
+assert(linkedModules.modules.some(module => module.packageName === '@hermes-bot/hermes-muse' && module.modules.some(entry => entry.class === 'HermesMuseModule')),
+  'The direct Muse account adapter must be autolinked into the iOS target');
 console.log('PASS: Expo generates iOS 17 source-build properties');

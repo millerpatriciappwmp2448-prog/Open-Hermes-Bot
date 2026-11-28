@@ -75,6 +75,20 @@ jobs:
       - name: Check native chat and language screen lifecycles
         run: node scripts/test-native-screens.cjs
 
+      - name: Check linked Cue and Muse accounts
+        run: |
+          node scripts/test-linked-accounts.cjs
+          node scripts/test-native-account-cookie-isolation.cjs
+          node scripts/test-native-presentation.cjs
+          node scripts/test-muse-quota.cjs
+          node scripts/test-cue-adapter.cjs
+          node scripts/test-cue-groups.cjs
+          node scripts/test-muse-events.cjs
+          node scripts/test-native-group.cjs
+          node scripts/test-native-session-queue.cjs
+          node scripts/test-store-groups.cjs
+          node scripts/test-workgroups.cjs
+
       - name: Check avatar body motion while thinking
         run: node scripts/test-avatar-motion.cjs
 

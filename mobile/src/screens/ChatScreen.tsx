@@ -70,6 +70,7 @@ export function ChatScreen({ route, navigation }: Props) {
     markRead,
     threadById,
     loadTodos,
+    loadNativeHistory,
     connection,
     setViewingThread,
   } = useStore();
@@ -106,6 +107,12 @@ export function ChatScreen({ route, navigation }: Props) {
     void loadTodos(threadId);
   }, [loadTodos, threadId, sessionId, connection.status]);
 
+  useEffect(() => {
+    if (thread?.kind === 'bot' && thread.botId && ['muse', 'cue'].includes(botById(thread.botId)?.nativeBinding?.provider || '')) {
+      void loadNativeHistory(threadId).catch(() => undefined);
+    }
+  }, [botById, loadNativeHistory, thread?.botId, thread?.kind, threadId]);
+
   if (!thread) {
     return (
       <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -130,8 +137,21 @@ export function ChatScreen({ route, navigation }: Props) {
   const members = (thread.members ?? [])
     .map((id) => botById(id))
     .filter(Boolean) as Bot[];
+  const groupMembers = [
+    ...members,
+    ...(thread.nativeMembers || []).map(member => ({
+      id: member.id,
+      name: member.name,
+      shape: member.avatarShape || 'cercle' as const,
+      color: member.avatarColor || '#8b5cf6',
+      role: member.provider === 'cue' ? 'Cue' : 'Muse',
+    } as Bot)),
+  ];
   const faces =
-    thread.kind === 'group' ? members.map((entry) => ({ shape: entry.shape, color: entry.color })) : [];
+    thread.kind === 'group' ? [
+      ...members.map((entry) => ({ shape: entry.shape, color: entry.color })),
+      ...(thread.nativeMembers || []).map(member => ({ shape: member.avatarShape || 'cercle' as const, color: member.avatarColor || '#8b5cf6' })),
+    ] : [];
   const turns = messages[thread.id] ?? [];
   const meta = CHAT_EVENTS[thread.id];
   const isGroup = thread.kind === 'group';
@@ -160,7 +180,7 @@ export function ChatScreen({ route, navigation }: Props) {
       </Text>
     </View>;
     const mine = message.from === 'user';
-    const author = mine ? null : botById(message.from);
+    const author = mine ? null : groupMembers.find(member => member.id === message.from) || botById(message.from);
     const failed = !mine && message.failed;
     const ink = mine ? styles.bubbleUserText : failed ? styles.bubbleFailedText : styles.bubbleBotText;
 
@@ -215,7 +235,7 @@ export function ChatScreen({ route, navigation }: Props) {
                 </Text>
               </View>
             ) : (
-              <MessageText text={message.text} users={members} style={ink} />
+              <MessageText text={message.text} users={groupMembers} style={ink} />
             )}
           </Pressable>
 
@@ -447,4 +467,3 @@ function toolLabel(tool: string): string {
   }
   return t("正在使用工具：{0}", {"0": name});
 }
-

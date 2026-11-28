@@ -16,6 +16,11 @@ import { SessionHistoryScreen } from './src/screens/SessionHistoryScreen';
 import { SessionTranscriptScreen } from './src/screens/SessionTranscriptScreen';
 import { ConversationsScreen } from './src/screens/ConversationsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { LinkedAccountsScreen } from './src/screens/LinkedAccountsScreen';
+import { CueAgentsScreen } from './src/screens/CueAgentsScreen';
+import { MuseAgentsScreen } from './src/screens/MuseAgentsScreen';
+import { CueGroupsScreen } from './src/screens/CueGroupsScreen';
+import { WorkgroupsScreen } from './src/screens/WorkgroupsScreen';
 import { ServerStatusScreen } from './src/screens/ServerStatusScreen';
 import { CodexSupervisorScreen } from './src/screens/CodexSupervisorScreen';
 import { SetupScreen } from './src/screens/SetupScreen';
@@ -24,6 +29,7 @@ import { ModelsScreen } from './src/screens/ModelsScreen';
 import { VoiceScreen } from './src/screens/VoiceScreen';
 import { UpdatesScreen } from './src/screens/UpdatesScreen';
 import { AppearanceScreen } from './src/screens/AppearanceScreen';
+import { DepartmentsScreen } from './src/screens/DepartmentsScreen';
 import type { RootStackParamList } from './src/nav';
 import { useMemo, useState } from 'react';
 import { useTheme } from './src/theme';
@@ -79,6 +85,11 @@ function AppRoot() {
               <Stack.Screen name="SessionHistory" component={SessionHistoryScreen} />
               <Stack.Screen name="SessionTranscript" component={SessionTranscriptScreen} />
               <Stack.Screen name="Settings" component={SettingsScreen} />
+              <Stack.Screen name="LinkedAccounts" component={LinkedAccountsScreen} />
+              <Stack.Screen name="CueAgents" component={CueAgentsScreen} />
+              <Stack.Screen name="MuseAgents" component={MuseAgentsScreen} />
+              <Stack.Screen name="CueGroups" component={CueGroupsScreen} />
+              <Stack.Screen name="Workgroups" component={WorkgroupsScreen} />
               <Stack.Screen name="ServerStatus" component={ServerStatusScreen} />
               <Stack.Screen name="CodexSupervisor" component={CodexSupervisorScreen} />
               <Stack.Screen name="Setup" component={SetupScreen} />
@@ -87,6 +98,7 @@ function AppRoot() {
               <Stack.Screen name="Voice" component={VoiceScreen} />
               <Stack.Screen name="Updates" component={UpdatesScreen} />
               <Stack.Screen name="Appearance" component={AppearanceScreen} />
+              <Stack.Screen name="Departments" component={DepartmentsScreen} />
             </Stack.Navigator>
           </NavigationContainer>
         </AvatarMotionProvider>

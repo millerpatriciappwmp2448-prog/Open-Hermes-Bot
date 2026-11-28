@@ -18,6 +18,7 @@ import { COLORS, DEFAULT_MODEL, SHAPES } from '../data';
 import type { BloubShape } from '../bloubFrames';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
+import { nativeQuotaLabel, persistNativeBinding, readNativePickerAgents, type NativeBinding } from '../nativeAgents';
 
 /**
  * The create sheet. A bot keeps its own memory, its own session, and the
@@ -38,14 +39,17 @@ export function NewAgentSheet({
   const { bots, prefs, connection, modelOptions, modelPicks, addBot, addGroup } = useStore();
   const online = connection.status === 'connected';
   const window = useWindowDimensions();
-  const [tab, setTab] = useState<'bot' | 'group'>('bot');
+  const [tab, setTab] = useState<'bot' | 'group' | 'native'>('bot');
   const [name, setName] = useState('Atlas');
   const [shape, setShape] = useState<BloubShape>('capsule');
   const [color, setColor] = useState(COLORS[0]);
+  const [section, setSection] = useState('');
   const [model, setModel] = useState(prefs.defaultModel);
   const [selectedModel, setSelectedModel] = useState<ModelRef | null>(null);
   const [pickingModel, setPickingModel] = useState(false);
   const [members, setMembers] = useState<string[]>([]);
+  const [nativeAgents, setNativeAgents] = useState<NativeBinding[]>([]);
+  const [nativeBinding, setNativeBinding] = useState<NativeBinding | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const creating = useRef(false);
@@ -57,11 +61,15 @@ export function NewAgentSheet({
     const source = connection.url || '';
     if (memberSource.current !== source && bots.length) {
       memberSource.current = source;
-      setMembers(bots.slice(0, 20).map(bot => bot.id));
+      setMembers(bots.filter(bot => !bot.nativeBinding).slice(0, 20).map(bot => bot.id));
     } else {
-      setMembers(current => current.filter(id => bots.some(bot => bot.id === id)));
+      setMembers(current => current.filter(id => bots.some(bot => bot.id === id && !bot.nativeBinding) || nativeAgents.some(agent => agent.id === id)));
     }
-  }, [visible, bots, connection.url]);
+  }, [visible, bots, nativeAgents, connection.url]);
+  useEffect(() => {
+    if (!visible) return;
+    void readNativePickerAgents().then(setNativeAgents).catch(() => setNativeAgents([]));
+  }, [visible]);
 
   useEffect(() => {
     if (!visible) {
@@ -71,15 +79,33 @@ export function NewAgentSheet({
     }
   }, [visible, prefs.defaultModel]);
 
-  const ready = name.trim().length > 0 && (tab === 'bot' || members.length > 1);
+  const selectedGroupMembers = members.filter(id => nativeAgents.some(agent => agent.id === id && agent.sessionId) || bots.some(bot => bot.id === id && !bot.nativeBinding));
+  const sectionSuggestions = Array.from(new Set([
+    ...bots.map(bot => bot.section?.trim()),
+    ...nativeAgents.map(agent => agent.section?.trim()),
+  ].filter((value): value is string => Boolean(value)))).sort((left, right) => left.localeCompare(right));
+  const ready = name.trim().length > 0 && (tab === 'native' ? !!nativeBinding?.sessionId : tab !== 'group' || selectedGroupMembers.length > 1);
 
   async function create() {
     if (!ready || creating.current) return;
     creating.current = true; setBusy(true); setError('');
     try {
-      const id = await (tab === 'bot'
-        ? addBot({ name, shape, color, model, selectedModel })
-        : addGroup({ name, members, model }));
+      const binding = tab === 'native' && nativeBinding ? {
+        ...nativeBinding,
+        name: name.trim() || nativeBinding.name,
+        section: section.trim() || nativeBinding.section,
+        avatarColor: color,
+        avatarShape: shape,
+      } : undefined;
+      if (binding) await persistNativeBinding(binding);
+      const id = tab === 'group'
+        ? await addGroup({
+            name,
+            members: members.filter(id => !nativeAgents.some(agent => agent.id === id) && !bots.some(bot => bot.id === id && bot.nativeBinding)),
+            nativeMembers: nativeAgents.filter(agent => agent.sessionId && members.includes(agent.id)),
+            model,
+          })
+        : addBot({ name, shape, color, model, section: section.trim(), selectedModel, nativeBinding: binding });
       if (!mounted.current) return;
       onClose(); onCreated?.(id); setTab('bot');
     } catch (e) {
@@ -98,9 +124,9 @@ export function NewAgentSheet({
           <Text style={styles.sub}>
             {pickingModel
               ? t("仅用于当前会话，智能体的记忆保持不变。")
-              : tab === 'bot'
-                ? t("创建智能体，或将多个智能体组成群组。")
-                : t("让多个智能体加入同一会话。")}
+              : tab === 'group'
+                ? t("让多个智能体加入同一会话。")
+              : tab === 'native' ? t("把真实 Cue / Muse 账号绑定为一个 Bot。") : t("创建智能体，或将多个智能体组成群组。")}
           </Text>
         </View>
         <Pressable
@@ -136,7 +162,7 @@ export function NewAgentSheet({
         <>
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
             <View style={styles.segmented}>
-              {(['bot', 'group'] as const).map((entry) => (
+              {(['bot', 'native', 'group'] as const).map((entry) => (
                 <Pressable
                   key={entry}
                   disabled={busy}
@@ -144,16 +170,26 @@ export function NewAgentSheet({
                   onPress={() => setTab(entry)}
                 >
                   <Text style={[styles.segmentText, tab === entry && styles.segmentTextActive]}>
-                    {entry === 'bot' ? t("智能体") : t("群组")}
+                    {entry === 'bot' ? t("智能体") : entry === 'native' ? t("原生账号") : t("群组")}
                   </Text>
                 </Pressable>
               ))}
             </View>
 
+            {tab === 'native' ? <View style={styles.section}>
+              <Text style={styles.label}>{t('选择已登录的真实账号')}</Text>
+              <View style={styles.card}>
+                {nativeAgents.length === 0 ? <Text style={styles.hint}>{t('请先在设置中登录 Cue 或 Muse 账号。')}</Text> : nativeAgents.map((agent, index) => <Pressable key={agent.id} disabled={!agent.sessionId || busy} accessibilityState={{ disabled: !agent.sessionId || busy }} style={[styles.row, index > 0 && styles.rowLine, !agent.sessionId && styles.rowUnavailable]} onPress={() => { setNativeBinding(agent); setName(agent.name); setSection(agent.section || ''); setColor(agent.avatarColor || COLORS[0]); setShape(agent.avatarShape || 'cercle'); }}>
+                  <Bloub shape={agent.avatarShape || 'cercle'} color={agent.avatarColor || '#8b5cf6'} size={28} />
+                  <View style={styles.rowCopy}><Text style={styles.rowName}>{agent.name}</Text><Text style={styles.rowMeta}>{agent.provider === 'cue' ? 'Cue' : 'Muse'} · {agent.accountName || agent.accountId}{nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}{!agent.sessionId ? ` · ${t('尚无原生会话，暂不可绑定')}` : ''}</Text></View>
+                  <View style={[styles.check, nativeBinding?.id === agent.id && styles.checkOn]}>{nativeBinding?.id === agent.id ? <Text style={styles.checkMark}>✓</Text> : null}</View>
+                </Pressable>)}
+              </View>
+            </View> : null}
             <View style={styles.preview}>
               <Bloub shape={shape} color={color} size={56} />
               <View style={styles.nameField}>
-                <Text style={styles.fieldLabel}>{tab === 'bot' ? t("智能体名称") : t("群组名称")}</Text>
+                <Text style={styles.fieldLabel}>{tab === 'group' ? t("群组名称") : t("智能体名称")}</Text>
                 <TextInput keyboardAppearance={scheme}
                   value={name}
                   editable={!busy}
@@ -166,13 +202,32 @@ export function NewAgentSheet({
                 />
               </View>
             </View>
+
+            {tab !== 'group' ? <View style={styles.section}>
+              <Text style={styles.label}>{t('部门 / 分组')}</Text>
+              <TextInput keyboardAppearance={scheme}
+                value={section}
+                editable={!busy}
+                onChangeText={setSection}
+                style={styles.fieldValue}
+                placeholder={t('输入新部门，或填写已有部门名称')}
+                placeholderTextColor={INK.quiet}
+                autoCorrect={false}
+                returnKeyType="done"
+              />
+              {sectionSuggestions
+                .map(value => <Pressable key={value} disabled={busy} style={styles.sectionSuggestion} onPress={() => setSection(value)}>
+                  <Text style={styles.sectionSuggestionText}>{value}</Text>
+                </Pressable>)}
+            </View> : null}
             <Text style={styles.hint}>
               {tab === 'bot'
                 ? online ? t("将在 {0} 上创建“{1}”的 Hermes 配置。", {"0": prefs.host, "1": name.trim() || t("智能体")}) : t('当前未连接服务器，仅创建演示智能体。')
+                : tab === 'native' ? t('直接使用已登录的真实 Cue / Muse 账号，不经过 Hermes。')
                 : t("每个成员独立回复，也可通过 @ 提及其他成员并交接任务。")}
             </Text>
 
-            {tab === 'bot' ? (
+            {tab === 'bot' || tab === 'native' ? (
               <>
                 <View style={styles.section}>
                   <Text style={styles.label}>{t("形状")}</Text>
@@ -212,25 +267,28 @@ export function NewAgentSheet({
               <View style={styles.section}>
                 <Text style={styles.label}>{t("成员")}</Text>
                 <View style={styles.card}>
-                  {bots.map((bot, index) => {
-                    const on = members.includes(bot.id);
+                  {[...bots.filter(bot => !bot.nativeBinding).map(bot => ({ kind: 'hermes' as const, bot })), ...nativeAgents.filter(agent => agent.sessionId).map(agent => ({ kind: 'native' as const, agent }))].map((entry, index) => {
+                    const bot = entry.kind === 'hermes' ? entry.bot : undefined;
+                    const agent = entry.kind === 'native' ? entry.agent : undefined;
+                    const id = bot?.id || agent?.id || '';
+                    const on = members.includes(id);
                     return (
                       <Pressable
-                        key={bot.id}
+                        key={id}
                         disabled={busy || (!on && members.length >= 20)}
                         style={[styles.row, index > 0 && styles.rowLine]}
                         onPress={() =>
                           setMembers((current) =>
-                            current.includes(bot.id)
-                              ? current.filter((id) => id !== bot.id)
-                              : [...current, bot.id],
+                            current.includes(id)
+                              ? current.filter((memberId) => memberId !== id)
+                              : [...current, id],
                           )
                         }
                       >
-                        <Bloub shape={bot.shape} color={bot.color} size={26} />
+                        <Bloub shape={bot?.shape || agent?.avatarShape || 'cercle'} color={bot?.color || agent?.avatarColor || '#8b5cf6'} size={26} />
                         <View style={styles.rowCopy}>
-                          <Text style={styles.rowName}>{bot.name}</Text>
-                          <Text style={styles.rowMeta} numberOfLines={1}>{modelPicks?.[bot.id]?.model || modelOptions[bot.id]?.current || t('跟随服务器')}</Text>
+                          <Text style={styles.rowName}>{bot?.name || agent?.name}</Text>
+                          <Text style={styles.rowMeta} numberOfLines={1}>{agent ? `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}` : modelPicks?.[id]?.model || modelOptions[id]?.current || t('跟随服务器')}</Text>
                         </View>
                         <View style={[styles.check, on && styles.checkOn]}>
                           {on ? <Text style={styles.checkMark}>✓</Text> : null}
@@ -271,7 +329,7 @@ export function NewAgentSheet({
               onPress={() => void create()}
               disabled={!ready || busy}
             >
-              <Text style={styles.primaryText}>{busy ? t('正在处理…') : tab === 'bot' ? t("创建智能体") : t("创建群组")}</Text>
+              <Text style={styles.primaryText}>{busy ? t('正在处理…') : tab === 'group' ? t("创建群组") : t("创建智能体")}</Text>
             </Pressable>
           </View>
         </>
@@ -316,6 +374,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
   hint: { marginTop: 7, color: INK.quiet, fontSize: 10, lineHeight: 14 },
 
   section: { marginTop: 14 },
+  sectionSuggestion: { alignSelf: 'flex-start', marginTop: 6, paddingVertical: 5, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.field },
+  sectionSuggestionText: { color: INK.quiet, fontSize: 11 },
+  rowUnavailable: { opacity: 0.55 },
   label: { marginBottom: 7, color: INK.quiet, fontSize: 9, fontWeight: '600', letterSpacing: 0.9, textTransform: 'uppercase' },
   shapeGrid: { flexDirection: 'row', gap: 4 },
   shapeOption: { flex: 1, aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: C.card },

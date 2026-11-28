@@ -258,6 +258,12 @@ export type JobInput = {
 
 export type JobAction = 'pause' | 'resume' | 'run';
 
+export type LinkedProvider = 'cue' | 'muse';
+export type LinkedAccount = {id: string; provider: LinkedProvider; name: string; connected: number; shape: string; color: string; department?: string};
+export type WorkRoom = {id: string; name: string};
+export type WorkDetail = {members: {id: string; name: string; available: number}[]; events: {id: number; sender: string; body: string; task: string | null; assignee: string | null; status: string | null; result: string | null}[]};
+export type LinkedMessage = {id: number; sender: string; recipient: string; message: string; created: number};
+
 export function createBridgeClient(rawBase: string, token: string) {
   const root = normalizeUrl(rawBase);
   const auth = { Authorization: `Bearer ${token}` };
@@ -289,6 +295,23 @@ export function createBridgeClient(rawBase: string, token: string) {
     token,
 
     health: () => bridgeHealth(root),
+
+    linkedAccounts: {
+      rooms: () => request<{rooms: WorkRoom[]}>('/v1/workgroups'),
+      room: (id: string) => request<WorkDetail>(`/v1/workgroups/${session(id)}`),
+      createRoom: (name: string, members: string[], thread: string) => request<{id: string}>('/v1/workgroups', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name,members,thread})}),
+      roomAction: (id: string, op: 'messages'|'tasks'|'sync', body: Record<string,string>) => request<{status?: string}>(`/v1/workgroups/${session(id)}/${op}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}),
+      list: () => request<{accounts: LinkedAccount[]}>('/v1/linked-accounts'),
+      create: (provider: LinkedProvider, name: string, shape = 'cercle', color = '#8b5cf6', department = '') => request<{id: string; token: string; schemaUrl?: string}>('/v1/linked-accounts', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, name, shape, color, department}),
+      }),
+      updateDepartment: (id: string, department: string) => request<{account: LinkedAccount}>(`/v1/linked-accounts/${session(id)}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({department})}),
+      remove: (id: string) => request(`/v1/linked-accounts/${session(id)}`, {method: 'DELETE'}),
+      history: (id: string) => request<{messages: LinkedMessage[]}>(`/v1/linked-accounts/${session(id)}/messages`),
+      send: (id: string, message: string) => request(`/v1/linked-accounts/${session(id)}/messages`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message}),
+      }),
+    },
 
     groups: async (): Promise<BridgeGroup[]> => (await request<{ groups: BridgeGroup[] }>('/v1/groups')).groups,
     groupMessages: async (id: string): Promise<Message[]> =>

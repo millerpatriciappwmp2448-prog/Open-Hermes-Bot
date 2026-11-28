@@ -7,7 +7,7 @@ param(
     [ValidateRange(1, 65535)][int]$Port = 8770
 )
 
-# Run at login and periodically as the same Windows user as Codex. This only
+# Run once at login (or manually) as the same Windows user as Codex. This only
 # restores missing processes; it never enables supervision or sends a message.
 $ErrorActionPreference = 'Stop'
 $StateDirectory = [IO.Path]::GetFullPath($StateDirectory)

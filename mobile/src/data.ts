@@ -5,6 +5,7 @@
 
 import type { BloubShape } from './bloubFrames';
 import type { TodoItem } from './taskDock';
+import type { NativeBinding } from './nativeAgents';
 
 export type Bot = {
   id: string;
@@ -13,6 +14,8 @@ export type Bot = {
   color: string;
   role: string;
   session: string;
+  /** Optional department shown as a collapsible section in the conversation list. */
+  section?: string;
   /** Short, editable role label shown beside the name in the conversation list. */
   tag?: string;
   /** What the bot is for, as written in its SOUL.md on the server. */
@@ -22,6 +25,8 @@ export type Bot = {
   tagAuto?: boolean;
   createdBy?: string;
   permissions?: { crossSpace: boolean; manageCreated: boolean };
+  /** A direct iOS binding to a real Cue/Muse account. */
+  nativeBinding?: NativeBinding;
 };
 
 export type Reaction = { emoji: string; count: number };
@@ -89,6 +94,10 @@ export type Thread = {
   memberSessions?: Record<string, string>;
   /** Group only: the line under the name in the header. */
   subtitle?: string;
+  /** Local native members used by ordinary mixed-provider groups. */
+  nativeMembers?: NativeBinding[];
+  /** This group's turns are orchestrated by the iOS app, not a host group. */
+  localGroup?: boolean;
 };
 
 export type Model = { mark: string; name: string; meta?: string; tag?: string };

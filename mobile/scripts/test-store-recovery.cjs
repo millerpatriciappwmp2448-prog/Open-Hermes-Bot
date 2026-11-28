@@ -16,11 +16,15 @@ const fake = {
   ensureCodexAgent: async () => { ensured++; prefs.mobilePinnedBots = { ...prefs.mobilePinnedBots, supervisor: true }; return supervisor; },
   bots: async () => [{ id: 'default', profile: 'default', name: 'Agent', primary: true }, ...(ensured ? [supervisor] : [])],
   sessions: async () => [{ bot: 'default', id: 's1', lastActive: 1, messageCount: 0 }],
+  createSession: async () => ({ id: 's1' }),
   prefs: async () => structuredClone(prefs),
   models: async () => ({ current: 'test-model', currentProvider: 'custom', providers: [] }),
   messages: async () => [], health: async () => ({ ok: true }), devices: async () => [],
   savePrefs: async value => { prefs = structuredClone(value); },
   activeTurns: async () => pending,
+  groups: async () => [],
+  groupMessages: async () => [],
+  activeGroupRounds: async () => [],
   pinBot: async (id, pinned) => { prefs.mobilePinnedBots = { ...prefs.mobilePinnedBots, [id]: pinned }; },
   startTurn: async input => { starts++; return { ...input, status: runStatus, text: '' }; },
   readTurn: async () => { reads++; if (!reachable) throw new api.BridgeError('offline', 'unreachable'); return { status: runStatus, text: runStatus === 'completed' ? 'Recovered answer' : 'Partial' }; },
@@ -28,12 +32,32 @@ const fake = {
 };
 const load = Module._load;
 Module._load = function(request, parent, main) {
+  if (request === 'expo-modules-core' && parent?.filename.endsWith('cueNative.ts')) return {
+    EventEmitter: class { addListener() { return { remove() {} }; } }, requireNativeModule: () => ({}),
+  };
+  if (request === 'expo-modules-core' && parent?.filename.endsWith('museNative.ts')) return {
+    EventEmitter: class { addListener() { return { remove() {} }; } }, requireNativeModule: () => ({}),
+  };
   if (request === './api' && parent?.filename.endsWith('store.tsx')) return { ...api, createBridgeClient: () => { factories++; return fake; } };
+  if (request === './nativeGroupStorage' && parent?.filename.endsWith('store.tsx')) return {
+    readNativeGroupSnapshot: async () => ({ threads: [], messages: {} }),
+    writeNativeGroupSnapshot: async () => {},
+  };
   return load.call(this, request, parent, main);
 };
 const { StoreProvider, useStore } = require('../src/store.tsx');
 function Probe() { latest = useStore(); return null; }
 const flush = async () => { await act(async () => { await new Promise(setImmediate); }); };
+const waitFor = async predicate => {
+  let matched = false;
+  await act(async () => {
+    for (let attempt = 0; attempt < 80 && !matched; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      matched = predicate();
+    }
+  });
+  assert.ok(matched, 'timed out waiting for asynchronous Store state');
+};
 const event = async value => { await act(async () => { harness.native.AppState.currentState = value; appEvents.emit('change', value); }); await flush(); };
 async function mount() { let tree; await act(async () => { tree = create(React.createElement(StoreProvider, null, React.createElement(Probe))); }); await flush(); return tree; }
 
@@ -60,10 +84,12 @@ test('real StoreProvider persists pins; refresh/navigation/background cannot can
     assert.equal(factories, 1, 'same host refresh must retain active client identity');
     assert.equal(latest.threads[0].typing, true);
     assert.ok(latest.messages['bot:default'].some(m => m.text === 'slow request'));
+    await waitFor(() => reads >= 2);
     reachable = false;
     await event('background');
     reachable = true; runStatus = 'completed';
     await event('active');
+    await waitFor(() => latest.messages['bot:default'].some(m => m.text === 'Recovered answer'));
     assert.equal(starts, 1, 'foreground must never resubmit user message');
     assert.equal(stops, 0, 'leaving the UI is not stop');
     assert.equal(latest.threads[0].typing, false);
@@ -298,19 +324,19 @@ test('clear during attachment preparation aborts the upload and cannot start a l
 
 test('a stale refresh cannot restore a removed agent or resume a deleted run', async () => {
   pending = [];
-  const previous = { messages: fake.messages, activeTurns: fake.activeTurns, deleteBot: fake.deleteBot, readTurn: fake.readTurn };
-  let releaseHistory, observed = 0;
+  const previous = { sessions: fake.sessions, activeTurns: fake.activeTurns, deleteBot: fake.deleteBot, readTurn: fake.readTurn };
+  let releaseSessions, observed = 0;
   const tree = await mount();
   try {
     fake.activeTurns = async () => [{ bot: 'supervisor', sessionId: 'supervisor-session', requestId: 'old-run', status: 'running' }];
-    fake.messages = async bot => bot === 'supervisor' ? new Promise(resolve => { releaseHistory = () => resolve([]); }) : [];
+    fake.sessions = async () => new Promise(resolve => { releaseSessions = () => resolve([{ bot: 'supervisor', id: 'supervisor-session', lastActive: 1, messageCount: 0 }]); });
     fake.deleteBot = async () => {};
     fake.readTurn = async () => { observed++; return { status: 'completed', text: 'Deleted reply' }; };
     let refreshing;
     await act(async () => { refreshing = latest.refresh(); }); await flush();
-    assert.equal(typeof releaseHistory, 'function');
+    assert.equal(typeof releaseSessions, 'function');
     await act(async () => latest.removeBot('supervisor'));
-    await act(async () => { releaseHistory(); await refreshing; }); await flush();
+    await act(async () => { releaseSessions(); await refreshing; }); await flush();
     assert.equal(latest.botById('supervisor'), undefined);
     assert.equal(latest.threadById('bot:supervisor'), undefined);
     assert.equal(latest.messages['bot:supervisor'], undefined);
@@ -365,12 +391,12 @@ test('clear suppresses a completed reply whose native notification permission ch
 
 for (const trigger of ['refresh', 'foreground']) test(`a stale ${trigger} authentication error cannot revoke a newer successful sync`, async () => {
   pending = [];
-  const previous = { ensureCodexAgent: fake.ensureCodexAgent, deleteSession: fake.deleteSession };
+  const previous = { bots: fake.bots, deleteSession: fake.deleteSession };
   let rejectOld;
   const tree = await mount();
   let oldRefresh;
   try {
-    fake.ensureCodexAgent = () => new Promise((_, reject) => { rejectOld = reject; });
+    fake.bots = () => new Promise((_, reject) => { rejectOld = reject; });
     fake.deleteSession = async () => {};
     if (trigger === 'refresh') {
       await act(async () => { oldRefresh = latest.refresh().catch(() => {}); });
@@ -380,7 +406,7 @@ for (const trigger of ['refresh', 'foreground']) test(`a stale ${trigger} authen
     await flush();
     assert.equal(typeof rejectOld, 'function');
     await act(async () => latest.clearThread('bot:default'));
-    fake.ensureCodexAgent = previous.ensureCodexAgent;
+    fake.bots = previous.bots;
     await act(async () => latest.refresh());
     assert.equal(latest.connection.status, 'connected');
     const saved = harness.savedPreferences.get('hermes.bridge');
@@ -401,14 +427,14 @@ for (const trigger of ['refresh', 'foreground']) test(`a stale ${trigger} authen
 
 test('a current authentication rejection still disconnects and removes the revoked pairing', async () => {
   pending = [];
-  const previous = fake.ensureCodexAgent;
+  const previous = fake.bots;
   const tree = await mount();
   try {
-    fake.ensureCodexAgent = async () => { throw new api.BridgeError('Current token was rejected', 'unauthorized'); };
+    fake.bots = async () => { throw new api.BridgeError('Current token was rejected', 'unauthorized'); };
     await act(async () => {
       await assert.rejects(() => latest.refresh(), error => error.code === 'unauthorized');
     });
     assert.equal(latest.connection.status, 'error');
     assert.equal(harness.savedPreferences.has('hermes.bridge'), false);
-  } finally { fake.ensureCodexAgent = previous; await act(async () => tree.unmount()); }
+  } finally { fake.bots = previous; await act(async () => tree.unmount()); }
 });

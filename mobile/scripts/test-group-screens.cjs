@@ -31,6 +31,64 @@ test('group creation uses actual agents and waits for acceptance before closing'
   } finally { await act(async () => tree.unmount()); }
 });
 
+test('native bots can only bind Cue or Muse entries with a real session', async () => {
+  harness.savedPreferences.set('hermes.native.agent-bindings', JSON.stringify([]));
+  harness.savedPreferences.set('hermes.cue.accounts', JSON.stringify([{ accountId: 'cue-account', displayName: 'Cue account', agents: [
+    { id: 'agent-unavailable', name: 'No session' },
+    { id: 'agent-ready', name: 'Ready agent', sessionId: 'cue-session' },
+  ] }]));
+  harness.savedPreferences.set('hermes.muse.accounts', JSON.stringify([]));
+  const tree = await mount(NewAgentSheet, { visible: true, onClose() {} });
+  try {
+    await act(async () => button(tree, t('原生账号')).props.onPress());
+    const unavailable = tree.root.findAllByType('Pressable').find(node => node.props.disabled && node.findAllByType('Text').some(text => text.props.children === 'No session'));
+    assert.ok(unavailable, 'entries without a native session must not be selectable');
+    const ready = button(tree, 'Ready agent');
+    assert.equal(ready.props.disabled, false);
+    await act(async () => button(tree, t('群组')).props.onPress());
+    assert.equal(tree.root.findAllByType('Text').some(text => text.props.children === 'No session'), false, 'entries without a native session must not be offered as group members');
+  } finally {
+    await act(async () => tree.unmount());
+    harness.savedPreferences.delete('hermes.native.agent-bindings');
+    harness.savedPreferences.delete('hermes.cue.accounts');
+    harness.savedPreferences.delete('hermes.muse.accounts');
+  }
+});
+
+test('creating a native bot persists its one-account binding before registering the bot', async () => {
+  harness.savedPreferences.set('hermes.native.agent-bindings', JSON.stringify([]));
+  harness.savedPreferences.set('hermes.cue.accounts', JSON.stringify([{ accountId: 'cue-account', displayName: 'Cue account', agents: [
+    { id: 'agent-1', name: 'Native agent', sessionId: 'cue-session' },
+  ] }]));
+  harness.savedPreferences.set('hermes.muse.accounts', JSON.stringify([]));
+  let registered;
+  let closed = 0;
+  store({ addBot: input => {
+    assert.equal(harness.savedPreferences.get('hermes.native.agent-bindings')?.includes('cue-account'), true, 'binding must be durable before bot creation');
+    registered = input;
+    return 'native-bot';
+  } });
+  const tree = await mount(NewAgentSheet, { visible: true, onClose: () => closed++ });
+  try {
+    await act(async () => button(tree, t('原生账号')).props.onPress());
+    await act(async () => button(tree, 'Native agent').props.onPress());
+    await act(async () => tree.root.findAllByType('TextInput')[0].props.onChangeText('Cue Researcher'));
+    await act(async () => button(tree, t('创建智能体')).props.onPress());
+    assert.equal(closed, 1);
+    assert.equal(registered.name, 'Cue Researcher');
+    assert.deepEqual(
+      [registered.nativeBinding.provider, registered.nativeBinding.accountId, registered.nativeBinding.agentId, registered.nativeBinding.sessionId],
+      ['cue', 'cue-account', 'agent-1', 'cue-session'],
+    );
+    assert.equal(JSON.parse(harness.savedPreferences.get('hermes.native.agent-bindings'))[0].name, 'Cue Researcher');
+  } finally {
+    await act(async () => tree.unmount());
+    harness.savedPreferences.delete('hermes.native.agent-bindings');
+    harness.savedPreferences.delete('hermes.cue.accounts');
+    harness.savedPreferences.delete('hermes.muse.accounts');
+  }
+});
+
 test('a failed member removal stays visible and keeps the group sheet open', async () => {
   let closed = 0, attempts = 0;
   store({ updateGroup: async () => { attempts++; throw Error('Member is busy'); } });
@@ -82,7 +140,7 @@ test('group membership editor preserves selected agents after rejection and save
     const choice = () => tree.root.findAllByType('Pressable').find(n => n.props.accessibilityRole === 'checkbox' && n.props.accessibilityLabel === 'Gamma');
     await act(async () => choice().props.onPress());
     await act(async () => button(tree, t('保存更改')).props.onPress());
-    assert.deepEqual(received, { members: ['a', 'b', 'c'] });
+    assert.deepEqual(received, { members: ['a', 'b', 'c'], nativeMembers: [] });
     assert.equal(choice().props.accessibilityState.checked, true);
     assert.ok(JSON.stringify(tree.toJSON()).includes('Host refused roster'));
     reject = false;

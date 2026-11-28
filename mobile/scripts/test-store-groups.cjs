@@ -6,6 +6,7 @@ const Module = require('node:module');
 const harness = require('./helpers/native-screen-harness.cjs');
 const api = require('../src/api.ts');
 let latest, groups, history, runs, calls, rejectChange, rejectHistory, rejectDiscovery, responded, historyGate;
+let nativeSends;
 const clone = value => structuredClone(value);
 const members = [{ bot: 'a', name: 'Alpha', sessionId: 'ga' }, { bot: 'b', name: 'Beta', sessionId: 'gb' }];
 const fake = {
@@ -50,26 +51,42 @@ const fake = {
     return { groupId: id, requestId, status: runs[0]?.status || 'completed', messages: clone(history[id]), responded: clone(responded), failures: [] };
   },
   stopGroupRound: async (id, requestId) => { calls.push(['stop', id, requestId]); runs = []; return { groupId: id, requestId, status: 'cancelled', messages: [] }; },
+  turn: (_input, callbacks) => { calls.push(['turn']); callbacks.onDone('Hermes member reply'); },
   uploadAttachment: async () => ({ path: '/host/file.txt' }),
 };
 const original = Module._load;
 Module._load = function(request, parent, main) {
+  if (request === './cueNative' && parent?.filename.endsWith('store.tsx')) return {
+    cueNative: {
+      addSocketListener: () => ({ remove() {} }),
+      startSocket: async () => {},
+      sendMessage: async (...args) => { nativeSends.push(args); },
+    },
+  };
+  if (request === './museNative' && parent?.filename.endsWith('store.tsx')) return {
+    museNative: { startChatSubscription: async () => {}, stopChatSubscription: async () => {}, gatewayStream: async () => ({ status: 200, body: '{}' }), gatewayRequest: async () => ({ status: 200, body: '{}' }) },
+    addMuseGatewayListener: () => ({ remove() {} }),
+    museJson: () => ({}), museStreamAckError: () => '', museStreamAck: () => ({}), museAssistantReplyAfterAck: () => '',
+  };
   if (request === './api' && parent?.filename.endsWith('store.tsx')) return { ...api, createBridgeClient: () => ({ ...fake }),
     bridgeHealth: fake.health, bridgePair: async () => ({ token: fake.token, device: { name: 'test' } }) };
   return original.call(this, request, parent, main);
 };
 const { StoreProvider, useStore } = require('../src/store.tsx');
 function Probe() { latest = useStore(); return null; }
-async function flush() { await act(async () => { await new Promise(setImmediate); }); }
+async function flush() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); }); }
 async function mount() {
   harness.savedPreferences.set('hermes.bridge', JSON.stringify({ url: fake.baseUrl, token: fake.token, device: 'test' }));
   let tree; await act(async () => { tree = create(React.createElement(StoreProvider, null, React.createElement(Probe))); });
-  await flush(); return tree;
+  for (let attempt = 0; attempt < 20 && !latest.messages['g-work']?.length; attempt++) await flush();
+  return tree;
 }
 function reset() {
+  harness.savedFiles.clear();
   groups = [{ id: 'g-work', name: 'Work', members: clone(members), lastActive: 100 }];
   history = { 'g-work': [{ id: 'old', from: 'b', text: 'Existing group reply' }] };
   runs = []; calls = []; rejectChange = false; rejectHistory = false; rejectDiscovery = false; responded = []; historyGate = undefined;
+  nativeSends = [];
   harness.notificationCalls.presented.length = 0;
 }
 async function appState(value) {
@@ -86,6 +103,87 @@ test('host groups and transcripts restore without becoming a private session', a
     assert.deepEqual(latest.threadById('g-work').members, ['a', 'b']);
     assert.equal(latest.messages['g-work'][0].text, 'Existing group reply');
   } finally { await act(async () => tree.unmount()); }
+});
+
+test('stopping a native group turn prevents dispatching later agents', async () => {
+  reset(); const tree = await mount();
+  try {
+    let groupId;
+    const cueOne = { id: 'native:cue:account-1:agent-1', provider: 'cue', accountId: 'account-1', agentId: 'agent-1', sessionId: 'session-1', name: 'Cue One' };
+    const cueTwo = { id: 'native:cue:account-2:agent-2', provider: 'cue', accountId: 'account-2', agentId: 'agent-2', sessionId: 'session-2', name: 'Cue Two' };
+    await act(async () => { groupId = await latest.addGroup({ name: 'Native team', members: [], nativeMembers: [cueOne, cueTwo], model: '' }); });
+    await act(async () => { latest.send(groupId, { text: 'Research this' }); });
+    for (let attempt = 0; attempt < 10 && nativeSends.length === 0; attempt++) await flush();
+    assert.equal(nativeSends.length, 1);
+    await act(async () => { latest.stop(groupId); });
+    await flush();
+    assert.equal(nativeSends.length, 1, 'stop must not dispatch the queued next member');
+    assert.equal(latest.threadById(groupId).typing, false);
+  } finally { await act(async () => tree.unmount()); }
+});
+
+test('native binding refresh updates the bot thread session before dispatch', async () => {
+  reset();
+  const binding = { id: 'native:cue:account-1:agent-1', provider: 'cue', accountId: 'account-1', agentId: 'agent-1', sessionId: 'session-old', name: 'Cue One' };
+  const tree = await mount();
+  try {
+    await act(async () => latest.addBot({ name: binding.name, shape: 'cercle', color: '#8b5cf6', model: '', nativeBinding: binding }));
+    await flush();
+    assert.equal(latest.threadById(`bot:${binding.id}`)?.sessionId, 'session-old');
+    harness.savedPreferences.set('hermes.native.agent-bindings', JSON.stringify([{ ...binding, sessionId: 'session-new' }]));
+    await act(async () => latest.reloadNativeBindings());
+    assert.equal(latest.threadById(`bot:${binding.id}`)?.sessionId, 'session-new');
+    await act(async () => latest.send(`bot:${binding.id}`, { text: 'Use the current native session' }));
+    for (let attempt = 0; attempt < 10 && nativeSends.length === 0; attempt++) await flush();
+    assert.equal(nativeSends[0]?.[1], 'session-new', 'native requests must target the refreshed session');
+  } finally { await act(async () => tree.unmount()); }
+});
+
+test('native binding refresh updates a mixed group member session before dispatch', async () => {
+  reset();
+  const binding = { id: 'native:cue:account-1:agent-1', provider: 'cue', accountId: 'account-1', agentId: 'agent-1', sessionId: 'group-session-old', name: 'Cue One' };
+  const tree = await mount();
+  try {
+    let groupId;
+    await act(async () => { groupId = await latest.addGroup({ name: 'Refreshed team', members: [], nativeMembers: [binding, { ...binding, id: 'native:cue:account-2:agent-2', accountId: 'account-2', agentId: 'agent-2', sessionId: 'session-2', name: 'Cue Two' }], model: '' }); });
+    harness.savedPreferences.set('hermes.native.agent-bindings', JSON.stringify([{ ...binding, sessionId: 'group-session-new' }]));
+    await act(async () => latest.reloadNativeBindings());
+    assert.equal(latest.threadById(groupId)?.nativeMembers[0].sessionId, 'group-session-new');
+    await act(async () => latest.send(groupId, { text: 'Use the refreshed group session' }));
+    for (let attempt = 0; attempt < 10 && nativeSends.length === 0; attempt++) await flush();
+    assert.equal(nativeSends[0]?.[1], 'group-session-new', 'group dispatch must target the refreshed Cue session');
+    await act(async () => latest.stop(groupId));
+  } finally { await act(async () => tree.unmount()); }
+});
+
+test('a mixed group remains locally orchestrated and restorable after removing its last native member', async () => {
+    reset(); let tree = await mount();
+  const cue = { id: 'native:cue:account-1:agent-1', provider: 'cue', accountId: 'account-1', agentId: 'agent-1', sessionId: 'session-1', name: 'Cue One' };
+  try {
+    await act(async () => { await latest.addBot({ name: cue.name, shape: 'cercle', color: '#8b5cf6', model: '', nativeBinding: cue }); });
+    let groupId;
+    await act(async () => { groupId = await latest.addGroup({ name: 'Mixed team', members: ['a', 'b'], nativeMembers: [cue], model: '' }); });
+    assert.equal(latest.threadById(groupId).localGroup, true);
+    await act(async () => { await latest.updateGroup(groupId, { members: ['a', 'b'], nativeMembers: [] }); });
+    assert.equal(latest.threadById(groupId).localGroup, true);
+    await flush();
+    const snapshotPath = [...harness.savedFiles.keys()].find(key => key.endsWith('native-groups-v1.json'));
+    const snapshot = JSON.parse(harness.savedFiles.get(snapshotPath));
+    assert.equal(snapshot.threads.find(thread => thread.id === groupId).localGroup, true);
+
+    await act(async () => tree.unmount());
+    assert.equal(JSON.parse(harness.savedFiles.get(snapshotPath)).threads.find(thread => thread.id === groupId).localGroup, true, 'snapshot should survive provider unmount');
+    tree = await mount();
+    for (let attempt = 0; attempt < 10 && !latest.threadById(groupId); attempt++) await flush();
+    assert.equal(latest.threadById(groupId)?.localGroup, true, `restored threads: ${JSON.stringify(latest.threads.map(thread => ({ id: thread.id, localGroup: thread.localGroup })))}; snapshot: ${harness.savedFiles.get([...harness.savedFiles.keys()].find(key => key.endsWith('native-groups-v1.json')))}`);
+    await act(async () => latest.send(groupId, { text: 'Continue locally' }));
+    for (let attempt = 0; attempt < 10 && !calls.some(call => call[0] === 'turn'); attempt++) await flush();
+    assert.ok(calls.some(call => call[0] === 'turn'), 'restored local-only Hermes roster must use app orchestration');
+    await act(async () => { await latest.leaveGroup(groupId); });
+    await flush();
+    const afterLeave = JSON.parse(harness.savedFiles.get(snapshotPath));
+    assert.ok(!afterLeave.threads.some(thread => thread.id === groupId), 'leaving must remove the persisted local group');
+  } finally { if (tree) await act(async () => tree.unmount()); }
 });
 
 test('group completion notifies only current-round speakers and respects agent mute', async () => {

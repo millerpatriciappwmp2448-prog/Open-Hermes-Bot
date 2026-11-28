@@ -11,9 +11,11 @@ It runs on the machine that runs Hermes, answers on **loopback only**, and is
 published to the tailnet by `tailscale serve`, which terminates HTTPS. A phone
 that is on the tailnet can then talk to it, and nothing else can.
 
-It keeps no conversations. The transcripts, the bots and the preferences are
+It keeps no Hermes conversations. The transcripts, the bots and the preferences are
 Hermes' — the bridge is a pass-through that reads a key when it needs one and
 never puts it in an answer.
+
+The exception is the host-owned mailbox for [linked Cue and Muse accounts](../docs/linked-accounts.md). Its binding credentials are separate from phone and Hermes credentials.
 
 ## What it exposes
 

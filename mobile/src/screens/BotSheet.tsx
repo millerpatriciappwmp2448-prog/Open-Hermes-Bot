@@ -8,6 +8,7 @@ import { COLORS, SHAPES } from '../data';
 import type { BloubShape } from '../bloubFrames';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
+import { nativeQuotaLabel } from '../nativeAgents';
 
 /**
  * One bot, as the host keeps it: a name, a shape, a colour — and the two
@@ -32,6 +33,7 @@ export function BotSheet({
   const bot = botId ? botById(botId) : undefined;
   const [name, setName] = useState(bot?.name ?? '');
   const [tag, setTag] = useState(bot?.tag ?? '');
+  const [section, setSection] = useState(bot?.section ?? '');
   const [shape, setShape] = useState<BloubShape>(bot?.shape ?? 'cercle');
   const [color, setColor] = useState(bot?.color ?? COLORS[0]);
   const [confirming, setConfirming] = useState(false);
@@ -46,6 +48,7 @@ export function BotSheet({
     if (!bot || !visible) return;
     setName(bot.name);
     setTag(bot.tag ?? '');
+    setSection(bot.section ?? '');
     setShape(bot.shape);
     setColor(bot.color);
     // A question asked about another bot is not asked about this one.
@@ -62,7 +65,7 @@ export function BotSheet({
     if (busy) return;
     setSaving(true); setSaveError('');
     try {
-      await updateBot(bot!.id, { name: name.trim() || bot!.name, tag: tag.trim(), shape, color });
+      await updateBot(bot!.id, { name: name.trim() || bot!.name, tag: tag.trim(), section: section.trim(), shape, color });
       onClose();
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : t('无法保存智能体。'));
@@ -100,6 +103,11 @@ export function BotSheet({
 
         <Field label={t("名称")} value={name} onChange={setName} placeholder={t("智能体名称")} editable={!busy} />
         <Field label={t("角色标签")} value={tag} onChange={setTag} placeholder={t("例如：研究助理")} editable={!busy} />
+        <Field label={t("部门 / 分组")} value={section} onChange={setSection} placeholder={t("留空表示最近")} editable={!busy} />
+        {bot.nativeBinding ? <View style={styles.nativeCard}>
+          <Text style={styles.nativeTitle}>{bot.nativeBinding.provider === 'cue' ? 'Cue' : 'Muse'} · {bot.nativeBinding.accountName || bot.nativeBinding.accountId}</Text>
+          <Text style={styles.nativeMeta}>{nativeQuotaLabel(bot.nativeBinding.quota) || t('额度暂未同步')}</Text>
+        </View> : null}
 
         <SectionLabel>{t("形状")}</SectionLabel>
         <View style={styles.shapeGrid}>
@@ -175,4 +183,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   error: { color: C.red, fontSize: 11, lineHeight: 16, marginBottom: 8 },
   gap: { height: 8 },
   note: { marginTop: 12, color: INK.quiet, fontSize: 10, lineHeight: 14 },
+  nativeCard: { marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: C.card },
+  nativeTitle: { color: C.text, fontSize: 11, fontWeight: '600' },
+  nativeMeta: { marginTop: 4, color: INK.quiet, fontSize: 10 },
 }));

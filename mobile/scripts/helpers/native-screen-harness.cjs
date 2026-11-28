@@ -105,6 +105,7 @@ for (const name of ['View', 'Text', 'TextInput', 'ScrollView', 'Pressable', 'Key
 const navigation = { navigate() {}, goBack() {} };
 let focused = true;
 const savedPreferences = new Map();
+const savedFiles = new Map();
 const notificationCalls = { presented: [], permissionRequests: 0 };
 const speechCalls = { spoken: [], stops: 0 };
 const speechNative = {
@@ -156,6 +157,26 @@ const notificationNative = {
   clearLastNotificationResponseAsync: async () => {},
 };
 const modules = {
+  'expo-modules-core': {
+    EventEmitter: class {
+      addListener() { return { remove() {} }; }
+    },
+    requireNativeModule: () => new Proxy({}, { get: () => async () => ({ status: 503, body: '{}' }) }),
+  },
+  'expo-file-system': {
+    Paths: { document: 'test-document-directory' },
+    File: class {
+      constructor(directory, name) { this.path = `${directory}/${name}`; }
+      get exists() { return savedFiles.has(this.path); }
+      async text() { return savedFiles.get(this.path) ?? ''; }
+      async write(value) { savedFiles.set(this.path, value); }
+      async move(destination, options = {}) {
+        if (!options.overwrite && savedFiles.has(destination.path)) throw new Error('File already exists');
+        if (savedFiles.has(this.path)) savedFiles.set(destination.path, savedFiles.get(this.path));
+        savedFiles.delete(this.path);
+      }
+    },
+  },
   'react-native': native,
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 47, bottom: 34, left: 0, right: 0 }) },
   '@react-navigation/native': { useIsFocused: () => focused, useNavigation: () => navigation },
@@ -188,7 +209,7 @@ Module._load = function (request, parent, isMain) {
 };
 
 module.exports = {
-  native, keyboardEvents, navigation, savedPreferences, notificationNative, notificationCalls,
+  native, keyboardEvents, navigation, savedPreferences, savedFiles, notificationNative, notificationCalls,
   speechNative, speechCalls, appStateEvents, alerts, dictationNative, resetDictation,
   settingsCalls: () => settingsOpened,
   setFocused: (value) => { focused = value; },

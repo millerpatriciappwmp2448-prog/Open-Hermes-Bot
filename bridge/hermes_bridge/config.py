@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -45,6 +46,7 @@ class Config:
     # is treated as dead, and the phone is told rather than left waiting.
     turn_silence: float = 45.0
     turn_limit: float = 5 * 60.0
+    connector_origin: str = ''
 
     @property
     def config_path(self) -> Path:
@@ -82,6 +84,7 @@ def load(path: Path | None = None) -> Config:
     """
 
     config = Config()
+    connector_origin = ''
     candidates = [path] if path else [config.config_path]
     for candidate in candidates:
         try:
@@ -90,6 +93,7 @@ def load(path: Path | None = None) -> Config:
             continue
         if not isinstance(raw, dict):
             continue
+        connector_origin = raw.get('connector_origin', '')
         known = {
             key: raw[key]
             for key in ("host", "port", "hermes_url", "max_upload_bytes", "request_timeout")
@@ -127,6 +131,11 @@ def load(path: Path | None = None) -> Config:
             pass
     if hermes_url:
         config = replace(config, hermes_url=hermes_url)
+    connector_origin = os.environ.get('HERMES_BRIDGE_CONNECTOR_ORIGIN', connector_origin)
+    if connector_origin:
+        if not isinstance(connector_origin, str) or not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?', connector_origin):
+            raise ValueError('connector_origin must be an HTTPS origin without credentials, query or path.')
+        config = replace(config, connector_origin=connector_origin.rstrip('/'))
     return config
 
 

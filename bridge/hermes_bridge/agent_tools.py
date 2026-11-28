@@ -17,13 +17,13 @@ TARGET = {"type": "string", "minLength": 1, "maxLength": 64, "description": "Age
 
 TOOLS = {
     "list_agents": (
-        "List the other Hermes agents on this server you can message: id, name, tag and description.",
+        "List the Hermes agents and linked Cue/Muse accounts on this server you can message.",
         {},
         [],
         True,
     ),
     "message_agent": (
-        "Send a message to another Hermes agent and wait for its reply. The other agent sees that the message comes from you, not from the user.",
+        "Send as yourself, not as the user. Hermes agents return their reply; linked: addresses queue the message for the external account to read and reply separately.",
         {"agent": TARGET, "message": {"type": "string", "minLength": 1, "maxLength": 4000}},
         ["agent", "message"],
         False,

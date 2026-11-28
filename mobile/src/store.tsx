@@ -22,6 +22,7 @@ import {
   type ReactNode,
 } from 'react';
 import { AppState, Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import {
   BOTS,
   MESSAGES,
@@ -36,6 +37,44 @@ import {
   type Thread,
 } from './data';
 import type { BloubShape } from './bloubFrames';
+import { nativeQuotaLabel, readNativeBindings, refreshNativeAccountQuota, updateNativeAgentPresentation, writeNativeBindings, type NativeBinding } from './nativeAgents';
+import { cueNative } from './cueNative';
+import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
+import { addMuseGatewayListener, museNative, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
+import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
+import { buildNativeGroupPrompt, groupHasEnoughMembers, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
+import { withNativeSessionQueue } from './nativeSessionQueue';
+
+
+function museReplyText(body: string): string {
+  const candidates: unknown[] = [];
+  try { candidates.push(JSON.parse(body)); } catch {
+    for (const line of body.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
+      try { candidates.push(JSON.parse(line)); } catch { /* ignore non-JSON framing */ }
+    }
+  }
+  const visit = (value: unknown): string => {
+    if (!value || typeof value !== 'object') return '';
+    const row = value as Record<string, unknown>;
+    for (const key of ['text', 'content', 'text_append', 'message']) if (typeof row[key] === 'string' && row[key]) return String(row[key]);
+    for (const key of ['delta', 'event', 'payload', 'data', 'result']) { const nested = visit(row[key]); if (nested) return nested; }
+    return '';
+  };
+  return candidates.map(visit).filter(Boolean).join('');
+}
+
+const MUSE_CHAT_CAPABILITIES = ['hotel_results', 'chat_cancel', 'delta_stream', 'custom_reactions', 'custom_reactions_facebook_thumbs_up_v1'];
+
+function withGroupMemberTimeout<T>(promise: Promise<T>, memberName: string, onTimeout?: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => { onTimeout?.(); reject(new Error(`${memberName} 回复超时。`)); }, 120_000);
+    promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+  });
+}
+
+function cuePendingKey(accountId: string, sessionId: string): string {
+  return `${accountId}::${sessionId}`;
+}
 import {
   BridgeError,
   bridgeHealth,
@@ -87,8 +126,8 @@ export type Connection = {
   provider: string;
 };
 
-type NewBot = { name: string; shape: BloubShape; color: string; model: string; selectedModel?: ModelRef | null };
-type NewGroup = { name: string; members: string[]; model: string };
+type NewBot = { name: string; shape: BloubShape; color: string; model: string; section?: string; selectedModel?: ModelRef | null; nativeBinding?: NativeBinding };
+type NewGroup = { name: string; members: string[]; model: string; nativeMembers?: NativeBinding[] };
 type Outgoing = {
   text: string;
   kind?: MessageKind;
@@ -125,6 +164,7 @@ type Store = {
   loadTranscript: (botId: string, sessionId: string, offset: number) => Promise<TranscriptPage>;
   loadMonitor: () => Promise<ServerMonitor>;
   loadCodexStatus: () => Promise<CodexSupervisorStatus>;
+  withLinkedAccounts: <T>(run: (accounts: BridgeClient['linkedAccounts']) => Promise<T>) => Promise<T>;
   loadCodexChats: (cursor?: string) => Promise<CodexSidebar>;
   loadCodexMessages: (threadId: string) => Promise<{ messages: CodexChatMessage[]; status: string; turnStatus: string | null }>;
   sendCodexMessage: (threadId: string, prompt: string) => Promise<{ status: string }>;
@@ -137,7 +177,7 @@ type Store = {
   threadById: (id: string) => Thread | undefined;
 
   addBot: (input: NewBot) => string;
-  updateBot: (id: string, patch: Partial<Pick<Bot, 'name' | 'shape' | 'color' | 'tag'>>) => Promise<void>;
+  updateBot: (id: string, patch: Partial<Pick<Bot, 'name' | 'shape' | 'color' | 'tag' | 'section'>>) => Promise<void>;
   removeBot: (id: string) => Promise<void>;
   /** Write what the bot is for into its SOUL.md; it applies from its next session. */
   saveDescription: (botId: string, text: string) => Promise<void>;
@@ -150,9 +190,11 @@ type Store = {
   /** Sessions written by scheduled runs, newest first. */
   loadRuns: (botId: string) => Promise<BridgeSession[]>;
   loadRunMessages: (botId: string, sessionId: string) => Promise<Message[]>;
+  loadNativeHistory: (threadId: string) => Promise<void>;
+  reloadNativeBindings: () => Promise<void>;
 
   addGroup: (input: NewGroup) => Promise<string>;
-  updateGroup: (id: string, patch: Partial<Pick<Thread, 'name' | 'members'>>) => Promise<string>;
+  updateGroup: (id: string, patch: Partial<Pick<Thread, 'name' | 'members' | 'nativeMembers'>>) => Promise<string>;
   leaveGroup: (id: string) => Promise<void>;
 
   setModel: (threadId: string, model: string) => void;
@@ -323,6 +365,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [devices, setDevices] = useState<BridgeDevice[]>([]);
   const [modelOptions, setModelOptions] = useState<Record<string, BridgeModels>>({});
   const [modelPicks, setModelPicks] = useState<Record<string, ModelRef>>({});
+  const nativeBotsLoaded = useRef(false);
+  const nativeGroupsRestored = useRef(false);
+  const [nativeGroupsHydrated, setNativeGroupsHydrated] = useState(false);
   const [chatPreferences, setChatPreferences] = useState<Record<string, ChatPreferences>>({});
   const chatPreferencesRef = useRef(chatPreferences);
   const viewingThreadRef = useRef<string | null>(null);
@@ -338,9 +383,113 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const revisionsRef = useRef<Record<string, number>>({});
   const syncRef = useRef<{ key: string; work: Promise<void> } | null>(null);
   const syncGeneration = useRef(0);
+  const nativeHistoryGeneration = useRef<Record<string, number>>({});
   const threadsRef = useRef<Thread[]>(threads);
+  const messagesRef = useRef<Record<string, Message[]>>(messages);
   const botsRef = useRef<Bot[]>(bots);
+  const nativePendingRef = useRef<Record<string, { threadId: string; botId: string; prompt: string; echoed: boolean; assistantId: string; text: string; resolve?: (text: string) => void; reject?: (error: Error) => void }>>({});
+  const musePendingRef = useRef<Record<string, {
+    threadId: string;
+    botId: string;
+    assistantId: string;
+    text: string;
+    accountId: string;
+    sessionId: string;
+    userMessageId?: string;
+    acknowledged?: boolean;
+    messageIds?: Record<string, string>;
+    assistantTexts?: Record<string, string>;
+    doneIds?: Set<string>;
+    lastEventSequence?: number;
+    lastActivity?: string;
+    earlyEvents?: { accountId?: string; requestId: string; line: string }[];
+    resolve?: (text: string) => void;
+    reject?: (error: Error) => void;
+    doneTimer?: ReturnType<typeof setTimeout>;
+  }>>({});
+  const museEventHandlerRef = useRef<(event: { accountId?: string; requestId: string; line: string }) => void>(() => {});
+  const museSubscriptionsRef = useRef<Set<string>>(new Set());
   botsRef.current = bots;
+
+  const reloadNativeBindings = useCallback(async () => {
+    const rows = await readNativeBindings();
+    const byId = new Map(rows.map(binding => [binding.id, binding]));
+    setBots(current => current.map(bot => {
+      const binding = bot.nativeBinding ? byId.get(bot.nativeBinding.id) : undefined;
+      if (!binding) return bot;
+      return {
+        ...bot,
+        name: binding.name,
+        section: binding.section,
+        shape: binding.avatarShape || bot.shape,
+        color: binding.avatarColor || bot.color,
+        nativeBinding: binding,
+      };
+    }));
+    setThreads(current => current.map(thread => {
+      if (thread.kind === 'bot') {
+        const bot = botsRef.current.find(item => item.id === thread.botId);
+        const binding = bot?.nativeBinding ? byId.get(bot.nativeBinding.id) : undefined;
+        return binding ? { ...thread, name: binding.name, section: binding.section, sessionId: binding.sessionId || thread.sessionId, preview: `${t('已绑定 {0} 原生账号', { '0': binding.provider === 'cue' ? 'Cue' : 'Muse' })}${nativeQuotaLabel(binding.quota) ? ` · ${nativeQuotaLabel(binding.quota)}` : ''}` } : thread;
+      }
+      const nativeMembers = (thread.nativeMembers || []).map(member => byId.get(member.id) || member);
+      return nativeMembers.length ? { ...thread, nativeMembers } : thread;
+    }));
+  }, []);
+
+  const refreshNativeQuotaInBackground = useCallback((provider: 'cue' | 'muse', accountId: string) => {
+    void refreshNativeAccountQuota(provider, accountId).then(updated => {
+      if (updated) return reloadNativeBindings();
+    }).catch(() => undefined);
+  }, [reloadNativeBindings]);
+
+  useEffect(() => {
+    if (nativeBotsLoaded.current) return;
+    nativeBotsLoaded.current = true;
+    void Promise.all([readNativeBindings(), readNativeGroupSnapshot()]).then(([rows, snapshot]) => {
+      const groups = snapshot.threads;
+      setBots(current => {
+        const existing = new Set(current.map(bot => bot.id));
+        const additions = rows.filter(binding => !existing.has(binding.id)).map(binding => ({
+          id: binding.id,
+          name: binding.name,
+          shape: binding.avatarShape || 'cercle' as BloubShape,
+          color: binding.avatarColor || '#8b5cf6',
+          role: binding.provider === 'cue' ? 'Cue' : 'Muse',
+          session: binding.sessionId?.slice(0, 8) || '',
+          section: binding.section,
+          nativeBinding: binding,
+        }));
+        return additions.length ? [...current, ...additions] : current;
+      });
+      setThreads(current => {
+        const existing = new Set([...current, ...groups].map(thread => thread.id));
+        const additions = rows.filter(binding => !existing.has(`bot:${binding.id}`)).map(binding => ({
+          id: `bot:${binding.id}`,
+          kind: 'bot' as const,
+          botId: binding.id,
+          name: binding.name,
+          section: binding.section,
+          preview: `${t('已绑定 {0} 原生账号', { '0': binding.provider === 'cue' ? 'Cue' : 'Muse' })}${nativeQuotaLabel(binding.quota) ? ` · ${nativeQuotaLabel(binding.quota)}` : ''}`,
+          time: '',
+          threadModel: '',
+          sessionId: binding.sessionId,
+        }));
+        const currentIds = new Set(current.map(thread => thread.id));
+        const restoredGroups = groups.filter(group => !currentIds.has(group.id));
+        const next = [...additions, ...restoredGroups, ...current];
+        threadsRef.current = next;
+        return next;
+      });
+      if (groups.length) setMessages(current => {
+        const next = { ...current };
+        groups.forEach(group => { next[group.id] = snapshot.messages[group.id] || next[group.id] || []; });
+        return next;
+      });
+      setNativeGroupsHydrated(true);
+      nativeGroupsRestored.current = true;
+    }).catch(() => undefined);
+  }, []);
   const connectionRef = useRef(connection);
   /** The pairing this phone last synced with; a later failed refresh keeps it usable. */
   const syncedRef = useRef<string | null>(null);
@@ -378,8 +527,198 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     threadsRef.current = threads;
   }, [threads]);
   useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+  useEffect(() => {
+    if (!nativeGroupsRestored.current || !nativeGroupsHydrated) return;
+    const groups = threads.filter(thread => thread.kind === 'group' && (thread.localGroup || thread.nativeMembers?.length || thread.members?.some(id => botsRef.current.find(bot => bot.id === id)?.nativeBinding)));
+    void writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messages[group.id] || []])) }).catch(() => undefined);
+  }, [threads, messages, nativeGroupsHydrated]);
+  useEffect(() => {
     connectionRef.current = connection;
   }, [connection]);
+
+  const patchNativeThread = useCallback((threadId: string, text: string, finish = true) => {
+    const preview = text.replace(/\s+/g, ' ').trim().slice(0, 90);
+    setThreads(current => current.map(thread => thread.id === threadId ? { ...thread, preview, time: t('刚刚'), ...(finish ? { typing: false } : {}) } : thread));
+  }, []);
+
+  useEffect(() => {
+    const subscription = cueNative.addSocketListener(event => {
+      if (event.sessionId && (event.type === 'error' || event.type === 'close')) {
+        const key = cuePendingKey(event.accountId || '', event.sessionId);
+        const pending = nativePendingRef.current[key];
+        if (pending) {
+          delete nativePendingRef.current[key];
+          pending.reject?.(new Error(event.error || t('Cue 实时连接已关闭，请重试。')));
+        }
+        return;
+      }
+      if (event.type !== 'packet' || !event.data || !event.sessionId) return;
+      const pendingKey = cuePendingKey(event.accountId || '', event.sessionId);
+      const pending = nativePendingRef.current[pendingKey];
+      if (!pending) return;
+      const parsed = parseCueSocketEvent(event.data, event.sessionId);
+      if (!parsed) return;
+      if (parsed.kind === 'user-message') {
+        if (parsed.text === pending.prompt) pending.echoed = true;
+        return;
+      }
+      if (!pending.echoed) return;
+      if (parsed.kind === 'delta') {
+        pending.text += parsed.text;
+        setMessages(current => {
+          const rows = current[pending.threadId] || [];
+          const previous = rows.find(row => row.id === pending.assistantId);
+          const next = { id: pending.assistantId, from: pending.botId, text: `${previous?.text || ''}${parsed.text}` };
+          return { ...current, [pending.threadId]: rows.some(row => row.id === next.id) ? rows.map(row => row.id === next.id ? next : row) : [...rows, next] };
+        });
+        return;
+      }
+      if (parsed.kind === 'message') {
+        pending.text = parsed.text;
+        setMessages(current => {
+          const rows = current[pending.threadId] || [];
+          const next = { id: pending.assistantId, from: pending.botId, text: parsed.text };
+          return { ...current, [pending.threadId]: rows.some(row => row.id === next.id) ? rows.map(row => row.id === next.id ? next : row) : [...rows, next] };
+        });
+        patchNativeThread(pending.threadId, parsed.text, false);
+        pending.resolve?.(parsed.text);
+        delete nativePendingRef.current[pendingKey];
+        return;
+      }
+      if (parsed.kind === 'status') {
+        const status = parsed.status.toLowerCase();
+        if (status === 'error' || status === 'failed') {
+          delete nativePendingRef.current[pendingKey];
+          pending.reject?.(new Error(t('Cue Agent 执行失败。')));
+        } else if (['stopped', 'waiting', 'idle', 'completed'].includes(status)) {
+          delete nativePendingRef.current[pendingKey];
+          if (pending.text.trim()) pending.resolve?.(pending.text);
+          else pending.reject?.(new Error(t('Cue 已结束本轮，但没有返回回复文本。')));
+        }
+      }
+    });
+    return () => subscription.remove();
+  }, [patchNativeThread]);
+
+  useEffect(() => () => {
+    for (const subscriptionId of museSubscriptionsRef.current) void museNative.stopChatSubscription(subscriptionId).catch(() => undefined);
+    museSubscriptionsRef.current.clear();
+  }, []);
+
+  const ensureMuseSubscription = useCallback(async (accountId: string): Promise<string> => {
+    const subscriptionId = `muse-sub:${accountId}`;
+    await museNative.startChatSubscription(accountId, subscriptionId);
+    museSubscriptionsRef.current.add(subscriptionId);
+    return subscriptionId;
+  }, []);
+
+  useEffect(() => {
+    const handleEvent = (event: { accountId?: string; requestId: string; line: string }) => {
+      const row = museJson(event.line);
+      if (String(row.type || '') !== 'event') return;
+      const name = museEventName(row);
+      const payload = museEventPayload(row);
+      const sessionId = museEventSessionId(row);
+      const directCandidate = musePendingRef.current[event.requestId];
+      const direct = directCandidate && (!event.accountId || directCandidate.accountId === event.accountId) ? directCandidate : undefined;
+      const candidates = direct ? [[event.requestId, direct] as const] : Object.entries(musePendingRef.current).filter(([, pending]) => {
+        if (event.accountId && pending.accountId !== event.accountId) return false;
+        return !sessionId || pending.sessionId === sessionId;
+      });
+      if (candidates.length === 1 && !candidates[0][1].acknowledged) {
+        const pending = candidates[0][1];
+        pending.earlyEvents ||= [];
+        if (pending.earlyEvents.length < 256) pending.earlyEvents.push(event);
+        return;
+      }
+      // A subscription event normally has no requestId. If it also omits the
+      // parent user-message id, route it only when exactly one acknowledged
+      // turn owns that session. Broadcasting an ambiguous event to every
+      // pending turn can append one agent's reply to another bot's thread.
+      const acknowledgedCandidates = candidates.filter(([, pending]) => pending.acknowledged);
+      const eventUserId = museEventUserMessageId(row);
+      const pendingRows = eventUserId
+        ? (() => {
+            const exact = acknowledgedCandidates.filter(([, pending]) => pending.userMessageId === eventUserId);
+            return exact.length ? exact : acknowledgedCandidates.length === 1 ? acknowledgedCandidates : [];
+          })()
+        : acknowledgedCandidates.length === 1 ? acknowledgedCandidates : [];
+      for (const [, pending] of pendingRows) {
+        if (!sessionId && !eventUserId && pendingRows.length !== 1) continue;
+        if (eventUserId && pending.userMessageId && eventUserId !== pending.userMessageId) continue;
+        const eventSequence = museEventSequence(row);
+        if (eventSequence > 0) {
+          if ((pending.lastEventSequence || 0) >= eventSequence) continue;
+          pending.lastEventSequence = eventSequence;
+        }
+        const status = museEventActivityCode({ ...row, ...payload } as Record<string, any>);
+        if (name === 'error' || name === 'subscription.error' || status === 'error' || status === 'failed' || status === 'cancelled') {
+          pending.reject?.(new Error(String(payload.error || payload.message || row.error || 'Muse 执行失败。')));
+          continue;
+        }
+        const eventMessageId = museEventMessageId(row);
+        const assistantKey = eventMessageId || '__default__';
+        pending.messageIds ||= {};
+        pending.assistantTexts ||= {};
+        pending.doneIds ||= new Set<string>();
+        const targetId = pending.messageIds[assistantKey] ||= eventMessageId && Object.keys(pending.messageIds).length > 0
+          ? `${pending.assistantId}:${eventMessageId}`
+          : pending.assistantId;
+        const eventText = museEventText(name, { ...row, ...payload } as Record<string, any>);
+        if (name === 'delta.message_start') {
+          if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
+          pending.assistantTexts[targetId] ||= '';
+          pending.doneIds.delete(targetId);
+          continue;
+        }
+        if (name === 'delta.text_append' && eventText) {
+          if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
+          pending.assistantTexts[targetId] = `${pending.assistantTexts[targetId] || ''}${eventText}`;
+        }
+        else if ((name === 'delta.message_done' || name === 'message.assistant') && eventText) {
+          pending.assistantTexts[targetId] = eventText;
+          pending.doneIds.add(targetId);
+        }
+        else if (name === 'agent.status') {
+          const busy = museActivityBusy(status, payload.busy);
+          pending.lastActivity = busy ? status || 'working' : status;
+          if (busy) {
+            if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
+            continue;
+          }
+          if (!pending.text.trim()) continue;
+        }
+        else continue;
+        pending.text = Object.values(pending.assistantTexts).filter(Boolean).join('\n\n');
+        setMessages(current => {
+          const rows = current[pending.threadId] || [];
+          const nextRows = Object.entries(pending.assistantTexts || {}).filter(([, text]) => text).map(([id, text]) => ({ id, from: pending.botId, text }));
+          const ids = new Set(nextRows.map(item => item.id));
+          return { ...current, [pending.threadId]: [...rows.filter(item => !ids.has(item.id)), ...nextRows] };
+        });
+        if (['delta.message_done', 'message.assistant', 'agent.status'].includes(name) && pending.text.trim()) {
+          patchNativeThread(pending.threadId, pending.text, false);
+          if (pending.doneTimer) clearTimeout(pending.doneTimer);
+          const settleDelay = name === 'agent.status' ? 1500 : 8000;
+          pending.doneTimer = setTimeout(() => {
+            pending.doneTimer = undefined;
+            const stillBusy = museActivityBusy(pending.lastActivity || '');
+            const completedMessages = pending.doneIds || new Set<string>();
+            const hasIncompleteMessage = Object.keys(pending.assistantTexts || {}).some(id => !completedMessages.has(id));
+            if (pending.text.trim() && !stillBusy && museTurnCanSettle(pending.lastActivity || '', completedMessages.size, hasIncompleteMessage)) pending.resolve?.(pending.text);
+          }, settleDelay);
+        }
+      }
+    };
+    museEventHandlerRef.current = handleEvent;
+    const subscription = addMuseGatewayListener(handleEvent);
+    return () => {
+      subscription.remove();
+      if (museEventHandlerRef.current === handleEvent) museEventHandlerRef.current = () => {};
+    };
+  }, [patchNativeThread]);
 
   const toggle = useCallback((key: keyof Toggles) => {
     setToggles((current) => ({ ...current, [key]: !current[key] }));
@@ -531,29 +870,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const work = (async () => {
     const bridge = client.current?.baseUrl === normalizeUrl(url) && client.current.token === token
       ? client.current : createBridgeClient(url, token);
-    // Publish the host-owned agent before reading bots/sessions/pins together.
-    // Optional: an older bridge or a busy host must not block the whole sync.
-    await bridge.ensureCodexAgent().catch(error => {
-      if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
-    });
+    // Publish the host-owned agent, but do not put this optional write ahead of
+    // the reads needed to render the connected app.
+    void bridge.ensureCodexAgent().catch(() => {});
     const [rawBots, sessions, savedPrefs] = await Promise.all([bridge.bots(), bridge.sessions(), bridge.prefs()]);
-    // Recovering runs is best effort; a failure here is not "server offline".
-    const pending: BridgeRun[] = (await bridge.activeTurns().catch(error => {
-      if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
-      return [];
-    })).filter(run => !run.requestId.startsWith('group-'));
+    const nativeSnapshot = await readNativeGroupSnapshot();
     // Older bridges have no group endpoints. A transient group read retains
     // the last host view rather than erasing it or showing demo conversations.
     let hostGroups: { group: BridgeGroup; rows?: Message[] }[] | undefined;
     let groupRuns: GroupRunRef[] = [];
-    try {
-      const groups = await bridge.groups();
-      hostGroups = await Promise.all(groups.map(async group => ({ group,
-        rows: await bridge.groupMessages(group.id).catch(() => undefined) })));
-      groupRuns = await bridge.activeGroupRounds();
-    } catch (error) {
-      if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
-    }
+    // These reads do not depend on one another. Run them together so a mobile
+    // launch pays for one network round trip rather than several in sequence.
+    const [activeTurns, groupsResult, groupRunsResult] = await Promise.all([
+      bridge.activeTurns().catch(error => {
+        if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
+        return [] as BridgeRun[];
+      }),
+      bridge.groups().then(groups => groups.map(group => ({ group }))).catch(error => {
+        if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
+        return undefined;
+      }),
+      bridge.activeGroupRounds().catch(error => {
+        if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
+        return [] as GroupRunRef[];
+      }),
+    ]);
+    const pending = activeTurns.filter(run => !run.requestId.startsWith('group-'));
+    hostGroups = groupsResult;
+    groupRuns = groupRunsResult;
 
     // A conversation another agent opened is listed in history, never used as the main chat.
     const newest = (botId: string): BridgeSession | undefined =>
@@ -566,19 +910,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const running = pending.find(run => run.bot === raw.id);
         const latest = running ? sessions.find(row => row.id === running.sessionId && row.bot === raw.id)
           || { id: running.sessionId, bot: raw.id, lastActive: Date.now() / 1000, messageCount: 0 } as BridgeSession : newest(raw.id);
-        const [rows, options] = await Promise.all([
-          latest ? bridge.messages(raw.id, latest.id, 80).catch(() => []) : Promise.resolve([]),
-          bridge.models(raw.id).catch(() => undefined),
-        ]);
+        const threadId = `bot:${raw.id}`;
+        const rows = messagesRef.current[threadId] || [];
+        const options = optionsRef.current[raw.id];
         const pick = readModelPick(savedPrefs, raw.profile || 'default');
         return { raw, latest, rows, options, pick };
       }),
     );
 
-    const nextBots = loaded.map((entry) => toBot(entry.raw));
+    const departmentAssignments = savedPrefs.mobileBotSections as Record<string, string> | undefined;
+    const nextBots = loaded.map((entry) => ({ ...toBot(entry.raw), section: departmentAssignments?.[entry.raw.id] || undefined }));
     const nextThreads: Thread[] = loaded.map((entry) => {
       const threadId = `bot:${entry.raw.id}`;
-      const rows = toMessages(threadId, entry.raw.id, entry.rows);
+      const rows = entry.rows;
       // A refresh keeps the task list it already read for the same session.
       const previous = threadsRef.current.find((thread) => thread.id === threadId);
       const todos = previous && previous.sessionId === entry.latest?.id ? previous.todos : undefined;
@@ -597,21 +941,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         threadModel: entry.pick?.model || entry.options?.current || '',
         sessionId: entry.latest?.id,
         pinned: (savedPrefs.mobilePinnedBots as Record<string, boolean> | undefined)?.[entry.raw.id] === true,
+        section: departmentAssignments?.[entry.raw.id] || undefined,
         todos,
         unread: false,
       };
     });
     const nextMessages: Record<string, Message[]> = {};
     loaded.forEach((entry) => {
-      nextMessages[`bot:${entry.raw.id}`] = toMessages(
-        `bot:${entry.raw.id}`,
-        entry.raw.id,
-        entry.rows,
-      );
+      nextMessages[`bot:${entry.raw.id}`] = entry.rows;
     });
-    if (hostGroups) for (const { group, rows } of hostGroups) {
-      nextThreads.push(groupThread(group, rows || []));
-      if (rows) nextMessages[group.id] = rows;
+    if (hostGroups) for (const { group } of hostGroups) {
+      const previousMessages = messagesRef.current[group.id] || [];
+      nextThreads.push(groupThread(group, previousMessages));
+      if (previousMessages) nextMessages[group.id] = previousMessages;
     }
 
     const nextOptions: Record<string, BridgeModels> = {};
@@ -625,13 +967,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const primary = loaded.find(entry => entry.raw.primary);
     const model = primary?.options?.current || '';
     const provider = primary?.options?.currentProvider || '';
-
-    let health: BridgeHealth | undefined;
-    try {
-      health = await bridge.health();
-    } catch {
-      health = undefined;
-    }
 
     if (generation !== syncGeneration.current) return;
     const sameHost = client.current?.baseUrl === bridge.baseUrl && client.current?.token === bridge.token;
@@ -649,30 +984,83 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setChatPreferences(chatPreferencesRef.current);
     setBots(nextBots);
     const preserve = (id: string) => sameHost && (Boolean(turnsRef.current[id]) || revisionsRef.current[id] !== revisions[id]);
+    const savedLocalGroups = nativeSnapshot.threads.filter(thread => thread.localGroup);
     setThreads(current => [...nextThreads.map(thread => {
       const prior = current.find(row => row.id === thread.id);
       return prior && preserve(thread.id) ? { ...thread, sessionId: prior.sessionId,
         typing: prior.typing, tool: prior.tool, todos: prior.todos, preview: prior.preview, time: prior.time } : thread;
-    }), ...current.filter(thread => sameHost && thread.groupId && !nextThreads.some(row => row.id === thread.id) &&
-      (hostGroups === undefined || preserve(thread.id)))]);
+    }), ...savedLocalGroups.filter(thread => !nextThreads.some(row => row.id === thread.id)), ...current.filter(thread => sameHost && (thread.groupId || thread.localGroup) && !nextThreads.some(row => row.id === thread.id) && !savedLocalGroups.some(saved => saved.id === thread.id) &&
+      (thread.localGroup || hostGroups === undefined || preserve(thread.id)))]);
     setMessages(current => ({
+      ...Object.fromEntries(savedLocalGroups.map(thread => [thread.id, nativeSnapshot.messages[thread.id] || current[thread.id] || []])),
       ...Object.fromEntries(Object.entries(current).filter(([id]) =>
-        sameHost && threadsRef.current.some(thread => thread.id === id && thread.groupId) &&
-        (hostGroups === undefined || nextThreads.some(thread => thread.id === id) || preserve(id)))),
+        sameHost && threadsRef.current.some(thread => thread.id === id && (thread.groupId || thread.localGroup)) &&
+        (threadsRef.current.some(thread => thread.id === id && thread.localGroup) || hostGroups === undefined || nextThreads.some(thread => thread.id === id) || preserve(id)))),
       ...Object.fromEntries(Object.entries(nextMessages).map(([id, rows]) => [id, preserve(id) ? current[id] || rows : rows])),
     }));
-    setConnection({ status: 'connected', url, device, health, model, provider });
+    setConnection({ status: 'connected', url, device, model, provider });
     syncedRef.current = key;
     setPrefs((current) => ({
       ...current,
       host: hostOf(url),
       connected: true,
     }));
-    try {
-      setDevices(await bridge.devices());
-    } catch {
-      setDevices([]);
-    }
+    void bridge.devices().then(devices => {
+      if (generation === syncGeneration.current && client.current === bridge) setDevices(devices);
+    }).catch(() => {
+      if (generation === syncGeneration.current && client.current === bridge) setDevices([]);
+    });
+    void bridge.health().then(health => {
+      if (generation === syncGeneration.current && client.current === bridge) {
+        setConnection(state => ({ ...state, health }));
+      }
+    }).catch(() => {});
+    if (hostGroups) void Promise.all(hostGroups.map(async ({ group }) => ({ group, rows: await bridge.groupMessages(group.id).catch(() => undefined) })))
+      .then(results => {
+        if (generation !== syncGeneration.current || client.current !== bridge) return;
+        for (const result of results) {
+        if (!result.rows || !nextThreads.some(thread => thread.id === result.group.id)) continue;
+          setMessages(current => ({ ...current, [result.group.id]: result.rows! }));
+          setThreads(current => current.map(thread => thread.id === result.group.id
+            ? { ...thread, preview: previewOf(result.rows!, t('暂无会话')) } : thread));
+        }
+      }).catch(() => {});
+    void Promise.all(rawBots.map(async raw => ({ botId: raw.id, options: await bridge.models(raw.id).catch(() => undefined) })))
+      .then(results => {
+        if (generation !== syncGeneration.current || client.current !== bridge) return;
+        const refreshed = { ...optionsRef.current };
+        for (const result of results) if (result.options) refreshed[result.botId] = result.options;
+        optionsRef.current = refreshed;
+        setModelOptions(refreshed);
+        const primaryOptions = results.find(result => rawBots.find(bot => bot.id === result.botId)?.primary)?.options;
+        if (primaryOptions) {
+          setConnection(state => ({ ...state, model: primaryOptions.current, provider: primaryOptions.currentProvider }));
+          setThreads(current => current.map(thread => thread.botId && !thread.threadModel
+            ? { ...thread, threadModel: refreshed[thread.botId]?.current || '' } : thread));
+        }
+      }).catch(() => {});
+    void Promise.all(loaded.filter(entry => entry.latest).map(async entry => ({
+      threadId: `bot:${entry.raw.id}`,
+      sessionId: entry.latest!.id,
+      botId: entry.raw.id,
+      rows: await bridge.messages(entry.raw.id, entry.latest!.id, 80).catch(() => undefined),
+    }))).then(results => {
+      if (generation !== syncGeneration.current || client.current !== bridge) return;
+      for (const result of results) {
+        if (!result.rows || threadsRef.current.find(thread => thread.id === result.threadId)?.sessionId !== result.sessionId) continue;
+        const rows = toMessages(result.threadId, result.botId, result.rows);
+        setMessages(current => {
+          const serverIds = new Set(rows.map(message => message.id));
+          const localTurnMessages = (current[result.threadId] || []).filter(message =>
+            (message.from === 'user' && message.id.startsWith('m-') || message.id.startsWith('run:')) &&
+            !serverIds.has(message.id) && !rows.some(serverMessage =>
+              serverMessage.from === message.from && serverMessage.text === message.text));
+          return { ...current, [result.threadId]: [...rows, ...localTurnMessages] };
+        });
+        setThreads(current => current.map(thread => thread.id === result.threadId
+          ? { ...thread, preview: previewOf(rows, t('暂无会话')) } : thread));
+      }
+    }).catch(() => {});
     if (generation !== syncGeneration.current) return;
     pending.forEach(run => {
       const id = `bot:${run.bot}`;
@@ -816,13 +1204,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return snapshot;
   }, []);
 
-  const codexCall = useCallback(async <T,>(run: (active: BridgeClient) => Promise<T>) => {
+  const bridgeCall = useCallback(async <T,>(run: (active: BridgeClient) => Promise<T>) => {
     const active = client.current;
     if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
     const result = await run(active);
     if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
     return result;
   }, []);
+  const withLinkedAccounts = useCallback(<T,>(run: (accounts: BridgeClient['linkedAccounts']) => Promise<T>) =>
+    bridgeCall(active => run(active.linkedAccounts)), [bridgeCall]);
+  const codexCall = bridgeCall;
   const loadCodexStatus = useCallback(() => codexCall(active => active.codexStatus()), [codexCall]);
   const loadCodexChats = useCallback((cursor?: string) => codexCall(active => active.codexChats(cursor)), [codexCall]);
   const loadCodexMessages = useCallback((threadId: string) => codexCall(active => active.codexMessages(threadId)), [codexCall]);
@@ -1016,8 +1407,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /* ----------------------------------------------------------- the bots */
 
   const addBot = useCallback<Store['addBot']>(
-    ({ name, shape, color, model, selectedModel }) => {
+    ({ name, shape, color, model, section, selectedModel, nativeBinding }) => {
       const label = name.trim() || t("新智能体");
+      if (nativeBinding) {
+        const id = nativeBinding.id;
+        const bot: Bot = {
+          id,
+          name: label,
+          shape: nativeBinding.avatarShape || shape,
+          color: nativeBinding.avatarColor || color,
+          section: section?.trim() || nativeBinding.section || undefined,
+          role: nativeBinding.provider === 'cue' ? 'Cue' : 'Muse',
+          session: nativeBinding.sessionId?.slice(0, 8) || '',
+          nativeBinding: { ...nativeBinding, name: label, section: section?.trim() || nativeBinding.section, avatarColor: color, avatarShape: shape },
+        };
+        setBots(current => [...current.filter(entry => entry.id !== id), bot]);
+        const threadId = `bot:${id}`;
+        setThreads(current => [{ id: threadId, kind: 'bot', botId: id, name: label, section: bot.section, preview: `${t('已绑定 {0} 原生账号', { '0': nativeBinding.provider === 'cue' ? 'Cue' : 'Muse' })}${nativeQuotaLabel(nativeBinding.quota) ? ` · ${nativeQuotaLabel(nativeBinding.quota)}` : ''}`, time: t('刚刚'), threadModel: '', sessionId: nativeBinding.sessionId }, ...current.filter(entry => entry.id !== threadId)]);
+        setMessages(current => ({ ...current, [threadId]: [] }));
+        void readNativeBindings().then(rows => writeNativeBindings([...rows.filter(row => row.id !== id), bot.nativeBinding!])).then(() =>
+          updateNativeAgentPresentation(nativeBinding.provider, nativeBinding.accountId, nativeBinding.agentId, {
+            name: label,
+            section: bot.section,
+            avatarColor: bot.color,
+            avatarShape: bot.shape,
+          }),
+        ).catch(() => undefined);
+        return id;
+      }
       const online = syncedRef.current !== null;
       const taken = bots.map((bot) => bot.id);
       // A Hermes profile name is ASCII; the display name travels as the title.
@@ -1028,6 +1445,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         name: label,
         shape,
         color,
+        section: section?.trim() || undefined,
         role: online ? 'Hermes' : t("新建"),
         session: Math.random().toString(16).slice(2, 6),
       };
@@ -1043,6 +1461,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           name: label,
           description: bot.description,
           tag: bot.tag,
+          section: bot.section,
           preview: online ? t("正在服务器上创建…") : t("已创建演示智能体。"),
           time: t("刚刚"),
           threadModel: online ? '' : model,
@@ -1076,8 +1495,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               setModelPicks(nextPicks);
             }
             setBots((current) =>
-              current.map((entry) => (entry.id === id ? { ...toBot(created), name: label } : entry)),
+              current.map((entry) => (entry.id === id ? { ...toBot(created), name: label, section: section?.trim() || undefined } : entry)),
             );
+            if (section?.trim()) {
+              try {
+                const saved = await active.prefs();
+                const assignments = { ...((saved.mobileBotSections as Record<string, string> | undefined) || {}), [created.id]: section.trim().slice(0, 40) };
+                await active.savePrefs({ ...saved, mobileBotSections: assignments });
+              } catch {
+                setConnection((state) => ({ ...state, error: t('智能体已创建，但部门设置未保存。请稍后在智能体设置中重试。') }));
+              }
+            }
             setThreads((current) =>
               current.map((entry) =>
                 entry.id === threadId
@@ -1108,6 +1536,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const updateBot = useCallback<Store['updateBot']>(
     async (id, patch) => {
+      const nativeBinding = botsRef.current.find(bot => bot.id === id)?.nativeBinding;
+      if (nativeBinding) {
+        const nextBinding: NativeBinding = {
+          ...nativeBinding,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.section !== undefined ? { section: patch.section.trim() || undefined } : {}),
+          ...(patch.color !== undefined ? { avatarColor: patch.color } : {}),
+          ...(patch.shape !== undefined ? { avatarShape: patch.shape } : {}),
+        };
+        const bindings = await readNativeBindings();
+        await writeNativeBindings(bindings.map(binding => binding.id === id ? nextBinding : binding));
+        await updateNativeAgentPresentation(nativeBinding.provider, nativeBinding.accountId, nativeBinding.agentId, {
+          name: nextBinding.name,
+          section: nextBinding.section,
+          avatarColor: nextBinding.avatarColor,
+          avatarShape: nextBinding.avatarShape,
+        });
+        setBots(current => current.map(bot => bot.id === id ? {
+          ...bot, ...patch, section: nextBinding.section, nativeBinding: nextBinding,
+        } : bot));
+        setThreads(current => current.map(thread => thread.kind === 'bot' && thread.botId === id ? {
+          ...thread,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.section !== undefined ? { section: nextBinding.section } : {}),
+        } : thread.kind === 'group' ? withUpdatedGroupMemberBinding(thread, nextBinding) : thread));
+        return;
+      }
       const active = client.current;
       const serverBot = threadsRef.current.some(thread => thread.botId === id && thread.id.startsWith('bot:'));
       if (serverBot || active || savedRef.current) {
@@ -1118,6 +1573,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ...(patch.shape ? { shape: patch.shape } : {}),
           ...(patch.tag !== undefined ? { tag: patch.tag } : {}),
         });
+        if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+      }
+      if (patch.section !== undefined && active) {
+        const saved = await active.prefs();
+        const assignments = { ...((saved.mobileBotSections as Record<string, string> | undefined) || {}) };
+        const section = (patch.section || '').trim().slice(0, 40);
+        if (section) assignments[id] = section;
+        else delete assignments[id];
+        await active.savePrefs({ ...saved, mobileBotSections: assignments });
         if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
       }
       setBots((current) => current.map((bot) => (bot.id === id ? { ...bot, ...patch } : bot)));
@@ -1132,6 +1596,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setThreads((current) => current.map((thread) =>
           thread.kind === 'bot' && thread.botId === id ? { ...thread, tag: patch.tag } : thread,
         ));
+      }
+      if (patch.section !== undefined) {
+        setThreads(current => current.map(thread => thread.kind === 'bot' && thread.botId === id
+          ? { ...thread, section: (patch.section || '').trim() || undefined } : thread));
       }
     },
     [],
@@ -1221,27 +1689,91 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return toMessages(`run:${sessionId}`, botId, await active.messages(botId, sessionId));
   }, []);
 
+  const loadNativeHistory = useCallback<Store['loadNativeHistory']>(async threadId => {
+    const generation = (nativeHistoryGeneration.current[threadId] || 0) + 1;
+    nativeHistoryGeneration.current[threadId] = generation;
+    const thread = threadsRef.current.find(row => row.id === threadId);
+    const binding = thread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding : undefined;
+    if (!binding?.sessionId || (binding.provider !== 'muse' && binding.provider !== 'cue')) return;
+    const expectedAccountId = binding.accountId;
+    const expectedSessionId = binding.sessionId;
+    if (binding.provider === 'cue') {
+      let result = await cueNative.request(binding.accountId, `/api/chat/getSessionView?${new URLSearchParams({ sessionId: binding.sessionId, type: 'private', layout: 'events' })}`, 'GET');
+      if (result.status === 404 || result.status >= 400) result = await cueNative.request(binding.accountId, `/api/chat/getSessionV2?${new URLSearchParams({ sessionId: binding.sessionId, type: 'private', historyLimit: '100' })}`, 'GET');
+      if (result.status < 200 || result.status >= 300) throw new Error(`Cue 历史读取失败（HTTP ${result.status}）`);
+      const rows = parseCueHistory(JSON.parse(result.body));
+      const currentThread = threadsRef.current.find(row => row.id === threadId);
+      const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
+      if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'cue' || currentBinding.accountId !== expectedAccountId || currentBinding.sessionId !== expectedSessionId || !rows.length) return;
+      const history: Message[] = rows.map(row => ({ id: `cue-history:${row.id}`, from: row.role === 'user' ? 'user' : binding.id, text: row.text }));
+      setMessages(current => {
+        const existing = current[threadId] || [];
+        const live = existing.filter(row => !row.id.startsWith('cue-history:'));
+        return { ...current, [threadId]: [...history, ...live] };
+      });
+      const last = history[history.length - 1];
+      if (last) patchNativeThread(threadId, last.text);
+      await cueNative.startSocket(binding.accountId, binding.sessionId);
+      return;
+    }
+    const result = await museNative.gatewayRequest(binding.accountId, '/chat/history?session_id=' + encodeURIComponent(binding.sessionId) + '&limit=50', 'GET', null);
+    if (result.status < 200 || result.status >= 300) throw new Error(`Muse 历史读取失败（HTTP ${result.status}）`);
+    const parsed = museJson(result.body);
+    const events = museHistoryEvents(parsed);
+    const history: Message[] = [];
+    for (const [index, item] of events.entries()) {
+      if (!item || typeof item !== 'object') continue;
+      const event = item as Record<string, unknown>;
+      const name = museEventName(event);
+      if (name !== 'message.user' && name !== 'message.assistant' && name !== 'delta.message_done') continue;
+      const payload = museEventPayload(event);
+      const content = museEventText(name, { ...event, ...payload });
+      if (!content) continue;
+      history.push({ id: `muse-history:${museEventMessageId(event) || index}`, from: name === 'message.user' ? 'user' : binding.id, text: content });
+    }
+    const currentThread = threadsRef.current.find(row => row.id === threadId);
+    const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
+    if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'muse' || currentBinding.accountId !== expectedAccountId || currentBinding.sessionId !== expectedSessionId || !history.length) return;
+    setMessages(current => {
+      const existing = current[threadId] || [];
+      const live = existing.filter(row => !row.id.startsWith('muse-history:'));
+      return { ...current, [threadId]: [...history, ...live] };
+    });
+    const last = history[history.length - 1];
+    if (last) patchNativeThread(threadId, last.text);
+  }, [patchNativeThread]);
+
   const removeBot = useCallback<Store['removeBot']>(async (id) => {
     if (botById(id)?.primary) throw new BridgeError(t('主智能体不能删除。'));
+    const nativeBot = botsRef.current.find(bot => bot.id === id)?.nativeBinding;
     const active = client.current;
-    const serverBot = threadsRef.current.some(thread => thread.botId === id && thread.id.startsWith('bot:'));
-    if (serverBot || active || savedRef.current) {
+    const serverBot = !nativeBot && threadsRef.current.some(thread => thread.botId === id && thread.id.startsWith('bot:'));
+    if (!nativeBot && (serverBot || active || savedRef.current)) {
       if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
       await active.deleteBot(id);
       if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
     }
+    if (nativeBot) {
+      const remainingBindings = (await readNativeBindings()).filter(binding => binding.id !== id);
+      await writeNativeBindings(remainingBindings);
+    }
     const removed = new Set(threadsRef.current.filter(thread =>
       (thread.kind === 'bot' && thread.botId === id) ||
-      (thread.kind === 'group' && (thread.members ?? []).filter(member => member !== id).length < 2)
+      (thread.kind === 'group' && !groupHasEnoughMembers(withoutGroupMember(thread, id)))
     ).map(thread => thread.id));
+    await Promise.all(threadsRef.current
+      .filter(thread => removed.has(thread.id) && thread.localGroup)
+      .map(thread => removeNativeGroupSnapshot(thread.id)));
     invalidateSync();
     for (const thread of threadsRef.current) {
       if (removed.has(thread.id) || thread.kind === 'group' && thread.members?.includes(id)) retireThread(thread.id);
     }
-    threadsRef.current = threadsRef.current.filter(thread => !removed.has(thread.id)).map(thread =>
-      thread.kind === 'group' && thread.members?.includes(id) ? { ...thread, typing: false, tool: undefined,
-        members: thread.members.filter(member => member !== id),
-        memberSessions: Object.fromEntries(Object.entries(thread.memberSessions || {}).filter(([member]) => member !== id)) } : thread);
+    threadsRef.current = threadsRef.current.filter(thread => !removed.has(thread.id)).map(thread => {
+      if (thread.kind !== 'group' || !thread.members?.includes(id) && !thread.nativeMembers?.some(member => member.id === id)) return thread;
+      const updated = withoutGroupMember(thread, id);
+      return { ...updated, typing: false, tool: undefined,
+        subtitle: t('{0} 个智能体 · 原生账号群组', { '0': (updated.members?.length || 0) + (updated.nativeMembers?.length || 0) }) };
+    });
     setBots(current => current.filter(bot => bot.id !== id));
     setThreads(threadsRef.current);
     setMessages(current => Object.fromEntries(Object.entries(current).filter(([key]) => !removed.has(key))));
@@ -1257,9 +1789,40 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /* ----------------------------------------------------------- the groups */
 
   const addGroup = useCallback<Store['addGroup']>(
-    async ({ name, members, model }) => {
+    async ({ name, members, model, nativeMembers }) => {
       const label = name.trim() || t("团队");
       const active = client.current;
+      // A group containing direct Cue/Muse accounts is a local native group.
+      // It must never be sent to the Hermes bridge, which cannot impersonate
+      // those accounts and would otherwise produce a misleading API group.
+      if ((nativeMembers?.length || 0) > 0 || members.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)) {
+        if (members.length && (!active || syncedRef.current === null)) throw new BridgeError(t('混合群还包含 Hermes 智能体，请先连接 Hermes 服务。'));
+        const id = uniqueId(`${slug(label)}-group`, threadsRef.current.map(thread => thread.id));
+        const firstNative = nativeMembers?.[0];
+        const firstHermes = bots.find(bot => bot.id === members[0]);
+        const subtitle = t("{0} 个智能体 · 原生账号群组", { '0': members.length + (nativeMembers?.length || 0) });
+        const thread: Thread = {
+          id,
+          kind: 'group',
+          botId: firstHermes?.id || firstNative?.id || '',
+          name: label,
+          preview: t('已创建原生账号群组。'),
+          time: t('刚刚'),
+          threadModel: model,
+          members,
+          nativeMembers,
+          localGroup: true,
+          subtitle,
+        };
+        threadsRef.current = [thread, ...threadsRef.current];
+        setThreads(threadsRef.current);
+        setMessages(current => ({ ...current, [id]: [] }));
+        if (nativeGroupsRestored.current) {
+          const groups = threadsRef.current.filter(row => row.kind === 'group' && (row.localGroup || row.nativeMembers?.length || row.members?.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)));
+          void writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messages[group.id] || []])) }).catch(() => undefined);
+        }
+        return id;
+      }
       if (active || savedRef.current) {
         if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
         const group = await active.createGroup({ name: label, members });
@@ -1329,6 +1892,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return group.id;
     }
+    if (thread.localGroup || thread.nativeMembers?.length || patch.nativeMembers) {
+      const nextMembers = patch.members ?? thread.members ?? [];
+      const nextNative = patch.nativeMembers ?? thread.nativeMembers ?? [];
+      if (nextMembers.length + nextNative.length < 2) throw new BridgeError(t('群组至少需要两个智能体。'));
+      const updated: Thread = {
+        ...thread,
+        ...patch,
+        members: nextMembers,
+        nativeMembers: nextNative,
+        localGroup: true,
+        botId: nextMembers[0] || nextNative[0]?.id || '',
+        subtitle: t('{0} 个智能体 · 原生账号群组', { '0': nextMembers.length + nextNative.length }),
+      };
+      threadsRef.current = threadsRef.current.map(row => row.id === id ? updated : row);
+      setThreads(threadsRef.current);
+      return id;
+    }
     setThreads((current) =>
       current.map((thread) =>
         thread.id === id
@@ -1348,6 +1928,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const leaveGroup = useCallback<Store['leaveGroup']>(async (id) => {
     const thread = threadsRef.current.find(row => row.id === id);
+    if (thread?.localGroup) await removeNativeGroupSnapshot(id);
     if (thread?.groupId) {
       const active = client.current;
       if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
@@ -1411,8 +1992,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const thread = threadsRef.current.find((entry) => entry.id === threadId);
     if (!thread) return;
     if (thread.kind === 'group') { await leaveGroup(threadId); return; }
+    const nativeBot = botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding;
     const active = client.current;
-    if (thread.kind === 'bot' && (thread.id.startsWith('bot:') || active || savedRef.current)) {
+    if (thread.kind === 'bot' && !nativeBot && (thread.id.startsWith('bot:') || active || savedRef.current)) {
       if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
       if (thread.sessionId) await active.deleteSession(thread.botId, thread.sessionId);
       if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
@@ -1458,10 +2040,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const body = payload.text.trim();
       if (!body) return;
       const thread = threadsRef.current.find((entry) => entry.id === threadId);
+      const nativeBot = thread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding : undefined;
       // One turn at a time per conversation: Hermes keeps one session thread.
       if (thread?.typing) return;
       const online =
         syncedRef.current !== null && client.current !== null;
+      const nativeOnline = !!thread?.localGroup || !!thread?.nativeMembers?.length;
       const userMessage: Message = {
         id: `m-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
         from: 'user',
@@ -1476,7 +2060,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }));
       patchThread(threadId, { preview: body, unread: false, time: t("刚刚") });
 
-      if (!online || !thread) {
+      if ((!online && !nativeOnline && !nativeBot) || !thread) {
         return;
       }
       if (payload.kind === 'voice') {
@@ -1485,8 +2069,237 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
 
       const active = client.current;
-      if (!active) return;
+      if (thread.kind === 'bot' && nativeBot) {
+        const assistantId = `native:${userMessage.id}`;
+        patchThread(threadId, { typing: true });
+        void (async () => {
+          try {
+            if (nativeBot.provider === 'cue' && nativeBot.sessionId) {
+              const prompt = body;
+              const text = await withNativeSessionQueue(nativeBot.accountId, nativeBot.sessionId, async () => {
+                await cueNative.startSocket(nativeBot.accountId, nativeBot.sessionId!);
+                let timer: ReturnType<typeof setTimeout>;
+                const reply = new Promise<string>((resolve, reject) => {
+                  timer = setTimeout(() => { delete nativePendingRef.current[cuePendingKey(nativeBot.accountId, nativeBot.sessionId!)]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 120_000);
+                  nativePendingRef.current[cuePendingKey(nativeBot.accountId, nativeBot.sessionId!)] = {
+                    threadId, botId: thread.botId, prompt, echoed: false, assistantId, text: '',
+                    resolve: value => { clearTimeout(timer); resolve(value); },
+                    reject: error => { clearTimeout(timer); reject(error); },
+                  };
+                });
+                try {
+                  await cueNative.sendMessage(nativeBot.accountId, nativeBot.sessionId!, prompt);
+                  return await reply;
+                } catch (error) {
+                  clearTimeout(timer!);
+                  const key = cuePendingKey(nativeBot.accountId, nativeBot.sessionId!);
+                  if (nativePendingRef.current[key]?.assistantId === assistantId) delete nativePendingRef.current[key];
+                  throw error;
+                }
+              });
+              patchNativeThread(threadId, text);
+              refreshNativeQuotaInBackground('cue', nativeBot.accountId);
+            } else if (nativeBot.provider === 'muse' && nativeBot.sessionId) {
+              const text = await withNativeSessionQueue(nativeBot.accountId, nativeBot.sessionId, async () => {
+                const requestId = `muse-${assistantId}`;
+                const subscriptionId = await ensureMuseSubscription(nativeBot.accountId);
+                const reply = new Promise<string>((resolve, reject) => {
+                  const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 120_000);
+                  musePendingRef.current[requestId] = { threadId, botId: thread.botId, assistantId, text: '', accountId: nativeBot.accountId, sessionId: nativeBot.sessionId!, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
+                });
+                try {
+                  const result = await museNative.gatewayStream(nativeBot.accountId, '/chat/stream', 'POST', JSON.stringify({ session_id: nativeBot.sessionId, items: [{ type: 'text', text: body }], capabilities: MUSE_CHAT_CAPABILITIES }), requestId);
+                  if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
+                  const ackError = museStreamAckError(result.body);
+                  if (ackError) throw new Error(ackError);
+                  const ack = museStreamAck(result.body) || museJson(result.body);
+                  const ackResult = ack.result && typeof ack.result === 'object' ? ack.result as Record<string, any> : {};
+                  const pending = musePendingRef.current[requestId];
+                  if (pending) {
+                    pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
+                    pending.acknowledged = true;
+                    const earlyEvents = pending.earlyEvents || [];
+                    pending.earlyEvents = [];
+                    for (const event of earlyEvents) museEventHandlerRef.current(event);
+                  }
+                  if (pending?.userMessageId && !pending.text.trim()) {
+                    const history = await museNative.gatewayRequest(nativeBot.accountId, '/chat/history?session_id=' + encodeURIComponent(nativeBot.sessionId!) + '&limit=50', 'GET', null).catch(() => null);
+                    const recovered = history && history.status >= 200 && history.status < 300 ? museAssistantReplyAfterAck(history.body, pending.userMessageId) : '';
+                    if (recovered) { pending.text = recovered; pending.resolve?.(recovered); }
+                  }
+                  return await reply;
+                } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
+              });
+              if (text) setMessages(current => {
+                const rows = current[threadId] || [];
+                const next = { id: assistantId, from: thread.botId, text };
+                return { ...current, [threadId]: rows.some(row => row.id === assistantId) ? rows.map(row => row.id === assistantId ? next : row) : [...rows, next] };
+              });
+              patchNativeThread(threadId, text || t('Muse 已接受消息。'));
+              if (text) refreshNativeQuotaInBackground('muse', nativeBot.accountId);
+            }
+          } catch (error) {
+            const text = error instanceof Error ? error.message : t('无法连接智能体。');
+            setMessages(current => ({ ...current, [threadId]: [...(current[threadId] || []), { id: `${assistantId}:error`, from: thread.botId, text, failed: true }] }));
+            patchThread(threadId, { typing: false, preview: text });
+          }
+        })();
+        return;
+      }
       if (thread.kind === 'group') {
+        if (thread.localGroup || thread.nativeMembers?.length) {
+          const roundId = userMessage.id;
+          let cancelled = false;
+          patchThread(threadId, { typing: true });
+          const cancelNativeRound = () => {
+            cancelled = true;
+            delete turnsRef.current[threadId];
+            for (const [key, pending] of Object.entries(nativePendingRef.current)) {
+              if (pending.threadId !== threadId) continue;
+              delete nativePendingRef.current[key];
+              pending.reject?.(new Error(t('已停止')));
+            }
+            for (const [key, pending] of Object.entries(musePendingRef.current)) {
+              if (pending.threadId !== threadId) continue;
+              delete musePendingRef.current[key];
+              if (pending.doneTimer) clearTimeout(pending.doneTimer);
+              pending.reject?.(new Error(t('已停止')));
+            }
+            patchThread(threadId, { typing: false, preview: t('已停止') });
+          };
+          turnsRef.current[threadId] = cancelNativeRound;
+          const nativeMembers = thread.nativeMembers || [];
+          void (async () => {
+            const hermesMembers = (thread.members || []).map(id => botsRef.current.find(bot => bot.id === id)).filter((bot): bot is Bot => !!bot && !bot.nativeBinding);
+            const recipients = [...hermesMembers.map(member => ({ id: member.id, name: member.name, type: 'hermes' as const, member })), ...nativeMembers.map(member => ({ id: member.id, name: member.name, type: 'native' as const, member }))];
+            const replies: { name: string; text: string }[] = [];
+            const failures: Message[] = [];
+            for (const [index, recipient] of recipients.entries()) {
+              if (cancelled) break;
+              const assistantId = `${roundId}:${recipient.id}`;
+              const prompt = buildNativeGroupPrompt(thread.name, recipient.name, body, replies);
+              try {
+              if (recipient.type === 'hermes') {
+                if (!active) throw new Error('需要连接 Hermes 服务才能向该成员发送消息。');
+                let memberThread = threadsRef.current.find(row => row.kind === 'bot' && row.botId === recipient.id);
+                if (!memberThread) throw new Error(`${recipient.name} 的 Hermes 会话不存在。`);
+                let sessionId = memberThread.sessionId;
+                if (!sessionId) {
+                  const created = await active.createSession(recipient.id, `${thread.name} · ${recipient.name}`);
+                  if (client.current !== active) throw new Error('Hermes 连接已改变，请重试。');
+                  sessionId = created.id;
+                  const memberThreadId = memberThread.id;
+                  threadsRef.current = threadsRef.current.map(row => row.id === memberThreadId ? { ...row, sessionId } : row);
+                  setThreads(threadsRef.current);
+                  memberThread = { ...memberThread, sessionId };
+                }
+                let finalText = '';
+                let activeTurn = true;
+                await withGroupMemberTimeout(new Promise<void>((resolve, reject) => {
+                  active.turn({ bot: recipient.id, session: sessionId, message: prompt }, {
+                    onDelta: delta => {
+                      if (!activeTurn) return;
+                      finalText += delta;
+                      setMessages(current => {
+                        const rows = current[threadId] || [];
+                        const next = { id: assistantId, from: recipient.id, text: finalText };
+                        return { ...current, [threadId]: rows.some(row => row.id === assistantId) ? rows.map(row => row.id === assistantId ? next : row) : [...rows, next] };
+                      });
+                    },
+                    onDone: text => { if (!activeTurn) return; finalText = text || finalText; resolve(); },
+                    onError: message => { if (activeTurn) reject(new Error(message)); },
+                  });
+                }), recipient.name, () => { activeTurn = false; });
+                if (cancelled) break;
+                if (!finalText.trim()) throw new Error(`${recipient.name} 没有返回可用于协作的文本。`);
+                if (finalText) replies.push({ name: recipient.name, text: finalText });
+                continue;
+              }
+              const member = recipient.member as NativeBinding;
+              if (member.provider === 'cue' && member.sessionId) {
+                const text = await withNativeSessionQueue(member.accountId, member.sessionId, async () => {
+                  if (cancelled) throw new Error(t('已停止'));
+                  await cueNative.startSocket(member.accountId, member.sessionId!);
+                  if (cancelled) throw new Error(t('已停止'));
+                  let timer: ReturnType<typeof setTimeout>;
+                  const reply = new Promise<string>((resolve, reject) => {
+                    timer = setTimeout(() => { delete nativePendingRef.current[cuePendingKey(member.accountId, member.sessionId!)]; reject(new Error(`${recipient.name} 回复超时。`)); }, 120_000);
+                    nativePendingRef.current[cuePendingKey(member.accountId, member.sessionId!)] = {
+                      threadId, botId: member.id, prompt, echoed: false, assistantId, text: '',
+                      resolve: value => { clearTimeout(timer); resolve(value); },
+                      reject: error => { clearTimeout(timer); reject(error); },
+                    };
+                  });
+                  try {
+                    await cueNative.sendMessage(member.accountId, member.sessionId!, prompt);
+                    return await reply;
+                  } catch (error) {
+                    clearTimeout(timer!);
+                    const key = cuePendingKey(member.accountId, member.sessionId!);
+                    if (nativePendingRef.current[key]?.assistantId === assistantId) delete nativePendingRef.current[key];
+                    throw error;
+                  }
+                });
+                if (cancelled) break;
+                if (text) refreshNativeQuotaInBackground('cue', member.accountId);
+                if (text) replies.push({ name: recipient.name, text });
+                continue;
+              }
+              if (member.provider === 'muse' && member.sessionId) {
+                const text = await withNativeSessionQueue(member.accountId, member.sessionId, async () => {
+                  if (cancelled) throw new Error(t('已停止'));
+                  const requestId = `muse-${roundId}-${member.id}`;
+                  const subscriptionId = await ensureMuseSubscription(member.accountId);
+                  if (cancelled) throw new Error(t('已停止'));
+                  const reply = new Promise<string>((resolve, reject) => {
+                    const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${recipient.name} 回复超时。`)); }, 120_000);
+                    musePendingRef.current[requestId] = { threadId, botId: member.id, assistantId, text: '', accountId: member.accountId, sessionId: member.sessionId!, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
+                  });
+                  try {
+                    const result = await museNative.gatewayStream(member.accountId, '/chat/stream', 'POST', JSON.stringify({ session_id: member.sessionId, items: [{ type: 'text', text: prompt }], capabilities: MUSE_CHAT_CAPABILITIES }), requestId);
+                    if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
+                    const ackError = museStreamAckError(result.body);
+                    if (ackError) throw new Error(ackError);
+                    const ack = museStreamAck(result.body) || museJson(result.body);
+                    const ackResult = ack.result && typeof ack.result === 'object' ? ack.result as Record<string, any> : {};
+                    const pending = musePendingRef.current[requestId];
+                    if (pending) {
+                      pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
+                      pending.acknowledged = true;
+                      const earlyEvents = pending.earlyEvents || [];
+                      pending.earlyEvents = [];
+                      for (const event of earlyEvents) museEventHandlerRef.current(event);
+                    }
+                    if (pending?.userMessageId && !pending.text.trim()) {
+                      const history = await museNative.gatewayRequest(member.accountId, '/chat/history?session_id=' + encodeURIComponent(member.sessionId!) + '&limit=50', 'GET', null).catch(() => null);
+                      const recovered = history && history.status >= 200 && history.status < 300 ? museAssistantReplyAfterAck(history.body, pending.userMessageId) : '';
+                      if (recovered) { pending.text = recovered; pending.resolve?.(recovered); }
+                    }
+                    return await reply;
+                  } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
+                });
+                if (cancelled) break;
+                if (text) refreshNativeQuotaInBackground('muse', member.accountId);
+                if (!text.trim()) throw new Error(`${recipient.name} 没有返回可用于协作的文本。`);
+                if (text) setMessages(current => ({ ...current, [threadId]: [...(current[threadId] || []).filter(row => row.id !== assistantId), { id: assistantId, from: member.id, text }] }));
+                if (text) replies.push({ name: recipient.name, text });
+                continue;
+              }
+              throw new Error(`${member.name} 没有已绑定的原生会话，无法加入本轮。`);
+              } catch (error) {
+                if (cancelled) break;
+                failures.push({ id: `${roundId}:error:${index}`, from: '', text: `${recipient.name}：${error instanceof Error ? error.message : String(error)}`, notice: true, failed: true });
+              }
+            }
+            if (failures.length && !cancelled) setMessages(current => ({ ...current, [threadId]: [...(current[threadId] || []), ...failures] }));
+            if (turnsRef.current[threadId] === cancelNativeRound) {
+              delete turnsRef.current[threadId];
+              patchThread(threadId, { typing: false });
+            }
+          })();
+          return;
+        }
+        if (!active) return;
         if (!thread.groupId) return;
         const controller = new AbortController();
         let cancelled = false;
@@ -1515,6 +2328,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })();
         return;
       }
+      if (!active) return;
       const botId = thread.botId;
       const assistantId = `a-${Date.now()}`;
       let answer = '';
@@ -1693,6 +2507,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       loadTranscript,
       loadMonitor,
       loadCodexStatus,
+      withLinkedAccounts,
       loadCodexChats,
       loadCodexMessages,
       sendCodexMessage,
@@ -1712,6 +2527,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       jobAction,
       loadRuns,
       loadRunMessages,
+      loadNativeHistory,
+      reloadNativeBindings,
       addGroup,
       updateGroup,
       leaveGroup,
@@ -1769,9 +2586,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setViewingThread,
       loadSessions,
       loadHistory,
+      loadNativeHistory,
+      reloadNativeBindings,
       loadTranscript,
       loadMonitor,
       loadCodexStatus,
+      withLinkedAccounts,
       loadCodexChats,
       loadCodexMessages,
       sendCodexMessage,

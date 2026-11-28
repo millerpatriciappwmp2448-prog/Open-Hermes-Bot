@@ -117,6 +117,9 @@ export function SettingsScreen() {
           <Row name={t('服务器会话')} value="" onPress={() => navigation.navigate('SessionHistory')} />
           <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
           <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
+          <Row name={t('Cue 手机账号')} value={t('直接登录')} line onPress={() => navigation.navigate('CueAgents')} />
+          <Row name={t('Muse 手机账号')} value={t('直接登录')} line onPress={() => navigation.navigate('MuseAgents')} />
+          <Row name={t('部门管理')} value={t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
           <Row
             name={t("连接")}
             line
