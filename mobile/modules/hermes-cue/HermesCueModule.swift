@@ -24,7 +24,20 @@ private actor CueCookieMutationGate {
   }
 }
 
-public final class HermesCueModule: NSObject, Module, URLSessionWebSocketDelegate {
+private final class CueWebSocketDelegate: NSObject, URLSessionWebSocketDelegate {
+  var onOpen: ((URLSessionWebSocketTask) -> Void)?
+  var onClose: ((URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode) -> Void)?
+
+  func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+    onOpen?(webSocketTask)
+  }
+
+  func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+    onClose?(webSocketTask, closeCode)
+  }
+}
+
+public final class HermesCueModule: Module {
   private let cookieMutationGate = CueCookieMutationGate()
   private let lock = NSLock()
   private var activeAccountId: String?
@@ -32,6 +45,12 @@ public final class HermesCueModule: NSObject, Module, URLSessionWebSocketDelegat
   private var socketSessions: [ObjectIdentifier: String] = [:]
   private var socketTokens: [ObjectIdentifier: String] = [:]
   private var socketReady: Set<String> = []
+  private lazy var socketDelegate: CueWebSocketDelegate = {
+    let delegate = CueWebSocketDelegate()
+    delegate.onOpen = { [weak self] task in self?.handleSocketDidOpen(task) }
+    delegate.onClose = { [weak self] task, closeCode in self?.handleSocketDidClose(task, closeCode: closeCode) }
+    return delegate
+  }()
   private lazy var accountSession: URLSession = {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
@@ -42,7 +61,7 @@ public final class HermesCueModule: NSObject, Module, URLSessionWebSocketDelegat
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
-    return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    return URLSession(configuration: configuration, delegate: socketDelegate, delegateQueue: nil)
   }()
 
   public func definition() -> ModuleDefinition {
@@ -505,13 +524,13 @@ public final class HermesCueModule: NSObject, Module, URLSessionWebSocketDelegat
     return String(bytes.map { alphabet[Int($0) % alphabet.count] })
   }
 
-  public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+  private func handleSocketDidOpen(_ webSocketTask: URLSessionWebSocketTask) {
     let value = sessionId(for: webSocketTask)
     let parts = value.split(separator: "::", maxSplits: 1).map(String.init)
     sendEvent("onCueSocketEvent", ["accountId": parts.first ?? "", "sessionId": parts.count > 1 ? parts[1] : value, "type": "open"])
   }
 
-  public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+  private func handleSocketDidClose(_ webSocketTask: URLSessionWebSocketTask, closeCode: URLSessionWebSocketTask.CloseCode) {
     let value = sessionId(for: webSocketTask)
     let parts = value.split(separator: "::", maxSplits: 1).map(String.init)
     sendEvent("onCueSocketEvent", ["accountId": parts.first ?? "", "sessionId": parts.count > 1 ? parts[1] : value, "type": "close", "code": closeCode.rawValue])
