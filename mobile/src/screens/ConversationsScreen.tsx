@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { Bloub, BloubGroup } from '../components/Bloub';
 import { PlusIcon, SearchIcon, SettingsIcon } from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
@@ -338,6 +339,7 @@ export function ConversationsScreen() {
       <NewAgentSheet
         visible={creating}
         onClose={() => setCreating(false)}
+        onReopen={() => setCreating(true)}
         onCreated={(threadId) => {
           setCreating(false);
           if (threadId.startsWith('linked:')) navigation.navigate('LinkedAccounts', { accountId: threadId });
