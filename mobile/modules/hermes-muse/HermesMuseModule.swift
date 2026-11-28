@@ -85,7 +85,9 @@ public final class HermesMuseModule: Module {
             if Task.isCancelled { break }
             retry += 1
             let seconds = min(30, max(1, 1 << min(retry, 5)))
-            self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": subscriptionId, "line": "{\"type\":\"subscription.error\",\"error\":\"\(String(describing: error).replacingOccurrences(of: \"\\\"\", with: \"'\"))\"}"])
+            let payload = try? JSONSerialization.data(withJSONObject: ["type": "subscription.error", "error": String(describing: error)])
+            let line = payload.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"type\":\"subscription.error\"}"
+            self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": subscriptionId, "line": line])
             try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
           }
         }
