@@ -24,7 +24,7 @@ private actor CueCookieMutationGate {
   }
 }
 
-public final class HermesCueModule: Module, URLSessionWebSocketDelegate {
+public final class HermesCueModule: NSObject, Module, URLSessionWebSocketDelegate {
   private let cookieMutationGate = CueCookieMutationGate()
   private let lock = NSLock()
   private var activeAccountId: String?
