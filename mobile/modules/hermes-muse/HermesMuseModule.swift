@@ -453,7 +453,7 @@ private struct MuseNoiseState {
   var phase = 1
   static let protocolName = "Noise_XX_25519_AESGCM_SHA256"
   init() {
-    let padded = Data(MuseNoiseState.protocolName + String(repeating: "\0", count: 32 - MuseNoiseState.protocolName.count).utf8)
+    let padded = Data((MuseNoiseState.protocolName + String(repeating: "\0", count: 32 - MuseNoiseState.protocolName.count)).utf8)
     h = padded
     ck = padded
     mixHash(Data())
