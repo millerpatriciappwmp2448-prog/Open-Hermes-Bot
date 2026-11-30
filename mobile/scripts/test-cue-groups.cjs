@@ -1,7 +1,13 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(require('node:fs').readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
 const { dispatchCueGroupMessage } = require('../src/cueGroups.ts');
+
+const cueGroupsScreen = fs.readFileSync(path.join(__dirname, '../src/screens/CueGroupsScreen.tsx'), 'utf8');
+assert.match(cueGroupsScreen, /cueNative\.sendMessage\(accountId, sessionId, message\)/);
+assert.doesNotMatch(cueGroupsScreen, /cueNative\.queueMessage\(/);
 
 (async () => {
   const sent = [];

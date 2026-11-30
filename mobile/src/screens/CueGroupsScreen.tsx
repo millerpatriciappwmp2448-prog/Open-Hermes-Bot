@@ -134,7 +134,7 @@ export function CueGroupsScreen({ route }: NativeStackScreenProps<RootStackParam
       const result = await dispatchCueGroupMessage(selected, text, async (sessionId, message) => {
         await cueNative.startSocket(accountId, sessionId);
         tracker.current.expect(sessionId, message);
-        try { await cueNative.queueMessage(accountId, sessionId, message); } catch (failure) { tracker.current.forget(sessionId); throw failure; }
+        try { await cueNative.sendMessage(accountId, sessionId, message); } catch (failure) { tracker.current.forget(sessionId); throw failure; }
       });
       updateMessages(current => ({ ...current, [selected.id]: [...(current[selected.id] || []), result.message].sort((left, right) => left.createdAt - right.createdAt) }));
       if (result.failures.length) setError(result.failures.join('\n'));
