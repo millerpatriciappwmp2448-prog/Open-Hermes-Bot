@@ -69,6 +69,14 @@ assert.match(cueActivate, /if !existingCookies\.isEmpty \{[\s\S]*?identity == \.
 assert.match(museActivate, /if !existingCookies\.isEmpty \{[\s\S]*?currentIdentity == \.matching[\s\S]*?currentIdentity != \.rejected[\s\S]*?restore\(header/);
 assert.match(cueScreen, /onOpenWindow=\{handleCueOpenWindow\}/);
 assert.match(museScreen, /onOpenWindow=\{handleMuseOpenWindow\}/);
+for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
+  const webViewStart = source.indexOf(`private final class ${provider}AccountWebView`);
+  const moduleStart = source.indexOf(`public final class Hermes${provider}Module`);
+  const webView = source.slice(webViewStart, moduleStart);
+  assert.match(webView, /let identifier = UUID\(uuidString: storeId\)/, `${provider} popup requires a valid account store identifier`);
+  assert.match(webView, /configuration\.websiteDataStore\.identifier == identifier/, `${provider} popup must use the originating account's isolated store`);
+  assert.doesNotMatch(webView, /websiteDataStore\(storeId\)/, `${provider} web view cannot call a helper scoped to its module`);
+}
 for (const method of ['captureAccount', 'activateAccount', 'clearLoginSession', 'signOut']) {
   const start = muse.indexOf(`AsyncFunction("${method}")`);
   assert.notEqual(start, -1, `Muse ${method} must exist`);

@@ -57,7 +57,8 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     guard navigationAction.targetFrame == nil, let url = navigationAction.request.url, isAllowed(url) else { return nil }
     onOpenWindow(["url": url.absoluteString])
-    guard configuration.websiteDataStore.identifier == websiteDataStore(storeId).identifier else { return nil }
+    guard let identifier = UUID(uuidString: storeId),
+          configuration.websiteDataStore.identifier == identifier else { return nil }
     let popup = WKWebView(frame: bounds, configuration: configuration)
     popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     popup.navigationDelegate = self
