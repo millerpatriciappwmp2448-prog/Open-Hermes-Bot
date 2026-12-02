@@ -78,6 +78,8 @@ export const english: Readonly<Record<string, string>> = {
   "刷新登录页": "Reload sign-in page",
   "Cue 继续按钮灰色时，请先完成页面中的安全验证并等待验证通过。": "If Cue’s Continue button is disabled, finish the security check on the page and wait for it to pass.",
   "Muse 验证码按钮灰色时，请先完成页面显示的安全验证。": "If Muse’s verification-code button is disabled, finish the security check shown on the page.",
+  "检测到 Cloudflare 验证页（Ray ID：{0}）": "Cloudflare challenge page detected (Ray ID: {0})",
+  "检测到 Cloudflare 验证页，请查看挑战页提示。": "Cloudflare challenge page detected. Check the challenge page for details.",
   "正在检查 Cue 账号…": "Checking Cue account…",
   "正在打开 Cue 官方登录页…": "Opening Cue official sign-in…",
   "真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。": "Real Cue sign-in requires the native iOS WebView. Continue in the iPhone app.",

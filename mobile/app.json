@@ -2,7 +2,7 @@
   "expo": {
     "name": "Hermes Bot",
     "slug": "hermes-bot-mobile",
-    "version": "1.0.11",
+    "version": "1.0.12",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.hermesbot.mobile",
-      "buildNumber": "41",
+      "buildNumber": "42",
       "deploymentTarget": "17.0",
       "infoPlist": {
         "CFBundleDevelopmentRegion": "en",
@@ -25,7 +25,13 @@
         "NSSpeechRecognitionUsageDescription": "允许语音识别",
         "NSLocalNetworkUsageDescription": "连接你授权的原生智能体服务。",
         "NSAppTransportSecurity": {
-          "NSAllowsLocalNetworking": true
+          "NSAllowsLocalNetworking": true,
+          "NSExceptionDomains": {
+            "challenges.cloudflare.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            }
+          }
         },
         "UIBackgroundModes": ["audio", "remote-notification"]
       }

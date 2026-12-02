@@ -40,6 +40,7 @@ function isCueLoginNavigationAllowed(rawUrl: string): boolean {
   }
 }
 type AccountWebNavigationEvent = { nativeEvent?: { url?: string; canGoBack?: boolean; canGoForward?: boolean; isPopup?: boolean } };
+type AccountWebResponseEvent = { nativeEvent?: { statusCode?: number; rayId?: string; isCloudflareChallenge?: boolean; isForMainFrame?: boolean } };
 type AccountWebViewProps = {
   style?: object;
   storeId: string;
@@ -47,6 +48,7 @@ type AccountWebViewProps = {
   allowedHosts: string[];
   onNavigation?: (event: AccountWebNavigationEvent) => void;
   onOpenWindow?: (event: { nativeEvent?: { url?: string } }) => void;
+  onResponse?: (event: AccountWebResponseEvent) => void;
   onError?: (event: { nativeEvent?: { message?: string } }) => void;
   onLoadEnd?: () => void;
   backSignal: number;
@@ -75,6 +77,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
   const [loginStoreId, setLoginStoreId] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [browserState, setBrowserState] = useState({ canGoBack: false, canGoForward: false, isPopup: false });
+  const [cloudflareStatus, setCloudflareStatus] = useState('');
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [backSignal, setBackSignal] = useState(0);
   const [forwardSignal, setForwardSignal] = useState(0);
@@ -424,6 +427,19 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       if (isCueLoginNavigationAllowed(url)) setIsLoading(false);
   }
 
+  function handleCueResponse(event: AccountWebResponseEvent) {
+    const response = event.nativeEvent;
+    if (!response) return;
+    if (response.isCloudflareChallenge) {
+      const rayId = response.rayId?.trim();
+      setCloudflareStatus(rayId ? t('检测到 Cloudflare 验证页（Ray ID：{0}）', { '0': rayId }) : t('检测到 Cloudflare 验证页，请查看挑战页提示。'));
+      return;
+    }
+    if (response.isForMainFrame && response.statusCode && response.statusCode >= 200 && response.statusCode < 400) {
+      setCloudflareStatus('');
+    }
+  }
+
   async function refreshSavedAccount(saved: CueAccount) {
     if (accountOperationInFlight.current) return;
     accountOperationInFlight.current = true;
@@ -592,7 +608,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         <View style={{ flex: 1, gap: 2 }}><Text style={{ color: C.text, fontSize: 13, fontWeight: '700' }}>{t('Cue 官方登录')}</Text><Text style={{ color: C.text2, fontSize: 11 }}>{t('账号授权在本机独立保存')}</Text></View>
         <View style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 12, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 10, fontWeight: '600' }}>{t('安全连接')}</Text></View>
       </View> : null}
-      {Platform.OS !== 'ios' || !CueAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="cue-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <CueAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl={account ? 'https://cue.im/' : 'https://cue.im/login'} backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={[...CUE_ORIGINS, 'manus.ai', 'manuscdn.com', 'youtube.com', 'msftauth.net', 'cloudflare.com', 'challenges.cloudflare.com', 'stripe.com', 'chromiumapp.org', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'microsoft.com', 'microsoftonline.com', 'msauth.net', 'live.com', 'hcaptcha.com']} onLoadEnd={() => setIsLoading(false)} onNavigation={handleCueNavigation} onOpenWindow={handleCueOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setIsLoading(false); setError(event.nativeEvent?.message || t('Cue 登录页加载失败，请检查网络后重试。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
+      {Platform.OS !== 'ios' || !CueAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="cue-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <CueAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl={account ? 'https://cue.im/' : 'https://cue.im/login'} backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={[...CUE_ORIGINS, 'manus.ai', 'manuscdn.com', 'youtube.com', 'msftauth.net', 'cloudflare.com', 'challenges.cloudflare.com', 'stripe.com', 'chromiumapp.org', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'microsoft.com', 'microsoftonline.com', 'msauth.net', 'live.com', 'hcaptcha.com']} onLoadEnd={() => setIsLoading(false)} onNavigation={handleCueNavigation} onOpenWindow={handleCueOpenWindow} onResponse={handleCueResponse} onError={(event: { nativeEvent?: { message?: string } }) => { setIsLoading(false); setError(event.nativeEvent?.message || t('Cue 登录页加载失败，请检查网络后重试。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
       {keyboardVisible ? <View testID="cue-keyboard-toolbar" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12 }}>{t('收起键盘')}</Text></Pressable>
       </View> : <View testID="cue-browser-toolbar" style={{ minHeight: 46, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
@@ -604,6 +620,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       </View>}
       {!keyboardVisible ? <View testID="cue-login-actions" style={{ paddingHorizontal: 16, paddingTop: 11, paddingBottom: Math.max(12, insets.bottom + 8), gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
+        {cloudflareStatus ? <Text accessibilityRole="alert" selectable style={{ color: C.red, textAlign: 'center', fontSize: 11 }}>{cloudflareStatus}</Text> : null}
         {loginIdentityReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('请在上方浏览器内登录。Safari 登录状态不会自动共享；应用确认账号身份后才可同步。')}</Text>}
         <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{t('Cue 继续按钮灰色时，请先完成页面中的安全验证并等待验证通过。')}</Text>
         <PrimaryButton label={checking ? t('正在检查 Cue 账号…') : t('登录完成，检查并同步账号')} disabled={checking || !webSessionReady || !loginStoreId} onPress={() => void probeAccount()} />

@@ -25,6 +25,7 @@ const KEY = 'hermes.muse.account.v1';
 const ACCOUNTS_KEY = 'hermes.muse.accounts';
 const MUSE_SYNC_CHECKPOINT_KEY = 'hermes.muse.sync-checkpoint';
 type AccountWebNavigationEvent = { nativeEvent?: { url?: string; canGoBack?: boolean; canGoForward?: boolean; isPopup?: boolean } };
+type AccountWebResponseEvent = { nativeEvent?: { statusCode?: number; rayId?: string; isCloudflareChallenge?: boolean; isForMainFrame?: boolean } };
 type AccountWebViewProps = {
   style?: object;
   storeId: string;
@@ -32,6 +33,7 @@ type AccountWebViewProps = {
   allowedHosts: string[];
   onNavigation?: (event: AccountWebNavigationEvent) => void;
   onOpenWindow?: (event: { nativeEvent?: { url?: string } }) => void;
+  onResponse?: (event: AccountWebResponseEvent) => void;
   onError?: (event: { nativeEvent?: { message?: string } }) => void;
   onLoadEnd?: () => void;
   backSignal: number;
@@ -58,6 +60,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [browserState, setBrowserState] = useState({ canGoBack: false, canGoForward: false, isPopup: false });
+  const [cloudflareStatus, setCloudflareStatus] = useState('');
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [backSignal, setBackSignal] = useState(0);
   const [forwardSignal, setForwardSignal] = useState(0);
@@ -402,6 +405,18 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
     const url = event.nativeEvent?.url || '';
     if (isMuseLoginNavigationAllowed(url)) setLoading(false);
   }
+  function handleMuseResponse(event: AccountWebResponseEvent) {
+    const response = event.nativeEvent;
+    if (!response) return;
+    if (response.isCloudflareChallenge) {
+      const rayId = response.rayId?.trim();
+      setCloudflareStatus(rayId ? t('检测到 Cloudflare 验证页（Ray ID：{0}）', { '0': rayId }) : t('检测到 Cloudflare 验证页，请查看挑战页提示。'));
+      return;
+    }
+    if (response.isForMainFrame && response.statusCode && response.statusCode >= 200 && response.statusCode < 400) {
+      setCloudflareStatus('');
+    }
+  }
   return <Page title={t('Muse 手机账号')} immersive={!sessionAuthorized}>
     {sessionAuthorized ? <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="always" automaticallyAdjustKeyboardInsets>
       {account && <Card><View style={{ padding: 12, gap: 8 }}><Text style={{ color: C.text, fontWeight: '700' }}>{t('已连接')} · {account.displayName}</Text><Text style={{ color: C.text2 }}>{account.sessions.length} {t('个原生会话')}</Text><PrimaryButton tone="quiet" label={t('同步 Muse 账号')} disabled={busy} onPress={() => void sync()} /><PrimaryButton tone="quiet" label={t('打开账号管理')} onPress={() => navigation.popTo('NativeAccounts')} /><PrimaryButton tone="quiet" label={t('授权另一个 Muse 账号')} disabled={busy} onPress={() => void addAnotherAccount()} /><PrimaryButton tone="quiet" label={t('退出 Muse 授权')} disabled={busy} onPress={() => void signOut()} /></View></Card>}
@@ -421,7 +436,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         <View style={{ flex: 1, gap: 2 }}><Text style={{ color: C.text, fontSize: 13, fontWeight: '700' }}>{t('Muse 官方登录')}</Text><Text style={{ color: C.text2, fontSize: 11 }}>{t('账号授权在本机独立保存')}</Text></View>
         <View style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 12, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 10, fontWeight: '600' }}>{t('安全连接')}</Text></View>
       </View> : null}
-      {Platform.OS !== 'ios' || !MuseAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Muse 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="muse-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <MuseAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl="https://muse.ai/" backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={['muse.ai', 'meta.ai', 'metaaivm.com', 'meta.com', 'facebook.com', 'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'hcaptcha.com', 'cloudflare.com', 'challenges.cloudflare.com']} onLoadEnd={() => setLoading(false)} onNavigation={handleMuseNavigation} onOpenWindow={handleMuseOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setLoading(false); setError(event.nativeEvent?.message || t('Muse 登录页加载失败，请检查网络。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
+      {Platform.OS !== 'ios' || !MuseAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Muse 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="muse-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <MuseAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl="https://muse.ai/" backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={['muse.ai', 'meta.ai', 'metaaivm.com', 'meta.com', 'facebook.com', 'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'hcaptcha.com', 'cloudflare.com', 'challenges.cloudflare.com']} onLoadEnd={() => setLoading(false)} onNavigation={handleMuseNavigation} onOpenWindow={handleMuseOpenWindow} onResponse={handleMuseResponse} onError={(event: { nativeEvent?: { message?: string } }) => { setLoading(false); setError(event.nativeEvent?.message || t('Muse 登录页加载失败，请检查网络。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
       {keyboardVisible ? <View testID="muse-keyboard-toolbar" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12 }}>{t('收起键盘')}</Text></Pressable>
       </View> : <View testID="muse-browser-toolbar" style={{ minHeight: 46, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
@@ -433,6 +448,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       </View>}
       {!keyboardVisible ? <View testID="muse-login-actions" style={{ paddingHorizontal: 16, paddingTop: 11, paddingBottom: Math.max(12, insets.bottom + 8), gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
+        {cloudflareStatus ? <Text accessibilityRole="alert" selectable style={{ color: C.red, textAlign: 'center', fontSize: 11 }}>{cloudflareStatus}</Text> : null}
         {loginIdentityReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{t('已验证应用内 Muse 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{loading ? t('正在打开 Muse 官方登录页…') : t('请在上方浏览器内登录。Safari 登录状态不会自动共享；应用确认账号身份后才可同步。')}</Text>}
         <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{t('Muse 验证码按钮灰色时，请先完成页面显示的安全验证。')}</Text>
         <PrimaryButton label={busy ? t('正在同步 Muse…') : t('登录完成，检查并同步账号')} disabled={busy || !webSessionReady || !loginStoreId} onPress={() => void sync()} />

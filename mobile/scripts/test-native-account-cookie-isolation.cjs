@@ -161,12 +161,17 @@ for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
   assert.match(webView, /defaultWebpagePreferences\.preferredContentMode = \.mobile/, `${provider} login keeps the native iPhone browser mode stable for challenge verification`);
   assert.match(webView, /url\.absoluteString == "about:blank" \|\| url\.absoluteString == "about:srcdoc"/, `${provider} WebView supports Cloudflare challenge iframe documents`);
   assert.doesNotMatch(webView, /customUserAgent/, `${provider} login uses the stable system WebView user agent`);
-  assert.match(webView, /url\.scheme\?\.lowercased\(\), scheme == "https"[\s\S]*?host = url\.host\?\.lowercased\(\), !host\.isEmpty/, `${provider} login browser accepts HTTPS identity and challenge hosts`);
+  assert.match(webView, /guard let scheme = url\.scheme\?\.lowercased\(\),\s*let host = url\.host\?\.lowercased\(\), !host\.isEmpty else \{ return false \}[\s\S]*?if scheme == "https" \{ return true \}[\s\S]*?scheme == "http" && \(host == "challenges\.cloudflare\.com" \|\| host\.hasSuffix\("\.challenges\.cloudflare\.com"\)\)/, `${provider} login permits HTTP only for Cloudflare challenge resources`);
   assert.doesNotMatch(webView, /allowedHosts\.contains/, `${provider} login browser does not block secure challenge domains through a fixed host list`);
   assert.match(webView, /scrollView\.delaysContentTouches = false[\s\S]*?scrollView\.canCancelContentTouches = true/, `${provider} web login forwards taps to sign-in controls promptly`);
   assert.match(webView, /popup\.scrollView\.delaysContentTouches = false[\s\S]*?popup\.scrollView\.canCancelContentTouches = true/, `${provider} OAuth popups forward taps to sign-in controls promptly`);
   assert.doesNotMatch(webView, /loadedContentMode|browserContentMode/);
 }
+
+const appConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'app.json'), 'utf8'));
+assert.equal(appConfig.expo.ios.infoPlist.NSAppTransportSecurity.NSExceptionDomains['challenges.cloudflare.com'].NSExceptionAllowsInsecureHTTPLoads, true, 'iOS ATS permits HTTP only for Cloudflare challenge resources');
+assert.equal(appConfig.expo.ios.infoPlist.NSAppTransportSecurity.NSExceptionDomains['challenges.cloudflare.com'].NSIncludesSubdomains, true, 'Cloudflare challenge subdomains are covered by the scoped ATS exception');
+assert.equal(appConfig.expo.ios.infoPlist.NSAppTransportSecurity.NSAllowsArbitraryLoads, undefined, 'Cloudflare support does not disable ATS globally');
 assert.doesNotMatch(cueScreen, /contentMode: 'mobile' \| 'desktop'/);
 assert.doesNotMatch(museScreen, /contentMode: 'mobile' \| 'desktop'/);
 assert.match(museLogin, /return url\.protocol === 'https:' && Boolean\(url\.hostname\)/, 'Muse login UI recognizes secure third-party verification and identity pages');
@@ -230,10 +235,20 @@ assert.match(cueScreen, /const confirmedMismatch = !!identity && !nativeAccountM
 assert.match(museScreen, /let auth: Record<string, any> = \{\}/);
 assert.match(cueScreen, /onNavigation=\{handleCueNavigation\}/);
 assert.match(museScreen, /onNavigation=\{handleMuseNavigation\}/);
+assert.match(cueScreen, /onResponse=\{handleCueResponse\}/, 'Cue login reports Cloudflare challenge responses');
+assert.match(museScreen, /onResponse=\{handleMuseResponse\}/, 'Muse login reports Cloudflare challenge responses');
+assert.match(cueScreen, /检测到 Cloudflare 验证页（Ray ID：\{0\}）/);
+assert.match(museScreen, /检测到 Cloudflare 验证页（Ray ID：\{0\}）/);
 assert.match(cueScreen, /await cueNative\.activateAccount\(saved\.accountId, storeId\)/, 'Cue account restoration uses the selected account persistent store');
 assert.match(museScreen, /await museNative\.activateAccount\(saved\.accountId, storeId\)/, 'Muse account restoration uses the selected account persistent store');
 
 for (const [name, source] of [['Cue', cue], ['Muse', muse]]) {
+  const moduleStart = source.indexOf(`public final class Hermes${name}Module`);
+  const webView = source.slice(0, moduleStart);
+  assert.match(webView, /let onResponse = EventDispatcher\(\)/, `${name} WebView exposes response diagnostics`);
+  assert.match(webView, /decidePolicyFor navigationResponse: WKNavigationResponse[\s\S]*?value\(forHTTPHeaderField: "cf-ray"\)[\s\S]*?value\(forHTTPHeaderField: "cf-mitigated"\)[\s\S]*?response\.statusCode == 403 && !rayId\.isEmpty[\s\S]*?"statusCode"[\s\S]*?"rayId"[\s\S]*?"isCloudflareChallenge"/,
+    `${name} WebView reports Cloudflare challenge and Ray ID metadata without response content`);
+  assert.doesNotMatch(webView, /"cookie"\s*:|"authorization"\s*:|"body"\s*:/i, `${name} WebView diagnostics must never emit credentials or response bodies`);
   assert.match(source, /private func cookies\(storeId: String\? = nil\) async -> \[HTTPCookie\][\s\S]*?return await cookiesOnMainActor\(storeId: selectedStoreId\)/, `${name} cookie reads must hop to the main actor`);
   assert.match(source, /@MainActor\s+private func cookiesOnMainActor\(storeId: String\) async -> \[HTTPCookie\][\s\S]*?httpCookieStore\.getAllCookies/);
   assert.match(source, /@MainActor\s+private func setCookieOnMainActor\(_ cookie: HTTPCookie, storeId: String\) async[\s\S]*?httpCookieStore\.setCookie/);

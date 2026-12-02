@@ -6,6 +6,7 @@ import WebKit
 private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   let onNavigation = EventDispatcher()
   let onOpenWindow = EventDispatcher()
+  let onResponse = EventDispatcher()
   let onError = EventDispatcher()
   let onLoadEnd = EventDispatcher()
   var storeId = ""
@@ -100,6 +101,22 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
     decisionHandler(.allow)
   }
 
+  func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    if let response = navigationResponse.response as? HTTPURLResponse {
+      let rayId = String((response.value(forHTTPHeaderField: "cf-ray") ?? "").prefix(128))
+      let isCloudflareChallenge = response.value(forHTTPHeaderField: "cf-mitigated")?.caseInsensitiveCompare("challenge") == .orderedSame || (response.statusCode == 403 && !rayId.isEmpty)
+      if navigationResponse.isForMainFrame || isCloudflareChallenge {
+        onResponse([
+          "statusCode": response.statusCode,
+          "rayId": rayId,
+          "isCloudflareChallenge": isCloudflareChallenge,
+          "isForMainFrame": navigationResponse.isForMainFrame
+        ])
+      }
+    }
+    decisionHandler(.allow)
+  }
+
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     guard navigationAction.targetFrame == nil else { return nil }
     guard let url = navigationAction.request.url ?? URL(string: "about:blank") else { return nil }
@@ -149,9 +166,10 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
 
   private func isAllowed(_ url: URL) -> Bool {
     if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return true }
-    guard let scheme = url.scheme?.lowercased(), scheme == "https",
+    guard let scheme = url.scheme?.lowercased(),
           let host = url.host?.lowercased(), !host.isEmpty else { return false }
-    return true
+    if scheme == "https" { return true }
+    return scheme == "http" && (host == "challenges.cloudflare.com" || host.hasSuffix(".challenges.cloudflare.com"))
   }
 
   private var foregroundWebView: WKWebView? { activePopup ?? webView }
@@ -241,7 +259,7 @@ public final class HermesCueModule: Module {
 
     View(CueAccountWebView.self) {
       ViewName("AccountWebView")
-      Events("onNavigation", "onOpenWindow", "onError", "onLoadEnd")
+      Events("onNavigation", "onOpenWindow", "onResponse", "onError", "onLoadEnd")
       Prop("storeId") { (view, value: String) in view.storeId = value }
       Prop("sourceUrl") { (view, value: String) in view.sourceUrl = value }
       Prop("allowedHosts") { (view, value: [String]) in view.allowedHosts = value }
