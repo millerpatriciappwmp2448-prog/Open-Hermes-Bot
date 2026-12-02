@@ -30,7 +30,7 @@ export function ConversationsScreen() {
   useTranslation();
   const insets = useSafeAreaInsets();
   const navigation = useAppNavigation();
-  const { bots, threads, botById, prefs, connection, togglePin, markRead, markUnread, removeThread } =
+  const { bots, threads, botById, togglePin, markRead, markUnread, removeThread } =
     useStore();
   const [query, setQuery] = useState('');
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter>('all');
@@ -79,11 +79,6 @@ export function ConversationsScreen() {
     if (bot?.capabilities?.includes('codex-supervisor')) return { label: 'Codex', bg: C.selected, color: C.green };
     return null;
   };
-
-  const nativeBotCount = useMemo(
-    () => bots.filter(bot => Boolean(bot.nativeBinding)).length,
-    [bots],
-  );
 
   const filterCounts = useMemo(() => {
     const counts: Record<WorkspaceFilter, number> = { all: threads.length, hermes: 0, cue: 0, muse: 0, group: 0 };
@@ -185,32 +180,6 @@ export function ConversationsScreen() {
           onPress={() => navigation.navigate('Settings')}
         >
           <SettingsIcon />
-        </Pressable>
-        <Pressable
-          testID="workspace-accounts-pill"
-          accessibilityRole="button"
-          accessibilityLabel={t('打开账号中心')}
-          onPress={() => navigation.navigate('NativeAccounts')}
-          style={({ pressed }) => [styles.workspacePill, pressed && styles.pressed]}
-        >
-          <View
-            style={[
-              styles.workspaceDot,
-              { backgroundColor: connection.status === 'connected' || nativeBotCount > 0 ? C.green : INK.meta },
-            ]}
-          />
-          <Text numberOfLines={1} style={styles.workspaceLabel}>
-            {connection.status === 'connected'
-              ? (prefs.host || 'Hermes')
-              : nativeBotCount > 0
-                ? t('独立运行')
-                : t('账号中心')}
-          </Text>
-          {nativeBotCount > 0 ? (
-            <View style={styles.workspaceBadge}>
-              <Text style={styles.workspaceBadgeText}>{t('{0} 账号', { '0': String(nativeBotCount) })}</Text>
-            </View>
-          ) : null}
         </Pressable>
         <View style={styles.actions}>
           <Pressable
@@ -547,26 +516,6 @@ const useStyles = themedStyles(({ C, INK }) => ({
     lineHeight: 23,
   },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  workspacePill: {
-    flex: 1,
-    maxWidth: 210,
-    minHeight: 34,
-    marginHorizontal: 8,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 99,
-    borderWidth: 1,
-    borderColor: C.line,
-    backgroundColor: C.field,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  workspaceDot: { width: 7, height: 7, borderRadius: 4 },
-  workspaceLabel: { color: C.text, fontSize: 12, fontWeight: '600', flexShrink: 1 },
-  workspaceBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, backgroundColor: C.selected },
-  workspaceBadgeText: { color: C.green, fontSize: 9.5, fontWeight: '700' },
   filterBar: { flexGrow: 0, maxHeight: 38, marginBottom: 4 },
   filterBarContent: { paddingHorizontal: 16, gap: 7, alignItems: 'center' },
   filterPill: {

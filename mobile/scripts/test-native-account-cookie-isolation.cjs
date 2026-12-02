@@ -169,9 +169,12 @@ assert.match(cue, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?AsyncFunction\("start
 assert.match(muse, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?hatch_sess[\s\S]*?AsyncFunction\("importSessionCookies"\)[\s\S]*?\.expires: expiry/);
 assert.match(accountsScreen, /isNativeAccountConnected[\s\S]*?需重新授权[\s\S]*?native-quota-bar-[\s\S]*?立即同步[\s\S]*?再次点击确认退出[\s\S]*?重新登录/, 'Account Center distinguishes connected vs signed-out accounts, shows quota bars, and supports inline sync and 2-tap sign-out');
 const conversationsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
+const settingsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'SettingsScreen.tsx'), 'utf8');
 const newAgentSheet = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'NewAgentSheet.tsx'), 'utf8');
 const botSheet = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'BotSheet.tsx'), 'utf8');
-assert.match(conversationsScreen, /testID="workspace-accounts-pill"[\s\S]*?workspace-filter-/, 'Home workspace exposes direct Account Center pill and platform filter bar');
+assert.doesNotMatch(conversationsScreen, /workspace-accounts-pill/, 'Home top bar stays clean without an address/account pill');
+assert.match(conversationsScreen, /workspace-filter-/, 'Home workspace keeps platform filter bar');
+assert.match(settingsScreen, /navigation\.navigate\('Connection'\)[\s\S]*?testID="settings-accounts-card"[\s\S]*?navigation\.navigate\('NativeAccounts'\)[\s\S]*?<Text style=\{styles\.groupLabel\}>Hermes<\/Text>/, 'Settings places Account Management right below the Bridge card at the top');
 assert.match(newAgentSheet, /testID="quick-login-cue"[\s\S]*?testID="quick-login-muse"/, 'NewAgentSheet provides tactile 2-column quick platform login cards');
 assert.match(botSheet, /nativeQuotaRemainingPercent[\s\S]*?管理关联账号 \/ 重新授权/, 'BotSheet surfaces native quota bar and 1-tap account re-authorization');
 const chatScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');

@@ -1,353 +1,389 @@
-import { useEffect, useRef, useState } from 'react';
-import { t, useTranslation, type LanguagePreference } from "../i18n";
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import * as Haptics from 'expo-haptics';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bloub } from '../components/Bloub';
-import { BackIcon, CheckIcon, ChevronIcon } from '../components/Icons';
-import { Toggle } from '../components/Toggle';
-import appConfig from '../../app.json';
-import { useStore } from '../store';
-import { useAppNavigation } from '../nav';
-import { themedStyles } from '../theme';
-import { readLastError } from '../components/CrashGuard';
-
-/**
- * Where the host, the conversation and the app are set. Every row opens the
- * page that holds it; the switches live in the store and take effect at once.
- */
-export function SettingsScreen() {
-  const { styles, C, preference: appearance } = useStyles();
-  const { language, setPreference, saveError } = useTranslation();
-  const [languageOpen, setLanguageOpen] = useState(false);
-  const languageOptions: { id: Exclude<LanguagePreference, 'system'>; label: string }[] = [
-    { id: 'zh', label: '简体中文' },
-    { id: 'en', label: 'English' },
-  ];
-  const selectedLanguage = languageOptions.find((option) => option.id === language) ?? languageOptions[0];
-  const insets = useSafeAreaInsets();
-  const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
-  const languageTriggerRef = useRef<any>(null);
-  const [languagePopup, setLanguagePopup] = useState<{ left: number; top: number } | null>(null);
-  const navigation = useAppNavigation();
-  const { toggles, toggle, prefs, connection } = useStore();
-  const [lastError, setLastError] = useState('');
-  const [errorOpen, setErrorOpen] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-    void readLastError().then((text) => { if (mounted) setLastError(text); });
-    return () => { mounted = false; };
-  }, []);
-
-  useEffect(() => {
-    if (!languageOpen) {
-      setLanguagePopup(null);
-      return;
-    }
-
-    let frame = 0;
-    const measure = () => {
-      languageTriggerRef.current?.measureInWindow?.((x: number, y: number, width: number, height: number) => {
-        // Keep the menu attached to the trigger while ensuring it remains
-        // inside the viewport on compact phones and in split-screen widths.
-        const menuWidth = 196;
-        const menuHeight = 90;
-        const margin = 8;
-        const left = Math.max(margin, Math.min(x + width - menuWidth, viewportWidth - menuWidth - margin));
-        const below = y + height + 6;
-        const top = below + menuHeight <= viewportHeight - Math.max(insets.bottom, margin)
-          ? below
-          : Math.max(insets.top + margin, y - menuHeight - 6);
-        setLanguagePopup({ left, top });
-      });
-    };
-    frame = requestAnimationFrame(measure);
-    return () => cancelAnimationFrame(frame);
-  }, [insets.bottom, insets.top, languageOpen, viewportHeight, viewportWidth]);
-
-  useEffect(() => {
-    if (!languageOpen || Platform.OS !== 'web' || typeof window === 'undefined') return;
-    const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setLanguageOpen(false);
-    };
-    window.addEventListener('keydown', dismissOnEscape);
-    return () => window.removeEventListener('keydown', dismissOnEscape);
-  }, [languageOpen]);
-
-  return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.nav}>
-        <Pressable style={styles.navIcon} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
-          <BackIcon />
-        </Pressable>
-        <Text style={styles.title}>{t("设置")}</Text>
-        <View style={{ width: 30 }} />
-      </View>
-
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollBody}>
-        <Pressable style={styles.connection} onPress={() => navigation.navigate('Connection')}>
-          <Bloub shape="cercle" color="#8b5cf6" size={30} />
-          <View style={styles.connectionCopy}>
-            <Text style={styles.connectionName}>{prefs.host || t('你的 Hermes 服务器')}</Text>
-            <Text style={styles.connectionMeta}>
-              {connection.status === 'connected'
-                ? t("已连接 · {0}", {"0": connection.device || t("本机")})
-                : connection.status === 'connecting'
-                  ? t("正在连接…")
-                  : connection.status === 'error'
-                    ? t("未连接 · 桥接服务拒绝连接")
-                    : t("未连接 · 当前为演示模式")}
-            </Text>
-          </View>
-          <View style={styles.connectionState}>
-            <View
-              style={[
-                styles.stateDot,
-                connection.status !== 'connected' && styles.stateDotOff,
-              ]}
-            />
-            <Text style={styles.stateText}>{t("桥接服务")}</Text>
-          </View>
-          <ChevronIcon />
-        </Pressable>
-
-        <Text style={styles.groupLabel}>Hermes</Text>
-        <View style={styles.group}>
-          <Row name={t('服务器会话')} value="" onPress={() => navigation.navigate('SessionHistory')} />
-          <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
-          <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
-          <Row name={t('Cue / Muse 账号管理')} value={t('管理账号')} line onPress={() => navigation.navigate('NativeAccounts')} />
-          <Row name={t('部门管理')} value={t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
-          <Row
-            name={t("连接")}
-            line
-            value={connection.status === 'connected' ? t("已连接") : t("未连接")}
-            onPress={() => navigation.navigate('Connection')}
-          />
-          <Row
-            name={t("模型")}
-            value={connection.status === 'connected' ? t('按智能体选择') : t('请先连接')}
-            line
-            onPress={() => navigation.navigate('Models')}
-          />
-          <Row
-            name={t("语音")}
-            value={t('手机识别')}
-            line
-            onPress={() => navigation.navigate('Voice')}
-          />
-          <Row
-            name={t("更新")}
-            value={t("手动")}
-            valueColor={C.green}
-            line
-            onPress={() => navigation.navigate('Updates')}
-          />
-        </View>
-
-        <Text style={styles.groupLabel}>语言 / Language</Text>
-        <View style={styles.group}>
-          <Pressable
-            ref={languageTriggerRef}
-            style={styles.row}
-            accessibilityRole="button"
-            accessibilityLabel={t('界面语言')}
-            accessibilityValue={{ text: selectedLanguage.label }}
-            aria-expanded={languageOpen}
-            onPress={() => setLanguageOpen((open) => !open)}
-          >
-            <Text style={styles.rowName}>{t('界面语言')}</Text>
-            <Text style={styles.rowValue}>{selectedLanguage.label}</Text>
-            <View style={{ transform: [{ rotate: languageOpen ? '-90deg' : '90deg' }] }}>
-              <ChevronIcon size={12} />
-            </View>
-          </Pressable>
-        </View>
-        <Modal
-          visible={languageOpen && languagePopup !== null}
-          transparent
-          animationType="none"
-          onRequestClose={() => setLanguageOpen(false)}
-          statusBarTranslucent
-          accessibilityViewIsModal
-        >
-          <View style={styles.popupRoot}>
-            <Pressable
-              style={styles.popupBackdrop}
-              onPress={() => setLanguageOpen(false)}
-              accessibilityLabel={t('关闭')}
-            />
-            {languagePopup ? (
-              <View
-                style={[styles.languagePopup, { left: languagePopup.left, top: languagePopup.top }]}
-                accessibilityRole="radiogroup"
-                accessibilityLabel={t('界面语言')}
-              >
-                {languageOptions.map((option, index) => (
-                  <Pressable
-                    key={option.id}
-                    style={[styles.popupOption, index > 0 && styles.line, language === option.id && styles.selectedLanguage]}
-                    accessibilityRole="radio"
-                    aria-checked={language === option.id}
-                    onPress={() => {
-                      setPreference(option.id);
-                      setLanguageOpen(false);
-                    }}
-                  >
-                    <Text style={styles.rowName}>{option.label}</Text>
-                    <View style={styles.spacer} />
-                    {language === option.id ? <CheckIcon size={14} color={C.text} /> : null}
-                  </Pressable>
-                ))}
-              </View>
-            ) : null}
-          </View>
-        </Modal>
-        <Text style={styles.foot}>{t('切换界面语言不会翻译服务器返回的聊天内容。')}</Text>
-        {saveError ? <Text style={styles.foot}>{t('无法保存语言设置，重启后可能恢复默认语言。')}</Text> : null}
-
-        <Text style={styles.groupLabel}>{t("应用")}</Text>
-        <View style={styles.group}>
-          <Row name={t("外观")} value={appearance === 'system' ? t('跟随系统') : appearance === 'ivory' ? t('象牙金') : appearance === 'light' ? t('白天') : t('夜间')} onPress={() => navigation.navigate('Appearance')} />
-          <View style={[styles.row, styles.line]}>
-            <Text style={styles.rowName}>{t("触感反馈")}</Text>
-            <View style={styles.spacer} />
-            <Toggle
-              on={toggles.haptics}
-              onChange={() => {
-                // The switch answers in the hand when it is turned on.
-                if (!toggles.haptics) void Haptics.selectionAsync();
-                toggle('haptics');
-              }}
-              label={t("触感反馈")}
-            />
-          </View>
-          <Row
-            name={t("初始设置")}
-            value={t("重新设置")}
-            line
-            onPress={() => navigation.navigate('Setup')}
-          />
-        </View>
-
-        <Text style={styles.groupLabel}>{t("关于")}</Text>
-        <View style={styles.group}>
-          <Row name={t("版本")} value={`${appConfig.expo.version} (${appConfig.expo.ios.buildNumber})`} chevron={false} />
-          <Row name={t("服务器")} value={prefs.host || t('未连接')} line chevron={false} />
-          {lastError ? (
-            <Row name={t("上次错误")} value={errorOpen ? t("收起") : t("查看")} line onPress={() => setErrorOpen((v) => !v)} />
-          ) : null}
-          {lastError && errorOpen ? (
-            <Text selectable style={[styles.foot, { textAlign: 'left', paddingHorizontal: 16, paddingBottom: 12 }]}>{lastError}</Text>
-          ) : null}
-        </View>
-
-        <Text style={styles.foot}>{t("Hermes Bot · 随时连接你的服务器")}</Text>
-      </ScrollView>
-    </View>
-  );
-}
-
-function Row({
-  name,
-  value,
-  line,
-  valueColor,
-  onPress,
-  chevron = true,
-}: {
-  name: string;
-  value: string;
-  line?: boolean;
-  valueColor?: string;
-  onPress?: () => void;
-  chevron?: boolean;
-}) {
-  const { styles } = useStyles();
-  return (
-    <Pressable
-      style={[styles.row, line && styles.line]}
-      onPress={onPress}
-      disabled={!onPress}
-      accessibilityRole={onPress ? 'button' : undefined}
-    >
-      <Text style={styles.rowName}>{name}</Text>
-      <Text style={[styles.rowValue, valueColor ? { color: valueColor } : null]}>{value}</Text>
-      {onPress && chevron ? <ChevronIcon size={12} /> : null}
-    </Pressable>
-  );
-}
-
-const useStyles = themedStyles(({ C, INK }) => ({
-  root: { flex: 1, backgroundColor: C.bg },
-  nav: {
-    height: 46,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 9,
-    borderBottomWidth: 1,
-    borderBottomColor: C.divider,
-  },
-  navIcon: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 15 },
-  title: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.17 },
-
-  scroll: { flex: 1 },
-  scrollBody: { paddingTop: 13, paddingHorizontal: 12, paddingBottom: 20 },
-
-  connection: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: C.line,
-    borderRadius: 14,
-    backgroundColor: C.cardRaised,
-  },
-  connectionCopy: { flex: 1, gap: 2 },
-  connectionName: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.14 },
-  connectionMeta: { color: INK.quiet, fontSize: 10 },
-  connectionState: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  stateDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.green },
-  stateDotOff: { backgroundColor: INK.label },
-  stateText: { color: INK.quiet, fontSize: 9 },
-
-  groupLabel: {
-    paddingTop: 10,
-    paddingHorizontal: 5,
-    paddingBottom: 3,
-    color: INK.label,
-    fontSize: 8,
-    fontWeight: '600',
-    letterSpacing: 1.04,
-    textTransform: 'uppercase',
-  },
-  group: { overflow: 'hidden', borderRadius: 13, backgroundColor: C.cardRaised },
-  row: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 11 },
-  line: { borderTopWidth: 1, borderTopColor: C.hairline },
-  rowName: { color: C.text, fontSize: 12, fontWeight: '500' },
-  rowValue: { marginLeft: 'auto', color: INK.quiet, fontSize: 11 },
-  selectedLanguage: { backgroundColor: C.field },
-  spacer: { flex: 1 },
-  popupRoot: { flex: 1 },
-  popupBackdrop: StyleSheet.absoluteFill,
-  languagePopup: {
-    position: 'absolute',
-    // The screen uses the legacy compact scale; 178 becomes a 196pt menu.
-    width: 178,
-    overflow: 'hidden',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: C.border,
-    backgroundColor: C.cardRaised,
-    shadowColor: '#000',
-    shadowOpacity: 0.22,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 12,
-  },
-  popupOption: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 13 },
-  foot: { marginTop: 12, color: INK.quiet, fontSize: 9, textAlign: 'center' },
-}));
+import { useEffect, useRef, useState } from 'react';
+import { t, useTranslation, type LanguagePreference } from "../i18n";
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Bloub } from '../components/Bloub';
+import { BackIcon, CheckIcon, ChevronIcon } from '../components/Icons';
+import { Toggle } from '../components/Toggle';
+import appConfig from '../../app.json';
+import { useStore } from '../store';
+import { useAppNavigation } from '../nav';
+import { themedStyles } from '../theme';
+import { readLastError } from '../components/CrashGuard';
+
+/**
+ * Where the host, the conversation and the app are set. Every row opens the
+ * page that holds it; the switches live in the store and take effect at once.
+ */
+export function SettingsScreen() {
+  const { styles, C, preference: appearance } = useStyles();
+  const { language, setPreference, saveError } = useTranslation();
+  const [languageOpen, setLanguageOpen] = useState(false);
+  const languageOptions: { id: Exclude<LanguagePreference, 'system'>; label: string }[] = [
+    { id: 'zh', label: '简体中文' },
+    { id: 'en', label: 'English' },
+  ];
+  const selectedLanguage = languageOptions.find((option) => option.id === language) ?? languageOptions[0];
+  const insets = useSafeAreaInsets();
+  const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
+  const languageTriggerRef = useRef<any>(null);
+  const [languagePopup, setLanguagePopup] = useState<{ left: number; top: number } | null>(null);
+  const navigation = useAppNavigation();
+  const { bots = [], toggles, toggle, prefs, connection } = useStore();
+  const nativeBotCount = bots.filter(bot => Boolean(bot.nativeBinding)).length;
+  const relayReadyCount = bots.filter(bot => bot.nativeBinding && bot.nativeBinding.crossSpace !== false).length;
+  const [lastError, setLastError] = useState('');
+  const [errorOpen, setErrorOpen] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    void readLastError().then((text) => { if (mounted) setLastError(text); });
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!languageOpen) {
+      setLanguagePopup(null);
+      return;
+    }
+
+    let frame = 0;
+    const measure = () => {
+      languageTriggerRef.current?.measureInWindow?.((x: number, y: number, width: number, height: number) => {
+        // Keep the menu attached to the trigger while ensuring it remains
+        // inside the viewport on compact phones and in split-screen widths.
+        const menuWidth = 196;
+        const menuHeight = 90;
+        const margin = 8;
+        const left = Math.max(margin, Math.min(x + width - menuWidth, viewportWidth - menuWidth - margin));
+        const below = y + height + 6;
+        const top = below + menuHeight <= viewportHeight - Math.max(insets.bottom, margin)
+          ? below
+          : Math.max(insets.top + margin, y - menuHeight - 6);
+        setLanguagePopup({ left, top });
+      });
+    };
+    frame = requestAnimationFrame(measure);
+    return () => cancelAnimationFrame(frame);
+  }, [insets.bottom, insets.top, languageOpen, viewportHeight, viewportWidth]);
+
+  useEffect(() => {
+    if (!languageOpen || Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLanguageOpen(false);
+    };
+    window.addEventListener('keydown', dismissOnEscape);
+    return () => window.removeEventListener('keydown', dismissOnEscape);
+  }, [languageOpen]);
+
+  return (
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      <View style={styles.nav}>
+        <Pressable style={styles.navIcon} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
+          <BackIcon />
+        </Pressable>
+        <Text style={styles.title}>{t("设置")}</Text>
+        <View style={{ width: 30 }} />
+      </View>
+
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollBody}>
+        <Pressable style={styles.connection} onPress={() => navigation.navigate('Connection')}>
+          <Bloub shape="cercle" color="#8b5cf6" size={30} />
+          <View style={styles.connectionCopy}>
+            <Text style={styles.connectionName}>{prefs.host || t('你的 Hermes 服务器')}</Text>
+            <Text style={styles.connectionMeta}>
+              {connection.status === 'connected'
+                ? t("已连接 · {0}", {"0": connection.device || t("本机")})
+                : connection.status === 'connecting'
+                  ? t("正在连接…")
+                  : connection.status === 'error'
+                    ? t("未连接 · 桥接服务拒绝连接")
+                    : t("未连接 · 当前为演示模式")}
+            </Text>
+          </View>
+          <View style={styles.connectionState}>
+            <View
+              style={[
+                styles.stateDot,
+                connection.status !== 'connected' && styles.stateDotOff,
+              ]}
+            />
+            <Text style={styles.stateText}>{t("桥接服务")}</Text>
+          </View>
+          <ChevronIcon />
+        </Pressable>
+
+        <Pressable
+          testID="settings-accounts-card"
+          style={[styles.connection, styles.accountsCard]}
+          accessibilityRole="button"
+          accessibilityLabel={t('账号管理')}
+          onPress={() => navigation.navigate('NativeAccounts')}
+        >
+          <Bloub shape="goutte" color="#2563eb" size={30} />
+          <View style={styles.connectionCopy}>
+            <Text style={styles.connectionName}>{t('账号管理')}</Text>
+            <Text style={styles.connectionMeta}>
+              {nativeBotCount > 0
+                ? t('已绑定 {0} 个原生智能体 · Cue / Muse / Codex', { '0': String(nativeBotCount) })
+                : t('Cue · Muse · Codex 账号与智能体')}
+            </Text>
+          </View>
+          <View style={styles.connectionState}>
+            <View
+              style={[
+                styles.stateDot,
+                nativeBotCount === 0 && styles.stateDotOff,
+              ]}
+            />
+            <Text style={styles.stateText}>
+              {connection.status === 'connected' && relayReadyCount > 0
+                ? t('跨空间就绪')
+                : nativeBotCount > 0
+                  ? t('{0} 个已绑定', { '0': String(nativeBotCount) })
+                  : t('管理账号')}
+            </Text>
+          </View>
+          <ChevronIcon />
+        </Pressable>
+
+        <Text style={styles.groupLabel}>Hermes</Text>
+        <View style={styles.group}>
+          <Row name={t('服务器会话')} value="" onPress={() => navigation.navigate('SessionHistory')} />
+          <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
+          <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
+          <Row name={t('部门管理')} value={t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
+          <Row
+            name={t("连接")}
+            line
+            value={connection.status === 'connected' ? t("已连接") : t("未连接")}
+            onPress={() => navigation.navigate('Connection')}
+          />
+          <Row
+            name={t("模型")}
+            value={connection.status === 'connected' ? t('按智能体选择') : t('请先连接')}
+            line
+            onPress={() => navigation.navigate('Models')}
+          />
+          <Row
+            name={t("语音")}
+            value={t('手机识别')}
+            line
+            onPress={() => navigation.navigate('Voice')}
+          />
+          <Row
+            name={t("更新")}
+            value={t("手动")}
+            valueColor={C.green}
+            line
+            onPress={() => navigation.navigate('Updates')}
+          />
+        </View>
+
+        <Text style={styles.groupLabel}>语言 / Language</Text>
+        <View style={styles.group}>
+          <Pressable
+            ref={languageTriggerRef}
+            style={styles.row}
+            accessibilityRole="button"
+            accessibilityLabel={t('界面语言')}
+            accessibilityValue={{ text: selectedLanguage.label }}
+            aria-expanded={languageOpen}
+            onPress={() => setLanguageOpen((open) => !open)}
+          >
+            <Text style={styles.rowName}>{t('界面语言')}</Text>
+            <Text style={styles.rowValue}>{selectedLanguage.label}</Text>
+            <View style={{ transform: [{ rotate: languageOpen ? '-90deg' : '90deg' }] }}>
+              <ChevronIcon size={12} />
+            </View>
+          </Pressable>
+        </View>
+        <Modal
+          visible={languageOpen && languagePopup !== null}
+          transparent
+          animationType="none"
+          onRequestClose={() => setLanguageOpen(false)}
+          statusBarTranslucent
+          accessibilityViewIsModal
+        >
+          <View style={styles.popupRoot}>
+            <Pressable
+              style={styles.popupBackdrop}
+              onPress={() => setLanguageOpen(false)}
+              accessibilityLabel={t('关闭')}
+            />
+            {languagePopup ? (
+              <View
+                style={[styles.languagePopup, { left: languagePopup.left, top: languagePopup.top }]}
+                accessibilityRole="radiogroup"
+                accessibilityLabel={t('界面语言')}
+              >
+                {languageOptions.map((option, index) => (
+                  <Pressable
+                    key={option.id}
+                    style={[styles.popupOption, index > 0 && styles.line, language === option.id && styles.selectedLanguage]}
+                    accessibilityRole="radio"
+                    aria-checked={language === option.id}
+                    onPress={() => {
+                      setPreference(option.id);
+                      setLanguageOpen(false);
+                    }}
+                  >
+                    <Text style={styles.rowName}>{option.label}</Text>
+                    <View style={styles.spacer} />
+                    {language === option.id ? <CheckIcon size={14} color={C.text} /> : null}
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        </Modal>
+        <Text style={styles.foot}>{t('切换界面语言不会翻译服务器返回的聊天内容。')}</Text>
+        {saveError ? <Text style={styles.foot}>{t('无法保存语言设置，重启后可能恢复默认语言。')}</Text> : null}
+
+        <Text style={styles.groupLabel}>{t("应用")}</Text>
+        <View style={styles.group}>
+          <Row name={t("外观")} value={appearance === 'system' ? t('跟随系统') : appearance === 'ivory' ? t('象牙金') : appearance === 'light' ? t('白天') : t('夜间')} onPress={() => navigation.navigate('Appearance')} />
+          <View style={[styles.row, styles.line]}>
+            <Text style={styles.rowName}>{t("触感反馈")}</Text>
+            <View style={styles.spacer} />
+            <Toggle
+              on={toggles.haptics}
+              onChange={() => {
+                // The switch answers in the hand when it is turned on.
+                if (!toggles.haptics) void Haptics.selectionAsync();
+                toggle('haptics');
+              }}
+              label={t("触感反馈")}
+            />
+          </View>
+          <Row
+            name={t("初始设置")}
+            value={t("重新设置")}
+            line
+            onPress={() => navigation.navigate('Setup')}
+          />
+        </View>
+
+        <Text style={styles.groupLabel}>{t("关于")}</Text>
+        <View style={styles.group}>
+          <Row name={t("版本")} value={`${appConfig.expo.version} (${appConfig.expo.ios.buildNumber})`} chevron={false} />
+          <Row name={t("服务器")} value={prefs.host || t('未连接')} line chevron={false} />
+          {lastError ? (
+            <Row name={t("上次错误")} value={errorOpen ? t("收起") : t("查看")} line onPress={() => setErrorOpen((v) => !v)} />
+          ) : null}
+          {lastError && errorOpen ? (
+            <Text selectable style={[styles.foot, { textAlign: 'left', paddingHorizontal: 16, paddingBottom: 12 }]}>{lastError}</Text>
+          ) : null}
+        </View>
+
+        <Text style={styles.foot}>{t("Hermes Bot · 随时连接你的服务器")}</Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+function Row({
+  name,
+  value,
+  line,
+  valueColor,
+  onPress,
+  chevron = true,
+}: {
+  name: string;
+  value: string;
+  line?: boolean;
+  valueColor?: string;
+  onPress?: () => void;
+  chevron?: boolean;
+}) {
+  const { styles } = useStyles();
+  return (
+    <Pressable
+      style={[styles.row, line && styles.line]}
+      onPress={onPress}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+    >
+      <Text style={styles.rowName}>{name}</Text>
+      <Text style={[styles.rowValue, valueColor ? { color: valueColor } : null]}>{value}</Text>
+      {onPress && chevron ? <ChevronIcon size={12} /> : null}
+    </Pressable>
+  );
+}
+
+const useStyles = themedStyles(({ C, INK }) => ({
+  root: { flex: 1, backgroundColor: C.bg },
+  nav: {
+    height: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: C.divider,
+  },
+  navIcon: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 15 },
+  title: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.17 },
+
+  scroll: { flex: 1 },
+  scrollBody: { paddingTop: 13, paddingHorizontal: 12, paddingBottom: 20 },
+
+  connection: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: C.line,
+    borderRadius: 14,
+    backgroundColor: C.cardRaised,
+  },
+  accountsCard: { marginTop: 10 },
+  connectionCopy: { flex: 1, gap: 2 },
+  connectionName: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.14 },
+  connectionMeta: { color: INK.quiet, fontSize: 10 },
+  connectionState: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  stateDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.green },
+  stateDotOff: { backgroundColor: INK.label },
+  stateText: { color: INK.quiet, fontSize: 9 },
+
+  groupLabel: {
+    paddingTop: 10,
+    paddingHorizontal: 5,
+    paddingBottom: 3,
+    color: INK.label,
+    fontSize: 8,
+    fontWeight: '600',
+    letterSpacing: 1.04,
+    textTransform: 'uppercase',
+  },
+  group: { overflow: 'hidden', borderRadius: 13, backgroundColor: C.cardRaised },
+  row: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 11 },
+  line: { borderTopWidth: 1, borderTopColor: C.hairline },
+  rowName: { color: C.text, fontSize: 12, fontWeight: '500' },
+  rowValue: { marginLeft: 'auto', color: INK.quiet, fontSize: 11 },
+  selectedLanguage: { backgroundColor: C.field },
+  spacer: { flex: 1 },
+  popupRoot: { flex: 1 },
+  popupBackdrop: StyleSheet.absoluteFill,
+  languagePopup: {
+    position: 'absolute',
+    // The screen uses the legacy compact scale; 178 becomes a 196pt menu.
+    width: 178,
+    overflow: 'hidden',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.cardRaised,
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 12,
+  },
+  popupOption: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 13 },
+  foot: { marginTop: 12, color: INK.quiet, fontSize: 9, textAlign: 'center' },
+}));

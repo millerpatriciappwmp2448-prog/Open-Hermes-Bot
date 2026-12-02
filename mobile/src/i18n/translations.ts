@@ -1059,5 +1059,10 @@ export const english: Readonly<Record<string, string>> = {
   "Muse 原生账号": "Muse native account",
   "开启后，连接 Hermes 时可自动响应 Hermes 跨空间消息，并支持在对话内 @Hermes名称 跨空间呼叫。": "When enabled, this bot automatically answers cross-space messages from Hermes while connected and lets you call Hermes agents with @Name in chat.",
   "将移除该原生智能体及其本地绑定，不会退出你的平台账号。": "Removes this native agent and its local bot link without signing out of your platform account.",
-  "跨空间桥接已就绪 · {0} 个原生智能体在线可与 Hermes 互通": "Cross-space relay ready · {0} native agents online for Hermes"
+  "跨空间桥接已就绪 · {0} 个原生智能体在线可与 Hermes 互通": "Cross-space relay ready · {0} native agents online for Hermes",
+  "账号管理": "Account Management",
+  "Cue · Muse · Codex 账号与智能体": "Cue · Muse · Codex accounts and agents",
+  "已绑定 {0} 个原生智能体 · Cue / Muse / Codex": "{0} native agents linked · Cue / Muse / Codex",
+  "跨空间就绪": "Cross-space ready",
+  "{0} 个已绑定": "{0} linked"
 };
