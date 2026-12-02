@@ -44,7 +44,6 @@ type AccountWebViewProps = {
   style?: object;
   storeId: string;
   sourceUrl: string;
-  contentMode: 'mobile' | 'desktop';
   allowedHosts: string[];
   onNavigation?: (event: AccountWebNavigationEvent) => void;
   onOpenWindow?: (event: { nativeEvent?: { url?: string } }) => void;
@@ -76,7 +75,6 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
   const [loginStoreId, setLoginStoreId] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [browserState, setBrowserState] = useState({ canGoBack: false, canGoForward: false, isPopup: false });
-  const [browserContentMode, setBrowserContentMode] = useState<'mobile' | 'desktop'>('desktop');
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [backSignal, setBackSignal] = useState(0);
   const [forwardSignal, setForwardSignal] = useState(0);
@@ -556,7 +554,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       setWebSessionReady(false);
       setIsLoading(true);
       setBrowserState({ canGoBack: false, canGoForward: false, isPopup: false });
-      setBackSignal(0); setForwardSignal(0); setReloadSignal(0); setClosePopupSignal(0); setBrowserContentMode('desktop');
+      setBackSignal(0); setForwardSignal(0); setReloadSignal(0); setClosePopupSignal(0);
       const nextStoreId = createNativeLoginStoreId();
       await cueNative.selectLoginSession(nextStoreId, '');
       setLoginStoreId(nextStoreId);
@@ -594,14 +592,13 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         <View style={{ flex: 1, gap: 2 }}><Text style={{ color: C.text, fontSize: 13, fontWeight: '700' }}>{t('Cue 官方登录')}</Text><Text style={{ color: C.text2, fontSize: 11 }}>{t('账号授权在本机独立保存')}</Text></View>
         <View style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 12, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 10, fontWeight: '600' }}>{t('安全连接')}</Text></View>
       </View> : null}
-      {Platform.OS !== 'ios' || !CueAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="cue-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <CueAccountWebView key={`${loginStoreId}:${browserContentMode}`} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl={account ? 'https://cue.im/' : 'https://cue.im/login'} contentMode={browserContentMode} backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={[...CUE_ORIGINS, 'manus.ai', 'manuscdn.com', 'youtube.com', 'msftauth.net', 'cloudflare.com', 'challenges.cloudflare.com', 'stripe.com', 'chromiumapp.org', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'microsoft.com', 'microsoftonline.com', 'msauth.net', 'live.com', 'hcaptcha.com']} onLoadEnd={() => setIsLoading(false)} onNavigation={handleCueNavigation} onOpenWindow={handleCueOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setIsLoading(false); setError(event.nativeEvent?.message || t('Cue 登录页加载失败，请检查网络后重试。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
+      {Platform.OS !== 'ios' || !CueAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="cue-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <CueAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl={account ? 'https://cue.im/' : 'https://cue.im/login'} backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={[...CUE_ORIGINS, 'manus.ai', 'manuscdn.com', 'youtube.com', 'msftauth.net', 'cloudflare.com', 'challenges.cloudflare.com', 'stripe.com', 'chromiumapp.org', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'microsoft.com', 'microsoftonline.com', 'msauth.net', 'live.com', 'hcaptcha.com']} onLoadEnd={() => setIsLoading(false)} onNavigation={handleCueNavigation} onOpenWindow={handleCueOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setIsLoading(false); setError(event.nativeEvent?.message || t('Cue 登录页加载失败，请检查网络后重试。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
       {keyboardVisible ? <View testID="cue-keyboard-toolbar" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12 }}>{t('收起键盘')}</Text></Pressable>
       </View> : <View testID="cue-browser-toolbar" style={{ minHeight: 46, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('网页后退')} disabled={!browserState.canGoBack} onPress={() => setBackSignal(value => value + 1)} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoBack ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 20 }}>‹</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={t('网页前进')} disabled={!browserState.canGoForward} onPress={() => setForwardSignal(value => value + 1)} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoForward ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 20 }}>›</Text></Pressable>
         <Text numberOfLines={1} style={{ flex: 1, color: C.text2, fontSize: 11 }}>{browserState.isPopup ? t('安全登录窗口 · Cue') : t('cue.im · 独立账号浏览器')}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t(browserContentMode === 'mobile' ? '切换桌面网页' : '切换手机版网页')} onPress={() => setBrowserContentMode(mode => mode === 'mobile' ? 'desktop' : 'mobile')} style={{ paddingHorizontal: 9, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 11 }}>{t(browserContentMode === 'mobile' ? '桌面版' : '手机版')}</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 9, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 11 }}>{t('收起键盘')}</Text></Pressable>
         {browserState.isPopup ? <Pressable accessibilityRole="button" accessibilityLabel={t('关闭登录窗口')} onPress={() => setClosePopupSignal(value => value + 1)} style={{ paddingHorizontal: 10, paddingVertical: 7 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('关闭')}</Text></Pressable> : <Pressable accessibilityRole="button" accessibilityLabel={t('刷新登录页')} onPress={() => setReloadSignal(value => value + 1)} style={{ paddingHorizontal: 10, paddingVertical: 7 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('刷新')}</Text></Pressable>}
       </View>}

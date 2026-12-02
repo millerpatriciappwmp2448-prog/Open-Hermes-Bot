@@ -12,13 +12,11 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   var storeId = ""
   var sourceUrl = ""
   var allowedHosts: [String] = []
-  var browserContentMode = "mobile"
   var backSignal = 0
   var forwardSignal = 0
   var reloadSignal = 0
   var closePopupSignal = 0
   private var loadedStoreId = ""
-  private var loadedContentMode = ""
   private var requestedSourceUrl = ""
   private var webView: WKWebView?
   private var popupViews: [ObjectIdentifier: WKWebView] = [:]
@@ -36,7 +34,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
 
   func update() {
     guard !storeId.isEmpty, let identifier = UUID(uuidString: storeId), !sourceUrl.isEmpty else { return }
-    if webView == nil || loadedStoreId != storeId || loadedContentMode != browserContentMode {
+    if webView == nil || loadedStoreId != storeId {
       for popup in popupViews.values {
         popup.stopLoading()
         popup.removeFromSuperview()
@@ -47,7 +45,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       let configuration = WKWebViewConfiguration()
       if #available(iOS 17.0, *) { configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier) }
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-      configuration.defaultWebpagePreferences.preferredContentMode = browserContentMode == "desktop" ? .desktop : .mobile
+      configuration.defaultWebpagePreferences.preferredContentMode = .mobile
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       let next = WKWebView(frame: bounds, configuration: configuration)
@@ -63,7 +61,6 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       webView = next
       activePopup = nil
       loadedStoreId = storeId
-      loadedContentMode = browserContentMode
       requestedSourceUrl = sourceUrl
       lastBackSignal = backSignal
       lastForwardSignal = forwardSignal
@@ -143,7 +140,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { report(error) }
 
   private func isAllowed(_ url: URL) -> Bool {
-    if url.absoluteString == "about:blank" { return true }
+    if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return true }
     guard let scheme = url.scheme?.lowercased(), scheme == "https",
           let host = url.host?.lowercased(), !host.isEmpty else { return false }
     return true
@@ -212,7 +209,6 @@ public final class HermesMuseModule: Module {
       Events("onNavigation", "onOpenWindow", "onError", "onLoadEnd")
       Prop("storeId") { (view, value: String) in view.storeId = value }
       Prop("sourceUrl") { (view, value: String) in view.sourceUrl = value }
-      Prop("contentMode") { (view, value: String) in view.browserContentMode = value }
       Prop("allowedHosts") { (view, value: [String]) in view.allowedHosts = value }
       Prop("backSignal") { (view, value: Int) in view.backSignal = value }
       Prop("forwardSignal") { (view, value: Int) in view.forwardSignal = value }
