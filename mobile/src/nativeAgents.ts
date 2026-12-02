@@ -31,6 +31,7 @@ export type NativeBinding = {
   avatarShape?: BloubShape;
   accountName?: string;
   quota?: NativeQuota;
+  crossSpace?: boolean;
 };
 
 export type NativeAccountSnapshot = {
@@ -114,6 +115,7 @@ export function preserveMuseSessionPresentation(
 }
 
 const BINDINGS_KEY = 'hermes.native.agent-bindings';
+const CROSS_SPACE_MUSE_SESSIONS_KEY = 'hermes.native.cross-space-muse-sessions';
 const CUE_KEY = 'hermes.cue.account.v1';
 const MUSE_KEY = 'hermes.muse.account.v1';
 const CUE_ACCOUNTS_KEY = 'hermes.cue.accounts';
@@ -743,6 +745,33 @@ export async function signOutNativeAccountDirectoryItem(provider: NativeProvider
     }
   }
   await markNativeAccountSignedOut(provider, accountId);
+}
+
+export async function updateNativeBindingCrossSpace(bindingId: string, crossSpace: boolean): Promise<NativeBinding | null> {
+  return serializeBindingMutation(async () => {
+    const rows = await readNativeBindings();
+    const binding = rows.find(row => row.id === bindingId);
+    if (!binding) return null;
+    const next = { ...binding, crossSpace };
+    await writeNativeBindings(rows.map(row => row.id === bindingId ? next : row));
+    return next;
+  });
+}
+
+export async function readCrossSpaceMuseSessionId(accountId: string): Promise<string | undefined> {
+  const map = await readJson<Record<string, string>>(CROSS_SPACE_MUSE_SESSIONS_KEY, {});
+  const value = map[accountId]?.trim();
+  return value || undefined;
+}
+
+export async function saveCrossSpaceMuseSessionId(accountId: string, sessionId: string): Promise<void> {
+  const trimmed = sessionId.trim();
+  if (!trimmed) return;
+  await serializeBindingMutation(async () => {
+    const map = await readJson<Record<string, string>>(CROSS_SPACE_MUSE_SESSIONS_KEY, {});
+    map[accountId] = trimmed;
+    await SecureStore.setItemAsync(CROSS_SPACE_MUSE_SESSIONS_KEY, JSON.stringify(map));
+  });
 }
 
 export function nativeBindingForBot(bindings: NativeBinding[], botId: string): NativeBinding | undefined {

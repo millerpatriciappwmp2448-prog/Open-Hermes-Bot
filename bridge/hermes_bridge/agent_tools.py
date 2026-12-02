@@ -13,17 +13,17 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-TARGET = {"type": "string", "minLength": 1, "maxLength": 64, "description": "Agent id from list_agents or list_created."}
+TARGET = {"type": "string", "minLength": 1, "maxLength": 120, "description": "Agent id from list_agents or list_created."}
 
 TOOLS = {
     "list_agents": (
-        "List the Hermes agents and linked Cue/Muse accounts on this server you can message.",
+        "List the Hermes agents, phone-native Cue/Muse agents (native:...), and linked Cue/Muse accounts on this server you can message.",
         {},
         [],
         True,
     ),
     "message_agent": (
-        "Send as yourself, not as the user. Hermes agents return their reply; linked: addresses queue the message for the external account to read and reply separately.",
+        "Send as yourself, not as the user. Hermes agents and online phone-native Cue/Muse agents (native:...) return their reply directly; linked: addresses queue the message for the external account to read and reply separately.",
         {"agent": TARGET, "message": {"type": "string", "minLength": 1, "maxLength": 4000}},
         ["agent", "message"],
         False,

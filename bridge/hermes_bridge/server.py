@@ -29,6 +29,7 @@ from .turns import Turns
 from .codex import CodexCompanion, parse_review, review_prompt, require_analysis_profile
 from .codex_agent import CodexAgent
 from .agent_permissions import AgentPermissions
+from .native_relay import NativeRelay
 from .labeler import Labeler
 from .groups import Groups
 from .group_rounds import GroupRounds
@@ -69,7 +70,8 @@ class Bridge:
         self.codex = CodexCompanion(config)
         self.codex_agent = CodexAgent(config, self.hermes, self.codex)
         self.codex_review_lock = threading.Lock()
-        self.permissions = AgentPermissions(config, self.hermes)
+        self.native_relay = NativeRelay()
+        self.permissions = AgentPermissions(config, self.hermes, native_relay=self.native_relay)
         self.workgroups = Workgroups(self.permissions.linked,self.codex)
         self.group_rounds = GroupRounds(config, self.groups, self.turns,
             instructions=lambda bot: self.permissions.instructions(profiles.profile_of(bot)))
@@ -107,6 +109,10 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("PUT", re.compile(r"^/v1/bots/(?P<bot>[^/]+)/permissions$"), "_bot_permissions", False),
     ("POST", re.compile(r"^/v1/bots/(?P<bot>[^/]+)/tag$"), "_bot_tag", False),
     ("POST", re.compile(r"^/v1/agents/tool$"), "_agent_tool", False),
+    ("PUT", re.compile(r"^/v1/native-relay/agents$"), "_native_relay_register", False),
+    ("GET", re.compile(r"^/v1/native-relay/poll$"), "_native_relay_poll", False),
+    ("POST", re.compile(r"^/v1/native-relay/reply$"), "_native_relay_reply", False),
+    ("POST", re.compile(r"^/v1/native-relay/message-hermes$"), "_native_relay_message_hermes", False),
     ("GET", re.compile(r"^/v1/workgroups$"), "_workgroups", False),
     ("POST", re.compile(r"^/v1/workgroups$"), "_workgroup_create", False),
     ("GET", re.compile(r"^/v1/workgroups/(?P<room>room(?::|%3[Aa])[a-f0-9]{24})$"), "_workgroup_detail", False),
@@ -212,6 +218,7 @@ class BridgeServer(ThreadingHTTPServer):
         threading.Thread(target=work, daemon=True).start()
 
     def server_close(self) -> None:
+        self.bridge.native_relay.close()
         self.bridge.group_rounds.close()
         super().server_close()
 
@@ -700,6 +707,42 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str):
             raise ApiError(400, "bad_tool", "A tool call needs a name.")
         return self._json(200, {"result": self.bridge.permissions.tool(self.agent_caller, name, args or {})})
+
+    def _native_relay_register(self, match, query) -> int:
+        body = self._json_body()
+        agents = self.bridge.native_relay.register(body.get("deviceId"), body.get("agents"))
+        return self._json(200, {"agents": agents, "count": len(agents)})
+
+    def _native_relay_poll(self, match, query) -> int:
+        device_id = (query.get("deviceId") or query.get("device") or [""])[0]
+        raw_wait = (query.get("wait") or ["20"])[0]
+        try:
+            wait_sec = float(raw_wait)
+        except ValueError:
+            wait_sec = 20.0
+        requests = self.bridge.native_relay.poll(device_id, wait=wait_sec)
+        return self._json(200, {"requests": requests})
+
+    def _native_relay_reply(self, match, query) -> int:
+        body = self._json_body()
+        result = self.bridge.native_relay.complete(
+            body.get("deviceId"),
+            body.get("requestId"),
+            reply=body.get("reply") or "",
+            error=body.get("error") or "",
+        )
+        return self._json(200, result)
+
+    def _native_relay_message_hermes(self, match, query) -> int:
+        body = self._json_body()
+        sender_id = str(body.get("senderId") or "").strip()
+        sender_name = str(body.get("senderName") or "").strip()
+        target = str(body.get("agent") or "").strip()
+        message = body.get("message")
+        if not sender_id or not target or not isinstance(message, str):
+            raise ApiError(400, "bad_args", "senderId, agent, and message are required.")
+        result = self.bridge.permissions.from_native_relay(sender_id, sender_name, target, message)
+        return self._json(200, result)
 
     # ------------------------------------------------------------- models
 

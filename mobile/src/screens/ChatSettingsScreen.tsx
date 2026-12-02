@@ -47,7 +47,8 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
   const [exportError, setExportError] = useState('');
   const thread = threadById(route.params.threadId);
   const bot = thread ? botById(thread.botId) : undefined;
-  const serverBot = Boolean(thread?.id.startsWith('bot:'));
+  const nativeBot = Boolean(bot?.nativeBinding);
+  const serverBot = Boolean(thread?.id.startsWith('bot:') && !nativeBot);
   // Usable as soon as this phone is paired; a failed write reports its own error.
   const online = connection.status === 'connected' || Boolean(connection.device && connection.url);
   const unreachable = connection.status === 'error' && !connection.device;
@@ -149,7 +150,11 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
               <Bloub shape={bot?.shape} color={bot?.color ?? C.green} size={40} />
               <View style={styles.flex}>
                 <Text style={styles.name} numberOfLines={2}>{thread.name}</Text>
-                <Text style={styles.meta}>{serverBot ? t('Hermes 服务器') : t('演示模式')}</Text>
+                <Text style={styles.meta}>
+                  {nativeBot
+                    ? (bot?.nativeBinding?.provider === 'cue' ? t('Cue 原生账号') : t('Muse 原生账号'))
+                    : serverBot ? t('Hermes 服务器') : t('演示模式')}
+                </Text>
               </View>
             </View>
             {serverBot && unreachable ? <Text accessibilityRole="alert" style={styles.offlineNote}>{t('无法连接服务器')}</Text> : null}
@@ -186,15 +191,17 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
             </Pressable>
 
             {advancedOpen ? <>
-            <View style={styles.section}>
-              <Text style={styles.label}>{t('模型')}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={t('选择模型')}
-                onPress={() => navigation.navigate('ChatModel', { threadId: thread.id })}
-                style={({ pressed }) => [styles.card, styles.row, pressed && styles.pressed]}>
-                <Text style={[styles.rowText, styles.flex]} numberOfLines={2}>{thread.threadModel || t('跟随服务器')}</Text>
-                <ChevronIcon size={11} color={C.text2} />
-              </Pressable>
-            </View>
+            {!nativeBot ? (
+              <View style={styles.section}>
+                <Text style={styles.label}>{t('模型')}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('选择模型')}
+                  onPress={() => navigation.navigate('ChatModel', { threadId: thread.id })}
+                  style={({ pressed }) => [styles.card, styles.row, pressed && styles.pressed]}>
+                  <Text style={[styles.rowText, styles.flex]} numberOfLines={2}>{thread.threadModel || t('跟随服务器')}</Text>
+                  <ChevronIcon size={11} color={C.text2} />
+                </Pressable>
+              </View>
+            ) : null}
 
             <View style={styles.section}>
               <Text style={styles.label}>{t('语音')}</Text>
@@ -206,7 +213,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
               </View>
             </View>
 
-            {thread.kind === 'bot' ? <>
+            {thread.kind === 'bot' && !nativeBot ? <>
               <View style={styles.section}>
                 <Text style={styles.label}>{t('定时任务')}</Text>
                 <View style={styles.card}>
@@ -233,27 +240,29 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                     <Switch
                       accessibilityLabel={t('允许跨空间智能体通信')}
                       value={crossSpace}
-                      disabled={savingPermissions || !serverBot || !online}
+                      disabled={savingPermissions || (!nativeBot && (!serverBot || !online))}
                       onValueChange={value => void changePermission('crossSpace', value)}
                       trackColor={{ false: C.field2, true: C.green }}
                       ios_backgroundColor={C.field2}
                     />
                   </View>
-                  <View style={styles.divider} />
-                  <View style={[styles.row]}>
-                    <Text style={[styles.rowText, styles.flex]}>{t('管理它创建的智能体')}</Text>
-                    <Switch
-                      accessibilityLabel={t('管理它创建的智能体')}
-                      value={manageCreated}
-                      disabled={savingPermissions || !serverBot || !online}
-                      onValueChange={value => void changePermission('manageCreated', value)}
-                      trackColor={{ false: C.field2, true: C.green }}
-                      ios_backgroundColor={C.field2}
-                    />
-                  </View>
+                  {!nativeBot ? <>
+                    <View style={styles.divider} />
+                    <View style={[styles.row]}>
+                      <Text style={[styles.rowText, styles.flex]}>{t('管理它创建的智能体')}</Text>
+                      <Switch
+                        accessibilityLabel={t('管理它创建的智能体')}
+                        value={manageCreated}
+                        disabled={savingPermissions || !serverBot || !online}
+                        onValueChange={value => void changePermission('manageCreated', value)}
+                        trackColor={{ false: C.field2, true: C.green }}
+                        ios_backgroundColor={C.field2}
+                      />
+                    </View>
+                  </> : null}
                 </View>
                 {permissionsError ? <Text accessibilityRole="alert" style={styles.dangerSmall}>{permissionsError}</Text>
-                  : <Text style={styles.meta}>{t('新对话生效')}</Text>}
+                  : <Text style={styles.meta}>{nativeBot ? t('开启后，连接 Hermes 时可自动响应 Hermes 跨空间消息，并支持在对话内 @Hermes名称 跨空间呼叫。') : t('新对话生效')}</Text>}
               </View>
             ) : null}
             </> : null}
@@ -325,7 +334,9 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
           {thread ? <ConfirmBlock title={confirming === 'clear' ? t('清空此会话？') : t('删除此智能体？')}
             message={confirming === 'clear'
               ? t('将删除该会话，智能体及其记忆仍会保留。')
-              : serverBot ? t('将移除该智能体及其会话，服务器会保留配置备份。其他智能体不受影响。') : t('将移除该演示智能体及其会话。')}
+              : nativeBot
+                ? t('将移除该原生智能体及其本地绑定，不会退出你的平台账号。')
+                : serverBot ? t('将移除该智能体及其会话，服务器会保留配置备份。其他智能体不受影响。') : t('将移除该演示智能体及其会话。')}
             confirmLabel={confirming === 'clear' ? t('清空') : t('删除')} onCancel={closeConfirm}
             busy={deleting} error={deleteError}
             onConfirm={() => {

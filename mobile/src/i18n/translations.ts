@@ -1048,5 +1048,16 @@ export const english: Readonly<Record<string, string>> = {
   "重新验证账号": "Re-verify account",
   "重试发送": "Retry send",
   "你的随身 AI 团队": "Your pocket AI team",
-  "选一个平台在手机独立登录，或连接 Hermes 服务器创建专属智能体。": "Pick a platform to sign in directly on your phone, or connect your Hermes server to create agents."
+  "选一个平台在手机独立登录，或连接 Hermes 服务器创建专属智能体。": "Pick a platform to sign in directly on your phone, or connect your Hermes server to create agents.",
+  "Muse 没有返回有效的跨空间会话 ID。": "Muse did not return a valid cross-space conversation ID.",
+  "已自动回复来自「{0}」的跨空间消息。": "Automatically replied to a cross-space message from '{0}'.",
+  "【跨空间 · {0}】\n{1}": "[Cross-space · {0}]\n{1}",
+  "「{0}」已完成处理，但没有返回文本。": "'{0}' finished handling the request without returning text.",
+  "「{0}」尚未开启跨空间智能体通信，请先在其聊天设置中打开该开关。": "'{0}' does not have cross-space agent communication enabled yet. Turn it on in that agent's chat settings first.",
+  "跨空间消息发送失败，请重试。": "Could not send the cross-space message. Please retry.",
+  "Cue 原生账号": "Cue native account",
+  "Muse 原生账号": "Muse native account",
+  "开启后，连接 Hermes 时可自动响应 Hermes 跨空间消息，并支持在对话内 @Hermes名称 跨空间呼叫。": "When enabled, this bot automatically answers cross-space messages from Hermes while connected and lets you call Hermes agents with @Name in chat.",
+  "将移除该原生智能体及其本地绑定，不会退出你的平台账号。": "Removes this native agent and its local bot link without signing out of your platform account.",
+  "跨空间桥接已就绪 · {0} 个原生智能体在线可与 Hermes 互通": "Cross-space relay ready · {0} native agents online for Hermes"
 };

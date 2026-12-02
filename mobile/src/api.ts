@@ -263,6 +263,8 @@ export type LinkedAccount = {id: string; provider: LinkedProvider; name: string;
 export type WorkRoom = {id: string; name: string};
 export type WorkDetail = {members: {id: string; name: string; available: number}[]; events: {id: number; sender: string; body: string; task: string | null; assignee: string | null; status: string | null; result: string | null}[]};
 export type LinkedMessage = {id: number; sender: string; recipient: string; message: string; created: number};
+export type NativeRelayAgent = { id: string; provider: 'cue' | 'muse'; name: string; tag?: string; description?: string };
+export type NativeRelayRequest = { requestId: string; agentId: string; sender: string; senderId: string; message: string };
 
 export function createBridgeClient(rawBase: string, token: string) {
   const root = normalizeUrl(rawBase);
@@ -311,6 +313,37 @@ export function createBridgeClient(rawBase: string, token: string) {
       send: (id: string, message: string) => request(`/v1/linked-accounts/${session(id)}/messages`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message}),
       }),
+    },
+
+    nativeRelay: {
+      register: (deviceId: string, agents: NativeRelayAgent[]) =>
+        request<{ agents: NativeRelayAgent[] }>('/v1/native-relay/agents', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceId, agents }),
+        }),
+      poll: (deviceId: string, waitSec = 20) =>
+        request<{ requests: NativeRelayRequest[] }>(
+          `/v1/native-relay/poll?deviceId=${encodeURIComponent(deviceId)}&wait=${encodeURIComponent(String(waitSec))}`,
+          {},
+          Math.max(15000, (waitSec + 12) * 1000),
+        ),
+      reply: (deviceId: string, requestId: string, payload: { reply?: string; error?: string }) =>
+        request<{ status: string }>('/v1/native-relay/reply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceId, requestId, ...payload }),
+        }),
+      messageHermes: (senderId: string, senderName: string, agent: string, message: string) =>
+        request<{ agent: string; agentName?: string; session: string; reply: string }>(
+          '/v1/native-relay/message-hermes',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ senderId, senderName, agent, message }),
+          },
+          150000,
+        ),
     },
 
     groups: async (): Promise<BridgeGroup[]> => (await request<{ groups: BridgeGroup[] }>('/v1/groups')).groups,

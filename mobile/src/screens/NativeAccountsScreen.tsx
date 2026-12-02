@@ -269,6 +269,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     const binding = bot?.nativeBinding || account.botBinding;
     return Boolean(binding && hasNativeSession(binding));
   }).length;
+  const relayReadyCount = bots.filter(bot => bot.nativeBinding && hasNativeSession(bot.nativeBinding) && bot.nativeBinding.crossSpace !== false).length;
   const codexBot = bots.find(bot => bot.capabilities?.includes('codex-supervisor'));
   const codexProjects = codexSidebar ? orderCodexSidebar(codexSidebar) : [];
   const codexState = codexStatus?.enabled ? t('正在监督') : codexStatus?.state === 'paused' ? t('已暂停') : codexStatus ? t('尚未开始') : codexStatusError ? t('暂无数据') : t('读取中');
@@ -395,6 +396,14 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
         <Text style={{ color: C.text, fontSize: 20, fontWeight: '700' }}>{codexProjects.length}</Text>
       </View>
     </View>
+    {connection.status === 'connected' && relayReadyCount > 0 ? (
+      <View testID="native-relay-ready-pill" style={{ flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: C.selected }}>
+        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: C.green }} />
+        <Text style={{ color: C.green, fontSize: 11.5, fontWeight: '600', flex: 1 }}>
+          {t('跨空间桥接已就绪 · {0} 个原生智能体在线可与 Hermes 互通', { '0': String(relayReadyCount) })}
+        </Text>
+      </View>
+    ) : null}
     {accountStatusMessage ? <Text accessibilityRole="alert" style={{ color: '#f59e0b', fontSize: 12, paddingHorizontal: 2 }}>{accountStatusMessage}</Text> : null}
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
       {filterTabs.map(tab => {
