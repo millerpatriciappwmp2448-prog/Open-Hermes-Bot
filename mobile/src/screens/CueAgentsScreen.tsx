@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Linking } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { requireNativeViewManager } from 'expo-modules-core';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../nav';
@@ -10,7 +10,8 @@ import { useAppNavigation } from '../nav';
 import * as SecureStore from 'expo-secure-store';
 import { cueNative } from '../cueNative';
 import { parseCueAgents, parseCueHistory, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation, type CueAgentRecord, type CueQuotaRecord } from '../cueAdapter';
-import { updateNativeAgentPresentation, updateNativeBindingsForAccount } from '../nativeAgents';
+import { parseCueCredentialCookies } from '../nativeCredentials';
+import { nativeQuotaRemainingPercent, updateNativeAgentPresentation, updateNativeBindingsForAccount } from '../nativeAgents';
 import { nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
 import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
@@ -28,18 +29,24 @@ const CUE_ACCOUNT_KEY = 'hermes.cue.account.v1';
 const CUE_ACCOUNTS_KEY = 'hermes.cue.accounts';
 const CUE_SYNC_CHECKPOINT_KEY = 'hermes.cue.sync-checkpoint';
 const CUE_ORIGINS = new Set(['cue.im', 'www.cue.im', 'app.cue.im', 'manus.im', 'www.manus.im', 'api.manus.im']);
-const OAUTH_HOST = /(^|\.)(google\.com|googleusercontent\.com|gstatic\.com|googleapis\.com|apple\.com|icloud\.com|microsoft\.com|microsoftonline\.com|msauth\.net|live\.com|hcaptcha\.com)$/i;
-const CUE_LOGIN_HOSTS = new Set(['cue.im', 'www.cue.im', 'app.cue.im', 'manus.im', 'www.manus.im']);
 
 function isCueLoginNavigationAllowed(rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl);
-    return url.protocol === 'https:' && Boolean(url.hostname);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && Boolean(url.hostname);
   } catch {
     return false;
   }
 }
+function displayHostFor(rawUrl: string, fallback: string): string {
+  try {
+    return new URL(rawUrl).host || fallback;
+  } catch {
+    return fallback;
+  }
+}
 type AccountWebNavigationEvent = { nativeEvent?: { url?: string; canGoBack?: boolean; canGoForward?: boolean; isPopup?: boolean } };
+type AccountWebProgressEvent = { nativeEvent?: { progress?: number; loading?: boolean } };
 type AccountWebViewProps = {
   style?: object;
   storeId: string;
@@ -47,6 +54,7 @@ type AccountWebViewProps = {
   allowedHosts: string[];
   onNavigation?: (event: AccountWebNavigationEvent) => void;
   onOpenWindow?: (event: { nativeEvent?: { url?: string } }) => void;
+  onProgress?: (event: AccountWebProgressEvent) => void;
   onError?: (event: { nativeEvent?: { message?: string } }) => void;
   onLoadEnd?: () => void;
   backSignal: number;
@@ -58,7 +66,7 @@ const CueAccountWebView = Platform.OS === 'ios'
   ? requireNativeViewManager<AccountWebViewProps>('HermesCue', 'AccountWebView')
   : null;
 
-type CueAccount = { accountId: string; displayName: string; sessionStoreId?: string; agents: CueAgent[]; quota: CueQuota; signedInAt: number };
+type CueAccount = { accountId: string; displayName: string; sessionStoreId?: string; signedOut?: boolean; agents: CueAgent[]; quota: CueQuota; signedInAt: number };
 type CueAgent = CueAgentRecord & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape };
 type CueQuota = CueQuotaRecord;
 type CueChatMessage = { id: string; role: 'user' | 'bot'; text: string; createdAtMs?: number };
@@ -74,6 +82,8 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
   const [accounts, setAccounts] = useState<CueAccount[]>([]);
   const [loginStoreId, setLoginStoreId] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [currentUrl, setCurrentUrl] = useState('https://cue.im/login');
   const [browserState, setBrowserState] = useState({ canGoBack: false, canGoForward: false, isPopup: false });
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [backSignal, setBackSignal] = useState(0);
@@ -82,17 +92,24 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
   const [closePopupSignal, setClosePopupSignal] = useState(0);
   const [webSessionReady, setWebSessionReady] = useState(false);
   const [loginCookieReady, setLoginCookieReady] = useState(false);
+  const [authCookieReady, setAuthCookieReady] = useState(false);
   const [loginIdentityReady, setLoginIdentityReady] = useState(false);
   const [sessionAuthorized, setSessionAuthorized] = useState(false);
+  const [showImport, setShowImport] = useState(route.params?.loginMethod === 'import');
+  const [credentialInput, setCredentialInput] = useState('');
+  const [safariBusy, setSafariBusy] = useState(false);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [selectedAgent, setSelectedAgent] = useState<CueAgent | null>(null);
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [messages, setMessages] = useState<CueChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const accountSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const accountOperationInFlight = useRef(false);
   const loginCookieCheckRunning = useRef(false);
+  const autoSyncState = useRef<{ storeId: string; attempts: number; lastAt: number }>({ storeId: '', attempts: 0, lastAt: 0 });
+  const autoSafariLaunchedStore = useRef('');
   const accountRef = useRef<CueAccount | null>(account);
   accountRef.current = account;
   const routeAgentId = route.params?.agentId;
@@ -101,7 +118,9 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
 
   useEffect(() => {
     setLoginCookieReady(false);
+    setAuthCookieReady(false);
     setLoginIdentityReady(false);
+    autoSyncState.current = { storeId: loginStoreId, attempts: 0, lastAt: 0 };
   }, [loginStoreId]);
 
   useEffect(() => {
@@ -171,9 +190,24 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
             try {
               await cueNative.activateAccount(saved.accountId, storeId);
               identity = await retryNativeLoginCheck(async () => {
-                const response = await cueNative.request(saved.accountId, '/api/user/self', 'GET');
-                authStatuses.push(response.status);
-                return response.status >= 200 && response.status < 300 ? JSON.parse(response.body) as Record<string, any> : null;
+                const paths: Array<[string, string]> = [
+                  ['/user.v1.UserService/GetUser', 'POST'],
+                  ['/user.v1.UserService/GetMe', 'POST'],
+                  ['/api/user/self', 'GET'],
+                ];
+                for (const [path, method] of paths) {
+                  const response = await cueNative.request(saved.accountId, path, method, method === 'POST' ? '{}' : null);
+                  if (response.status === 404 || response.status === 405) continue;
+                  authStatuses.push(response.status);
+                  if (response.status >= 200 && response.status < 300) {
+                    try {
+                      const parsed = JSON.parse(response.body) as Record<string, any>;
+                      if (nativeAccountIdentity(parsed)) return parsed;
+                    } catch { continue; }
+                  }
+                  if (response.status === 401 || response.status === 403) return null;
+                }
+                return null;
               }, value => Boolean(nativeAccountIdentity(value)));
             } catch { identity = null; }
           }
@@ -345,6 +379,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           accountId: currentAccountId,
           displayName: displayName || previous?.displayName || 'Cue',
           sessionStoreId: loginStoreId,
+          signedOut: false,
           agents: previous?.agents || [],
           quota: previous?.quota || parseCueQuota({}, {}),
           signedInAt: Date.now(),
@@ -360,7 +395,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         const accountId = currentAccountId;
         const savedForAccount = previous || verifiedAccount;
         const agents = preserveCueAgentPresentation(parseCueAgents(agentsRaw), accountId, savedForAccount?.accountId, savedForAccount?.agents);
-        const next: CueAccount = { accountId, displayName: displayName || 'Cue', sessionStoreId: loginStoreId, agents, quota: parseCueQuota(membership, credits), signedInAt: Date.now() };
+        const next: CueAccount = { accountId, displayName: displayName || 'Cue', sessionStoreId: loginStoreId, signedOut: false, agents, quota: parseCueQuota(membership, credits), signedInAt: Date.now() };
         const nextRegistry = [...registry.filter(row => row.accountId !== accountId), next];
         await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
         await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(next));
@@ -383,6 +418,52 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
     }
   }, [account, loginStoreId, reloadNativeBindings]);
 
+  const startSafariLogin = useCallback(async () => {
+    if (!loginStoreId || safariBusy || checking || accountOperationInFlight.current) return;
+    setSafariBusy(true);
+    setError('');
+    try {
+      const preferEphemeral = Boolean(route.params?.addAccount && accounts.length > 0);
+      await cueNative.startSystemBrowserLogin(loginStoreId, preferEphemeral);
+      setLoginCookieReady(true);
+      setAuthCookieReady(true);
+      await probeAccount();
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : String(failure);
+      if (!/cancel|ASWebAuthenticationSessionErrorCodeCanceledLogin/i.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setSafariBusy(false);
+    }
+  }, [accounts.length, checking, loginStoreId, probeAccount, route.params?.addAccount, safariBusy]);
+
+  const importCredential = useCallback(async () => {
+    if (!loginStoreId || !credentialInput.trim() || checking || accountOperationInFlight.current) return;
+    setError('');
+    try {
+      const cookies = parseCueCredentialCookies(credentialInput);
+      await cueNative.importSessionCookies(loginStoreId, cookies);
+      setLoginCookieReady(true);
+      setAuthCookieReady(true);
+      const ok = await probeAccount();
+      if (ok) {
+        setCredentialInput('');
+        setShowImport(false);
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }, [checking, credentialInput, loginStoreId, probeAccount]);
+
+  useEffect(() => {
+    if (!focused || !webSessionReady || sessionAuthorized || !loginStoreId) return;
+    if (route.params?.loginMethod === 'safari' && autoSafariLaunchedStore.current !== loginStoreId) {
+      autoSafariLaunchedStore.current = loginStoreId;
+      void startSafariLogin();
+    }
+  }, [focused, loginStoreId, route.params?.loginMethod, sessionAuthorized, startSafariLogin, webSessionReady]);
+
   useEffect(() => {
     if (!focused || !webSessionReady || sessionAuthorized || !loginStoreId) return;
     let active = true;
@@ -392,6 +473,16 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       try {
         const hasAppLogin = await cueNative.hasLoginSession(loginStoreId);
         if (active) setLoginCookieReady(hasAppLogin);
+        const hasAuth = hasAppLogin ? await cueNative.hasAuthCookie(loginStoreId).catch(() => false) : false;
+        if (active) setAuthCookieReady(hasAuth);
+        const now = Date.now();
+        if (active && hasAuth) {
+          const state = autoSyncState.current.storeId === loginStoreId ? autoSyncState.current : { storeId: loginStoreId, attempts: 0, lastAt: 0 };
+          if (state.attempts < 3 && (state.lastAt === 0 || now - state.lastAt >= 4000)) {
+            autoSyncState.current = { storeId: loginStoreId, attempts: state.attempts + 1, lastAt: now };
+            void probeAccount();
+          }
+        }
       } catch { } finally {
         loginCookieCheckRunning.current = false;
       }
@@ -415,13 +506,21 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
 
   function handleCueNavigation(event: AccountWebNavigationEvent) {
     const url = event.nativeEvent?.url || '';
-    setBrowserState(current => ({ canGoBack: Boolean(event.nativeEvent?.canGoBack), canGoForward: Boolean(event.nativeEvent?.canGoForward), isPopup: Boolean(event.nativeEvent?.isPopup) }));
+    if (url) setCurrentUrl(url);
+    setBrowserState({ canGoBack: Boolean(event.nativeEvent?.canGoBack), canGoForward: Boolean(event.nativeEvent?.canGoForward), isPopup: Boolean(event.nativeEvent?.isPopup) });
     if (/^https:\/\/(?:cue\.im|www\.cue\.im|app\.cue\.im|manus\.im|www\.manus\.im)\//i.test(url)) setIsLoading(false);
+  }
+
+  function handleCueProgress(event: AccountWebProgressEvent) {
+    const progress = event.nativeEvent?.progress;
+    const loadingNow = event.nativeEvent?.loading;
+    if (typeof progress === 'number' && Number.isFinite(progress)) setLoadProgress(progress);
+    if (typeof loadingNow === 'boolean') setIsLoading(loadingNow);
   }
 
   function handleCueOpenWindow(event: { nativeEvent?: { url?: string } }) {
     const url = event.nativeEvent?.url || '';
-      if (isCueLoginNavigationAllowed(url)) setIsLoading(false);
+    if (isCueLoginNavigationAllowed(url)) setIsLoading(false);
   }
 
   async function refreshSavedAccount(saved: CueAccount) {
@@ -526,7 +625,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       setAccount(null); setSessionAuthorized(false); setError('');
       await cueNative.signOut(accountId, loginStoreId).catch(error => setError(error instanceof Error ? error.message : String(error)));
       const nextAccounts = accounts;
-      const preservedAccounts = nextAccounts.map(row => row.accountId === accountId ? { ...row, sessionStoreId: undefined } : row);
+      const preservedAccounts = nextAccounts.map(row => row.accountId === accountId ? { ...row, sessionStoreId: undefined, signedOut: true } : row);
       await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(preservedAccounts));
       setWebSessionReady(false);
       await cueNative.clearLoginSession(loginStoreId).catch(() => undefined);
@@ -567,47 +666,107 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
     } finally { accountOperationInFlight.current = false; setChecking(false); }
   }
 
+  const cueQuotaPercent = account ? nativeQuotaRemainingPercent(account.quota as any) : null;
+
   return <Page title={t('Cue 手机账号')} immersive={!sessionAuthorized}>
     {sessionAuthorized ? <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="always" automaticallyAdjustKeyboardInsets>
-      {account ? <Card><View style={{ padding: 12, gap: 8 }}><Text style={{ color: C.text, fontWeight: '700' }}>{t('已连接')} · {account.displayName}</Text><Text style={{ color: C.text2, fontSize: 12 }}>{t('{0} 个 Cue Agent', { '0': account.agents.length })}</Text><PrimaryButton tone="quiet" label={t('同步 Cue 账号')} disabled={checking} onPress={probeAccount} /><PrimaryButton tone="quiet" label={t('打开账号管理')} onPress={() => navigation.popTo('NativeAccounts')} /><PrimaryButton tone="quiet" label={t('授权另一个 Cue 账号')} disabled={checking} onPress={() => void addAnotherAccount()} /><PrimaryButton tone="quiet" label={t('退出 Cue 授权')} disabled={checking} onPress={() => void signOut()} /></View></Card> : null}
+      {account ? <Card><View style={{ padding: 14, gap: 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
+          <View style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: '#8b5cf622', alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: '#9b87f5', fontWeight: '800', fontSize: 17 }}>C</Text>
+            <View style={{ position: 'absolute', right: -1, bottom: -1, width: 10, height: 10, borderRadius: 5, backgroundColor: C.green, borderWidth: 2, borderColor: C.card }} />
+          </View>
+          <View style={{ flex: 1, gap: 3 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15, flexShrink: 1 }}>{account.displayName}</Text>
+              <View style={{ paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 9.5, fontWeight: '600' }}>{t('已连接')}</Text></View>
+            </View>
+            <Text style={{ color: C.text2, fontSize: 12 }}>{t('{0} 个 Cue Agent', { '0': account.agents.length })}</Text>
+          </View>
+        </View>
+        <View style={{ gap: 6, padding: 10, borderRadius: 11, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ color: C.text2, fontSize: 11 }}>{t('Cue 账号额度')}</Text>
+            <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '600' }}>{t('剩余')} {account.quota.remainingCredits ?? account.quota.weeklyRemainingCredits ?? '—'} · {t('已用')} {account.quota.usedCredits ?? '—'}</Text>
+          </View>
+          {cueQuotaPercent != null ? <View style={{ height: 5, borderRadius: 3, backgroundColor: C.line, overflow: 'hidden' }}><View style={{ height: 5, width: `${Math.max(4, cueQuotaPercent)}%`, borderRadius: 3, backgroundColor: cueQuotaPercent < 15 ? C.red : '#8b5cf6' }} /></View> : null}
+          <Text style={{ color: C.text2, fontSize: 10.5 }}>{t('周额度剩余')}：{account.quota.weeklyRemainingCredits ?? '—'} · {t('购买额度剩余')}：{account.quota.purchasedRemainingCredits ?? '—'}</Text>
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+          <Pressable accessibilityRole="button" disabled={checking} onPress={probeAccount} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text, opacity: checking ? 0.5 : 1 }}><Text style={{ color: C.bg, fontSize: 12, fontWeight: '600' }}>{checking ? t('正在同步…') : t('同步 Cue 账号')}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => navigation.popTo('NativeAccounts')} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={checking} onPress={() => void addAnotherAccount()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('授权另一个 Cue 账号')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={checking} onPress={() => void signOut()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.red, fontSize: 12, fontWeight: '600' }}>{t('退出 Cue 授权')}</Text></Pressable>
+        </View>
+      </View></Card> : null}
       <SectionLabel>{t('Cue 账号 Agent')}</SectionLabel>
-      {account?.agents.map(agent => <Card key={agent.id}><View style={{ padding: 12, gap: 8 }}>
-        <Pressable onPress={() => openAgent(agent)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <Bloub shape={agent.avatarShape || 'cercle'} color={agent.avatarColor || '#8b5cf6'} size={40} />
-          <View style={{ flex: 1, gap: 3 }}><Text style={{ color: C.text, fontWeight: '600' }}>{agent.displayName || agent.name}</Text><Text style={{ color: C.text2, fontSize: 11 }}>{agent.description || agent.id}</Text></View>
-        </Pressable>
-        <TextInput value={agent.displayName ?? agent.name} onChangeText={value => updateAgent(agent.id, { displayName: value })} placeholder={t('智能体名称')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.line, borderRadius: 10 }} />
-        <TextInput value={agent.section || ''} onChangeText={value => updateAgent(agent.id, { section: value.trim() || undefined })} placeholder={t('部门 / 分组')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.line, borderRadius: 10 }} />
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{COLORS.map(color => <Pressable key={color} onPress={() => updateAgent(agent.id, { avatarColor: color })} accessibilityRole="button" accessibilityLabel={t('颜色 {0}', { '0': color })} style={{ width: 25, height: 25, borderRadius: 13, backgroundColor: color, borderWidth: (agent.avatarColor || '#8b5cf6') === color ? 3 : 0, borderColor: C.text }} />)}</View>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{SHAPES.map(shape => <Pressable key={shape.id} onPress={() => updateAgent(agent.id, { avatarShape: shape.id as BloubShape })} accessibilityRole="button" accessibilityLabel={t(shape.label)} style={{ padding: 4, borderRadius: 8, borderWidth: (agent.avatarShape || 'cercle') === shape.id ? 1 : 0, borderColor: C.green }}><Bloub shape={shape.id} color={agent.avatarColor || '#8b5cf6'} size={25} /></Pressable>)}</View>
-        <Text style={{ color: C.text2, fontSize: 11 }}>{agent.sessionId ? `${t('原生会话')} · ${agent.sessionId}` : t('未返回原生会话 ID')}</Text>
-      </View></Card>)}
+      {account?.agents.map(agent => {
+        const editing = editingAgentId === agent.id;
+        return <Card key={agent.id}><View style={{ padding: 12, gap: 10 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Pressable onPress={() => openAgent(agent)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <Bloub shape={agent.avatarShape || 'cercle'} color={agent.avatarColor || '#8b5cf6'} size={40} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text numberOfLines={1} style={{ color: C.text, fontWeight: '600', fontSize: 14 }}>{agent.displayName || agent.name}</Text>
+                <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11 }}>{agent.sessionId ? `${t('原生会话')} · ${agent.sessionId.slice(0, 14)}` : t('未返回原生会话 ID')}</Text>
+              </View>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={() => setEditingAgentId(editing ? null : agent.id)} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: editing ? C.selected : C.bg, borderWidth: 1, borderColor: C.line }}>
+              <Text style={{ color: editing ? C.green : C.text2, fontSize: 11, fontWeight: '600' }}>{editing ? t('收起') : t('自定义外观')}</Text>
+            </Pressable>
+          </View>
+          {editing ? <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: C.line }}>
+            <TextInput value={agent.displayName ?? agent.name} onChangeText={value => updateAgent(agent.id, { displayName: value })} placeholder={t('智能体名称')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
+            <TextInput value={agent.section || ''} onChangeText={value => updateAgent(agent.id, { section: value.trim() || undefined })} placeholder={t('部门 / 分组')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{COLORS.map(color => <Pressable key={color} onPress={() => updateAgent(agent.id, { avatarColor: color })} accessibilityRole="button" accessibilityLabel={t('颜色 {0}', { '0': color })} style={{ width: 25, height: 25, borderRadius: 13, backgroundColor: color, borderWidth: (agent.avatarColor || '#8b5cf6') === color ? 3 : 0, borderColor: C.text }} />)}</View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{SHAPES.map(shape => <Pressable key={shape.id} onPress={() => updateAgent(agent.id, { avatarShape: shape.id as BloubShape })} accessibilityRole="button" accessibilityLabel={t(shape.label)} style={{ padding: 4, borderRadius: 8, borderWidth: (agent.avatarShape || 'cercle') === shape.id ? 1 : 0, borderColor: C.green }}><Bloub shape={shape.id} color={agent.avatarColor || '#8b5cf6'} size={25} /></Pressable>)}</View>
+          </View> : null}
+        </View></Card>;
+      })}
       {selectedAgent ? <><SectionLabel>{selectedAgent.name} · {t('原生会话')}</SectionLabel>{messages.map(row => <Card key={row.id}><View style={{ padding: 12, gap: 4 }}><Text style={{ color: C.text2, fontSize: 11 }}>{row.role === 'user' ? t('你') : selectedAgent.name}</Text><Text selectable style={{ color: C.text }}>{row.text}</Text></View></Card>)}<TextInput value={draft} onChangeText={setDraft} editable={!sending} placeholder={t('发送消息')} placeholderTextColor={C.text2} multiline style={{ minHeight: 44, padding: 12, color: C.text, backgroundColor: C.line, borderRadius: 12 }} /><PrimaryButton label={sending ? t('正在回复…') : t('发送消息')} disabled={sending || !draft.trim()} onPress={sendCueMessage} /></> : null}
-      {account ? <><SectionLabel>{t('Cue 账号额度')}</SectionLabel><Card><View style={{ padding: 12, gap: 5 }}><Text style={{ color: C.text2, fontSize: 12 }}>{t('已用')}：{account.quota.usedCredits ?? '—'} · {t('剩余')}：{account.quota.remainingCredits ?? account.quota.weeklyRemainingCredits ?? '—'}</Text><Text style={{ color: C.text2, fontSize: 12 }}>{t('周额度剩余')}：{account.quota.weeklyRemainingCredits ?? '—'} · {t('购买额度剩余')}：{account.quota.purchasedRemainingCredits ?? '—'}</Text></View></Card></> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: C.red }}>{error}</Text> : null}
-    </ScrollView> : <KeyboardAvoidingView testID="cue-fullscreen-login" style={{ flex: 1, minHeight: 0 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      {!keyboardVisible ? <View style={{ minHeight: 58, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, gap: 11, borderBottomWidth: 1, borderBottomColor: C.line }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('返回')} onPress={() => navigation.goBack()} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: C.card }}><BackIcon /></Pressable>
-        <View style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: '#8b5cf622' }}><Text style={{ color: '#9b87f5', fontWeight: '800', fontSize: 15 }}>C</Text></View>
-        <View style={{ flex: 1, gap: 2 }}><Text style={{ color: C.text, fontSize: 13, fontWeight: '700' }}>{t('Cue 官方登录')}</Text><Text style={{ color: C.text2, fontSize: 11 }}>{t('账号授权在本机独立保存')}</Text></View>
-        <View style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 12, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 10, fontWeight: '600' }}>{t('安全连接')}</Text></View>
+    </ScrollView> : <View testID="cue-fullscreen-login" style={{ flex: 1, minHeight: 0 }}>
+      <View style={{ minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 10, borderBottomWidth: 1, borderBottomColor: C.line, backgroundColor: C.bg }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('返回')} onPress={() => navigation.goBack()} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 17, backgroundColor: C.card, borderWidth: 1, borderColor: C.line }}><BackIcon /></Pressable>
+        <View style={{ width: 30, height: 30, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: '#8b5cf622' }}><Text style={{ color: '#9b87f5', fontWeight: '800', fontSize: 14 }}>C</Text></View>
+        <View style={{ flex: 1, gap: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <Text numberOfLines={1} style={{ color: C.text, fontSize: 14, fontWeight: '700' }}>Cue (Manus)</Text>
+            <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, backgroundColor: '#8b5cf622' }}><Text style={{ color: '#9b87f5', fontSize: 9.5, fontWeight: '600' }}>{t('独立')}</Text></View>
+          </View>
+          <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5 }}>{browserState.isPopup ? t('安全登录窗口 · Cue') : displayHostFor(currentUrl, 'cue.im')}</Text>
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('Safari 系统登录')} disabled={safariBusy || checking || !loginStoreId} onPress={() => void startSafariLogin()} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: C.selected, opacity: safariBusy ? 0.5 : 1 }}>
+          <Text style={{ color: C.green, fontSize: 11, fontWeight: '600' }}>{safariBusy ? t('授权中…') : t('Safari 登录')}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('刷新登录页')} onPress={() => { autoSyncState.current = { storeId: loginStoreId, attempts: 0, lastAt: 0 }; setReloadSignal(value => value + 1); }} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 16, backgroundColor: C.card, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.text, fontSize: 15 }}>↻</Text></Pressable>
+      </View>
+      {isLoading && loadProgress < 0.99 ? <View style={{ height: 2, backgroundColor: C.line }}><View style={{ height: 2, width: `${Math.max(12, Math.round(loadProgress * 100))}%`, backgroundColor: '#8b5cf6' }} /></View> : null}
+      {Platform.OS !== 'ios' || !CueAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="cue-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <CueAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl={account ? 'https://cue.im/' : 'https://cue.im/login'} backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={[...CUE_ORIGINS, 'manus.ai', 'manuscdn.com', 'youtube.com', 'msftauth.net', 'cloudflare.com', 'challenges.cloudflare.com', 'stripe.com', 'chromiumapp.org', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'microsoft.com', 'microsoftonline.com', 'msauth.net', 'live.com', 'hcaptcha.com']} onLoadEnd={() => { setIsLoading(false); setLoadProgress(1); }} onProgress={handleCueProgress} onNavigation={handleCueNavigation} onOpenWindow={handleCueOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setIsLoading(false); setError(event.nativeEvent?.message || t('Cue 登录页加载失败，请检查网络后重试。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
+      {showImport ? <View testID="cue-credential-import" style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('导入 Cue 会话 Cookie / Token')}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('在 Safari 中打开')} onPress={() => void Linking.openURL('https://cue.im/login')}><Text style={{ color: C.green, fontSize: 11 }}>{t('在 Safari 中打开')}</Text></Pressable>
+        </View>
+        <TextInput value={credentialInput} onChangeText={setCredentialInput} multiline placeholder={t('粘贴 cue_session_id Cookie、Bearer Token (eyJ...) 或 JSON')} placeholderTextColor={C.text2} autoCapitalize="none" autoCorrect={false} style={{ minHeight: 54, maxHeight: 92, padding: 10, color: C.text, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 10, fontSize: 11.5 }} />
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}><PrimaryButton tone="quiet" label={t('取消')} onPress={() => setShowImport(false)} /></View>
+          <View style={{ flex: 1 }}><PrimaryButton label={checking ? t('正在检查 Cue 账号…') : t('导入并验证')} disabled={checking || !credentialInput.trim() || !loginStoreId} onPress={() => void importCredential()} /></View>
+        </View>
       </View> : null}
-      {Platform.OS !== 'ios' || !CueAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="cue-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <CueAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl={account ? 'https://cue.im/' : 'https://cue.im/login'} backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={[...CUE_ORIGINS, 'manus.ai', 'manuscdn.com', 'youtube.com', 'msftauth.net', 'cloudflare.com', 'challenges.cloudflare.com', 'stripe.com', 'chromiumapp.org', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'microsoft.com', 'microsoftonline.com', 'msauth.net', 'live.com', 'hcaptcha.com']} onLoadEnd={() => setIsLoading(false)} onNavigation={handleCueNavigation} onOpenWindow={handleCueOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setIsLoading(false); setError(event.nativeEvent?.message || t('Cue 登录页加载失败，请检查网络后重试。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
-      {keyboardVisible ? <View testID="cue-keyboard-toolbar" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12 }}>{t('收起键盘')}</Text></Pressable>
-      </View> : <View testID="cue-browser-toolbar" style={{ minHeight: 46, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('网页后退')} disabled={!browserState.canGoBack} onPress={() => setBackSignal(value => value + 1)} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoBack ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 20 }}>‹</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('网页前进')} disabled={!browserState.canGoForward} onPress={() => setForwardSignal(value => value + 1)} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoForward ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 20 }}>›</Text></Pressable>
-        <Text numberOfLines={1} style={{ flex: 1, color: C.text2, fontSize: 11 }}>{browserState.isPopup ? t('安全登录窗口 · Cue') : t('cue.im · 独立账号浏览器')}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 9, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 11 }}>{t('收起键盘')}</Text></Pressable>
-        {browserState.isPopup ? <Pressable accessibilityRole="button" accessibilityLabel={t('关闭登录窗口')} onPress={() => setClosePopupSignal(value => value + 1)} style={{ paddingHorizontal: 10, paddingVertical: 7 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('关闭')}</Text></Pressable> : <Pressable accessibilityRole="button" accessibilityLabel={t('刷新登录页')} onPress={() => setReloadSignal(value => value + 1)} style={{ paddingHorizontal: 10, paddingVertical: 7 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('刷新')}</Text></Pressable>}
-      </View>}
-      {!keyboardVisible ? <View testID="cue-login-actions" style={{ paddingHorizontal: 16, paddingTop: 11, paddingBottom: Math.max(12, insets.bottom + 8), gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
+      <View testID="cue-browser-toolbar" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('网页后退')} disabled={!browserState.canGoBack} onPress={() => setBackSignal(value => value + 1)} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoBack ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 19 }}>‹</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('网页前进')} disabled={!browserState.canGoForward} onPress={() => setForwardSignal(value => value + 1)} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoForward ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 19 }}>›</Text></Pressable>
+        <View style={{ flex: 1 }} />
+        {keyboardVisible ? <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 11 }}>{t('收起键盘')}</Text></Pressable> : null}
+        <Pressable accessibilityRole="button" accessibilityLabel={t('粘贴凭据导入')} onPress={() => setShowImport(value => !value)} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, backgroundColor: showImport ? C.selected : C.card, borderWidth: 1, borderColor: C.line }}><Text style={{ color: showImport ? C.green : C.text2, fontSize: 11 }}>{t('粘贴凭据')}</Text></Pressable>
+        {browserState.isPopup ? <Pressable accessibilityRole="button" accessibilityLabel={t('关闭登录窗口')} onPress={() => setClosePopupSignal(value => value + 1)} style={{ paddingHorizontal: 9, paddingVertical: 6 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('关闭')}</Text></Pressable> : null}
+      </View>
+      <View testID="cue-login-actions" style={{ paddingHorizontal: 14, paddingTop: 9, paddingBottom: Math.max(10, insets.bottom + 6), gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
-        {loginIdentityReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('请在上方浏览器内登录。Safari 登录状态不会自动共享；应用确认账号身份后才可同步。')}</Text>}
-        <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{t('Cue 继续按钮灰色时，请先完成页面中的安全验证并等待验证通过。')}</Text>
-        <PrimaryButton label={checking ? t('正在检查 Cue 账号…') : t('登录完成，检查并同步账号')} disabled={checking || !webSessionReady || !loginStoreId} onPress={() => void probeAccount()} />
-      </View> : null}
-    </KeyboardAvoidingView>}
+        {loginIdentityReady || authCookieReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{checking ? t('已检测到 Cue 会话，正在自动同步账号…') : t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('登录后会自动同步；若验证缓慢，可点右上角「Safari 登录」通过系统浏览器完成。')}</Text>}
+        <PrimaryButton label={checking ? t('正在检查 Cue 账号…') : t('登录完成，检查并同步账号')} disabled={checking || safariBusy || !webSessionReady || !loginStoreId} onPress={() => void probeAccount()} />
+      </View>
+    </View>}
   </Page>;
 }

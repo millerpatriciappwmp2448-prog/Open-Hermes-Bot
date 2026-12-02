@@ -1,11 +1,14 @@
+import AuthenticationServices
 import ExpoModulesCore
 import Foundation
 import Security
+import UIKit
 import WebKit
 
 private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   let onNavigation = EventDispatcher()
   let onOpenWindow = EventDispatcher()
+  let onProgress = EventDispatcher()
   let onError = EventDispatcher()
   let onLoadEnd = EventDispatcher()
   var storeId = ""
@@ -20,6 +23,9 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
   private var webView: WKWebView?
   private var popupViews: [ObjectIdentifier: WKWebView] = [:]
   private var activePopup: WKWebView?
+  private var progressObservation: NSKeyValueObservation?
+  private var loadingObservation: NSKeyValueObservation?
+  private var urlObservation: NSKeyValueObservation?
   private var lastBackSignal = 0
   private var lastForwardSignal = 0
   private var lastReloadSignal = 0
@@ -31,6 +37,38 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
     popupViews.values.forEach { $0.frame = bounds }
   }
 
+  @MainActor
+  private static func safariUserAgent() -> String {
+    let parts = UIDevice.current.systemVersion.split(separator: ".")
+    let major = parts.first.map(String.init) ?? "18"
+    let minor = parts.count > 1 ? String(parts[1]) : "0"
+    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(major)_\(minor) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(major).\(minor) Mobile/15E148 Safari/604.1"
+  }
+
+  private func observe(_ target: WKWebView) {
+    progressObservation?.invalidate()
+    loadingObservation?.invalidate()
+    urlObservation?.invalidate()
+    progressObservation = target.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+      Task { @MainActor [weak self, weak wv] in
+        guard let self, let wv else { return }
+        self.onProgress(["progress": wv.estimatedProgress, "loading": wv.isLoading])
+      }
+    }
+    loadingObservation = target.observe(\.isLoading, options: [.new]) { [weak self] wv, _ in
+      Task { @MainActor [weak self, weak wv] in
+        guard let self, let wv else { return }
+        self.onProgress(["progress": wv.estimatedProgress, "loading": wv.isLoading])
+      }
+    }
+    urlObservation = target.observe(\.url, options: [.new]) { [weak self] wv, _ in
+      Task { @MainActor [weak self, weak wv] in
+        guard let self, let wv else { return }
+        self.emitNavigation(for: wv)
+      }
+    }
+  }
+
   func update() {
     guard !storeId.isEmpty, UUID(uuidString: storeId) != nil, !sourceUrl.isEmpty else { return }
     if webView == nil || loadedStoreId != storeId {
@@ -39,16 +77,19 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
         popup.removeFromSuperview()
       }
       popupViews.removeAll()
+      progressObservation?.invalidate()
+      loadingObservation?.invalidate()
+      urlObservation?.invalidate()
       webView?.stopLoading()
       webView?.removeFromSuperview()
       let configuration = WKWebViewConfiguration()
       guard let identifier = UUID(uuidString: storeId) else { return }
       configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier)
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-      configuration.defaultWebpagePreferences.preferredContentMode = .mobile
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       let next = WKWebView(frame: bounds, configuration: configuration)
+      next.customUserAgent = Self.safariUserAgent()
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       next.scrollView.keyboardDismissMode = .interactive
       next.scrollView.contentInsetAdjustmentBehavior = .automatic
@@ -66,6 +107,7 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
       lastForwardSignal = forwardSignal
       lastReloadSignal = reloadSignal
       lastClosePopupSignal = closePopupSignal
+      observe(next)
       if let url = URL(string: sourceUrl) { next.load(URLRequest(url: url)) }
       return
     }
@@ -91,41 +133,73 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    guard let url = navigationAction.request.url, isAllowed(url) else {
+    if navigationAction.targetFrame?.isMainFrame == false {
+      decisionHandler(.allow)
+      return
+    }
+    if let url = navigationAction.request.url, url.scheme?.lowercased() == "cuedev" {
+      captureCueCallbackUrl(url, in: webView)
+      decisionHandler(.cancel)
+      return
+    }
+    guard let url = navigationAction.request.url, isAllowedMainFrame(url) else {
       decisionHandler(.cancel)
       return
     }
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
-    emitNavigation(for: webView)
+    emitNavigation(for: webView, pendingUrl: url)
     decisionHandler(.allow)
   }
 
+  private func captureCueCallbackUrl(_ url: URL, in webView: WKWebView) {
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+    let route = "\(components.host ?? "")\(components.path)".trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+    guard route == "oauth/desktop-callback",
+          let token = components.queryItems?.first(where: { $0.name == "token" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !token.isEmpty,
+          token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return }
+    let expiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
+    let entries: [(String, String)] = [("cue_session_id", ".cue.im"), ("session_id", ".manus.im")]
+    for (name, domain) in entries {
+      if let cookie = HTTPCookie(properties: [.domain: domain, .path: "/", .name: name, .value: token, .secure: "TRUE", .expires: expiry]) {
+        webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie, completionHandler: nil)
+      }
+    }
+  }
+
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    guard navigationAction.targetFrame == nil else { return nil }
+    guard navigationAction.targetFrame?.isMainFrame != true else { return nil }
     guard let url = navigationAction.request.url ?? URL(string: "about:blank") else { return nil }
-    guard isAllowed(url) else { return nil }
+    guard isAllowedMainFrame(url) else { return nil }
     onOpenWindow(["url": url.absoluteString])
     guard let identifier = UUID(uuidString: storeId),
           configuration.websiteDataStore.identifier == identifier else { return nil }
     let popup = WKWebView(frame: bounds, configuration: configuration)
+    popup.customUserAgent = Self.safariUserAgent()
     popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     popup.scrollView.keyboardDismissMode = .interactive
     popup.scrollView.delaysContentTouches = false
     popup.scrollView.canCancelContentTouches = true
+    popup.allowsBackForwardNavigationGestures = true
     popup.navigationDelegate = self
     popup.uiDelegate = self
     popupViews[ObjectIdentifier(popup)] = popup
     activePopup = popup
     addSubview(popup)
+    observe(popup)
+    emitNavigation(for: popup, pendingUrl: url)
     return popup
   }
 
   func webViewDidClose(_ webView: WKWebView) {
     popupViews.removeValue(forKey: ObjectIdentifier(webView))
-    if activePopup === webView { activePopup = nil }
+    if activePopup === webView { activePopup = popupViews.values.first }
     webView.stopLoading()
     webView.removeFromSuperview()
-    if let foregroundWebView { emitNavigation(for: foregroundWebView) }
+    if let foregroundWebView {
+      observe(foregroundWebView)
+      emitNavigation(for: foregroundWebView)
+    }
   }
 
   private func closeActivePopup() {
@@ -133,10 +207,51 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
     webViewDidClose(popup)
   }
 
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    var current = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? scene?.windows.first?.rootViewController
+    while let presented = current?.presentedViewController { current = presented }
+    return current
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+    guard let presenter = topViewController() else { completionHandler(); return }
+    let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+    presenter.present(alert, animated: true)
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+    guard let presenter = topViewController() else { completionHandler(false); return }
+    let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+    presenter.present(alert, animated: true)
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+    guard let presenter = topViewController() else { completionHandler(nil); return }
+    let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+    alert.addTextField { $0.text = defaultText }
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
+    presenter.present(alert, animated: true)
+  }
+
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
+    emitNavigation(for: webView)
+  }
+
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView)
     onLoadEnd([:])
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    webView.reload()
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -147,22 +262,39 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
     report(error)
   }
 
-  private func isAllowed(_ url: URL) -> Bool {
-    if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return true }
-    guard let scheme = url.scheme?.lowercased(), scheme == "https",
+  private func isAllowedMainFrame(_ url: URL) -> Bool {
+    let raw = url.absoluteString.lowercased()
+    if raw.isEmpty || raw.hasPrefix("about:") || raw.hasPrefix("blob:") || raw.hasPrefix("data:") { return true }
+    guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
           let host = url.host?.lowercased(), !host.isEmpty else { return false }
     return true
   }
 
   private var foregroundWebView: WKWebView? { activePopup ?? webView }
 
-  private func emitNavigation(for webView: WKWebView) {
-    onNavigation(["url": webView.url?.absoluteString ?? "", "canGoBack": webView.canGoBack, "canGoForward": webView.canGoForward, "isPopup": popupViews[ObjectIdentifier(webView)] != nil])
+  private func emitNavigation(for webView: WKWebView, pendingUrl: URL? = nil) {
+    let urlString = webView.url?.absoluteString ?? pendingUrl?.absoluteString ?? ""
+    onNavigation(["url": urlString, "canGoBack": webView.canGoBack, "canGoForward": webView.canGoForward, "isPopup": popupViews[ObjectIdentifier(webView)] != nil])
   }
 
   private func report(_ error: Error) {
     let value = error as NSError
     if value.code != NSURLErrorCancelled { onError(["message": error.localizedDescription]) }
+  }
+}
+
+@MainActor
+private final class CueWebAuthPresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
+  static var activeSession: ASWebAuthenticationSession?
+  static var activeContext: CueWebAuthPresentationContext?
+
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    if let window = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first {
+      return window
+    }
+    return ASPresentationAnchor()
   }
 }
 
@@ -241,7 +373,7 @@ public final class HermesCueModule: Module {
 
     View(CueAccountWebView.self) {
       ViewName("AccountWebView")
-      Events("onNavigation", "onOpenWindow", "onError", "onLoadEnd")
+      Events("onNavigation", "onOpenWindow", "onProgress", "onError", "onLoadEnd")
       Prop("storeId") { (view, value: String) in view.storeId = value }
       Prop("sourceUrl") { (view, value: String) in view.sourceUrl = value }
       Prop("allowedHosts") { (view, value: [String]) in view.allowedHosts = value }
@@ -331,6 +463,7 @@ public final class HermesCueModule: Module {
         throw self.error("Staged Cue account session not found. Sign in again.", code: 404)
       }
       do {
+        let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
         try self.saveCookieData(accountId: accountId, value: staged, staged: false)
         self.deleteCookieHeader(accountId: accountId, staged: true)
         self.lock.withLock {
@@ -338,7 +471,10 @@ public final class HermesCueModule: Module {
           self.activeAccountId = accountId
         }
         UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-        await self.restoreCookieHeader(staged, storeId: storeId, clearExisting: true)
+        let liveCookies = await self.cookies(storeId: storeId)
+        if liveCookies.isEmpty || previousStoreId != storeId && Self.sessionToken(in: liveCookies) == nil {
+          await self.restoreCookieHeader(staged, storeId: storeId, clearExisting: true)
+        }
         await self.cookieMutationGate.release()
       } catch {
         await self.cookieMutationGate.release()
@@ -466,6 +602,81 @@ public final class HermesCueModule: Module {
     AsyncFunction("hasLoginSession") { (storeId: String) async -> Bool in
       guard UUID(uuidString: storeId) != nil else { return false }
       return !(await self.cookies(storeId: storeId)).isEmpty
+    }
+
+    AsyncFunction("hasAuthCookie") { (storeId: String) async -> Bool in
+      guard UUID(uuidString: storeId) != nil else { return false }
+      return Self.sessionToken(in: await self.cookies(storeId: storeId)) != nil
+    }
+
+    AsyncFunction("startSystemBrowserLogin") { (storeId: String, preferEphemeral: Bool) async throws -> [String: Any] in
+      guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Cue login store", code: 400) }
+      let token = try await Self.runSystemBrowserLogin(preferEphemeral: preferEphemeral)
+      await self.cookieMutationGate.acquire()
+      self.lock.withLock {
+        self.activeLoginStoreId = storeId
+      }
+      let cookieExpiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
+      let sessionCookies: [(name: String, domain: String)] = [
+        ("cue_session_id", ".cue.im"),
+        ("session_id", ".manus.im")
+      ]
+      for entry in sessionCookies {
+        let props: [HTTPCookiePropertyKey: Any] = [
+          .domain: entry.domain,
+          .path: "/",
+          .name: entry.name,
+          .value: token,
+          .secure: "TRUE",
+          .expires: cookieExpiry
+        ]
+        if let cookie = HTTPCookie(properties: props) {
+          await self.setCookie(cookie, storeId: storeId)
+        }
+      }
+      await self.cookieMutationGate.release()
+      return ["ok": true]
+    }
+
+    AsyncFunction("importSessionCookies") { (storeId: String, entries: [[String: Any]]) async throws -> Void in
+      guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Cue login store", code: 400) }
+      let defaultExpiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
+      var cookiesToSet: [HTTPCookie] = []
+      var primaryToken: String?
+      for row in entries {
+        guard let name = (row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              let value = (row["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { continue }
+        let rawDomain = (row["domain"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ".cue.im"
+        let cleanDomain = rawDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard cleanDomain == "cue.im" || cleanDomain.hasSuffix(".cue.im") || cleanDomain == "manus.im" || cleanDomain.hasSuffix(".manus.im") else { continue }
+        let domain = rawDomain.isEmpty ? ".cue.im" : rawDomain
+        let path = (row["path"] as? String)?.isEmpty == false ? (row["path"] as? String ?? "/") : "/"
+        let expiry = (row["expires"] as? Double).flatMap { $0 > Date().timeIntervalSince1970 ? Date(timeIntervalSince1970: $0) : nil } ?? defaultExpiry
+        let props: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: path, .name: name, .value: value, .secure: "TRUE", .expires: expiry]
+        if let cookie = HTTPCookie(properties: props) {
+          cookiesToSet.append(cookie)
+          if primaryToken == nil, Self.isCueSessionCookieName(name) { primaryToken = value }
+        }
+      }
+      guard !cookiesToSet.isEmpty else { throw self.error("No valid Cue session cookie or token found.", code: 400) }
+      if let token = primaryToken {
+        if !cookiesToSet.contains(where: { $0.domain.lowercased().contains("cue.im") && $0.name == "cue_session_id" }),
+           let cookie = HTTPCookie(properties: [.domain: ".cue.im", .path: "/", .name: "cue_session_id", .value: token, .secure: "TRUE", .expires: defaultExpiry]) {
+          cookiesToSet.append(cookie)
+        }
+        if !cookiesToSet.contains(where: { $0.domain.lowercased().contains("manus.im") && $0.name == "session_id" }),
+           let cookie = HTTPCookie(properties: [.domain: ".manus.im", .path: "/", .name: "session_id", .value: token, .secure: "TRUE", .expires: defaultExpiry]) {
+          cookiesToSet.append(cookie)
+        }
+      }
+      await self.cookieMutationGate.acquire()
+      self.lock.withLock {
+        self.activeLoginStoreId = storeId
+      }
+      for cookie in cookiesToSet {
+        await self.setCookie(cookie, storeId: storeId)
+      }
+      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("startSocket") { (accountId: String, sessionId: String) async throws -> Void in
@@ -630,13 +841,85 @@ public final class HermesCueModule: Module {
     }
   }
 
+  @MainActor
+  private static func runSystemBrowserLogin(preferEphemeral: Bool) async throws -> String {
+    var nonceBytes = [UInt8](repeating: 0, count: 16)
+    let status = SecRandomCopyBytes(kSecRandomDefault, nonceBytes.count, &nonceBytes)
+    if status != errSecSuccess {
+      var generator = SystemRandomNumberGenerator()
+      nonceBytes = nonceBytes.map { _ in UInt8.random(in: 0...UInt8.max, using: &generator) }
+    }
+    let nonce = nonceBytes.map { String(format: "%02x", $0) }.joined()
+    var redirectComponents = URLComponents(string: "https://cue.im/login-success")
+    redirectComponents?.queryItems = [
+      URLQueryItem(name: "desktopAgents", value: "1"),
+      URLQueryItem(name: "agentsScheme", value: "cuedev"),
+      URLQueryItem(name: "nonce", value: nonce)
+    ]
+    var loginComponents = URLComponents(string: "https://cue.im/login")
+    loginComponents?.queryItems = [
+      URLQueryItem(name: "from", value: "desktop"),
+      URLQueryItem(name: "desktopAgents", value: "1"),
+      URLQueryItem(name: "agentsScheme", value: "cuedev"),
+      URLQueryItem(name: "nonce", value: nonce),
+      URLQueryItem(name: "redirectUrl", value: redirectComponents?.url?.absoluteString ?? "https://cue.im/login-success")
+    ]
+    guard let loginUrl = loginComponents?.url else {
+      throw NSError(domain: "HermesCue", code: 500, userInfo: [NSLocalizedDescriptionKey: "Invalid Cue browser login URL"])
+    }
+    CueWebAuthPresentationContext.activeSession?.cancel()
+    CueWebAuthPresentationContext.activeSession = nil
+    CueWebAuthPresentationContext.activeContext = nil
+    return try await withCheckedThrowingContinuation { continuation in
+      let context = CueWebAuthPresentationContext()
+      let session = ASWebAuthenticationSession(url: loginUrl, callbackURLScheme: "cuedev") { callbackUrl, authError in
+        Task { @MainActor in
+          CueWebAuthPresentationContext.activeSession = nil
+          CueWebAuthPresentationContext.activeContext = nil
+        }
+        if let authError {
+          continuation.resume(throwing: authError)
+          return
+        }
+        guard let callbackUrl,
+              let components = URLComponents(url: callbackUrl, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "cuedev" else {
+          continuation.resume(throwing: NSError(domain: "HermesCue", code: 400, userInfo: [NSLocalizedDescriptionKey: "Cue Safari login did not return a valid callback."]))
+          return
+        }
+        let route = "\(components.host ?? "")\(components.path)".trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        guard route == "oauth/desktop-callback" else {
+          continuation.resume(throwing: NSError(domain: "HermesCue", code: 400, userInfo: [NSLocalizedDescriptionKey: "Unexpected Cue callback route."]))
+          return
+        }
+        let items = components.queryItems ?? []
+        let returnedNonce = items.first(where: { $0.name == "nonce" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let token = items.first(where: { $0.name == "token" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard returnedNonce == nonce, !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+          continuation.resume(throwing: NSError(domain: "HermesCue", code: 401, userInfo: [NSLocalizedDescriptionKey: "Cue Safari callback token verification failed."]))
+          return
+        }
+        continuation.resume(returning: token)
+      }
+      session.presentationContextProvider = context
+      session.prefersEphemeralWebBrowserSession = preferEphemeral
+      CueWebAuthPresentationContext.activeSession = session
+      CueWebAuthPresentationContext.activeContext = context
+      if !session.start() {
+        CueWebAuthPresentationContext.activeSession = nil
+        CueWebAuthPresentationContext.activeContext = nil
+        continuation.resume(throwing: NSError(domain: "HermesCue", code: 500, userInfo: [NSLocalizedDescriptionKey: "Unable to start Safari authentication session."]))
+      }
+    }
+  }
+
   private func currentCredentials(host: String, path: String) async -> (cookieHeader: String, sessionToken: String?, accountId: String)? {
     await cookieMutationGate.acquire()
     let values = await cookies()
     let accountId = currentAccount()
     if !accountId.isEmpty, !values.isEmpty { try? saveCookieHeader(accountId: accountId, cookies: values) }
-    let header = Self.cookieHeader(values, host: host, path: path)
-    let token = Self.sessionToken(in: header ?? "")
+    let header = Self.apiCookieHeader(values, host: host, path: path)
+    let token = Self.sessionToken(in: values) ?? Self.sessionToken(in: header ?? "")
     await cookieMutationGate.release()
     guard let header else { return nil }
     return (header, token, accountId)
@@ -646,19 +929,8 @@ public final class HermesCueModule: Module {
 
   private func verifyAccountIdentity(accountId: String, storeId: String) async -> CueAccountIdentityCheck {
     let initialCookies = await cookies(storeId: storeId)
-    guard let cookieHeader = Self.cookieHeader(initialCookies, host: "api.manus.im", path: "/") else { return .inconclusive }
-    guard let url = URL(string: "https://api.manus.im/api/user/self") else { return .inconclusive }
-    var request = URLRequest(url: url)
-    request.httpMethod = "GET"
-    request.timeoutInterval = 20
-    request.setValue("application/json", forHTTPHeaderField: "Accept")
-    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-    if let token = Self.sessionToken(in: cookieHeader) { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-    guard let (data, response) = try? await accountSession.data(for: request), let http = response as? HTTPURLResponse else { return .inconclusive }
-    if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
-    guard http.statusCode == 200,
-          Self.cookieHeader(await cookies(storeId: storeId), host: "api.manus.im", path: "/") != nil,
-          let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .inconclusive }
+    guard let cookieHeader = Self.apiCookieHeader(initialCookies, host: "api.manus.im", path: "/") else { return .inconclusive }
+    let token = Self.sessionToken(in: initialCookies) ?? Self.sessionToken(in: cookieHeader)
     func identity(_ value: [String: Any]) -> String? {
       for key in ["id", "userId", "user_id", "viewerId", "viewer_id", "email"] {
         if let candidate = value[key], !(candidate is NSNull) {
@@ -668,24 +940,49 @@ public final class HermesCueModule: Module {
       }
       return nil
     }
-    for key in ["user", "viewer", "data"] {
-      if let nested = payload[key] as? [String: Any], let result = identity(nested) {
+    let endpoints: [(path: String, method: String)] = [
+      ("/user.v1.UserService/GetUser", "POST"),
+      ("/user.v1.UserService/GetMe", "POST"),
+      ("/api/user/self", "GET")
+    ]
+    for endpoint in endpoints {
+      guard let url = URL(string: "https://api.manus.im\(endpoint.path)") else { continue }
+      var request = URLRequest(url: url)
+      request.httpMethod = endpoint.method
+      request.timeoutInterval = 20
+      request.setValue("application/json", forHTTPHeaderField: "Accept")
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+      request.setValue("ios", forHTTPHeaderField: "x-client-type")
+      request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
+      request.setValue("manus-agents", forHTTPHeaderField: "x-product-name")
+      request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+      if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+      if endpoint.method == "POST" { request.httpBody = Data("{}".utf8) }
+      guard let (data, response) = try? await accountSession.data(for: request), let http = response as? HTTPURLResponse else { continue }
+      if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
+      guard http.statusCode == 200,
+            Self.apiCookieHeader(await cookies(storeId: storeId), host: "api.manus.im", path: "/") != nil,
+            let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+      for key in ["user", "viewer", "data"] {
+        if let nested = payload[key] as? [String: Any], let result = identity(nested) {
+          return result == accountId ? .matching : .mismatched
+        }
+      }
+      if let result = identity(payload) {
         return result == accountId ? .matching : .mismatched
       }
     }
-    guard let result = identity(payload) else { return .inconclusive }
-    return result == accountId ? .matching : .mismatched
+    return .inconclusive
   }
 
   private func accountCookieHeader(accountId: String, host: String, path: String) async -> String? {
     if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
       let values = await cookies(storeId: storeId)
-      if values.isEmpty { return nil }
-      if let header = Self.cookieHeader(values, host: host, path: path) {
+      if !values.isEmpty, let header = Self.apiCookieHeader(values, host: host, path: path) {
         try? saveCookieHeader(accountId: accountId, cookies: values)
         return header
       }
-      return nil
     }
     return loadCookieHeader(accountId: accountId, host: host, path: path)
   }
@@ -920,13 +1217,80 @@ public final class HermesCueModule: Module {
     }
     tasks.forEach { $0.cancel(with: .normalClosure, reason: nil) }
   }
+  private static func isCueSessionCookieName(_ name: String) -> Bool {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return false }
+    if ["cue_session_id", "session_id", "cue_session", "__Secure-cue.session_token", "__Secure-better-auth.session_token"].contains(trimmed) {
+      return true
+    }
+    let lower = trimmed.lowercased()
+    return (lower.hasPrefix("cue") || lower.hasPrefix("manus")) && (lower.contains("session") || lower.contains("token") || lower.contains("auth"))
+  }
+
+  private static func sessionToken(in cookies: [HTTPCookie]) -> String? {
+    func originRank(_ domain: String) -> Int {
+      let clean = domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+      if clean == "cue.im" { return 4 }
+      if clean.hasSuffix(".cue.im") { return 3 }
+      if clean == "manus.im" || clean.hasSuffix(".manus.im") { return 2 }
+      return 0
+    }
+    func nameRank(_ name: String) -> Int {
+      switch name {
+      case "cue_session_id": return 4
+      case "session_id": return 3
+      case "__Secure-cue.session_token": return 2
+      case "__Secure-better-auth.session_token": return 1
+      default: return 0
+      }
+    }
+    let candidates = cookies.filter { cookie in
+      !cookie.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+      isCueSessionCookieName(cookie.name) &&
+      originRank(cookie.domain) > 0 &&
+      (cookie.expiresDate.map { $0 > Date() } ?? true)
+    }.sorted { lhs, rhs in
+      let lo = originRank(lhs.domain), ro = originRank(rhs.domain)
+      if lo != ro { return lo > ro }
+      let ln = nameRank(lhs.name), rn = nameRank(rhs.name)
+      if ln != rn { return ln > rn }
+      return lhs.path.count < rhs.path.count
+    }
+    return candidates.first?.value.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   private static func sessionToken(in cookieHeader: String) -> String? {
-    let names: Set<String> = ["cue_session_id", "session_id", "__Secure-cue.session_token", "__Secure-better-auth.session_token"]
+    let names: [String] = ["cue_session_id", "session_id", "cue_session", "__Secure-cue.session_token", "__Secure-better-auth.session_token"]
+    var found: [String: String] = [:]
     for item in cookieHeader.split(separator: ";") {
       let pair = item.split(separator: "=", maxSplits: 1).map(String.init)
-      if pair.count == 2, names.contains(pair[0].trimmingCharacters(in: .whitespaces)) { return pair[1].trimmingCharacters(in: .whitespaces) }
+      if pair.count == 2 {
+        let key = pair[0].trimmingCharacters(in: .whitespaces)
+        let val = pair[1].trimmingCharacters(in: .whitespaces)
+        if !val.isEmpty, isCueSessionCookieName(key) { found[key] = val }
+      }
     }
-    return nil
+    for name in names {
+      if let value = found[name] { return value }
+    }
+    return found.values.first
+  }
+
+  private static func apiCookieHeader(_ cookies: [HTTPCookie], host: String, path: String) -> String? {
+    let baseHeader = Self.cookieHeader(cookies, host: host, path: path)
+    let normalizedHost = host.lowercased()
+    guard normalizedHost == "api.manus.im" || normalizedHost.hasSuffix(".manus.im") else {
+      return baseHeader
+    }
+    guard let token = Self.sessionToken(in: cookies), !token.isEmpty else {
+      return baseHeader
+    }
+    if let baseHeader, !baseHeader.isEmpty {
+      let existingNames = Set(baseHeader.split(separator: ";").compactMap { $0.split(separator: "=", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) })
+      if existingNames.contains("session_id") { return baseHeader }
+      return "session_id=\(token); \(baseHeader)"
+    }
+    return "session_id=\(token)"
   }
   private func saveCookieHeader(accountId: String, cookies: [HTTPCookie], staged: Bool = false) throws {
     let rows: [[String: Any]] = cookies.map { cookie in
@@ -956,7 +1320,7 @@ public final class HermesCueModule: Module {
         if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
         return HTTPCookie(properties: properties)
       }
-      return Self.cookieHeader(cookies, host: host, path: path)
+      return Self.apiCookieHeader(cookies, host: host, path: path)
     }
     return stored
   }

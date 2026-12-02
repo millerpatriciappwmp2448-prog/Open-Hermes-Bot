@@ -295,3 +295,45 @@ test('dictation appends to an existing draft and the microphone stays next to se
   const separator = localeTag().startsWith('zh') ? '' : ' ';
   assert.equal(draftOf(tree), `提醒我${separator}明天九点开会`);
 });
+
+test('native bot chat surfaces inline auth recovery checkpoint and resends last user message', async () => {
+  const cueBot = {
+    id: 'native:cue:u1', name: 'Cue Work', shape: 'cercle', color: '#8b5cf6', role: 'Cue', session: 's1',
+    nativeBinding: { id: 'native:cue:u1', provider: 'cue', accountId: 'u1', agentId: 'a1', sessionId: 's1', name: 'Cue Work' },
+  };
+  const cueThread = { id: 'bot:native:cue:u1', botId: cueBot.id, kind: 'bot', name: cueBot.name, preview: '', time: '', threadModel: '' };
+  const sent = [];
+  const navigated = [];
+  const oldNavigate = harness.navigation.navigate;
+  harness.navigation.navigate = (...args) => navigated.push(args);
+  try {
+    fixture({
+      bots: [cueBot],
+      threads: [cueThread],
+      botById: (id) => id === cueBot.id ? cueBot : undefined,
+      threadById: (id) => id === cueThread.id ? cueThread : undefined,
+      loadNativeHistory: async () => {},
+      messages: {
+        [cueThread.id]: [
+          { id: 'm1', from: 'user', text: 'Summarize my roadmap' },
+          { id: 'm2', from: cueBot.id, text: 'No Cue website session found (401)', failed: true },
+        ],
+      },
+      send: (tid, payload) => sent.push([tid, payload]),
+    });
+    const tree = await mount(chat(cueThread.id));
+    const card = tree.root.findByProps({ testID: 'native-auth-checkpoint' });
+    const cardButtons = card.findAllByType('Pressable');
+    assert.equal(cardButtons.length, 3, 'Cue auth checkpoint offers Re-verify, Safari, and Retry send');
+    await press(cardButtons[0]);
+    await press(cardButtons[1]);
+    await press(cardButtons[2]);
+    assert.deepEqual(navigated, [
+      ['CueAgents', { accountId: 'u1' }],
+      ['CueAgents', { accountId: 'u1', loginMethod: 'safari' }],
+    ]);
+    assert.deepEqual(sent, [[cueThread.id, { text: 'Summarize my roadmap' }]]);
+  } finally {
+    harness.navigation.navigate = oldNavigate;
+  }
+});

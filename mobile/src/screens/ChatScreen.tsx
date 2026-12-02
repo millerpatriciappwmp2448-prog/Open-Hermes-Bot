@@ -33,6 +33,11 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function isNativeAuthFailure(text?: string): boolean {
+  if (!text) return false;
+  return /401|403|sign in|unauthorized|session not found|no cue website session|no active muse|credential|cookie|过期|重新登录|重新授权|未登录/i.test(text);
+}
+
 /** The @ that names a bot of the round, in the bubble's own colour. */
 function MessageText({ text, users, style }: { text: string; users: Bot[]; style: object }) {
   const { styles } = useStyles();
@@ -155,6 +160,34 @@ export function ChatScreen({ route, navigation }: Props) {
   const turns = messages[thread.id] ?? [];
   const meta = CHAT_EVENTS[thread.id];
   const isGroup = thread.kind === 'group';
+  const nativeBinding = !isGroup ? bot?.nativeBinding : undefined;
+  const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
+  const showAuthCheckpoint = Boolean(
+    nativeBinding &&
+    lastTurn &&
+    lastTurn.from !== 'user' &&
+    !lastTurn.notice &&
+    lastTurn.failed &&
+    isNativeAuthFailure(lastTurn.text),
+  );
+  const lastUserPrompt = (() => {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].from === 'user' && turns[i].text.trim()) return turns[i].text.trim();
+    }
+    return '';
+  })();
+  const headerBadge = nativeBinding?.provider === 'cue'
+    ? { label: 'Cue', bg: '#8b5cf622', color: '#9b87f5' }
+    : nativeBinding?.provider === 'muse'
+      ? { label: 'Muse', bg: '#2563eb22', color: '#5796ff' }
+      : bot?.capabilities?.includes('codex-supervisor')
+        ? { label: 'Codex', bg: C.selected, color: C.green }
+        : null;
+  const starterPrompts = bot?.capabilities?.includes('codex-supervisor')
+    ? [t('查看当前监督进度'), t('总结最近一次改动')]
+    : nativeBinding
+      ? [t('帮我整理今天的工作重点'), t('调研一个主题并输出结构化结论'), t('帮我审阅一段文案或代码')]
+      : [t('帮我拆解今天最重要的 3 件事'), t('针对一个想法做利弊分析'), t('总结最近的工作进展')];
   // In a group, each agent's newest message keeps a live face; older ones stay
   // still so a long history does not redraw dozens of faces every frame.
   const liveFaces = new Set<string>();
@@ -282,6 +315,11 @@ export function ChatScreen({ route, navigation }: Props) {
                 <Text style={styles.chatName} numberOfLines={1}>
                   {thread.name}
                 </Text>
+                {headerBadge ? (
+                  <View style={[styles.headerBadge, { backgroundColor: headerBadge.bg }]}>
+                    <Text style={[styles.headerBadgeText, { color: headerBadge.color }]}>{headerBadge.label}</Text>
+                  </View>
+                ) : null}
               </View>
             </Pressable>
           </View>
@@ -316,14 +354,89 @@ export function ChatScreen({ route, navigation }: Props) {
           ) : null}
 
           {turns.length === 0 ? (
-            <Text style={styles.empty}>
-              {bot?.capabilities?.includes('codex-supervisor')
-                ? t('告诉我需要监督的 Codex 会话和目标，我会持续跟进、自动续做并检查工作。')
-                : t("还没有消息，发送第一条消息开始聊天。智能体的记忆保存在服务器上。")}
-            </Text>
+            <View testID="chat-starter-prompts" style={styles.emptyHero}>
+              {isGroup ? (
+                <BloubGroup members={faces} size={64} active={false} />
+              ) : (
+                <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={66} animated />
+              )}
+              <Text style={styles.emptyTitle}>{thread.name}</Text>
+              <Text style={styles.empty}>
+                {bot?.capabilities?.includes('codex-supervisor')
+                  ? t('告诉我需要监督的 Codex 会话和目标，我会持续跟进、自动续做并检查工作。')
+                  : nativeBinding
+                    ? t('已绑定手机独立原生会话，直接发送任务即可开始协作。')
+                    : t("还没有消息，发送第一条消息开始聊天。智能体的记忆保存在服务器上。")}
+              </Text>
+              <View style={styles.starterList}>
+                {starterPrompts.map((promptText) => (
+                  <Pressable
+                    key={promptText}
+                    accessibilityRole="button"
+                    onPress={() => delivery({ text: promptText })}
+                    style={({ pressed }) => [styles.starterChip, pressed && { opacity: 0.65 }]}
+                  >
+                    <Text style={styles.starterChipText}>{promptText}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
           ) : null}
 
           {turns.map(renderMessage)}
+
+          {showAuthCheckpoint && nativeBinding ? (
+            <View testID="native-auth-checkpoint" style={styles.checkpointCard}>
+              <View style={styles.checkpointHeader}>
+                <View style={[styles.checkpointEmblem, { backgroundColor: nativeBinding.provider === 'cue' ? '#8b5cf622' : '#2563eb22' }]}>
+                  <Text style={[styles.checkpointLetter, { color: nativeBinding.provider === 'cue' ? '#9b87f5' : '#5796ff' }]}>
+                    {nativeBinding.provider === 'cue' ? 'C' : 'M'}
+                  </Text>
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.checkpointTitle}>
+                    {t('{0} 会话需要重新验证', { '0': nativeBinding.provider === 'cue' ? 'Cue' : 'Muse' })}
+                  </Text>
+                  <Text style={styles.checkpointCopy}>
+                    {t('完成验证后返回此页，点「重试发送」即可续发上一条消息。')}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.checkpointActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    if (nativeBinding.provider === 'cue') {
+                      navigation.navigate('CueAgents', { accountId: nativeBinding.accountId });
+                    } else {
+                      navigation.navigate('MuseAgents', { accountId: nativeBinding.accountId });
+                    }
+                  }}
+                  style={styles.checkpointPrimary}
+                >
+                  <Text style={styles.checkpointPrimaryText}>{t('重新验证账号')}</Text>
+                </Pressable>
+                {nativeBinding.provider === 'cue' ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => navigation.navigate('CueAgents', { accountId: nativeBinding.accountId, loginMethod: 'safari' })}
+                    style={styles.checkpointSecondary}
+                  >
+                    <Text style={styles.checkpointSecondaryText}>{t('Safari 登录')}</Text>
+                  </Pressable>
+                ) : null}
+                {lastUserPrompt ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => delivery({ text: lastUserPrompt })}
+                    style={styles.checkpointSecondary}
+                  >
+                    <Text style={styles.checkpointSecondaryText}>{t('重试发送')}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
 
           {meta?.typing || thread.typing ? (
             <View style={styles.typing}>
@@ -396,8 +509,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
     boxShadow: '0px 3px 12px rgba(0,0,0,0.04)',
   },
-  chatTitles: { flexShrink: 1, minWidth: 0 },
-  chatName: { color: C.text, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  chatTitles: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  chatName: { color: C.text, fontSize: 15, fontWeight: '600', letterSpacing: -0.2, flexShrink: 1 },
+  headerBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, flexShrink: 0 },
+  headerBadgeText: { fontSize: 9.5, fontWeight: '700' },
   navCenter: { flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center' },
   navPlaceholder: { width: 40, flexShrink: 0 },
 
@@ -405,7 +520,39 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bodyContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
   event: { marginBottom: 6, color: INK.faint, fontSize: 12, textAlign: 'center' },
   time: { marginBottom: 20, color: INK.meta, fontSize: 12, textAlign: 'center' },
-  empty: { color: INK.quiet, fontSize: 13, lineHeight: 19, textAlign: 'center', paddingHorizontal: 20, marginTop: 24 },
+  emptyHero: { alignItems: 'center', paddingTop: 28, paddingBottom: 12, paddingHorizontal: 14, gap: 8 },
+  emptyTitle: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3, marginTop: 4 },
+  empty: { color: INK.quiet, fontSize: 12.5, lineHeight: 18.5, textAlign: 'center', maxWidth: 270 },
+  starterList: { width: '100%', gap: 7, marginTop: 12 },
+  starterChip: {
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderRadius: 13,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  starterChipText: { color: C.text, fontSize: 13, fontWeight: '500' },
+  checkpointCard: {
+    marginTop: 4,
+    marginBottom: 12,
+    padding: 13,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: '#f59e0b55',
+    gap: 10,
+  },
+  checkpointHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  checkpointEmblem: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  checkpointLetter: { fontSize: 15, fontWeight: '800' },
+  checkpointTitle: { color: C.text, fontSize: 13.5, fontWeight: '700' },
+  checkpointCopy: { color: INK.quiet, fontSize: 11.5, lineHeight: 16 },
+  checkpointActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  checkpointPrimary: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text },
+  checkpointPrimaryText: { color: C.bg, fontSize: 12, fontWeight: '600' },
+  checkpointSecondary: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.field, borderWidth: 1, borderColor: C.line },
+  checkpointSecondaryText: { color: C.text, fontSize: 12, fontWeight: '600' },
 
   msg: { width: '100%', marginBottom: 12 },
   msgUser: { alignItems: 'flex-end' },
@@ -467,3 +614,4 @@ function toolLabel(tool: string): string {
   }
   return t("正在使用工具：{0}", {"0": name});
 }
+

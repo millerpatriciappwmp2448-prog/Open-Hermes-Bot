@@ -15,6 +15,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 }).outputText, filename);
 const { nativeLoginFailureDisposition, nativeLoginRetryDelayMs } = require('../src/nativeLogin.ts');
 const { nativeAccountIdentity, nativeAccountMatches } = require('../src/nativeAccountIdentity.ts');
+const { parseCueCredentialCookies, parseMuseCredentialCookies } = require('../src/nativeCredentials.ts');
 
 assert.match(cue, /private func accountCookieHeader\(accountId: String, host: String, path: String\) async -> String\?[\s\S]*?UserDefaults\.standard\.string\(forKey: accountStoreKey\(accountId\)\)[\s\S]*?cookies\(storeId: storeId\)[\s\S]*?loadCookieHeader\(accountId: accountId, host: host, path: path\)/);
 assert.doesNotMatch(cue, /accountId == "cue-primary"\s*\{/);
@@ -29,10 +30,11 @@ assert.match(cueCurrentRequest, /persistResponseCookies\(response, accountId: cr
 assert.match(cue, /stagedHttp\([\s\S]*?persistResponseCookies\(response, accountId: accountId, staged: true\)/);
 assert.match(cue, /private func persistResponseCookies\([\s\S]*?await cookieMutationGate\.acquire\(\)[\s\S]*?if !staged, let storeId[\s\S]*?await setCookie\(cookie, storeId: storeId\)[\s\S]*?saveCookieData\(accountId: accountId, value: value, staged: staged\)/, 'Cue cookie rotation must update only the selected account partition and Keychain record');
 assert.doesNotMatch(cue, /URLSession\.shared\.data\(for: request\)/);
-assert.match(cue, /private func loadCookieHeader\(accountId: String, host: String = "api\.manus\.im", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?JSONSerialization\.jsonObject\(with: data\) as\? \[\[String: Any\]\][\s\S]*?return Self\.cookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
+assert.match(cue, /private func loadCookieHeader\(accountId: String, host: String = "api\.manus\.im", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?JSONSerialization\.jsonObject\(with: data\) as\? \[\[String: Any\]\][\s\S]*?return Self\.apiCookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
 assert.match(cue, /private static func cookieHeader\(_ cookies: \[HTTPCookie\], host: String, path: String\) -> String\?[\s\S]*?cookie\.domain\.hasPrefix\("\."\)[\s\S]*?pathMatches[\s\S]*?expiresDate[\s\S]*?sorted \{ \$0\.path\.count > \$1\.path\.count \}/);
+assert.match(cue, /private static func apiCookieHeader\(_ cookies: \[HTTPCookie\], host: String, path: String\) -> String\?[\s\S]*?session_id=\\\(token\)/, 'Cue mirrors .cue.im session tokens onto api.manus.im requests');
 assert.match(cue, /let credentials = await self\.currentCredentials\(host: "api\.manus\.im", path: requestPath\)/);
-assert.match(cue, /private func currentCredentials\(host: String, path: String\)[\s\S]*?cookieMutationGate\.acquire\(\)[\s\S]*?currentAccount\(\)[\s\S]*?saveCookieHeader\(accountId: accountId, cookies: values\)[\s\S]*?sessionToken\(in: header/);
+assert.match(cue, /private func currentCredentials\(host: String, path: String\)[\s\S]*?cookieMutationGate\.acquire\(\)[\s\S]*?currentAccount\(\)[\s\S]*?saveCookieHeader\(accountId: accountId, cookies: values\)[\s\S]*?sessionToken\(in:/);
 assert.match(cue, /private actor CueCookieMutationGate/);
 for (const method of ['captureAccount', 'activateAccount', 'clearLoginSession', 'signOut']) {
   const start = cue.indexOf(`AsyncFunction("${method}")`);
@@ -49,7 +51,7 @@ assert.match(muse, /private lazy var accountSession: URLSession[\s\S]*?URLSessio
 assert.doesNotMatch(muse, /URLSession\.shared\.data\(for:/);
 assert.match(muse, /private func loadCookieHeader\(_ id: String, host: String = "muse\.ai", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?JSONSerialization\.jsonObject\(with: data\) as\? \[\[String: Any\]\][\s\S]*?return Self\.cookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
 assert.match(muse, /private static func cookieHeader\(_ cookies: \[HTTPCookie\], host: String, path: String\) -> String\?[\s\S]*?cookie\.domain\.hasPrefix\("\."\)[\s\S]*?pathMatches[\s\S]*?expiresDate[\s\S]*?sorted \{ \$0\.path\.count > \$1\.path\.count \}/);
-assert.match(cue, /private func accountCookieHeader\(accountId: String, host: String, path: String\) async -> String\?[\s\S]*?if let storeId = UserDefaults\.standard\.string\(forKey: accountStoreKey\(accountId\)\)[\s\S]*?if let header = Self\.cookieHeader\(values, host: host, path: path\)[\s\S]*?return loadCookieHeader\(accountId: accountId, host: host, path: path\)/);
+assert.match(cue, /private func accountCookieHeader\(accountId: String, host: String, path: String\) async -> String\?[\s\S]*?if let storeId = UserDefaults\.standard\.string\(forKey: accountStoreKey\(accountId\)\)[\s\S]*?if !values\.isEmpty, let header = Self\.apiCookieHeader\(values, host: host, path: path\)[\s\S]*?return loadCookieHeader\(accountId: accountId, host: host, path: path\)/);
 assert.match(cue, /private func persistResponseCookies\(_ response: HTTPURLResponse, accountId: String, staged: Bool = false\)[\s\S]*?rows\.removeAll/);
 assert.match(muse, /guard let saved = await accountCookieHeader\(accountId: accountId, host: "muse\.ai", path: requestPath, staged: staged\), !saved\.isEmpty/);
 assert.match(muse, /let configuration = URLSessionConfiguration\.ephemeral[\s\S]*?configuration\.httpCookieStorage = nil[\s\S]*?configuration\.httpShouldSetCookies = false[\s\S]*?let session = URLSession\(configuration: configuration\)[\s\S]*?session\.webSocketTask\(with: request\)/);
@@ -89,7 +91,7 @@ assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'cueNative.ts'), 
 assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'museNative.ts'), 'utf8'), /hasLoginSession\(storeId: string\): Promise<boolean>/);
 assert.match(cueScreen, /const hasAppLogin = await retryNativeLoginCheck\([\s\S]*?cueNative\.hasLoginSession\(loginStoreId\)[\s\S]*?if \(!hasAppLogin\)[\s\S]*?Safari 登录态不会自动共享/);
 assert.match(cueScreen, /const hasAppLogin = await cueNative\.hasLoginSession\(loginStoreId\);\s*if \(active\) setLoginCookieReady\(hasAppLogin\);/, 'Cue browser login status only observes the selected isolated cookie store');
-assert.match(cueScreen, /disabled=\{checking \|\| !webSessionReady \|\| !loginStoreId\}/, 'Cue manual sync stays available even if the cookie probe is inconclusive');
+assert.match(cueScreen, /disabled=\{checking \|\| safariBusy \|\| !webSessionReady \|\| !loginStoreId\}/, 'Cue manual sync stays available even if the cookie probe is inconclusive');
 assert.match(cueScreen, /if \(!loginStoreId\) \{[\s\S]*?Cue 登录页尚未准备好[\s\S]*?return false;[\s\S]*?await markSyncCheckpoint\('检查应用内登录 Cookie'\)/, 'Cue sync must stop before native requests when no isolated login store is ready');
 assert.match(museScreen, /const hasAppLogin = await retryNativeLoginCheck\([\s\S]*?museNative\.hasLoginSession\(loginStoreId\)[\s\S]*?if \(!hasAppLogin\)[\s\S]*?Safari 登录态不会自动共享/);
 assert.match(museScreen, /const hasAppLogin = await museNative\.hasLoginSession\(loginStoreId\);\s*if \(active\) setLoginCookieReady\(hasAppLogin\);/, 'Muse browser login status only observes the selected isolated cookie store');
@@ -102,7 +104,7 @@ assert.match(cueScreen, /Cue 同步在阶段“\{0\}”失败：\{1\}/, 'the cur
 assert.match(museScreen, /上次 Muse 账号同步意外中断（阶段：\{0\}）/);
 assert.match(museScreen, /hermes\.muse\.sync-checkpoint/);
 assert.match(museScreen, /Muse 同步在阶段“\{0\}”失败：\{1\}/);
-const cueSync = cueScreen.slice(cueScreen.indexOf('const probeAccount = useCallback'), cueScreen.indexOf('\n  useEffect(', cueScreen.indexOf('const probeAccount = useCallback')));
+const cueSync = cueScreen.slice(cueScreen.indexOf('const probeAccount = useCallback'), cueScreen.indexOf('\n  const startSafariLogin =', cueScreen.indexOf('const probeAccount = useCallback')));
 const museSyncStart = museScreen.indexOf('async function sync(');
 const museSync = museScreen.slice(museSyncStart, museScreen.indexOf('\n  useEffect(', museSyncStart));
 assert.match(cueSync, /navigation\.popTo\('NativeAccounts'\);\s*return true;[\s\S]*?return false;/, 'Cue login sync reports success or failure so automatic sync can retry safely');
@@ -127,22 +129,13 @@ assert.match(cueScreen, /<ScrollView[^>]*automaticallyAdjustKeyboardInsets/, 'Cu
 assert.match(museScreen, /<ScrollView[^>]*automaticallyAdjustKeyboardInsets/, 'Muse login form remains reachable above the keyboard');
 assert.match(cueScreen, /testID="cue-fullscreen-login"[\s\S]*?testID="cue-login-browser"[\s\S]*?width: '100%'[\s\S]*?height: '100%'[\s\S]*?登录完成，检查并同步账号/, 'Cue sign-in uses a full-page browser with fixed account-sync controls');
 assert.match(museScreen, /testID="muse-fullscreen-login"[\s\S]*?testID="muse-login-browser"[\s\S]*?width: '100%'[\s\S]*?height: '100%'[\s\S]*?登录完成，检查并同步账号/, 'Muse sign-in uses a full-page browser with fixed account-sync controls');
-assert.match(cueScreen, /Cue 继续按钮灰色时，请先完成页面中的安全验证并等待验证通过/);
-assert.match(museScreen, /Muse 验证码按钮灰色时，请先完成页面显示的安全验证/);
-assert.match(cueScreen, /Keyboard\.addListener\(showEvent,[\s\S]*?setKeyboardVisible\(true\)[\s\S]*?Keyboard\.addListener\(hideEvent,[\s\S]*?setKeyboardVisible\(false\)/, 'Cue browser expands when the iOS keyboard covers web form actions');
-assert.match(museScreen, /Keyboard\.addListener\(showEvent,[\s\S]*?setKeyboardVisible\(true\)[\s\S]*?Keyboard\.addListener\(hideEvent,[\s\S]*?setKeyboardVisible\(false\)/, 'Muse browser expands when the iOS keyboard covers web form actions');
-assert.match(cueScreen, /\{!keyboardVisible \? <View style=\{\{ minHeight: 58[\s\S]*?<\/View> : null\}/, 'Cue login hides its header while typing');
-assert.match(museScreen, /\{!keyboardVisible \? <View style=\{\{ minHeight: 58[\s\S]*?<\/View> : null\}/, 'Muse login hides its header while typing');
-assert.match(cueScreen, /\{keyboardVisible \? <View testID="cue-keyboard-toolbar"[\s\S]*?收起键盘[\s\S]*?<\/View>\s*:\s*<View testID="cue-browser-toolbar"/, 'Cue login keeps only a compact keyboard toolbar above the web form');
-assert.match(museScreen, /\{keyboardVisible \? <View testID="muse-keyboard-toolbar"[\s\S]*?收起键盘[\s\S]*?<\/View>\s*:\s*<View testID="muse-browser-toolbar"/, 'Muse login keeps only a compact keyboard toolbar above the web form');
-assert.match(cueScreen, /\{!keyboardVisible \? <View testID="cue-login-actions"[\s\S]*?disabled=\{checking \|\| !webSessionReady \|\| !loginStoreId\}[\s\S]*?<\/View>\s*:\s*null\}/, 'Cue sync remains available if cookie detection is inconclusive');
-assert.match(museScreen, /\{!keyboardVisible \? <View testID="muse-login-actions"[\s\S]*?disabled=\{busy \|\| !webSessionReady \|\| !loginStoreId\}[\s\S]*?<\/View>\s*:\s*null\}/, 'Muse sync remains available if cookie detection is inconclusive');
+assert.match(cueScreen, /testID="cue-fullscreen-login"[\s\S]*?Safari 登录[\s\S]*?testID="cue-browser-toolbar"[\s\S]*?网页后退[\s\S]*?网页前进[\s\S]*?粘贴凭据/);
+assert.match(museScreen, /testID="muse-fullscreen-login"[\s\S]*?Safari[\s\S]*?testID="muse-browser-toolbar"[\s\S]*?网页后退[\s\S]*?网页前进[\s\S]*?粘贴 Cookie/);
 assert.match(cueScreen, /setLoginIdentityReady\(Boolean\(currentIdentity\)\)/, 'Cue login UI readiness depends on a verified account identity rather than cookie presence alone');
 assert.match(museScreen, /setLoginIdentityReady\(Boolean\(auth\)\)/, 'Muse login UI readiness depends on a verified account identity rather than cookie presence alone');
-assert.match(cueScreen, /<KeyboardAvoidingView testID="cue-fullscreen-login"[\s\S]*?testID="cue-browser-toolbar"[\s\S]*?网页后退[\s\S]*?网页前进[\s\S]*?刷新登录页/);
-assert.match(museScreen, /<KeyboardAvoidingView testID="muse-fullscreen-login"[\s\S]*?testID="muse-browser-toolbar"[\s\S]*?网页后退[\s\S]*?网页前进[\s\S]*?刷新登录页/);
-assert.match(cueScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Cue login offers an always-visible way to uncover the web form action');
-assert.match(museScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Muse login offers an always-visible way to uncover the web form action');
+assert.match(cueScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Cue login offers keyboard dismissal when typing');
+assert.match(museScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Muse login offers keyboard dismissal when typing');
+assert.match(accountsScreen, /Safari 系统登录[\s\S]*?导入会话凭据[\s\S]*?testID="botark-account-summary"[\s\S]*?account-filter-/, 'account center follows BotArk summary, platform filter, Safari handoff, and credential import UX');
 assert.match(accountsScreen, /已连接[\s\S]*?个 Cue Agent[\s\S]*?打开 Bot[\s\S]*?授权 \/ 管理账号/, 'account center presents connection status, native agents, the bound bot, and account management');
 assert.match(accountsScreen, /尚未创建 Bot[\s\S]*?创建 Bot/, 'unbound accounts have a clear create-bot action');
 assert.match(cueScreen, /updateNativeBindingsForAccount\('cue',[\s\S]*?navigation\.popTo\('NativeAccounts'\)/, 'Cue sync persists account data and bot bindings before returning to account management');
@@ -158,15 +151,44 @@ for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
   assert.match(webView, /activePopup|popupViews/, `${provider} OAuth popup remains visible in the isolated login browser`);
   assert.match(webView, /closePopupSignal/, `${provider} OAuth popup can be dismissed without losing the parent login view`);
   assert.match(webView, /allowsBackForwardNavigationGestures = true/);
-  assert.match(webView, /defaultWebpagePreferences\.preferredContentMode = \.mobile/, `${provider} login keeps the native iPhone browser mode stable for challenge verification`);
-  assert.match(webView, /url\.absoluteString == "about:blank" \|\| url\.absoluteString == "about:srcdoc"/, `${provider} WebView supports Cloudflare challenge iframe documents`);
-  assert.doesNotMatch(webView, /customUserAgent/, `${provider} login uses the stable system WebView user agent`);
-  assert.match(webView, /url\.scheme\?\.lowercased\(\), scheme == "https"[\s\S]*?host = url\.host\?\.lowercased\(\), !host\.isEmpty/, `${provider} login browser accepts HTTPS identity and challenge hosts`);
+  assert.match(webView, /next\.customUserAgent = Self\.safariUserAgent\(\)/, `${provider} login uses a clean Mobile Safari User-Agent for Google/Meta OAuth and challenge verification`);
+  assert.match(webView, /popup\.customUserAgent = Self\.safariUserAgent\(\)/, `${provider} OAuth popups inherit the clean Mobile Safari User-Agent`);
+  assert.match(webView, /if navigationAction\.targetFrame\?\.isMainFrame == false \{\s*decisionHandler\(\.allow\)\s*return\s*\}/, `${provider} WebView never blocks Turnstile/OAuth subframes`);
+  assert.match(webView, /raw\.hasPrefix\("about:"\) \|\| raw\.hasPrefix\("blob:"\) \|\| raw\.hasPrefix\("data:"\)/, `${provider} WebView allows challenge iframe and popup schemes`);
+  assert.match(webView, /webViewWebContentProcessDidTerminate/, `${provider} WebView recovers automatically if WebContent terminates`);
+  assert.match(webView, /runJavaScriptAlertPanelWithMessage[\s\S]*?runJavaScriptConfirmPanelWithMessage[\s\S]*?runJavaScriptTextInputPanelWithPrompt/, `${provider} WebView handles JS alert/confirm/prompt dialogs during auth`);
+  assert.match(webView, /observe\(popup\)[\s\S]*?observe\(foregroundWebView\)/, `${provider} WebView tracks popup progress and restores parent observation on close`);
   assert.doesNotMatch(webView, /allowedHosts\.contains/, `${provider} login browser does not block secure challenge domains through a fixed host list`);
   assert.match(webView, /scrollView\.delaysContentTouches = false[\s\S]*?scrollView\.canCancelContentTouches = true/, `${provider} web login forwards taps to sign-in controls promptly`);
   assert.match(webView, /popup\.scrollView\.delaysContentTouches = false[\s\S]*?popup\.scrollView\.canCancelContentTouches = true/, `${provider} OAuth popups forward taps to sign-in controls promptly`);
   assert.doesNotMatch(webView, /loadedContentMode|browserContentMode/);
 }
+assert.match(cue, /ASWebAuthenticationSession[\s\S]*?callbackURLScheme: "cuedev"[\s\S]*?oauth\/desktop-callback/, 'Cue supports native Safari ASWebAuthenticationSession login handoff');
+assert.match(cue, /captureCueCallbackUrl[\s\S]*?\.expires: expiry/, 'Cue WebView captures cuedev:// callback tokens with persistent expiry');
+assert.match(cue, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?AsyncFunction\("startSystemBrowserLogin"\)[\s\S]*?\.expires: cookieExpiry[\s\S]*?AsyncFunction\("importSessionCookies"\)[\s\S]*?\.expires: expiry/);
+assert.match(muse, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?hatch_sess[\s\S]*?AsyncFunction\("importSessionCookies"\)[\s\S]*?\.expires: expiry/);
+assert.match(accountsScreen, /isNativeAccountConnected[\s\S]*?需重新授权[\s\S]*?native-quota-bar-[\s\S]*?立即同步[\s\S]*?再次点击确认退出[\s\S]*?重新登录/, 'Account Center distinguishes connected vs signed-out accounts, shows quota bars, and supports inline sync and 2-tap sign-out');
+const conversationsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
+const newAgentSheet = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'NewAgentSheet.tsx'), 'utf8');
+const botSheet = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'BotSheet.tsx'), 'utf8');
+assert.match(conversationsScreen, /testID="workspace-accounts-pill"[\s\S]*?workspace-filter-/, 'Home workspace exposes direct Account Center pill and platform filter bar');
+assert.match(newAgentSheet, /testID="quick-login-cue"[\s\S]*?testID="quick-login-muse"/, 'NewAgentSheet provides tactile 2-column quick platform login cards');
+assert.match(botSheet, /nativeQuotaRemainingPercent[\s\S]*?管理关联账号 \/ 重新授权/, 'BotSheet surfaces native quota bar and 1-tap account re-authorization');
+const chatScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+const firstRun = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'FirstRun.tsx'), 'utf8');
+assert.match(chatScreen, /testID="chat-starter-prompts"[\s\S]*?testID="native-auth-checkpoint"[\s\S]*?重新验证账号[\s\S]*?重试发送/, 'ChatScreen provides Grok Bot starter prompts and inline auth recovery checkpoint card');
+assert.match(firstRun, /testID="grok-firstrun"[\s\S]*?testID="firstrun-cue"[\s\S]*?testID="firstrun-muse"/, 'FirstRun onboarding lets users pick standalone platforms immediately');
+assert.doesNotMatch(accountsScreen, /botark-desktop-sync|pairBotArk/, 'Account Center stays purely phone-standalone without desktop pairing UI');
+assert.deepEqual(
+  parseCueCredentialCookies('Cookie: cue_session_id=tok_abc; other=1').map(c => [c.name, c.value, c.domain]),
+  [['cue_session_id', 'tok_abc', '.cue.im'], ['other', '1', '.cue.im']],
+);
+assert.equal(parseCueCredentialCookies('Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig').length, 2);
+assert.deepEqual(
+  parseMuseCredentialCookies('hatch_sess=muse_tok_123').map(c => [c.name, c.value, c.domain]),
+  [['hatch_sess', 'muse_tok_123', '.muse.ai']],
+);
+assert.throws(() => parseMuseCredentialCookies('foo=bar'), /hatch_sess/);
 assert.doesNotMatch(cueScreen, /contentMode: 'mobile' \| 'desktop'/);
 assert.doesNotMatch(museScreen, /contentMode: 'mobile' \| 'desktop'/);
 assert.match(museLogin, /return url\.protocol === 'https:' && Boolean\(url\.hostname\)/, 'Muse login UI recognizes secure third-party verification and identity pages');

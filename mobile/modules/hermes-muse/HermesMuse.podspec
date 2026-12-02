@@ -10,5 +10,6 @@ Pod::Spec.new do |s|
   s.source         = { :path => '.' }
   s.source_files   = '*.swift'
   s.swift_version  = '5.9'
+  s.frameworks     = 'CryptoKit', 'Security', 'UIKit', 'WebKit'
   s.dependency 'ExpoModulesCore'
 end

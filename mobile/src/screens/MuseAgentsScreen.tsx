@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Keyboard, Linking, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { requireNativeViewManager } from 'expo-modules-core';
@@ -9,9 +9,10 @@ import { Card, Hint, PrimaryButton, Row, SectionLabel } from '../components/UI';
 import { useTheme } from '../theme';
 import { t, useTranslation } from '../i18n';
 import { museNative, museJson, museSessions } from '../museNative';
+import { parseMuseCredentialCookies } from '../nativeCredentials';
 import { parseMuseQuota } from '../museQuota';
-import { preserveMuseSessionPresentation, updateNativeBindingsForAccount, type NativeAccountSnapshot } from '../nativeAgents';
-import { isMuseLoginNavigationAllowed } from '../museLogin';
+import { nativeQuotaRemainingPercent, preserveMuseSessionPresentation, updateNativeBindingsForAccount, type NativeAccountSnapshot } from '../nativeAgents';
+import { isMuseCheckpointUrl, isMuseLoginNavigationAllowed } from '../museLogin';
 import { nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
 import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
@@ -24,7 +25,15 @@ import type { RootStackParamList } from '../nav';
 const KEY = 'hermes.muse.account.v1';
 const ACCOUNTS_KEY = 'hermes.muse.accounts';
 const MUSE_SYNC_CHECKPOINT_KEY = 'hermes.muse.sync-checkpoint';
+function displayHostFor(rawUrl: string, fallback: string): string {
+  try {
+    return new URL(rawUrl).host || fallback;
+  } catch {
+    return fallback;
+  }
+}
 type AccountWebNavigationEvent = { nativeEvent?: { url?: string; canGoBack?: boolean; canGoForward?: boolean; isPopup?: boolean } };
+type AccountWebProgressEvent = { nativeEvent?: { progress?: number; loading?: boolean } };
 type AccountWebViewProps = {
   style?: object;
   storeId: string;
@@ -32,6 +41,7 @@ type AccountWebViewProps = {
   allowedHosts: string[];
   onNavigation?: (event: AccountWebNavigationEvent) => void;
   onOpenWindow?: (event: { nativeEvent?: { url?: string } }) => void;
+  onProgress?: (event: AccountWebProgressEvent) => void;
   onError?: (event: { nativeEvent?: { message?: string } }) => void;
   onLoadEnd?: () => void;
   backSignal: number;
@@ -42,7 +52,7 @@ type AccountWebViewProps = {
 const MuseAccountWebView = Platform.OS === 'ios'
   ? requireNativeViewManager<AccountWebViewProps>('HermesMuse', 'AccountWebView')
   : null;
-type Account = { accountId: string; displayName: string; sessionStoreId?: string; sessions: NonNullable<NativeAccountSnapshot['sessions']>; quota?: Record<string, any>; quotaError?: string };
+type Account = { accountId: string; displayName: string; sessionStoreId?: string; signedOut?: boolean; sessions: NonNullable<NativeAccountSnapshot['sessions']>; quota?: Record<string, any>; quotaError?: string };
 
 export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackParamList, 'MuseAgents'>) {
   useTranslation();
@@ -57,6 +67,8 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
   const [loginStoreId, setLoginStoreId] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [currentUrl, setCurrentUrl] = useState('https://muse.ai/');
   const [browserState, setBrowserState] = useState({ canGoBack: false, canGoForward: false, isPopup: false });
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [backSignal, setBackSignal] = useState(0);
@@ -65,16 +77,25 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
   const [closePopupSignal, setClosePopupSignal] = useState(0);
   const [webSessionReady, setWebSessionReady] = useState(false);
   const [loginCookieReady, setLoginCookieReady] = useState(false);
+  const [authCookieReady, setAuthCookieReady] = useState(false);
   const [loginIdentityReady, setLoginIdentityReady] = useState(false);
   const [sessionAuthorized, setSessionAuthorized] = useState(false);
+  const [showImport, setShowImport] = useState(route.params?.loginMethod === 'import');
+  const [credentialInput, setCredentialInput] = useState('');
   const [error, setError] = useState('');
   const accountRef = useRef<Account | null>(account);
   accountRef.current = account;
   const syncInFlight = useRef(false);
   const loginCookieCheckRunning = useRef(false);
+  const autoSyncState = useRef<{ storeId: string; attempts: number; lastAt: number }>({ storeId: '', attempts: 0, lastAt: 0 });
+  const currentUrlRef = useRef(currentUrl);
+  currentUrlRef.current = currentUrl;
+  const syncRef = useRef<() => Promise<boolean>>(async () => false);
   useEffect(() => {
     setLoginCookieReady(false);
+    setAuthCookieReady(false);
     setLoginIdentityReady(false);
+    autoSyncState.current = { storeId: loginStoreId, attempts: 0, lastAt: 0 };
   }, [loginStoreId]);
 
   useEffect(() => {
@@ -125,9 +146,9 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
             if (authResult.status < 200 || authResult.status >= 300) return null;
             auth = museJson(authResult.body);
             return auth;
-          }, value => value.ok === true && Boolean(value.viewer_id || value.viewerId || value.user_id || value.userId));
+          }, value => value.ok === true && Boolean(nativeAccountIdentity(value)));
           if (verified) auth = verified;
-          const authId = String(auth.viewer_id || auth.viewerId || auth.user_id || auth.userId || '');
+          const authId = nativeAccountIdentity(auth) || '';
           identityMatches = auth.ok === true && nativeAccountMatches(saved.accountId, { ...auth, userId: authId });
           identityMismatch = Boolean(nativeAccountIdentity(auth) && !nativeAccountMatches(saved.accountId, auth));
         } catch { identityMatches = false; }
@@ -216,10 +237,10 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         const authResult = await museNative.currentRequest('/api/auth/check', 'POST', '{}');
         if (authResult.status < 200 || authResult.status >= 300) return null;
         return museJson(authResult.body);
-      }, value => value.ok === true && Boolean(value.viewer_id || value.viewerId || value.user_id || value.userId));
+      }, value => value.ok === true && Boolean(nativeAccountIdentity(value)));
       setLoginIdentityReady(Boolean(auth));
       if (!auth) throw new Error(t('没有检测到本应用内的 Muse 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
-      const accountIdValue = auth.viewer_id || auth.viewerId || auth.user_id || auth.userId;
+      const accountIdValue = nativeAccountIdentity(auth);
       if (auth.ok !== true || !accountIdValue) throw new Error(t('没有检测到本应用内的 Muse 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
       const accountId = String(accountIdValue);
       if (account && account.accountId !== accountId) {
@@ -242,6 +263,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         accountId,
         displayName: String(auth.name || auth.email || previous?.displayName || 'Muse'),
         sessionStoreId: loginStoreId,
+        signedOut: false,
         sessions: previous?.sessions || [],
         quota: previous?.quota,
       };
@@ -266,7 +288,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         quotaError = t('额度暂时无法刷新，显示上次读取结果。');
       }
       const nextSessions = preserveMuseSessionPresentation(museSessions(sessionsRaw), verifiedAccount.sessions);
-      const next: Account = { accountId, displayName: String(auth.name || auth.email || 'Muse'), sessionStoreId: loginStoreId, sessions: nextSessions, quota, quotaError };
+      const next: Account = { accountId, displayName: String(auth.name || auth.email || 'Muse'), sessionStoreId: loginStoreId, signedOut: false, sessions: nextSessions, quota, quotaError };
       const registry = [...accounts.filter(row => row.accountId !== accountId), next];
       await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(registry)); await SecureStore.setItemAsync(KEY, JSON.stringify(next));
       setAccount(next); setAccounts(registry);
@@ -288,6 +310,26 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
     }
   }
 
+  syncRef.current = sync;
+
+  const importCredential = useCallback(async () => {
+    if (!loginStoreId || !credentialInput.trim() || busy || accountOperationInFlight.current) return;
+    setError('');
+    try {
+      const cookies = parseMuseCredentialCookies(credentialInput);
+      await museNative.importSessionCookies(loginStoreId, cookies);
+      setLoginCookieReady(true);
+      setAuthCookieReady(true);
+      const ok = await syncRef.current();
+      if (ok) {
+        setCredentialInput('');
+        setShowImport(false);
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }, [busy, credentialInput, loginStoreId]);
+
   useEffect(() => {
     if (!focused || !webSessionReady || sessionAuthorized || !loginStoreId) return;
     let active = true;
@@ -297,6 +339,16 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       try {
         const hasAppLogin = await museNative.hasLoginSession(loginStoreId);
         if (active) setLoginCookieReady(hasAppLogin);
+        const hasAuth = hasAppLogin ? await museNative.hasAuthCookie(loginStoreId).catch(() => false) : false;
+        if (active) setAuthCookieReady(hasAuth);
+        const now = Date.now();
+        if (active && hasAuth && !isMuseCheckpointUrl(currentUrlRef.current)) {
+          const state = autoSyncState.current.storeId === loginStoreId ? autoSyncState.current : { storeId: loginStoreId, attempts: 0, lastAt: 0 };
+          if (state.attempts < 3 && (state.lastAt === 0 || now - state.lastAt >= 4000)) {
+            autoSyncState.current = { storeId: loginStoreId, attempts: state.attempts + 1, lastAt: now };
+            void syncRef.current();
+          }
+        }
       } catch { } finally {
         loginCookieCheckRunning.current = false;
       }
@@ -312,7 +364,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
     try {
       const authResult = await museNative.request(saved.accountId, '/api/auth/check', 'POST', '{}');
       const auth = authResult.status >= 200 && authResult.status < 300 ? museJson(authResult.body) : {};
-      const authId = String(auth.viewer_id || auth.viewerId || auth.user_id || auth.userId || '');
+      const authId = nativeAccountIdentity(auth) || '';
       if (auth.ok !== true || !nativeAccountMatches(saved.accountId, { ...auth, userId: authId })) return;
       const [sessionsResult, quotaResult] = await Promise.all([
         museNative.gatewayRequest(saved.accountId, '/api/session/list', 'GET', null),
@@ -367,7 +419,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       await museNative.selectLoginSession(nextStoreId, '');
       setLoginStoreId(nextStoreId);
       setAccount(null); setSessionAuthorized(false);
-      const nextAccounts = accounts.map(row => row.accountId === account?.accountId ? { ...row, sessionStoreId: undefined } : row);
+      const nextAccounts = accounts.map(row => row.accountId === account?.accountId ? { ...row, sessionStoreId: undefined, signedOut: true } : row);
       setAccounts(nextAccounts);
       await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(nextAccounts));
       await SecureStore.deleteItemAsync(KEY);
@@ -395,48 +447,100 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
   }
   function handleMuseNavigation(event: AccountWebNavigationEvent) {
     const url = event.nativeEvent?.url;
-    setBrowserState(current => ({ canGoBack: Boolean(event.nativeEvent?.canGoBack), canGoForward: Boolean(event.nativeEvent?.canGoForward), isPopup: Boolean(event.nativeEvent?.isPopup) }));
+    if (url) setCurrentUrl(url);
+    setBrowserState({ canGoBack: Boolean(event.nativeEvent?.canGoBack), canGoForward: Boolean(event.nativeEvent?.canGoForward), isPopup: Boolean(event.nativeEvent?.isPopup) });
     if (url && isMuseLoginNavigationAllowed(url)) setLoading(false);
+  }
+  function handleMuseProgress(event: AccountWebProgressEvent) {
+    const progress = event.nativeEvent?.progress;
+    const loadingNow = event.nativeEvent?.loading;
+    if (typeof progress === 'number' && Number.isFinite(progress)) setLoadProgress(progress);
+    if (typeof loadingNow === 'boolean') setLoading(loadingNow);
   }
   function handleMuseOpenWindow(event: { nativeEvent?: { url?: string } }) {
     const url = event.nativeEvent?.url || '';
     if (isMuseLoginNavigationAllowed(url)) setLoading(false);
   }
+  const museQuotaPercent = account?.quota ? nativeQuotaRemainingPercent(account.quota) : null;
+  const onCheckpoint = isMuseCheckpointUrl(currentUrl);
   return <Page title={t('Muse 手机账号')} immersive={!sessionAuthorized}>
     {sessionAuthorized ? <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="always" automaticallyAdjustKeyboardInsets>
-      {account && <Card><View style={{ padding: 12, gap: 8 }}><Text style={{ color: C.text, fontWeight: '700' }}>{t('已连接')} · {account.displayName}</Text><Text style={{ color: C.text2 }}>{account.sessions.length} {t('个原生会话')}</Text><PrimaryButton tone="quiet" label={t('同步 Muse 账号')} disabled={busy} onPress={() => void sync()} /><PrimaryButton tone="quiet" label={t('打开账号管理')} onPress={() => navigation.popTo('NativeAccounts')} /><PrimaryButton tone="quiet" label={t('授权另一个 Muse 账号')} disabled={busy} onPress={() => void addAnotherAccount()} /><PrimaryButton tone="quiet" label={t('退出 Muse 授权')} disabled={busy} onPress={() => void signOut()} /></View></Card>}
-      <SectionLabel>{t('Muse 原生会话')}</SectionLabel><Card>{(account?.sessions || []).map(row => <Row key={row.id} name={row.displayName || row.title || t('Muse 会话')} meta={row.preview || row.id} />)}</Card>
-      {account?.quota && <Card><View style={{ padding: 12, gap: 4 }}>
-        <Text style={{ color: C.text, fontWeight: '700' }}>{String(account.quota.tier?.name || t('Muse 额度'))}</Text>
-        <Text style={{ color: C.text2 }}>{String(account.quota.usageRowLabel || t('主额度'))}：{String(account.quota.usageRowValueLabel || (account.quota.usage?.percentUsed != null ? `${account.quota.usage.percentUsed}%` : '—'))}</Text>
-        {account.quota.statusSubtitle ? <Text style={{ color: C.text2 }}>{String(account.quota.statusSubtitle)}</Text> : null}
-        {account.quota.topupRowLabel || account.quota.topupRowValueLabel ? <Text style={{ color: C.text2 }}>{String(account.quota.topupRowLabel || t('额外额度'))}：{String(account.quota.topupRowValueLabel || '—')}</Text> : null}
+      {account && <Card><View style={{ padding: 14, gap: 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
+          <View style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: '#2563eb22', alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: '#5796ff', fontWeight: '800', fontSize: 17 }}>M</Text>
+            <View style={{ position: 'absolute', right: -1, bottom: -1, width: 10, height: 10, borderRadius: 5, backgroundColor: C.green, borderWidth: 2, borderColor: C.card }} />
+          </View>
+          <View style={{ flex: 1, gap: 3 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15, flexShrink: 1 }}>{account.displayName}</Text>
+              <View style={{ paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 9.5, fontWeight: '600' }}>{t('已连接')}</Text></View>
+            </View>
+            <Text style={{ color: C.text2, fontSize: 12 }}>{account.sessions.length} {t('个原生会话')}</Text>
+          </View>
+        </View>
+        {account.quota ? <View style={{ gap: 6, padding: 10, borderRadius: 11, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ color: C.text2, fontSize: 11 }}>{String(account.quota.tier?.name || t('Muse 额度'))}</Text>
+            <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '600' }}>{String(account.quota.usageRowLabel || t('主额度'))}：{String(account.quota.usageRowValueLabel || (account.quota.usage?.percentUsed != null ? `${account.quota.usage.percentUsed}%` : '—'))}</Text>
+          </View>
+          {museQuotaPercent != null ? <View style={{ height: 5, borderRadius: 3, backgroundColor: C.line, overflow: 'hidden' }}><View style={{ height: 5, width: `${Math.max(4, museQuotaPercent)}%`, borderRadius: 3, backgroundColor: museQuotaPercent < 15 ? C.red : '#2563eb' }} /></View> : null}
+          {account.quota.statusSubtitle ? <Text style={{ color: C.text2, fontSize: 10.5 }}>{String(account.quota.statusSubtitle)}</Text> : null}
+          {account.quota.topupRowLabel || account.quota.topupRowValueLabel ? <Text style={{ color: C.text2, fontSize: 10.5 }}>{String(account.quota.topupRowLabel || t('额外额度'))}：{String(account.quota.topupRowValueLabel || '—')}</Text> : null}
+        </View> : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+          <Pressable accessibilityRole="button" disabled={busy} onPress={() => void sync()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text, opacity: busy ? 0.5 : 1 }}><Text style={{ color: C.bg, fontSize: 12, fontWeight: '600' }}>{busy ? t('正在同步…') : t('同步 Muse 账号')}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => navigation.popTo('NativeAccounts')} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={busy} onPress={() => void addAnotherAccount()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('授权另一个 Muse 账号')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={busy} onPress={() => void signOut()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.red, fontSize: 12, fontWeight: '600' }}>{t('退出 Muse 授权')}</Text></Pressable>
+        </View>
       </View></Card>}
+      <SectionLabel>{t('Muse 原生会话')}</SectionLabel><Card>{(account?.sessions || []).map(row => <Row key={row.id} name={row.displayName || row.title || t('Muse 会话')} meta={row.preview || row.id} />)}</Card>
       {account?.quotaError ? <Text style={{ color: C.text2 }}>{account.quotaError}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: C.red }}>{error}</Text> : null}
-    </ScrollView> : <KeyboardAvoidingView testID="muse-fullscreen-login" style={{ flex: 1, minHeight: 0 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      {!keyboardVisible ? <View style={{ minHeight: 58, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, gap: 11, borderBottomWidth: 1, borderBottomColor: C.line }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('返回')} onPress={() => navigation.goBack()} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: C.card }}><BackIcon /></Pressable>
-        <View style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: '#2563eb22' }}><Text style={{ color: '#5796ff', fontWeight: '800', fontSize: 15 }}>M</Text></View>
-        <View style={{ flex: 1, gap: 2 }}><Text style={{ color: C.text, fontSize: 13, fontWeight: '700' }}>{t('Muse 官方登录')}</Text><Text style={{ color: C.text2, fontSize: 11 }}>{t('账号授权在本机独立保存')}</Text></View>
-        <View style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 12, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 10, fontWeight: '600' }}>{t('安全连接')}</Text></View>
+    </ScrollView> : <View testID="muse-fullscreen-login" style={{ flex: 1, minHeight: 0 }}>
+      <View style={{ minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 10, borderBottomWidth: 1, borderBottomColor: C.line, backgroundColor: C.bg }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('返回')} onPress={() => navigation.goBack()} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 17, backgroundColor: C.card, borderWidth: 1, borderColor: C.line }}><BackIcon /></Pressable>
+        <View style={{ width: 30, height: 30, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: '#2563eb22' }}><Text style={{ color: '#5796ff', fontWeight: '800', fontSize: 14 }}>M</Text></View>
+        <View style={{ flex: 1, gap: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <Text numberOfLines={1} style={{ color: C.text, fontSize: 14, fontWeight: '700' }}>Meta Muse</Text>
+            <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, backgroundColor: '#2563eb22' }}><Text style={{ color: '#5796ff', fontSize: 9.5, fontWeight: '600' }}>{t('独立')}</Text></View>
+          </View>
+          <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5 }}>{browserState.isPopup ? t('安全登录窗口 · Muse') : displayHostFor(currentUrl, 'muse.ai')}</Text>
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('在 Safari 中打开')} onPress={() => void Linking.openURL(currentUrl || 'https://muse.ai/')} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: C.card, borderWidth: 1, borderColor: C.line }}>
+          <Text style={{ color: C.text2, fontSize: 11, fontWeight: '600' }}>Safari</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('刷新登录页')} onPress={() => { autoSyncState.current = { storeId: loginStoreId, attempts: 0, lastAt: 0 }; setReloadSignal(value => value + 1); }} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 16, backgroundColor: C.card, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.text, fontSize: 15 }}>↻</Text></Pressable>
+      </View>
+      {loading && loadProgress < 0.99 ? <View style={{ height: 2, backgroundColor: C.line }}><View style={{ height: 2, width: `${Math.max(12, Math.round(loadProgress * 100))}%`, backgroundColor: '#2563eb' }} /></View> : null}
+      {onCheckpoint ? <View testID="muse-checkpoint-banner" style={{ paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#f59e0b1a', borderBottomWidth: 1, borderBottomColor: '#f59e0b44' }}><Text style={{ color: '#f59e0b', fontSize: 11.5, fontWeight: '600' }}>{t('正在进行 Meta 安全验证，请在页面内完成验证后等待自动同步。')}</Text></View> : null}
+      {Platform.OS !== 'ios' || !MuseAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Muse 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="muse-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <MuseAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl="https://muse.ai/" backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={['muse.ai', 'meta.ai', 'metaaivm.com', 'meta.com', 'facebook.com', 'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'hcaptcha.com', 'cloudflare.com', 'challenges.cloudflare.com']} onLoadEnd={() => { setLoading(false); setLoadProgress(1); }} onProgress={handleMuseProgress} onNavigation={handleMuseNavigation} onOpenWindow={handleMuseOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setLoading(false); setError(event.nativeEvent?.message || t('Muse 登录页加载失败，请检查网络。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
+      {showImport ? <View testID="muse-credential-import" style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('导入 Muse 会话 Cookie')}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('在 Safari 中打开')} onPress={() => void Linking.openURL('https://muse.ai/')}><Text style={{ color: C.green, fontSize: 11 }}>{t('在 Safari 中打开')}</Text></Pressable>
+        </View>
+        <TextInput value={credentialInput} onChangeText={setCredentialInput} multiline placeholder={t('粘贴包含 hatch_sess=... 的 Cookie 或 JSON')} placeholderTextColor={C.text2} autoCapitalize="none" autoCorrect={false} style={{ minHeight: 54, maxHeight: 92, padding: 10, color: C.text, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 10, fontSize: 11.5 }} />
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}><PrimaryButton tone="quiet" label={t('取消')} onPress={() => setShowImport(false)} /></View>
+          <View style={{ flex: 1 }}><PrimaryButton label={busy ? t('正在同步 Muse…') : t('导入并验证')} disabled={busy || !credentialInput.trim() || !loginStoreId} onPress={() => void importCredential()} /></View>
+        </View>
       </View> : null}
-      {Platform.OS !== 'ios' || !MuseAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Muse 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="muse-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <MuseAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl="https://muse.ai/" backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={['muse.ai', 'meta.ai', 'metaaivm.com', 'meta.com', 'facebook.com', 'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'hcaptcha.com', 'cloudflare.com', 'challenges.cloudflare.com']} onLoadEnd={() => setLoading(false)} onNavigation={handleMuseNavigation} onOpenWindow={handleMuseOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setLoading(false); setError(event.nativeEvent?.message || t('Muse 登录页加载失败，请检查网络。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
-      {keyboardVisible ? <View testID="muse-keyboard-toolbar" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12 }}>{t('收起键盘')}</Text></Pressable>
-      </View> : <View testID="muse-browser-toolbar" style={{ minHeight: 46, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('网页后退')} disabled={!browserState.canGoBack} onPress={() => setBackSignal(value => value + 1)} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoBack ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 20 }}>‹</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('网页前进')} disabled={!browserState.canGoForward} onPress={() => setForwardSignal(value => value + 1)} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoForward ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 20 }}>›</Text></Pressable>
-        <Text numberOfLines={1} style={{ flex: 1, color: C.text2, fontSize: 11 }}>{browserState.isPopup ? t('安全登录窗口 · Muse') : t('muse.ai · 独立账号浏览器')}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 9, paddingVertical: 7, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 11 }}>{t('收起键盘')}</Text></Pressable>
-        {browserState.isPopup ? <Pressable accessibilityRole="button" accessibilityLabel={t('关闭登录窗口')} onPress={() => setClosePopupSignal(value => value + 1)} style={{ paddingHorizontal: 10, paddingVertical: 7 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('关闭')}</Text></Pressable> : <Pressable accessibilityRole="button" accessibilityLabel={t('刷新登录页')} onPress={() => setReloadSignal(value => value + 1)} style={{ paddingHorizontal: 10, paddingVertical: 7 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('刷新')}</Text></Pressable>}
-      </View>}
-      {!keyboardVisible ? <View testID="muse-login-actions" style={{ paddingHorizontal: 16, paddingTop: 11, paddingBottom: Math.max(12, insets.bottom + 8), gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
+      <View testID="muse-browser-toolbar" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('网页后退')} disabled={!browserState.canGoBack} onPress={() => setBackSignal(value => value + 1)} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoBack ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 19 }}>‹</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('网页前进')} disabled={!browserState.canGoForward} onPress={() => setForwardSignal(value => value + 1)} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', opacity: browserState.canGoForward ? 1 : 0.35 }}><Text style={{ color: C.text, fontSize: 19 }}>›</Text></Pressable>
+        <View style={{ flex: 1 }} />
+        {keyboardVisible ? <Pressable accessibilityRole="button" accessibilityLabel={t('收起键盘')} onPress={() => Keyboard.dismiss()} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 11 }}>{t('收起键盘')}</Text></Pressable> : null}
+        <Pressable accessibilityRole="button" accessibilityLabel={t('粘贴凭据导入')} onPress={() => setShowImport(value => !value)} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, backgroundColor: showImport ? C.selected : C.card, borderWidth: 1, borderColor: C.line }}><Text style={{ color: showImport ? C.green : C.text2, fontSize: 11 }}>{t('粘贴 Cookie')}</Text></Pressable>
+        {browserState.isPopup ? <Pressable accessibilityRole="button" accessibilityLabel={t('关闭登录窗口')} onPress={() => setClosePopupSignal(value => value + 1)} style={{ paddingHorizontal: 9, paddingVertical: 6 }}><Text style={{ color: C.green, fontSize: 11 }}>{t('关闭')}</Text></Pressable> : null}
+      </View>
+      <View testID="muse-login-actions" style={{ paddingHorizontal: 14, paddingTop: 9, paddingBottom: Math.max(10, insets.bottom + 6), gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
-        {loginIdentityReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{t('已验证应用内 Muse 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{loading ? t('正在打开 Muse 官方登录页…') : t('请在上方浏览器内登录。Safari 登录状态不会自动共享；应用确认账号身份后才可同步。')}</Text>}
-        <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{t('Muse 验证码按钮灰色时，请先完成页面显示的安全验证。')}</Text>
+        {loginIdentityReady || authCookieReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{busy ? t('已检测到 Muse 会话，正在自动同步账号…') : t('已验证应用内 Muse 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{loading ? t('正在打开 Muse 官方登录页…') : t('登录后会自动同步；若外部浏览器已完成登录，可点「粘贴 Cookie」导入。')}</Text>}
         <PrimaryButton label={busy ? t('正在同步 Muse…') : t('登录完成，检查并同步账号')} disabled={busy || !webSessionReady || !loginStoreId} onPress={() => void sync()} />
-      </View> : null}
-    </KeyboardAvoidingView>}
+      </View>
+    </View>}
   </Page>;
 }

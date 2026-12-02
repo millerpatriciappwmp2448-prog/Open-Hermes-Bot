@@ -2,6 +2,8 @@ import { Platform } from 'react-native';
 import { EventEmitter, requireNativeModule } from 'expo-modules-core';
 export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
 
+type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
+
 type MuseModule = {
   request(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   currentRequest(path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
@@ -10,6 +12,8 @@ type MuseModule = {
   clearLoginSession(storeId: string): Promise<void>;
   removeLoginStore(storeId: string): Promise<void>;
   hasLoginSession(storeId: string): Promise<boolean>;
+  hasAuthCookie(storeId: string): Promise<boolean>;
+  importSessionCookies(storeId: string, entries: MuseCookieEntry[]): Promise<void>;
   quotaAction(accountId: string): Promise<{ status: number; body: string }>;
   gatewayRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   gatewayStream(accountId: string, path: string, method: string, body: string | null, requestId: string): Promise<{ status: number; body: string }>;
@@ -24,7 +28,7 @@ type MuseModule = {
 
 const unavailable = async () => { throw new Error('Muse account access is only available in the iOS app.'); };
 const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModule>('HermesMuse') : {
-  request: unavailable as MuseModule['request'], currentRequest: unavailable as MuseModule['currentRequest'], stagedRequest: unavailable as MuseModule['stagedRequest'], selectLoginSession: unavailable as MuseModule['selectLoginSession'], clearLoginSession: async () => undefined, removeLoginStore: async () => undefined, hasLoginSession: async () => false, captureAccount: unavailable as MuseModule['captureAccount'],
+  request: unavailable as MuseModule['request'], currentRequest: unavailable as MuseModule['currentRequest'], stagedRequest: unavailable as MuseModule['stagedRequest'], selectLoginSession: unavailable as MuseModule['selectLoginSession'], clearLoginSession: async () => undefined, removeLoginStore: async () => undefined, hasLoginSession: async () => false, hasAuthCookie: async () => false, importSessionCookies: unavailable as MuseModule['importSessionCookies'], captureAccount: unavailable as MuseModule['captureAccount'],
   commitStagedAccount: unavailable as MuseModule['commitStagedAccount'], discardStagedAccount: unavailable as MuseModule['discardStagedAccount'],
   quotaAction: unavailable as MuseModule['quotaAction'],
   gatewayRequest: unavailable as MuseModule['gatewayRequest'],

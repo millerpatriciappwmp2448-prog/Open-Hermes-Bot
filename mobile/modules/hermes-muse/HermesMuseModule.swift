@@ -1,12 +1,14 @@
 import ExpoModulesCore
 import Foundation
 import Security
+import UIKit
 import WebKit
 import CryptoKit
 
 private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   let onNavigation = EventDispatcher()
   let onOpenWindow = EventDispatcher()
+  let onProgress = EventDispatcher()
   let onError = EventDispatcher()
   let onLoadEnd = EventDispatcher()
   var storeId = ""
@@ -21,6 +23,9 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   private var webView: WKWebView?
   private var popupViews: [ObjectIdentifier: WKWebView] = [:]
   private var activePopup: WKWebView?
+  private var progressObservation: NSKeyValueObservation?
+  private var loadingObservation: NSKeyValueObservation?
+  private var urlObservation: NSKeyValueObservation?
   private var lastBackSignal = 0
   private var lastForwardSignal = 0
   private var lastReloadSignal = 0
@@ -32,6 +37,38 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
     popupViews.values.forEach { $0.frame = bounds }
   }
 
+  @MainActor
+  private static func safariUserAgent() -> String {
+    let parts = UIDevice.current.systemVersion.split(separator: ".")
+    let major = parts.first.map(String.init) ?? "18"
+    let minor = parts.count > 1 ? String(parts[1]) : "0"
+    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(major)_\(minor) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(major).\(minor) Mobile/15E148 Safari/604.1"
+  }
+
+  private func observe(_ target: WKWebView) {
+    progressObservation?.invalidate()
+    loadingObservation?.invalidate()
+    urlObservation?.invalidate()
+    progressObservation = target.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+      Task { @MainActor [weak self, weak wv] in
+        guard let self, let wv else { return }
+        self.onProgress(["progress": wv.estimatedProgress, "loading": wv.isLoading])
+      }
+    }
+    loadingObservation = target.observe(\.isLoading, options: [.new]) { [weak self] wv, _ in
+      Task { @MainActor [weak self, weak wv] in
+        guard let self, let wv else { return }
+        self.onProgress(["progress": wv.estimatedProgress, "loading": wv.isLoading])
+      }
+    }
+    urlObservation = target.observe(\.url, options: [.new]) { [weak self] wv, _ in
+      Task { @MainActor [weak self, weak wv] in
+        guard let self, let wv else { return }
+        self.emitNavigation(for: wv)
+      }
+    }
+  }
+
   func update() {
     guard !storeId.isEmpty, let identifier = UUID(uuidString: storeId), !sourceUrl.isEmpty else { return }
     if webView == nil || loadedStoreId != storeId {
@@ -40,15 +77,18 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
         popup.removeFromSuperview()
       }
       popupViews.removeAll()
+      progressObservation?.invalidate()
+      loadingObservation?.invalidate()
+      urlObservation?.invalidate()
       webView?.stopLoading()
       webView?.removeFromSuperview()
       let configuration = WKWebViewConfiguration()
       if #available(iOS 17.0, *) { configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier) }
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-      configuration.defaultWebpagePreferences.preferredContentMode = .mobile
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       let next = WKWebView(frame: bounds, configuration: configuration)
+      next.customUserAgent = Self.safariUserAgent()
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       next.scrollView.keyboardDismissMode = .interactive
       next.scrollView.contentInsetAdjustmentBehavior = .automatic
@@ -66,6 +106,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       lastForwardSignal = forwardSignal
       lastReloadSignal = reloadSignal
       lastClosePopupSignal = closePopupSignal
+      observe(next)
       if let url = URL(string: sourceUrl) { next.load(URLRequest(url: url)) }
       return
     }
@@ -91,43 +132,91 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    guard let url = navigationAction.request.url, isAllowed(url) else { decisionHandler(.cancel); return }
+    if navigationAction.targetFrame?.isMainFrame == false {
+      decisionHandler(.allow)
+      return
+    }
+    guard let url = navigationAction.request.url, isAllowedMainFrame(url) else { decisionHandler(.cancel); return }
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
-    emitNavigation(for: webView)
+    emitNavigation(for: webView, pendingUrl: url)
     decisionHandler(.allow)
   }
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    guard navigationAction.targetFrame == nil,
+    guard navigationAction.targetFrame?.isMainFrame != true,
           let url = navigationAction.request.url ?? URL(string: "about:blank"),
-          isAllowed(url) else { return nil }
+          isAllowedMainFrame(url) else { return nil }
     onOpenWindow(["url": url.absoluteString])
     guard let identifier = UUID(uuidString: storeId),
           configuration.websiteDataStore.identifier == identifier else { return nil }
     let popup = WKWebView(frame: bounds, configuration: configuration)
+    popup.customUserAgent = Self.safariUserAgent()
     popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     popup.scrollView.keyboardDismissMode = .interactive
     popup.scrollView.delaysContentTouches = false
     popup.scrollView.canCancelContentTouches = true
+    popup.allowsBackForwardNavigationGestures = true
     popup.navigationDelegate = self
     popup.uiDelegate = self
     popupViews[ObjectIdentifier(popup)] = popup
     activePopup = popup
     addSubview(popup)
+    observe(popup)
+    emitNavigation(for: popup, pendingUrl: url)
     return popup
   }
 
   func webViewDidClose(_ webView: WKWebView) {
     popupViews.removeValue(forKey: ObjectIdentifier(webView))
-    if activePopup === webView { activePopup = nil }
+    if activePopup === webView { activePopup = popupViews.values.first }
     webView.stopLoading()
     webView.removeFromSuperview()
-    if let foregroundWebView { emitNavigation(for: foregroundWebView) }
+    if let foregroundWebView {
+      observe(foregroundWebView)
+      emitNavigation(for: foregroundWebView)
+    }
   }
 
   private func closeActivePopup() {
     guard let popup = activePopup else { return }
     webViewDidClose(popup)
+  }
+
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    var current = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? scene?.windows.first?.rootViewController
+    while let presented = current?.presentedViewController { current = presented }
+    return current
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+    guard let presenter = topViewController() else { completionHandler(); return }
+    let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+    presenter.present(alert, animated: true)
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+    guard let presenter = topViewController() else { completionHandler(false); return }
+    let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+    presenter.present(alert, animated: true)
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+    guard let presenter = topViewController() else { completionHandler(nil); return }
+    let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+    alert.addTextField { $0.text = defaultText }
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
+    presenter.present(alert, animated: true)
+  }
+
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
+    emitNavigation(for: webView)
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -136,20 +225,26 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
     onLoadEnd([:])
   }
 
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    webView.reload()
+  }
+
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { report(error) }
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { report(error) }
 
-  private func isAllowed(_ url: URL) -> Bool {
-    if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return true }
-    guard let scheme = url.scheme?.lowercased(), scheme == "https",
+  private func isAllowedMainFrame(_ url: URL) -> Bool {
+    let raw = url.absoluteString.lowercased()
+    if raw.isEmpty || raw.hasPrefix("about:") || raw.hasPrefix("blob:") || raw.hasPrefix("data:") { return true }
+    guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
           let host = url.host?.lowercased(), !host.isEmpty else { return false }
     return true
   }
 
   private var foregroundWebView: WKWebView? { activePopup ?? webView }
 
-  private func emitNavigation(for webView: WKWebView) {
-    onNavigation(["url": webView.url?.absoluteString ?? "", "canGoBack": webView.canGoBack, "canGoForward": webView.canGoForward, "isPopup": popupViews[ObjectIdentifier(webView)] != nil])
+  private func emitNavigation(for webView: WKWebView, pendingUrl: URL? = nil) {
+    let urlString = webView.url?.absoluteString ?? pendingUrl?.absoluteString ?? ""
+    onNavigation(["url": urlString, "canGoBack": webView.canGoBack, "canGoForward": webView.canGoForward, "isPopup": popupViews[ObjectIdentifier(webView)] != nil])
   }
 
   private func report(_ error: Error) {
@@ -206,7 +301,7 @@ public final class HermesMuseModule: Module {
 
     View(MuseAccountWebView.self) {
       ViewName("AccountWebView")
-      Events("onNavigation", "onOpenWindow", "onError", "onLoadEnd")
+      Events("onNavigation", "onOpenWindow", "onProgress", "onError", "onLoadEnd")
       Prop("storeId") { (view, value: String) in view.storeId = value }
       Prop("sourceUrl") { (view, value: String) in view.sourceUrl = value }
       Prop("allowedHosts") { (view, value: [String]) in view.allowedHosts = value }
@@ -267,6 +362,39 @@ public final class HermesMuseModule: Module {
     AsyncFunction("hasLoginSession") { (storeId: String) async -> Bool in
       guard UUID(uuidString: storeId) != nil else { return false }
       return !(await self.cookies(storeId: storeId)).isEmpty
+    }
+
+    AsyncFunction("hasAuthCookie") { (storeId: String) async -> Bool in
+      guard UUID(uuidString: storeId) != nil else { return false }
+      let values = await self.cookies(storeId: storeId)
+      return values.contains { $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    AsyncFunction("importSessionCookies") { (storeId: String, entries: [[String: Any]]) async throws -> Void in
+      guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Muse login store", 400) }
+      let defaultExpiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
+      var cookiesToSet: [HTTPCookie] = []
+      for row in entries {
+        guard let name = (row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              let value = (row["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { continue }
+        let rawDomain = (row["domain"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ".muse.ai"
+        let cleanDomain = rawDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard cleanDomain == "muse.ai" || cleanDomain.hasSuffix(".muse.ai") else { continue }
+        let domain = rawDomain.isEmpty ? ".muse.ai" : rawDomain
+        let path = (row["path"] as? String)?.isEmpty == false ? (row["path"] as? String ?? "/") : "/"
+        let expiry = (row["expires"] as? Double).flatMap { $0 > Date().timeIntervalSince1970 ? Date(timeIntervalSince1970: $0) : nil } ?? defaultExpiry
+        let props: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: path, .name: name, .value: value, .secure: "TRUE", .expires: expiry]
+        if let cookie = HTTPCookie(properties: props) {
+          cookiesToSet.append(cookie)
+        }
+      }
+      guard !cookiesToSet.isEmpty else { throw self.error("No valid Muse session cookie found.", 400) }
+      await self.cookieMutationGate.acquire()
+      self.activeLoginStoreId = storeId
+      for cookie in cookiesToSet {
+        await self.setCookie(cookie, storeId: storeId)
+      }
+      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("quotaAction") { (accountId: String) async throws -> [String: Any] in
@@ -349,12 +477,17 @@ public final class HermesMuseModule: Module {
       }
       do {
         guard let stagedData = staged.data(using: .utf8) else { throw self.error("Invalid staged Muse session", 500) }
+        let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
         try self.save(accountId, data: stagedData, staged: false)
         self.deleteStaged(accountId)
         self.activeAccountId = accountId
         self.activeLoginStoreId = storeId
         UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-        await self.restore(staged, storeId: storeId, clearExisting: true)
+        let liveCookies = await self.cookies(storeId: storeId)
+        let hasLiveSession = liveCookies.contains { $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if liveCookies.isEmpty || (previousStoreId != storeId && !hasLiveSession) {
+          await self.restore(staged, storeId: storeId, clearExisting: true)
+        }
         await self.cookieMutationGate.release()
       } catch {
         await self.cookieMutationGate.release()
@@ -640,11 +773,14 @@ public final class HermesMuseModule: Module {
   }
   private func accountCookieHeader(accountId: String, host: String, path: String, staged: Bool = false) async -> String? {
     if staged { return loadCookieHeader(accountId, host: host, path: path, staged: true) }
-    guard let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) else { return nil }
-    let values = await cookies(storeId: storeId)
-    guard !values.isEmpty else { return nil }
-    try? self.save(accountId, values, staged: false)
-    return Self.cookieHeader(values, host: host, path: path)
+    if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+      let values = await cookies(storeId: storeId)
+      if !values.isEmpty, let header = Self.cookieHeader(values, host: host, path: path) {
+        try? self.save(accountId, values, staged: false)
+        return header
+      }
+    }
+    return loadCookieHeader(accountId, host: host, path: path, staged: false)
   }
   private func persistResponseCookies(_ response: HTTPURLResponse, accountId: String, staged: Bool = false) async {
     guard let url = response.url else { return }
@@ -776,7 +912,9 @@ public final class HermesMuseModule: Module {
     let normalizedPath = path.isEmpty ? "/" : path
     let pairs = cookies.filter { cookie in
       let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-      let domainMatches = normalizedHost == domain || (cookie.domain.hasPrefix(".") && normalizedHost.hasSuffix(".\(domain)"))
+      let domainMatches = normalizedHost == domain
+        || (cookie.domain.hasPrefix(".") && normalizedHost.hasSuffix(".\(domain)"))
+        || (normalizedHost == "muse.ai" && domain == "www.muse.ai")
       let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
       let pathMatches = normalizedPath == cookiePath || (normalizedPath.hasPrefix(cookiePath) && (cookiePath.hasSuffix("/") || normalizedPath.dropFirst(cookiePath.count).first == "/"))
       let isUnexpired = cookie.expiresDate.map { $0 > Date() } ?? true

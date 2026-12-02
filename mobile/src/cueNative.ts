@@ -5,6 +5,8 @@ type CueNativeEvents = {
   onCueSocketEvent: (event: { accountId?: string; sessionId: string; type: string; data?: string; error?: string; code?: number }) => void;
 };
 
+type CueCookieEntry = { name: string; value: string; domain?: string; path?: string };
+
 type CueNativeModule = {
   selectLoginSession(storeId: string, accountId: string): Promise<void>;
   captureAccount(accountId: string, storeId: string): Promise<void>;
@@ -14,6 +16,9 @@ type CueNativeModule = {
   clearLoginSession(storeId: string): Promise<void>;
   removeLoginStore(storeId: string): Promise<void>;
   hasLoginSession(storeId: string): Promise<boolean>;
+  hasAuthCookie(storeId: string): Promise<boolean>;
+  startSystemBrowserLogin(storeId: string, preferEphemeral: boolean): Promise<{ ok: boolean }>;
+  importSessionCookies(storeId: string, entries: CueCookieEntry[]): Promise<void>;
   currentRequest(path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   stagedRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   request(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
@@ -35,6 +40,9 @@ const nativeModule: CueNativeModule = Platform.OS === 'ios' ? requireNativeModul
   clearLoginSession: async () => undefined,
   removeLoginStore: async () => undefined,
   hasLoginSession: async () => false,
+  hasAuthCookie: async () => false,
+  startSystemBrowserLogin: unavailable as CueNativeModule['startSystemBrowserLogin'],
+  importSessionCookies: unavailable as CueNativeModule['importSessionCookies'],
   currentRequest: unavailable as CueNativeModule['currentRequest'],
   stagedRequest: unavailable as CueNativeModule['stagedRequest'],
   request: unavailable as CueNativeModule['request'],
@@ -56,6 +64,9 @@ export const cueNative = {
   clearLoginSession: nativeModule.clearLoginSession,
   removeLoginStore: nativeModule.removeLoginStore,
   hasLoginSession: nativeModule.hasLoginSession,
+  hasAuthCookie: nativeModule.hasAuthCookie,
+  startSystemBrowserLogin: nativeModule.startSystemBrowserLogin,
+  importSessionCookies: nativeModule.importSessionCookies,
   currentRequest: nativeModule.currentRequest,
   stagedRequest: nativeModule.stagedRequest,
   request: nativeModule.request,
