@@ -5,6 +5,25 @@ import UIKit
 import WebKit
 import CryptoKit
 
+@MainActor
+private enum MuseWebsiteDataStoreRegistry {
+  private static var cache: [UUID: WKWebsiteDataStore] = [:]
+
+  static func store(for identifier: UUID) -> WKWebsiteDataStore {
+    if let existing = cache[identifier] { return existing }
+    let created = WKWebsiteDataStore(forIdentifier: identifier)
+    cache[identifier] = created
+    return created
+  }
+
+  static func remove(for identifier: UUID) async {
+    cache.removeValue(forKey: identifier)
+    if #available(iOS 17.0, *) {
+      try? await WKWebsiteDataStore.remove(forIdentifier: identifier)
+    }
+  }
+}
+
 private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   let onNavigation = EventDispatcher()
   let onOpenWindow = EventDispatcher()
@@ -83,11 +102,13 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       webView?.stopLoading()
       webView?.removeFromSuperview()
       let configuration = WKWebViewConfiguration()
-      if #available(iOS 17.0, *) { configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier) }
+      if #available(iOS 17.0, *) { configuration.websiteDataStore = MuseWebsiteDataStoreRegistry.store(for: identifier) }
+      configuration.limitsNavigationsToAppBoundDomains = false
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       let next = WKWebView(frame: bounds, configuration: configuration)
+      if #available(iOS 16.4, *) { next.isInspectable = true }
       next.customUserAgent = Self.safariUserAgent()
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       next.scrollView.keyboardDismissMode = .interactive
@@ -955,14 +976,14 @@ public final class HermesMuseModule: Module {
   @MainActor
   private func websiteDataStore(_ storeId: String) -> WKWebsiteDataStore {
     if #available(iOS 17.0, *), let identifier = UUID(uuidString: storeId) {
-      return WKWebsiteDataStore(forIdentifier: identifier)
+      return MuseWebsiteDataStoreRegistry.store(for: identifier)
     }
     return .default()
   }
 
   @MainActor
   private func removeWebsiteDataStore(_ identifier: UUID) async {
-    if #available(iOS 17.0, *) { try? await WKWebsiteDataStore.remove(forIdentifier: identifier) }
+    await MuseWebsiteDataStoreRegistry.remove(for: identifier)
   }
 }
 

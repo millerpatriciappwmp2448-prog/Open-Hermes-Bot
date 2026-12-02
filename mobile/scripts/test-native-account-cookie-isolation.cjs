@@ -166,7 +166,10 @@ for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
 assert.match(cue, /ASWebAuthenticationSession[\s\S]*?callbackURLScheme: "cuedev"[\s\S]*?oauth\/desktop-callback/, 'Cue supports native Safari ASWebAuthenticationSession login handoff');
 assert.match(cue, /captureCueCallbackUrl[\s\S]*?\.expires: expiry/, 'Cue WebView captures cuedev:// callback tokens with persistent expiry');
 assert.match(cue, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?AsyncFunction\("startSystemBrowserLogin"\)[\s\S]*?\.expires: cookieExpiry[\s\S]*?AsyncFunction\("importSessionCookies"\)[\s\S]*?\.expires: expiry/);
+assert.match(cue, /enum CueWebsiteDataStoreRegistry[\s\S]*?cache\[identifier\][\s\S]*?CueWebsiteDataStoreRegistry\.store\(for: identifier\)/, 'Cue caches WKWebsiteDataStore per UUID to prevent iOS 17 NetworkProcess session teardowns');
+assert.match(cue, /directSessionTokens\[storeId\][\s\S]*?fallbackToken/, 'Cue retains a store-scoped session token fallback for iOS 17 ASWebAuthenticationSession handoffs');
 assert.match(muse, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?hatch_sess[\s\S]*?AsyncFunction\("importSessionCookies"\)[\s\S]*?\.expires: expiry/);
+assert.match(muse, /enum MuseWebsiteDataStoreRegistry[\s\S]*?cache\[identifier\][\s\S]*?MuseWebsiteDataStoreRegistry\.store\(for: identifier\)/, 'Muse caches WKWebsiteDataStore per UUID to prevent iOS 17 NetworkProcess session teardowns');
 assert.match(accountsScreen, /isNativeAccountConnected[\s\S]*?需重新授权[\s\S]*?native-quota-bar-[\s\S]*?立即同步[\s\S]*?再次点击确认退出[\s\S]*?重新登录/, 'Account Center distinguishes connected vs signed-out accounts, shows quota bars, and supports inline sync and 2-tap sign-out');
 const conversationsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
 const settingsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'SettingsScreen.tsx'), 'utf8');

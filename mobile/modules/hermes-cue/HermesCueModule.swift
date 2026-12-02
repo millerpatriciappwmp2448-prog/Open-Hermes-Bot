@@ -5,6 +5,25 @@ import Security
 import UIKit
 import WebKit
 
+@MainActor
+private enum CueWebsiteDataStoreRegistry {
+  private static var cache: [UUID: WKWebsiteDataStore] = [:]
+
+  static func store(for identifier: UUID) -> WKWebsiteDataStore {
+    if let existing = cache[identifier] { return existing }
+    let created = WKWebsiteDataStore(forIdentifier: identifier)
+    cache[identifier] = created
+    return created
+  }
+
+  static func remove(for identifier: UUID) async {
+    cache.removeValue(forKey: identifier)
+    if #available(iOS 17.0, *) {
+      try? await WKWebsiteDataStore.remove(forIdentifier: identifier)
+    }
+  }
+}
+
 private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   let onNavigation = EventDispatcher()
   let onOpenWindow = EventDispatcher()
@@ -84,11 +103,13 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
       webView?.removeFromSuperview()
       let configuration = WKWebViewConfiguration()
       guard let identifier = UUID(uuidString: storeId) else { return }
-      configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier)
+      configuration.websiteDataStore = CueWebsiteDataStoreRegistry.store(for: identifier)
+      configuration.limitsNavigationsToAppBoundDomains = false
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       let next = WKWebView(frame: bounds, configuration: configuration)
+      if #available(iOS 16.4, *) { next.isInspectable = true }
       next.customUserAgent = Self.safariUserAgent()
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       next.scrollView.keyboardDismissMode = .interactive
@@ -175,6 +196,7 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
     guard let identifier = UUID(uuidString: storeId),
           configuration.websiteDataStore.identifier == identifier else { return nil }
     let popup = WKWebView(frame: bounds, configuration: configuration)
+    if #available(iOS 16.4, *) { popup.isInspectable = true }
     popup.customUserAgent = Self.safariUserAgent()
     popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     popup.scrollView.keyboardDismissMode = .interactive
@@ -344,6 +366,7 @@ public final class HermesCueModule: Module {
   private let lock = NSLock()
   private var activeAccountId: String?
   private var activeLoginStoreId: String?
+  private var directSessionTokens: [String: String] = [:]
   private var sockets: [String: URLSessionWebSocketTask] = [:]
   private var socketSessions: [ObjectIdentifier: String] = [:]
   private var socketTokens: [ObjectIdentifier: String] = [:]
@@ -533,6 +556,7 @@ public final class HermesCueModule: Module {
     AsyncFunction("clearLoginSession") { (storeId: String) async -> Void in
       await self.cookieMutationGate.acquire()
       self.lock.withLock {
+        self.directSessionTokens.removeValue(forKey: storeId)
         if self.activeLoginStoreId == storeId {
           self.activeAccountId = nil
           self.activeLoginStoreId = nil
@@ -542,6 +566,9 @@ public final class HermesCueModule: Module {
     }
 
     AsyncFunction("removeLoginStore") { (storeId: String) async -> Void in
+      self.lock.withLock {
+        self.directSessionTokens.removeValue(forKey: storeId)
+      }
       guard let identifier = UUID(uuidString: storeId) else { return }
       if #available(iOS 17.0, *) { await self.removeWebsiteDataStore(identifier) }
     }
@@ -615,6 +642,7 @@ public final class HermesCueModule: Module {
       await self.cookieMutationGate.acquire()
       self.lock.withLock {
         self.activeLoginStoreId = storeId
+        self.directSessionTokens[storeId] = token
       }
       let cookieExpiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
       let sessionCookies: [(name: String, domain: String)] = [
@@ -672,6 +700,9 @@ public final class HermesCueModule: Module {
       await self.cookieMutationGate.acquire()
       self.lock.withLock {
         self.activeLoginStoreId = storeId
+        if let token = primaryToken {
+          self.directSessionTokens[storeId] = token
+        }
       }
       for cookie in cookiesToSet {
         await self.setCookie(cookie, storeId: storeId)
@@ -773,6 +804,7 @@ public final class HermesCueModule: Module {
       self.stopSockets(for: accountId)
       await self.cookieMutationGate.acquire()
       self.lock.withLock {
+        if let storeId { self.directSessionTokens.removeValue(forKey: storeId) }
         let isActive = self.activeAccountId == accountId
         if isActive {
           self.activeAccountId = nil
@@ -806,11 +838,21 @@ public final class HermesCueModule: Module {
   @MainActor
   private func cookiesOnMainActor(storeId: String) async -> [HTTPCookie] {
     let store = websiteDataStore(storeId)
+    let fallbackToken = lock.withLock { directSessionTokens[storeId] }
     return await withCheckedContinuation { continuation in
       store.httpCookieStore.getAllCookies { cookies in
-        let filtered = cookies.filter { cookie in
+        var filtered = cookies.filter { cookie in
           let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
           return domain == "cue.im" || domain.hasSuffix(".cue.im") || domain == "manus.im" || domain.hasSuffix(".manus.im")
+        }
+        if let fallbackToken, !fallbackToken.isEmpty, Self.sessionToken(in: filtered) == nil {
+          let expiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
+          let pairs: [(String, String)] = [("cue_session_id", ".cue.im"), ("session_id", ".manus.im")]
+          for (name, domain) in pairs {
+            if let cookie = HTTPCookie(properties: [.domain: domain, .path: "/", .name: name, .value: fallbackToken, .secure: "TRUE", .expires: expiry]) {
+              filtered.append(cookie)
+            }
+          }
         }
         continuation.resume(returning: filtered)
       }
@@ -1167,14 +1209,14 @@ public final class HermesCueModule: Module {
   @MainActor
   private func websiteDataStore(_ storeId: String) -> WKWebsiteDataStore {
     if #available(iOS 17.0, *), let identifier = UUID(uuidString: storeId) {
-      return WKWebsiteDataStore(forIdentifier: identifier)
+      return CueWebsiteDataStoreRegistry.store(for: identifier)
     }
     return .default()
   }
 
   @MainActor
   private func removeWebsiteDataStore(_ identifier: UUID) async {
-    if #available(iOS 17.0, *) { try? await WKWebsiteDataStore.remove(forIdentifier: identifier) }
+    await CueWebsiteDataStoreRegistry.remove(for: identifier)
   }
 
   private func keychainKey(_ accountId: String, staged: Bool = false) -> String { "hermes.cue.cookies.\(accountId)\(staged ? ".staged" : "")" }

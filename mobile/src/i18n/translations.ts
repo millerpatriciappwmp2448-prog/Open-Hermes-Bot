@@ -1064,5 +1064,6 @@ export const english: Readonly<Record<string, string>> = {
   "Cue · Muse · Codex 账号与智能体": "Cue · Muse · Codex accounts and agents",
   "已绑定 {0} 个原生智能体 · Cue / Muse / Codex": "{0} native agents linked · Cue / Muse / Codex",
   "跨空间就绪": "Cross-space ready",
-  "{0} 个已绑定": "{0} linked"
+  "{0} 个已绑定": "{0} linked",
+  "登录后自动同步；若点击「继续」提示 Load failed，请检查代理是否放行 api.manus.im，或点右上角「Safari 登录」。": "Syncs automatically after sign-in. If tapping Continue shows Load failed, make sure api.manus.im is reachable through your proxy, or tap Safari above."
 };

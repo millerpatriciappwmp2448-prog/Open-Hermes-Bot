@@ -468,7 +468,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
     if (!focused || !webSessionReady || sessionAuthorized || !loginStoreId) return;
     let active = true;
     const check = async () => {
-      if (!active || loginCookieCheckRunning.current || accountOperationInFlight.current) return;
+      if (!active || loginCookieCheckRunning.current || accountOperationInFlight.current || safariBusy || checking) return;
       loginCookieCheckRunning.current = true;
       try {
         const hasAppLogin = await cueNative.hasLoginSession(loginStoreId);
@@ -487,10 +487,9 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         loginCookieCheckRunning.current = false;
       }
     };
-    void check();
-    const timer = setInterval(() => { void check(); }, 1500);
+    const timer = setInterval(() => { void check(); }, 3000);
     return () => { active = false; clearInterval(timer); };
-  }, [focused, loginStoreId, probeAccount, sessionAuthorized, webSessionReady]);
+  }, [checking, focused, loginStoreId, probeAccount, safariBusy, sessionAuthorized, webSessionReady]);
 
   useEffect(() => {
     let active = true;
@@ -764,7 +763,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       </View>
       <View testID="cue-login-actions" style={{ paddingHorizontal: 14, paddingTop: 9, paddingBottom: Math.max(10, insets.bottom + 6), gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
-        {loginIdentityReady || authCookieReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{checking ? t('已检测到 Cue 会话，正在自动同步账号…') : t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('登录后会自动同步；若验证缓慢，可点右上角「Safari 登录」通过系统浏览器完成。')}</Text>}
+        {loginIdentityReady || authCookieReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{checking ? t('已检测到 Cue 会话，正在自动同步账号…') : t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('登录后自动同步；若点击「继续」提示 Load failed，请检查代理是否放行 api.manus.im，或点右上角「Safari 登录」。')}</Text>}
         <PrimaryButton label={checking ? t('正在检查 Cue 账号…') : t('登录完成，检查并同步账号')} disabled={checking || safariBusy || !webSessionReady || !loginStoreId} onPress={() => void probeAccount()} />
       </View>
     </View>}
