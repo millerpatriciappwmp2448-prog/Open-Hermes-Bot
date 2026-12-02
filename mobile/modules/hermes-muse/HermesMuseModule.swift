@@ -12,14 +12,31 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   var storeId = ""
   var sourceUrl = ""
   var allowedHosts: [String] = []
+  var contentMode = "mobile"
+  var backSignal = 0
+  var forwardSignal = 0
+  var reloadSignal = 0
+  var closePopupSignal = 0
   private var loadedStoreId = ""
+  private var loadedContentMode = ""
   private var requestedSourceUrl = ""
   private var webView: WKWebView?
   private var popupViews: [ObjectIdentifier: WKWebView] = [:]
+  private var activePopup: WKWebView?
+  private var lastBackSignal = 0
+  private var lastForwardSignal = 0
+  private var lastReloadSignal = 0
+  private var lastClosePopupSignal = 0
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    webView?.frame = bounds
+    popupViews.values.forEach { $0.frame = bounds }
+  }
 
   func update() {
     guard !storeId.isEmpty, let identifier = UUID(uuidString: storeId), !sourceUrl.isEmpty else { return }
-    if webView == nil || loadedStoreId != storeId {
+    if webView == nil || loadedStoreId != storeId || loadedContentMode != contentMode {
       for popup in popupViews.values {
         popup.stopLoading()
         popup.removeFromSuperview()
@@ -29,17 +46,47 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       webView?.removeFromSuperview()
       let configuration = WKWebViewConfiguration()
       if #available(iOS 17.0, *) { configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier) }
+      configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+      configuration.defaultWebpagePreferences.preferredContentMode = contentMode == "desktop" ? .desktop : .mobile
+      configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       let next = WKWebView(frame: bounds, configuration: configuration)
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      next.scrollView.keyboardDismissMode = .interactive
+      next.scrollView.contentInsetAdjustmentBehavior = .automatic
+      next.scrollView.delaysContentTouches = false
+      next.scrollView.canCancelContentTouches = true
+      next.allowsBackForwardNavigationGestures = true
       next.navigationDelegate = self
       next.uiDelegate = self
       addSubview(next)
       webView = next
+      activePopup = nil
       loadedStoreId = storeId
+      loadedContentMode = contentMode
       requestedSourceUrl = sourceUrl
+      lastBackSignal = backSignal
+      lastForwardSignal = forwardSignal
+      lastReloadSignal = reloadSignal
+      lastClosePopupSignal = closePopupSignal
       if let url = URL(string: sourceUrl) { next.load(URLRequest(url: url)) }
       return
+    }
+    if backSignal != lastBackSignal {
+      lastBackSignal = backSignal
+      foregroundWebView?.goBack()
+    }
+    if forwardSignal != lastForwardSignal {
+      lastForwardSignal = forwardSignal
+      foregroundWebView?.goForward()
+    }
+    if reloadSignal != lastReloadSignal {
+      lastReloadSignal = reloadSignal
+      foregroundWebView?.reload()
+    }
+    if closePopupSignal != lastClosePopupSignal {
+      lastClosePopupSignal = closePopupSignal
+      closeActivePopup()
     }
     guard requestedSourceUrl != sourceUrl, let url = URL(string: sourceUrl) else { return }
     requestedSourceUrl = sourceUrl
@@ -48,32 +95,47 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     guard let url = navigationAction.request.url, isAllowed(url) else { decisionHandler(.cancel); return }
-    onNavigation(["url": url.absoluteString])
+    if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
+    emitNavigation(for: webView)
     decisionHandler(.allow)
   }
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    guard navigationAction.targetFrame == nil, let url = navigationAction.request.url, isAllowed(url) else { return nil }
+    guard navigationAction.targetFrame == nil,
+          let url = navigationAction.request.url ?? URL(string: "about:blank"),
+          isAllowed(url) else { return nil }
     onOpenWindow(["url": url.absoluteString])
     guard let identifier = UUID(uuidString: storeId),
           configuration.websiteDataStore.identifier == identifier else { return nil }
     let popup = WKWebView(frame: bounds, configuration: configuration)
     popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    popup.scrollView.keyboardDismissMode = .interactive
+    popup.scrollView.delaysContentTouches = false
+    popup.scrollView.canCancelContentTouches = true
     popup.navigationDelegate = self
     popup.uiDelegate = self
     popupViews[ObjectIdentifier(popup)] = popup
+    activePopup = popup
     addSubview(popup)
     return popup
   }
 
   func webViewDidClose(_ webView: WKWebView) {
     popupViews.removeValue(forKey: ObjectIdentifier(webView))
+    if activePopup === webView { activePopup = nil }
     webView.stopLoading()
     webView.removeFromSuperview()
+    if let foregroundWebView { emitNavigation(for: foregroundWebView) }
+  }
+
+  private func closeActivePopup() {
+    guard let popup = activePopup else { return }
+    webViewDidClose(popup)
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if let url = webView.url { onNavigation(["url": url.absoluteString]) }
+    if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
+    emitNavigation(for: webView)
     onLoadEnd([:])
   }
 
@@ -81,8 +143,16 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { report(error) }
 
   private func isAllowed(_ url: URL) -> Bool {
-    guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", let host = url.host?.lowercased() else { return false }
-    return allowedHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
+    if url.absoluteString == "about:blank" { return true }
+    guard let scheme = url.scheme?.lowercased(), scheme == "https",
+          let host = url.host?.lowercased(), !host.isEmpty else { return false }
+    return true
+  }
+
+  private var foregroundWebView: WKWebView? { activePopup ?? webView }
+
+  private func emitNavigation(for webView: WKWebView) {
+    onNavigation(["url": webView.url?.absoluteString ?? "", "canGoBack": webView.canGoBack, "canGoForward": webView.canGoForward, "isPopup": popupViews[ObjectIdentifier(webView)] != nil])
   }
 
   private func report(_ error: Error) {
@@ -142,7 +212,12 @@ public final class HermesMuseModule: Module {
       Events("onNavigation", "onOpenWindow", "onError", "onLoadEnd")
       Prop("storeId") { (view, value: String) in view.storeId = value }
       Prop("sourceUrl") { (view, value: String) in view.sourceUrl = value }
+      Prop("contentMode") { (view, value: String) in view.contentMode = value }
       Prop("allowedHosts") { (view, value: [String]) in view.allowedHosts = value }
+      Prop("backSignal") { (view, value: Int) in view.backSignal = value }
+      Prop("forwardSignal") { (view, value: Int) in view.forwardSignal = value }
+      Prop("reloadSignal") { (view, value: Int) in view.reloadSignal = value }
+      Prop("closePopupSignal") { (view, value: Int) in view.closePopupSignal = value }
       OnViewDidUpdateProps { view in view.update() }
     }
 
@@ -191,6 +266,11 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("currentRequest") { (path: String, method: String, body: String?) async throws -> [String: Any] in
       return try await self.currentHttp(path: path, method: method, body: body)
+    }
+
+    AsyncFunction("hasLoginSession") { (storeId: String) async -> Bool in
+      guard UUID(uuidString: storeId) != nil else { return false }
+      return !(await self.cookies(storeId: storeId)).isEmpty
     }
 
     AsyncFunction("quotaAction") { (accountId: String) async throws -> [String: Any] in
@@ -344,7 +424,7 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("removeLoginStore") { (storeId: String) async -> Void in
       guard let identifier = UUID(uuidString: storeId) else { return }
-      if #available(iOS 17.0, *) { try? await WKWebsiteDataStore.remove(forIdentifier: identifier) }
+      if #available(iOS 17.0, *) { await self.removeWebsiteDataStore(identifier) }
     }
 
     AsyncFunction("signOut") { (accountId: String, storeId: String?) async -> Void in
@@ -382,7 +462,8 @@ public final class HermesMuseModule: Module {
     let requestPath = URLComponents(string: path)?.path ?? "/"
     guard let saved = await accountCookieHeader(accountId: accountId, host: "muse.ai", path: requestPath, staged: staged), !saved.isEmpty else { throw error("Saved Muse account session not found. Sign in again.", 401) }
     cookieHeader = saved
-    var request = URLRequest(url: URL(string: "https://muse.ai\(path)")!); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
+    guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
+    var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
     request.setValue("application/json", forHTTPHeaderField: "Accept"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("https://muse.ai", forHTTPHeaderField: "Origin"); request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
     request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
@@ -395,7 +476,8 @@ public final class HermesMuseModule: Module {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse API path", 400) }
     let requestPath = URLComponents(string: path)?.path ?? "/"
     guard let cookieHeader = Self.cookieHeader(await cookies(), host: "muse.ai", path: requestPath) else { throw error("No active Muse login session found. Sign in first.", 401) }
-    var request = URLRequest(url: URL(string: "https://muse.ai\(path)")!); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
+    guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
+    var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
     request.setValue("application/json", forHTTPHeaderField: "Accept"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("https://muse.ai", forHTTPHeaderField: "Origin"); request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
     request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
@@ -407,18 +489,19 @@ public final class HermesMuseModule: Module {
     let cookie: String
     guard let saved = await accountCookieHeader(accountId: accountId, host: "muse.ai", path: "/settings"), !saved.isEmpty else { throw error("Saved Muse account session not found. Sign in again.", 401) }
     cookie = saved
-    let base = URL(string: "https://muse.ai")!
+    guard let base = URL(string: "https://muse.ai") else { throw error("Muse service URL is invalid", 500) }
     let scriptRegex = try NSRegularExpression(pattern: #"<script[^>]+src=[\"']([^\"']+\.js[^\"']*)[\"']"#, options: [.caseInsensitive])
-    let actionPatterns = [
+    let actionPatterns = try [
       #"(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"'][\s\S]{0,200}?[\"']fetchSubscriptionAction[\"']"#,
       #"[\"']fetchSubscriptionAction[\"'][\s\S]{0,200}?(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"']"#,
       #"fetchSubscriptionAction[\s\S]{0,140}?([a-f0-9]{40,44})|([a-f0-9]{40,44})[\s\S]{0,140}?fetchSubscriptionAction"#
-    ].map { try! NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+    ].map { try NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
     var sourceUrls: [URL] = []
     var seenSources = Set<String>()
     var directActionId: String?
     for pagePath in ["/settings", "/chat", "/"] {
-      var pageRequest = URLRequest(url: URL(string: pagePath, relativeTo: base)!); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+      guard let pageUrl = URL(string: pagePath, relativeTo: base) else { continue }
+      var pageRequest = URLRequest(url: pageUrl); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
       pageRequest.setValue("text/html", forHTTPHeaderField: "Accept"); pageRequest.timeoutInterval = 20
       guard let (page, response) = try? await accountSession.data(for: pageRequest), (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
       let html = String(decoding: page, as: UTF8.self); let range = NSRange(html.startIndex..., in: html)
@@ -470,7 +553,8 @@ public final class HermesMuseModule: Module {
     }
     let id = directActionId ?? actionId ?? "409b972cbb33d3e372f4ca9d3c8332677217064f62"
     for actionPath in ["/settings", "/"] {
-      var request = URLRequest(url: URL(string: actionPath, relativeTo: base)!); request.httpMethod = "POST"; request.timeoutInterval = 25
+      guard let actionUrl = URL(string: actionPath, relativeTo: base) else { continue }
+      var request = URLRequest(url: actionUrl); request.httpMethod = "POST"; request.timeoutInterval = 25
       request.setValue(cookie, forHTTPHeaderField: "Cookie"); request.setValue(id, forHTTPHeaderField: "Next-Action")
       request.setValue("text/x-component", forHTTPHeaderField: "Accept"); request.setValue("text/plain;charset=UTF-8", forHTTPHeaderField: "Content-Type")
       request.setValue("https://muse.ai", forHTTPHeaderField: "Origin"); request.setValue("https://muse.ai\(actionPath)", forHTTPHeaderField: "Referer")
@@ -520,7 +604,8 @@ public final class HermesMuseModule: Module {
       }
     }
     if notary.hasPrefix("delegation.") { notary = "" }
-    let result = try await MuseNoiseGateway(url: URL(string: "wss://hatch.metaaivm.com/v1/noise")!, vmId: vmId, authToken: auth, notaryToken: notary).request(path: path, method: method, body: body ?? "{}") { line in
+    guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
+    let result = try await MuseNoiseGateway(url: gatewaySocketUrl, vmId: vmId, authToken: auth, notaryToken: notary).request(path: path, method: method, body: body ?? "{}") { line in
       guard let requestId else { return }
       self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": requestId, "line": line])
     }
@@ -532,7 +617,8 @@ public final class HermesMuseModule: Module {
   private func verifyAccountIdentity(accountId: String, storeId: String) async -> MuseAccountIdentityCheck {
     let initialCookies = await cookies(storeId: storeId)
     guard let cookieHeader = Self.cookieHeader(initialCookies, host: "muse.ai", path: "/") else { return .inconclusive }
-    var request = URLRequest(url: URL(string: "https://muse.ai/api/auth/check")!)
+    guard let url = URL(string: "https://muse.ai/api/auth/check") else { return .inconclusive }
+    var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 20
     request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -566,7 +652,10 @@ public final class HermesMuseModule: Module {
   }
   private func persistResponseCookies(_ response: HTTPURLResponse, accountId: String, staged: Bool = false) async {
     guard let url = response.url else { return }
-    let fields = Dictionary(uniqueKeysWithValues: response.allHeaderFields.map { (String(describing: $0.key), String(describing: $0.value)) })
+    var fields: [String: String] = [:]
+    for (key, value) in response.allHeaderFields {
+      fields[String(describing: key)] = String(describing: value)
+    }
     let updates = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
     guard !updates.isEmpty else { return }
     await cookieMutationGate.acquire()
@@ -577,14 +666,11 @@ public final class HermesMuseModule: Module {
       }
     }
     if !staged, let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
-      let store = websiteDataStore(storeId)
       for cookie in updates {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-          if cookie.expiresDate.map({ $0 <= Date() }) == true {
-            store.httpCookieStore.delete(cookie) { continuation.resume() }
-          } else {
-            store.httpCookieStore.setCookie(cookie) { continuation.resume() }
-          }
+        if cookie.expiresDate.map({ $0 <= Date() }) == true {
+          await deleteCookie(cookie, storeId: storeId)
+        } else {
+          await setCookie(cookie, storeId: storeId)
         }
       }
     } else if !staged {
@@ -610,20 +696,47 @@ public final class HermesMuseModule: Module {
   }
   private func cookies(storeId: String? = nil) async -> [HTTPCookie] {
     guard let selectedStoreId = storeId ?? activeLoginStoreId else { return [] }
-    let store = websiteDataStore(selectedStoreId)
+    return await cookiesOnMainActor(storeId: selectedStoreId)
+  }
+
+  @MainActor
+  private func cookiesOnMainActor(storeId: String) async -> [HTTPCookie] {
+    let store = websiteDataStore(storeId)
     return await withCheckedContinuation { continuation in
       store.httpCookieStore.getAllCookies { cookies in
         continuation.resume(returning: cookies.filter { $0.domain.lowercased().contains("muse.ai") })
       }
     }
   }
+
+  private func setCookie(_ cookie: HTTPCookie, storeId: String) async {
+    await setCookieOnMainActor(cookie, storeId: storeId)
+  }
+
+  @MainActor
+  private func setCookieOnMainActor(_ cookie: HTTPCookie, storeId: String) async {
+    let store = websiteDataStore(storeId)
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      store.httpCookieStore.setCookie(cookie) { continuation.resume() }
+    }
+  }
+
+  private func deleteCookie(_ cookie: HTTPCookie, storeId: String) async {
+    await deleteCookieOnMainActor(cookie, storeId: storeId)
+  }
+
+  @MainActor
+  private func deleteCookieOnMainActor(_ cookie: HTTPCookie, storeId: String) async {
+    let store = websiteDataStore(storeId)
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      store.httpCookieStore.delete(cookie) { continuation.resume() }
+    }
+  }
+
   private func clearCurrentCookies(storeId: String? = nil) async {
     guard let selectedStoreId = storeId ?? activeLoginStoreId else { return }
-    let store = websiteDataStore(selectedStoreId)
     for cookie in await cookies(storeId: selectedStoreId) {
-      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-        store.httpCookieStore.delete(cookie) { continuation.resume() }
-      }
+      await deleteCookie(cookie, storeId: selectedStoreId)
     }
   }
   private func restoreAccount(_ accountId: String) async {
@@ -670,7 +783,8 @@ public final class HermesMuseModule: Module {
       let domainMatches = normalizedHost == domain || (cookie.domain.hasPrefix(".") && normalizedHost.hasSuffix(".\(domain)"))
       let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
       let pathMatches = normalizedPath == cookiePath || (normalizedPath.hasPrefix(cookiePath) && (cookiePath.hasSuffix("/") || normalizedPath.dropFirst(cookiePath.count).first == "/"))
-      return domainMatches && pathMatches && (cookie.expiresDate == nil || cookie.expiresDate! > Date())
+      let isUnexpired = cookie.expiresDate.map { $0 > Date() } ?? true
+      return domainMatches && pathMatches && isUnexpired
     }.sorted { $0.path.count > $1.path.count }.map { "\($0.name)=\($0.value)" }
     return pairs.isEmpty ? nil : pairs.joined(separator: "; ")
   }
@@ -683,10 +797,9 @@ public final class HermesMuseModule: Module {
   private func delete(_ id: String) { SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service(id), kSecAttrAccount as String: id] as CFDictionary) }
   private func deleteStaged(_ id: String) { SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service(id, staged: true), kSecAttrAccount as String: id] as CFDictionary) }
   private func restore(_ header: String, storeId: String? = nil, clearExisting: Bool = true) async {
-    let selectedStoreId = storeId ?? activeLoginStoreId
-    let store = websiteDataStore(selectedStoreId)
+    guard let selectedStoreId = storeId ?? activeLoginStoreId else { return }
     if clearExisting {
-      for cookie in await cookies(storeId: selectedStoreId) { await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in store.httpCookieStore.delete(cookie) { c.resume() } } }
+      for cookie in await cookies(storeId: selectedStoreId) { await deleteCookie(cookie, storeId: selectedStoreId) }
     }
     if let data = header.data(using: .utf8), let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
       for row in rows {
@@ -694,22 +807,28 @@ public final class HermesMuseModule: Module {
         var properties: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: row["path"] as? String ?? "/", .name: name, .value: value]
         if let secure = row["secure"] as? Bool, secure { properties[.secure] = "TRUE" }
         if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
-        if let cookie = HTTPCookie(properties: properties) { await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in store.httpCookieStore.setCookie(cookie) { c.resume() } } }
+        if let cookie = HTTPCookie(properties: properties) { await setCookie(cookie, storeId: selectedStoreId) }
       }
       return
     }
     for item in header.split(separator: ";") {
       let pair = item.split(separator: "=", maxSplits: 1).map(String.init); guard pair.count == 2 else { continue }
       let props: [HTTPCookiePropertyKey: Any] = [.domain: ".muse.ai", .path: "/", .name: pair[0].trimmingCharacters(in: .whitespaces), .value: pair[1].trimmingCharacters(in: .whitespaces)]
-      if let cookie = HTTPCookie(properties: props) { await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in store.httpCookieStore.setCookie(cookie) { c.resume() } } }
+      if let cookie = HTTPCookie(properties: props) { await setCookie(cookie, storeId: selectedStoreId) }
     }
   }
 
-  private func websiteDataStore(_ storeId: String?) -> WKWebsiteDataStore {
-    if #available(iOS 17.0, *), let storeId, let identifier = UUID(uuidString: storeId) {
+  @MainActor
+  private func websiteDataStore(_ storeId: String) -> WKWebsiteDataStore {
+    if #available(iOS 17.0, *), let identifier = UUID(uuidString: storeId) {
       return WKWebsiteDataStore(forIdentifier: identifier)
     }
     return .default()
+  }
+
+  @MainActor
+  private func removeWebsiteDataStore(_ identifier: UUID) async {
+    if #available(iOS 17.0, *) { try? await WKWebsiteDataStore.remove(forIdentifier: identifier) }
   }
 }
 
@@ -723,8 +842,10 @@ private final class MuseNoiseGateway {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw NSError(domain: "HermesMuse", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid Muse gateway path"]) }
     var items = [URLQueryItem(name: "vm_id", value: vmId), URLQueryItem(name: "auth_token", value: authToken), URLQueryItem(name: "app_id", value: "hatch-web"), URLQueryItem(name: "request_id", value: UUID().uuidString)]
     if !notaryToken.isEmpty { items.insert(URLQueryItem(name: "notary_token", value: notaryToken), at: 2) }
-    var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!; components.queryItems = items
-    var request = URLRequest(url: components.url!); request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
+    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw MuseError(message: "Muse gateway URL is invalid") }
+    components.queryItems = items
+    guard let requestUrl = components.url else { throw MuseError(message: "Muse gateway request URL is invalid") }
+    var request = URLRequest(url: requestUrl); request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
@@ -756,7 +877,7 @@ private struct MuseNoiseHandshake {
     var state = MuseNoiseState()
     let ephemeral = Curve25519.KeyAgreement.PrivateKey(); state.e = ephemeral
     let freshness = MuseProto.bytes(1, Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }))
-    let msg1 = state.writeMessage1(ephemeral.publicKey.rawRepresentation, payload: freshness)
+    let msg1 = try state.writeMessage1(ephemeral.publicKey.rawRepresentation, payload: freshness)
     try await socket.send(.data(msg1))
     guard case .data(let data2) = try await socket.receive() else { throw MuseError(message: "Muse handshake returned text") }
     let payload2 = try state.readMessage2(data2)
@@ -784,25 +905,30 @@ private struct MuseNoiseState {
   }
   mutating func mixHash(_ data: Data) { h = Data(SHA256.hash(data: h + data)) }
   mutating func mixKey(_ data: Data) { let pair = MuseCrypto.hkdf2(ck: ck, ikm: data); ck = pair.0; cipher = MuseCipher(key: pair.1) }
-  mutating func encrypt(_ data: Data) -> Data { let out = cipher.encrypt(data, aad: h); mixHash(out); return out }
+  mutating func encrypt(_ data: Data) throws -> Data { let out = try cipher.encrypt(data, aad: h); mixHash(out); return out }
   mutating func decrypt(_ data: Data) throws -> Data { let out = try cipher.decrypt(data, aad: h); mixHash(data); return out }
-  mutating func writeMessage1(_ publicKey: Data, payload: Data) -> Data {
+  mutating func writeMessage1(_ publicKey: Data, payload: Data) throws -> Data {
     mixHash(publicKey)
-    return publicKey + encrypt(payload)
+    return publicKey + (try encrypt(payload))
   }
   mutating func readMessage2(_ data: Data) throws -> Data {
     guard data.count >= 96, let e else { throw MuseError(message: "Muse handshake message 2 is invalid") }
-    re = data.subdata(in: 0..<32); mixHash(re!); mixKey(MuseCrypto.secret(try e.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: re!))))
-    rs = try decrypt(data.subdata(in: 32..<80)); guard rs?.count == 32 else { throw MuseError(message: "Muse static key is invalid") }
-    mixKey(MuseCrypto.secret(try e.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: rs!))))
+    let remoteEphemeral = data.subdata(in: 0..<32)
+    re = remoteEphemeral
+    mixHash(remoteEphemeral)
+    mixKey(MuseCrypto.secret(try e.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: remoteEphemeral))))
+    let decryptedStatic = try decrypt(data.subdata(in: 32..<80))
+    guard decryptedStatic.count == 32 else { throw MuseError(message: "Muse static key is invalid") }
+    rs = decryptedStatic
+    mixKey(MuseCrypto.secret(try e.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: decryptedStatic))))
     phase = 2
     return try decrypt(data.subdata(in: 80..<data.count))
   }
   mutating func writeMessage3(_ payload: Data) throws -> Data {
     guard phase == 2, let e, let re else { throw MuseError(message: "Muse handshake phase error") }
-    let s = Curve25519.KeyAgreement.PrivateKey(); let c1 = encrypt(s.publicKey.rawRepresentation)
+    let s = Curve25519.KeyAgreement.PrivateKey(); let c1 = try encrypt(s.publicKey.rawRepresentation)
     mixKey(MuseCrypto.secret(try s.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: re))))
-    phase = 3; return c1 + encrypt(payload)
+    phase = 3; return c1 + (try encrypt(payload))
   }
   mutating func split() -> (MuseCipher, MuseCipher) { let pair = MuseCrypto.hkdf2(ck: ck, ikm: Data()); return (MuseCipher(key: pair.0), MuseCipher(key: pair.1)) }
 }
@@ -810,8 +936,11 @@ private struct MuseNoiseState {
 private struct MuseCipher {
   var key: Data?; var nonce: UInt64 = 0
   init(key: Data? = nil) { self.key = key }
-  mutating func encrypt(_ data: Data, aad: Data) -> Data {
-    guard let key else { return data }; let box = try! AES.GCM.seal(data, using: SymmetricKey(data: key), nonce: AES.GCM.Nonce(data: MuseCrypto.nonce(nonce)), authenticating: aad); nonce += 1; return box.ciphertext + box.tag
+  mutating func encrypt(_ data: Data, aad: Data) throws -> Data {
+    guard let key else { return data }
+    let box = try AES.GCM.seal(data, using: SymmetricKey(data: key), nonce: AES.GCM.Nonce(data: MuseCrypto.nonce(nonce)), authenticating: aad)
+    nonce += 1
+    return box.ciphertext + box.tag
   }
   mutating func decrypt(_ data: Data, aad: Data) throws -> Data {
     guard let key else { return data }; guard data.count >= 16 else { throw MuseError(message: "Muse ciphertext is truncated") }; let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: MuseCrypto.nonce(nonce)), ciphertext: data.dropLast(16), tag: data.suffix(16)); nonce += 1; return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
@@ -840,7 +969,7 @@ private final class MuseNoiseTransport {
     let request = MuseProto.bytes(1, Data(method.uppercased().utf8)) + MuseProto.bytes(2, Data(path.utf8)) + headers + (method.uppercased() == "GET" ? Data() : MuseProto.bytes(4, Data(body.utf8))) + MuseProto.bool(5, true)
     let service = MuseProto.uint(1, stream) + MuseProto.bytes(2, request); stream += 1
     let chunk = MuseProto.uint(1, UInt64.random(in: 1...UInt64.max)) + MuseProto.uint(2, 0) + MuseProto.uint(3, 1) + MuseProto.bytes(4, MuseProto.bytes(2, service))
-    try await socket.send(.data(send.encrypt(chunk, aad: Data())))
+    try await socket.send(.data(try send.encrypt(chunk, aad: Data())))
     var responseStatus: Int?
     var responseBody = Data()
     var lineBuffer = Data()
@@ -850,8 +979,11 @@ private final class MuseNoiseTransport {
       let plain = try recv.decrypt(data, aad: Data())
       let chunkFields = MuseProto.fields(plain)
       let chunkId = MuseProto.integer(chunkFields[1] ?? Data())
-      let chunkIndex = Int(MuseProto.integer(chunkFields[2] ?? Data()))
-      let chunkTotal = Int(MuseProto.integer(chunkFields[3] ?? Data()))
+      let rawChunkIndex = MuseProto.integer(chunkFields[2] ?? Data())
+      let rawChunkTotal = MuseProto.integer(chunkFields[3] ?? Data())
+      guard rawChunkIndex <= UInt64(Int.max), rawChunkTotal <= UInt64(Int.max) else { throw MuseError(message: "Muse gateway returned invalid chunk indexes") }
+      let chunkIndex = Int(rawChunkIndex)
+      let chunkTotal = Int(rawChunkTotal)
       guard chunkTotal > 0, chunkTotal <= 256, chunkIndex >= 0, chunkIndex < chunkTotal, let chunkPayload = chunkFields[4] else { throw MuseError(message: "Muse gateway returned invalid chunk framing") }
       var wrapped = chunkPayload
       if chunkTotal > 1 {
@@ -874,11 +1006,19 @@ private final class MuseNoiseTransport {
       if let responseData = serviceFrame[3] {
         let responseFields = MuseProto.fields(responseData)
         responseStatus = Int(MuseProto.integer(responseFields[1] ?? Data()))
-        if let raw = responseFields[3] { responseBody.append(raw); Self.feedLines(raw, buffer: &lineBuffer, onLine: onLine) }
+        if let raw = responseFields[3] {
+          guard raw.count <= 4 * 1024 * 1024 - responseBody.count else { throw MuseError(message: "Muse gateway response exceeded 4 MiB") }
+          responseBody.append(raw)
+          Self.feedLines(raw, buffer: &lineBuffer, onLine: onLine)
+        }
         if MuseProto.integer(responseFields[4] ?? Data()) != 0 { break }
       } else if let bodyChunk = serviceFrame[4] {
         let chunkFields = MuseProto.fields(bodyChunk)
-        if let bytes = chunkFields[1] { responseBody.append(bytes); Self.feedLines(bytes, buffer: &lineBuffer, onLine: onLine) }
+        if let bytes = chunkFields[1] {
+          guard bytes.count <= 4 * 1024 * 1024 - responseBody.count else { throw MuseError(message: "Muse gateway response exceeded 4 MiB") }
+          responseBody.append(bytes)
+          Self.feedLines(bytes, buffer: &lineBuffer, onLine: onLine)
+        }
         if MuseProto.integer(chunkFields[2] ?? Data()) != 0 { break }
       } else if serviceFrame[5] != nil {
         throw MuseError(message: "Muse gateway reset the request stream")
@@ -919,7 +1059,38 @@ private enum MuseProto {
   static func uint(_ field: UInt64, _ value: UInt64) -> Data { var out = varint(field << 3); out.append(varint(value)); return out }
   static func bool(_ field: UInt64, _ value: Bool) -> Data { uint(field, value ? 1 : 0) }
   static func bytes(_ field: UInt64, _ value: Data) -> Data { var out = varint((field << 3) | 2); out.append(varint(UInt64(value.count))); out.append(value); return out }
-  static func fields(_ data: Data) -> [Int: Data] { var index = 0; var out: [Int: Data] = [:]; while index < data.count { let key = read(data, &index); let field = Int(key >> 3); let wire = key & 7; if wire == 0 { out[field] = varint(read(data, &index)) } else if wire == 2 { let len = Int(read(data, &index)); guard len >= 0, index + len <= data.count else { break }; out[field] = data.subdata(in: index..<(index + len)); index += len } else { break } }; return out }
-  static func integer(_ data: Data) -> UInt64 { var index = 0; return read(data, &index) }
-  static func read(_ data: Data, _ index: inout Int) -> UInt64 { var value: UInt64 = 0; var shift: UInt64 = 0; while index < data.count { let byte = UInt64(data[index]); index += 1; value |= (byte & 0x7f) << shift; if byte & 0x80 == 0 { return value }; shift += 7 }; return value }
+  static func fields(_ data: Data) -> [Int: Data] {
+    var index = 0
+    var out: [Int: Data] = [:]
+    while index < data.count {
+      guard let key = readVarint(data, &index), key >> 3 <= UInt64(Int.max) else { break }
+      let field = Int(key >> 3)
+      switch key & 7 {
+      case 0:
+        guard let value = readVarint(data, &index) else { return out }
+        out[field] = varint(value)
+      case 2:
+        guard let rawLength = readVarint(data, &index), rawLength <= UInt64(data.count - index) else { return out }
+        let length = Int(rawLength)
+        out[field] = data.subdata(in: index..<(index + length))
+        index += length
+      default:
+        return out
+      }
+    }
+    return out
+  }
+  static func integer(_ data: Data) -> UInt64 { var index = 0; return readVarint(data, &index) ?? 0 }
+  private static func readVarint(_ data: Data, _ index: inout Int) -> UInt64? {
+    var value: UInt64 = 0
+    for byteIndex in 0..<10 {
+      guard index < data.count else { return nil }
+      let byte = data[index]
+      index += 1
+      if byteIndex == 9 && byte > 1 { return nil }
+      value |= UInt64(byte & 0x7f) << UInt64(byteIndex * 7)
+      if byte & 0x80 == 0 { return value }
+    }
+    return nil
+  }
 }

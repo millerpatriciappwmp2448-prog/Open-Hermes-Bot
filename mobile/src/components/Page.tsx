@@ -14,10 +14,12 @@ export function Page({
   title,
   children,
   right,
+  immersive = false,
 }: {
   title: string;
   children: ReactNode;
   right?: ReactNode;
+  immersive?: boolean;
 }) {
   const { styles } = useStyles();
   useTranslation();
@@ -26,7 +28,7 @@ export function Page({
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.nav}>
+      {!immersive ? <View style={styles.nav}>
         <Pressable
           style={styles.navIcon}
           onPress={() => navigation.goBack()}
@@ -36,7 +38,7 @@ export function Page({
         </Pressable>
         <Text style={styles.title}>{title}</Text>
         <View style={styles.right}>{right}</View>
-      </View>
+      </View> : null}
       {children}
     </View>
   );
