@@ -12,7 +12,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   var storeId = ""
   var sourceUrl = ""
   var allowedHosts: [String] = []
-  var contentMode = "mobile"
+  var browserContentMode = "mobile"
   var backSignal = 0
   var forwardSignal = 0
   var reloadSignal = 0
@@ -36,7 +36,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
 
   func update() {
     guard !storeId.isEmpty, let identifier = UUID(uuidString: storeId), !sourceUrl.isEmpty else { return }
-    if webView == nil || loadedStoreId != storeId || loadedContentMode != contentMode {
+    if webView == nil || loadedStoreId != storeId || loadedContentMode != browserContentMode {
       for popup in popupViews.values {
         popup.stopLoading()
         popup.removeFromSuperview()
@@ -47,7 +47,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       let configuration = WKWebViewConfiguration()
       if #available(iOS 17.0, *) { configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier) }
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-      configuration.defaultWebpagePreferences.preferredContentMode = contentMode == "desktop" ? .desktop : .mobile
+      configuration.defaultWebpagePreferences.preferredContentMode = browserContentMode == "desktop" ? .desktop : .mobile
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       let next = WKWebView(frame: bounds, configuration: configuration)
@@ -63,7 +63,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       webView = next
       activePopup = nil
       loadedStoreId = storeId
-      loadedContentMode = contentMode
+      loadedContentMode = browserContentMode
       requestedSourceUrl = sourceUrl
       lastBackSignal = backSignal
       lastForwardSignal = forwardSignal
@@ -212,7 +212,7 @@ public final class HermesMuseModule: Module {
       Events("onNavigation", "onOpenWindow", "onError", "onLoadEnd")
       Prop("storeId") { (view, value: String) in view.storeId = value }
       Prop("sourceUrl") { (view, value: String) in view.sourceUrl = value }
-      Prop("contentMode") { (view, value: String) in view.contentMode = value }
+      Prop("contentMode") { (view, value: String) in view.browserContentMode = value }
       Prop("allowedHosts") { (view, value: [String]) in view.allowedHosts = value }
       Prop("backSignal") { (view, value: Int) in view.backSignal = value }
       Prop("forwardSignal") { (view, value: Int) in view.forwardSignal = value }

@@ -158,13 +158,13 @@ for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
   assert.match(webView, /activePopup|popupViews/, `${provider} OAuth popup remains visible in the isolated login browser`);
   assert.match(webView, /closePopupSignal/, `${provider} OAuth popup can be dismissed without losing the parent login view`);
   assert.match(webView, /allowsBackForwardNavigationGestures = true/);
-  assert.match(webView, /var contentMode = "mobile"/);
-  assert.match(webView, /preferredContentMode = contentMode == "desktop" \? \.desktop : \.mobile/, `${provider} login supports mobile and desktop page layouts`);
+  assert.match(webView, /var browserContentMode = "mobile"/);
+  assert.match(webView, /preferredContentMode = browserContentMode == "desktop" \? \.desktop : \.mobile/, `${provider} login supports mobile and desktop page layouts`);
   assert.match(webView, /url\.scheme\?\.lowercased\(\), scheme == "https"[\s\S]*?host = url\.host\?\.lowercased\(\), !host\.isEmpty/, `${provider} login browser accepts HTTPS identity and challenge hosts`);
   assert.doesNotMatch(webView, /allowedHosts\.contains/, `${provider} login browser does not block secure challenge domains through a fixed host list`);
   assert.match(webView, /scrollView\.delaysContentTouches = false[\s\S]*?scrollView\.canCancelContentTouches = true/, `${provider} web login forwards taps to sign-in controls promptly`);
   assert.match(webView, /popup\.scrollView\.delaysContentTouches = false[\s\S]*?popup\.scrollView\.canCancelContentTouches = true/, `${provider} OAuth popups forward taps to sign-in controls promptly`);
-  assert.match(webView, /loadedContentMode != contentMode/);
+  assert.match(webView, /loadedContentMode != browserContentMode/);
 }
 assert.match(cueScreen, /contentMode: 'mobile' \| 'desktop'/);
 assert.match(museScreen, /contentMode: 'mobile' \| 'desktop'/);
