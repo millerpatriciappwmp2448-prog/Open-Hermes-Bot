@@ -66,12 +66,23 @@ export function parseCueAgents(value: unknown): CueAgentRecord[] {
   return rows.map(item => {
     const agent = record(item);
     return {
-      id: String(agent.id || agent.agentId || agent.agent_id || ''),
-      name: String(agent.name || agent.nickname || agent.title || 'Cue Agent'),
+      id: String(agent.id || agent.agentId || agent.agent_id || agent.uid || ''),
+      name: String(agent.name || agent.nickname || agent.displayName || agent.displayname || agent.title || 'Cue Agent'),
       description: String(agent.description || agent.about || ''),
-      sessionId: String(agent.sessionId || agent.session_id || agent.sessionUid || agent.session_uid || agent.taskId || agent.task_id || agent.conversationId || agent.conversation_id || '') || undefined,
+      sessionId: String(agent.sessionId || agent.session_id || agent.sessionUid || agent.session_uid || agent.defaultSessionUid || agent.default_session_uid || agent.taskId || agent.task_id || agent.conversationId || agent.conversation_id || '') || undefined,
     };
   }).filter(agent => agent.id);
+}
+
+export function parseCueOrchestratorAgent(value: unknown): CueAgentRecord | null {
+  const row = record(value);
+  const session = record(row.session);
+  const sessionUid = String(row.sessionUid || row.session_uid || session.sessionUid || session.session_uid || '').trim();
+  if (!sessionUid) return null;
+  const personality = record(row.personality || session.personality);
+  const name = String(personality.nickname || personality.name || 'Cue').trim() || 'Cue';
+  const description = String(personality.about || '').trim();
+  return { id: `orchestrator:${sessionUid}`, name, description, sessionId: sessionUid };
 }
 
 export function preserveCueAgentPresentation<T extends CueAgentRecord>(

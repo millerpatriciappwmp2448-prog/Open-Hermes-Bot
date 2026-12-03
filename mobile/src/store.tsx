@@ -528,13 +528,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const binding = botsRef.current.find(row => row.id === botId)?.nativeBinding;
     if (!binding) return;
     if (binding.provider === 'cue') {
-      const { parseCueAgents, preserveCueAgentPresentation } = await import('./cueAdapter');
+      const { parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
       const { cueNative: native } = await import('./cueNative');
       const [active, accounts] = await Promise.all([readNativeAccount('cue'), SecureStore.getItemAsync('hermes.cue.accounts')]);
       const saved = accounts ? (JSON.parse(accounts) as Array<{ accountId: string; agents?: import('./cueAdapter').CueAgentPresentation[] }>).find(row => row.accountId === binding.accountId) : undefined;
-      const response = await native.request(binding.accountId, '/agents.v1.AgentsService/ListAgents', 'POST', '{}');
+      const response = await native.request(binding.accountId, '/agents.v1.AgentsService/ListAgents', 'POST', JSON.stringify({ limit: 100 }));
       if (response.status < 200 || response.status >= 300) throw new BridgeError(t('Cue Agent 列表刷新失败。'));
-      const agents = parseCueAgents(JSON.parse(response.body));
+      let agents = parseCueAgents(JSON.parse(response.body));
+      if (!agents.length) {
+        const orchestratorRes = await native.request(binding.accountId, '/orchestrator.v1.OrchestratorService/GetSession', 'POST', JSON.stringify({ createIfNotExists: false })).catch(() => ({ status: 0, body: '{}' }));
+        if (orchestratorRes.status >= 200 && orchestratorRes.status < 300) {
+          const fallbackAgent = parseCueOrchestratorAgent(JSON.parse(orchestratorRes.body));
+          if (fallbackAgent) agents = [fallbackAgent];
+        }
+      }
       const previous = saved?.agents || (active?.accountId === binding.accountId ? active.agents || [] : []);
       const merged = preserveCueAgentPresentation(agents, binding.accountId, binding.accountId, previous);
       await updateNativeBindingsForAccount('cue', binding.accountId, { agents: merged });

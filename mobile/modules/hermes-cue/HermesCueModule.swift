@@ -301,7 +301,20 @@ private final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDeleg
 
   private func report(_ error: Error) {
     let value = error as NSError
-    if value.code != NSURLErrorCancelled { onError(["message": error.localizedDescription]) }
+    guard value.code != NSURLErrorCancelled else { return }
+    var details: [String] = []
+    if let failingUrl = value.userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
+       let host = URL(string: failingUrl)?.host, !host.isEmpty {
+      details.append(host)
+    }
+    details.append("code=\(value.code)")
+    if let underlying = value.userInfo[NSUnderlyingErrorKey] as? NSError {
+      details.append("ssl=\(underlying.code)")
+    } else if let cfCode = value.userInfo["_kCFStreamErrorCodeKey"] as? Int {
+      details.append("cf=\(cfCode)")
+    }
+    let suffix = details.isEmpty ? "" : " [\(details.joined(separator: ", "))]"
+    onError(["message": "\(error.localizedDescription)\(suffix)"])
   }
 }
 
@@ -589,12 +602,15 @@ public final class HermesCueModule: Module {
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+      request.setValue("https://cue.im", forHTTPHeaderField: "Origin")
+      request.setValue("https://cue.im/", forHTTPHeaderField: "Referer")
       request.setValue("ios", forHTTPHeaderField: "x-client-type")
       request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
       request.setValue("manus-agents", forHTTPHeaderField: "x-product-name")
       request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
       if let sessionCookie = Self.sessionToken(in: cookieHeader) {
         request.setValue("Bearer \(sessionCookie)", forHTTPHeaderField: "Authorization")
+        request.setValue(sessionCookie, forHTTPHeaderField: "X-Api-Key")
       }
       if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
       let (data, response) = try await self.accountSession.data(for: request)
@@ -615,11 +631,16 @@ public final class HermesCueModule: Module {
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+      request.setValue("https://cue.im", forHTTPHeaderField: "Origin")
+      request.setValue("https://cue.im/", forHTTPHeaderField: "Referer")
       request.setValue("ios", forHTTPHeaderField: "x-client-type")
       request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
       request.setValue("manus-agents", forHTTPHeaderField: "x-product-name")
       request.setValue(credentials.cookieHeader, forHTTPHeaderField: "Cookie")
-      if let sessionCookie = credentials.sessionToken { request.setValue("Bearer \(sessionCookie)", forHTTPHeaderField: "Authorization") }
+      if let sessionCookie = credentials.sessionToken {
+        request.setValue("Bearer \(sessionCookie)", forHTTPHeaderField: "Authorization")
+        request.setValue(sessionCookie, forHTTPHeaderField: "X-Api-Key")
+      }
       if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
       let (data, response) = try await self.accountSession.data(for: request)
       if !credentials.accountId.isEmpty, let response = response as? HTTPURLResponse { await self.persistResponseCookies(response, accountId: credentials.accountId) }
@@ -974,15 +995,24 @@ public final class HermesCueModule: Module {
     guard let cookieHeader = Self.apiCookieHeader(initialCookies, host: "api.manus.im", path: "/") else { return .inconclusive }
     let token = Self.sessionToken(in: initialCookies) ?? Self.sessionToken(in: cookieHeader)
     func identity(_ value: [String: Any]) -> String? {
-      for key in ["id", "userId", "user_id", "viewerId", "viewer_id", "email"] {
+      for key in ["id", "userId", "user_id", "uid", "viewerId", "viewer_id", "email"] {
         if let candidate = value[key], !(candidate is NSNull) {
           let text = String(describing: candidate).trimmingCharacters(in: .whitespacesAndNewlines)
           if !text.isEmpty { return text }
         }
       }
+      if let team = value["teamInfo"] as? [String: Any] ?? value["team_info"] as? [String: Any] {
+        for key in ["originalUserId", "original_user_id"] {
+          if let candidate = team[key], !(candidate is NSNull) {
+            let text = String(describing: candidate).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { return text }
+          }
+        }
+      }
       return nil
     }
     let endpoints: [(path: String, method: String)] = [
+      ("/user.v1.UserService/UserInfo", "POST"),
       ("/user.v1.UserService/GetUser", "POST"),
       ("/user.v1.UserService/GetMe", "POST"),
       ("/api/user/self", "GET")
@@ -995,11 +1025,16 @@ public final class HermesCueModule: Module {
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+      request.setValue("https://cue.im", forHTTPHeaderField: "Origin")
+      request.setValue("https://cue.im/", forHTTPHeaderField: "Referer")
       request.setValue("ios", forHTTPHeaderField: "x-client-type")
       request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
       request.setValue("manus-agents", forHTTPHeaderField: "x-product-name")
       request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-      if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+      if let token {
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(token, forHTTPHeaderField: "X-Api-Key")
+      }
       if endpoint.method == "POST" { request.httpBody = Data("{}".utf8) }
       guard let (data, response) = try? await accountSession.data(for: request), let http = response as? HTTPURLResponse else { continue }
       if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
@@ -1148,11 +1183,16 @@ public final class HermesCueModule: Module {
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+    request.setValue("https://cue.im", forHTTPHeaderField: "Origin")
+    request.setValue("https://cue.im/", forHTTPHeaderField: "Referer")
     request.setValue("ios", forHTTPHeaderField: "x-client-type")
     request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
     request.setValue("manus-agents", forHTTPHeaderField: "x-product-name")
     request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-    if let token = Self.sessionToken(in: cookieHeader) { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+    if let token = Self.sessionToken(in: cookieHeader) {
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+      request.setValue(token, forHTTPHeaderField: "X-Api-Key")
+    }
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
     let (data, response) = try await accountSession.data(for: request)
     if let response = response as? HTTPURLResponse { await self.persistResponseCookies(response, accountId: accountId, staged: true) }

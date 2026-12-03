@@ -270,7 +270,20 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
 
   private func report(_ error: Error) {
     let value = error as NSError
-    if value.code != NSURLErrorCancelled { onError(["message": error.localizedDescription]) }
+    guard value.code != NSURLErrorCancelled else { return }
+    var details: [String] = []
+    if let failingUrl = value.userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
+       let host = URL(string: failingUrl)?.host, !host.isEmpty {
+      details.append(host)
+    }
+    details.append("code=\(value.code)")
+    if let underlying = value.userInfo[NSUnderlyingErrorKey] as? NSError {
+      details.append("ssl=\(underlying.code)")
+    } else if let cfCode = value.userInfo["_kCFStreamErrorCodeKey"] as? Int {
+      details.append("cf=\(cfCode)")
+    }
+    let suffix = details.isEmpty ? "" : " [\(details.joined(separator: ", "))]"
+    onError(["message": "\(error.localizedDescription)\(suffix)"])
   }
 }
 

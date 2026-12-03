@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
-const { parseCueAgents, parseCueHistory, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation } = require('../src/cueAdapter.ts');
+const { parseCueAgents, parseCueHistory, parseCueOrchestratorAgent, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation } = require('../src/cueAdapter.ts');
 
 assert.deepEqual(parseCueAgents({ agents: [{ agentId: 'agent-1', name: 'Writer', session_uid: 'session-1' }, { name: 'missing id' }] }), [
   { id: 'agent-1', name: 'Writer', description: '', sessionId: 'session-1' },
@@ -13,6 +13,9 @@ assert.deepEqual(parseCueAgents([{ id: 'agent-2', name: 'Direct array', session_
 assert.deepEqual(parseCueAgents({ data: [{ id: 'agent-3', title: 'Data array', conversation_id: 'session-3' }] }), [
   { id: 'agent-3', name: 'Data array', description: '', sessionId: 'session-3' },
 ]);
+assert.deepEqual(parseCueOrchestratorAgent({ sessionUid: 'orch-1', personality: { nickname: 'Cue Main', about: 'Primary assistant' } }), {
+  id: 'orchestrator:orch-1', name: 'Cue Main', description: 'Primary assistant', sessionId: 'orch-1',
+});
 const freshCueAgent = [{ id: 'reused-agent-id', name: 'Server name', sessionId: 'new-session' }];
 const priorCueAgent = [{ id: 'reused-agent-id', displayName: 'My Bot', section: 'Work', avatarColor: '#123456', avatarShape: 'star' }];
 assert.deepEqual(preserveCueAgentPresentation(freshCueAgent, 'account-1', 'account-1', priorCueAgent), [

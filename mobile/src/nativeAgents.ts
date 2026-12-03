@@ -664,8 +664,8 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   if (!saved) return { ok: false };
   if (provider === 'cue') {
     const { cueNative } = await import('./cueNative');
-    const { parseCueAgents, preserveCueAgentPresentation } = await import('./cueAdapter');
-    const agentsRes = await cueNative.request(accountId, '/agents.v1.AgentsService/ListAgents', 'POST', '{}');
+    const { parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
+    const agentsRes = await cueNative.request(accountId, '/agents.v1.AgentsService/ListAgents', 'POST', JSON.stringify({ limit: 100 }));
     if (agentsRes.status === 401 || agentsRes.status === 403) {
       await markNativeAccountSignedOut('cue', accountId);
       return { ok: false, authExpired: true };
@@ -680,7 +680,15 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
       creditsRes.status >= 200 && creditsRes.status < 300 ? JSON.parse(creditsRes.body) : {},
     );
     const hasQuota = Object.values(parsedQuota).some(value => value != null);
-    const agents = preserveCueAgentPresentation(parseCueAgents(JSON.parse(agentsRes.body)), accountId, saved.accountId, saved.agents as any);
+    let parsedAgents = parseCueAgents(JSON.parse(agentsRes.body));
+    if (!parsedAgents.length) {
+      const orchestratorRes = await cueNative.request(accountId, '/orchestrator.v1.OrchestratorService/GetSession', 'POST', JSON.stringify({ createIfNotExists: false })).catch(() => ({ status: 0, body: '{}' }));
+      if (orchestratorRes.status >= 200 && orchestratorRes.status < 300) {
+        const fallbackAgent = parseCueOrchestratorAgent(JSON.parse(orchestratorRes.body));
+        if (fallbackAgent) parsedAgents = [fallbackAgent];
+      }
+    }
+    const agents = preserveCueAgentPresentation(parsedAgents, accountId, saved.accountId, saved.agents as any);
     const next: NativeAccountSnapshot = { ...saved, signedOut: false, signedInAt: Date.now(), agents, quota: hasQuota ? (parsedQuota as NativeQuota) : saved.quota };
     await serializeBindingMutation(async () => {
       const latest = await readJson<NativeAccountSnapshot[]>(accountKey, []);

@@ -334,7 +334,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
     if (!focused || !webSessionReady || sessionAuthorized || !loginStoreId) return;
     let active = true;
     const check = async () => {
-      if (!active || loginCookieCheckRunning.current || accountOperationInFlight.current) return;
+      if (!active || loginCookieCheckRunning.current || accountOperationInFlight.current || busy) return;
       loginCookieCheckRunning.current = true;
       try {
         const hasAppLogin = await museNative.hasLoginSession(loginStoreId);
@@ -353,10 +353,9 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         loginCookieCheckRunning.current = false;
       }
     };
-    void check();
-    const timer = setInterval(() => { void check(); }, 1500);
+    const timer = setInterval(() => { void check(); }, 3000);
     return () => { active = false; clearInterval(timer); };
-  }, [focused, loginStoreId, sessionAuthorized, webSessionReady]);
+  }, [busy, focused, loginStoreId, sessionAuthorized, webSessionReady]);
 
   async function refreshSavedAccount(saved: Account) {
     if (syncInFlight.current || accountOperationInFlight.current) return;

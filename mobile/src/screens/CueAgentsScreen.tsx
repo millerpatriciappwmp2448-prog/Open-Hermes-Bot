@@ -9,7 +9,7 @@ import type { RootStackParamList } from '../nav';
 import { useAppNavigation } from '../nav';
 import * as SecureStore from 'expo-secure-store';
 import { cueNative } from '../cueNative';
-import { parseCueAgents, parseCueHistory, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation, type CueAgentRecord, type CueQuotaRecord } from '../cueAdapter';
+import { parseCueAgents, parseCueHistory, parseCueOrchestratorAgent, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation, type CueAgentRecord, type CueQuotaRecord } from '../cueAdapter';
 import { parseCueCredentialCookies } from '../nativeCredentials';
 import { nativeQuotaRemainingPercent, updateNativeAgentPresentation, updateNativeBindingsForAccount } from '../nativeAgents';
 import { nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
@@ -29,6 +29,30 @@ const CUE_ACCOUNT_KEY = 'hermes.cue.account.v1';
 const CUE_ACCOUNTS_KEY = 'hermes.cue.accounts';
 const CUE_SYNC_CHECKPOINT_KEY = 'hermes.cue.sync-checkpoint';
 const CUE_ORIGINS = new Set(['cue.im', 'www.cue.im', 'app.cue.im', 'manus.im', 'www.manus.im', 'api.manus.im']);
+const CUE_IDENTITY_ENDPOINTS: Array<[string, string]> = [
+  ['/user.v1.UserService/UserInfo', 'POST'],
+  ['/user.v1.UserService/GetUser', 'POST'],
+  ['/user.v1.UserService/GetMe', 'POST'],
+  ['/api/user/self', 'GET'],
+];
+
+function cueUserDisplayName(user: Record<string, any>): string {
+  const fullName = [user.firstname || user.firstName || user.first_name, user.lastname || user.lastName || user.last_name]
+    .map(part => (part == null ? '' : String(part).trim()))
+    .filter(Boolean)
+    .join(' ');
+  return String(
+    user.displayName ||
+    user.display_name ||
+    user.displayname ||
+    user.nickname ||
+    user.name ||
+    fullName ||
+    user.email ||
+    user.handle ||
+    '',
+  ).trim();
+}
 
 function isCueLoginNavigationAllowed(rawUrl: string): boolean {
   try {
@@ -190,12 +214,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
             try {
               await cueNative.activateAccount(saved.accountId, storeId);
               identity = await retryNativeLoginCheck(async () => {
-                const paths: Array<[string, string]> = [
-                  ['/user.v1.UserService/GetUser', 'POST'],
-                  ['/user.v1.UserService/GetMe', 'POST'],
-                  ['/api/user/self', 'GET'],
-                ];
-                for (const [path, method] of paths) {
+                for (const [path, method] of CUE_IDENTITY_ENDPOINTS) {
                   const response = await cueNative.request(saved.accountId, path, method, method === 'POST' ? '{}' : null);
                   if (response.status === 404 || response.status === 405) continue;
                   authStatuses.push(response.status);
@@ -268,14 +287,14 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
     void loadHistory(agent.sessionId, currentGeneration);
   }, [account, routeAgentId]);
 
-  async function callCue(path: string, method: string, targetAccountId = accountId) {
-    const result = await cueNative.request(targetAccountId, path, method, method === 'POST' ? '{}' : null);
+  async function callCue(path: string, method: string, targetAccountId = accountId, body: string | null = method === 'POST' ? '{}' : null) {
+    const result = await cueNative.request(targetAccountId, path, method, body);
     if (result.status < 200 || result.status >= 300) throw new Error(`Cue 请求失败（HTTP ${result.status}）`);
     return JSON.parse(result.body) as Record<string, any>;
   }
 
-  async function callCurrentCue(path: string, method: string) {
-    const result = await cueNative.currentRequest(path, method, method === 'POST' ? '{}' : null);
+  async function callCurrentCue(path: string, method: string, body: string | null = method === 'POST' ? '{}' : null) {
+    const result = await cueNative.currentRequest(path, method, body);
     if (result.status < 200 || result.status >= 300) throw new Error(`Cue 请求失败（HTTP ${result.status}）`);
     return JSON.parse(result.body) as Record<string, any>;
   }
@@ -315,23 +334,42 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         if (!hasAppLogin) {
           throw new Error(t('没有检测到本应用内的 Cue 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
         }
+        await cueNative.selectLoginSession(loginStoreId, '');
         await markSyncCheckpoint('读取 Cue 账号身份');
+        let lastIdentityError = '';
+        let sawAuthRejection = false;
         const currentIdentity = await retryNativeLoginCheck(async () => {
-          const paths: Array<[string, string]> = [
-            ['/user.v1.UserService/GetUser', 'POST'],
-            ['/user.v1.UserService/GetMe', 'POST'],
-            ['/api/user/self', 'GET'],
-          ];
-          for (const [path, method] of paths) {
-            const value = await callCurrentCue(path, method).catch(() => null);
-            if (value && nativeAccountIdentity(value)) return value;
+          for (const [path, method] of CUE_IDENTITY_ENDPOINTS) {
+            try {
+              const response = await cueNative.currentRequest(path, method, method === 'POST' ? '{}' : null);
+              if (response.status >= 200 && response.status < 300) {
+                try {
+                  const value = JSON.parse(response.body) as Record<string, any>;
+                  if (nativeAccountIdentity(value)) return value;
+                } catch { continue; }
+                continue;
+              }
+              if (response.status === 401 || response.status === 403) {
+                sawAuthRejection = true;
+                lastIdentityError = `HTTP ${response.status}`;
+              } else if (response.status !== 404 && response.status !== 405) {
+                lastIdentityError = `HTTP ${response.status}`;
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (/No Cue website session|401|403/i.test(msg)) sawAuthRejection = true;
+              lastIdentityError = msg;
+            }
           }
           return null;
         }, value => Boolean(nativeAccountIdentity(value)));
         setLoginIdentityReady(Boolean(currentIdentity));
         const currentUser = currentIdentity?.user || currentIdentity?.viewer || currentIdentity?.data || currentIdentity || {};
         const currentAccountId = currentIdentity ? nativeAccountIdentity(currentIdentity) : undefined;
-        if (!currentIdentity || !currentAccountId || !(currentUser.displayName || currentUser.display_name || currentUser.name || currentUser.email || currentUser.handle || currentUser.id || currentUser.userId || currentUser.user_id)) {
+        if (!currentIdentity || !currentAccountId || !(cueUserDisplayName(currentUser) || currentUser.id || currentUser.userId || currentUser.user_id || currentUser.uid)) {
+          if (!sawAuthRejection && lastIdentityError) {
+            throw new Error(t('暂时无法读取 Cue 账号身份（{0}），请检查网络后重试。', { '0': lastIdentityError }));
+          }
           throw new Error(t('没有检测到本应用内的 Cue 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
         }
         if (account && account.accountId !== currentAccountId) {
@@ -344,12 +382,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
             await cueNative.captureAccount(accountId, loginStoreId);
           },
           verify: async accountId => {
-            const paths: Array<[string, string]> = [
-              ['/user.v1.UserService/GetUser', 'POST'],
-              ['/user.v1.UserService/GetMe', 'POST'],
-              ['/api/user/self', 'GET'],
-            ];
-            for (const [path, method] of paths) {
+            for (const [path, method] of CUE_IDENTITY_ENDPOINTS) {
               await markSyncCheckpoint(`验证身份 ${path}`);
               const response = await cueNative.stagedRequest(accountId, path, method, method === 'POST' ? '{}' : null).catch(() => null);
               if (!response || response.status < 200 || response.status >= 300) continue;
@@ -368,9 +401,9 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           discard: cueNative.discardStagedAccount,
         });
         const user = identity?.user || identity?.viewer || identity?.data || identity || {};
-        const displayName = String(user.displayName || user.display_name || user.name || user.email || user.handle || '');
+        const displayName = cueUserDisplayName(user);
         if (!identity) throw new Error(t('暂未能确认账号身份，未替换已保存的授权。请重试。'));
-        if (!(displayName || user.id || user.userId || user.user_id)) throw new Error(t('Cue 尚未确认登录。请完成登录后点“检查账号”。'));
+        if (!(displayName || user.id || user.userId || user.user_id || user.uid)) throw new Error(t('Cue 尚未确认登录。请完成登录后点“检查账号”。'));
         await markSyncCheckpoint('保存已验证账号');
         const registryRaw = await SecureStore.getItemAsync(CUE_ACCOUNTS_KEY).catch(() => null);
         const registry = registryRaw ? JSON.parse(registryRaw) as CueAccount[] : [];
@@ -389,12 +422,18 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(verifiedAccount));
         setAccounts(verifiedRegistry); setAccount(verifiedAccount);
         await markSyncCheckpoint('同步 Agent 与额度');
-        const agentsRaw = await callCue('/agents.v1.AgentsService/ListAgents', 'POST', currentAccountId);
+        const agentsRaw = await callCue('/agents.v1.AgentsService/ListAgents', 'POST', currentAccountId, JSON.stringify({ limit: 100 }));
         const membership = await callCue('/user.v1.SubscriptionService/GetAgentsMembership', 'POST', currentAccountId).catch(() => ({}));
         const credits = await callCue('/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', currentAccountId).catch(() => ({}));
         const accountId = currentAccountId;
         const savedForAccount = previous || verifiedAccount;
-        const agents = preserveCueAgentPresentation(parseCueAgents(agentsRaw), accountId, savedForAccount?.accountId, savedForAccount?.agents);
+        let parsedAgents = parseCueAgents(agentsRaw);
+        if (!parsedAgents.length) {
+          const orchestratorRaw = await callCue('/orchestrator.v1.OrchestratorService/GetSession', 'POST', currentAccountId, JSON.stringify({ createIfNotExists: false })).catch(() => null);
+          const fallbackAgent = orchestratorRaw ? parseCueOrchestratorAgent(orchestratorRaw) : null;
+          if (fallbackAgent) parsedAgents = [fallbackAgent];
+        }
+        const agents = preserveCueAgentPresentation(parsedAgents, accountId, savedForAccount?.accountId, savedForAccount?.agents);
         const next: CueAccount = { accountId, displayName: displayName || 'Cue', sessionStoreId: loginStoreId, signedOut: false, agents, quota: parseCueQuota(membership, credits), signedInAt: Date.now() };
         const nextRegistry = [...registry.filter(row => row.accountId !== accountId), next];
         await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
@@ -526,15 +565,13 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
     if (accountOperationInFlight.current) return;
     accountOperationInFlight.current = true;
     try {
-      const identityCandidates = await Promise.all([
-        callCue('/user.v1.UserService/GetUser', 'POST', saved.accountId).catch(() => null),
-        callCue('/user.v1.UserService/GetMe', 'POST', saved.accountId).catch(() => null),
-        callCue('/api/user/self', 'GET', saved.accountId).catch(() => null),
-      ]);
+      const identityCandidates = await Promise.all(
+        CUE_IDENTITY_ENDPOINTS.map(([path, method]) => callCue(path, method, saved.accountId).catch(() => null)),
+      );
       const identity = identityCandidates.find(value => value && nativeAccountIdentity(value));
       if (!identity || !nativeAccountMatches(saved.accountId, identity)) return;
       const [agentsRaw, membership, credits] = await Promise.all([
-        callCue('/agents.v1.AgentsService/ListAgents', 'POST', saved.accountId),
+        callCue('/agents.v1.AgentsService/ListAgents', 'POST', saved.accountId, JSON.stringify({ limit: 100 })),
         callCue('/user.v1.SubscriptionService/GetAgentsMembership', 'POST', saved.accountId).catch(() => ({})),
         callCue('/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', saved.accountId).catch(() => ({})),
       ]);
@@ -545,10 +582,16 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       const registry = registryRaw ? JSON.parse(registryRaw) as CueAccount[] : [];
       const latestActive = accountRef.current?.accountId === saved.accountId ? accountRef.current : undefined;
       const latestSaved = registry.find(row => row.accountId === saved.accountId) || latestActive || saved;
-      const agents = preserveCueAgentPresentation(parseCueAgents(agentsRaw), saved.accountId, latestSaved.accountId, latestSaved.agents);
+      let parsedAgents = parseCueAgents(agentsRaw);
+      if (!parsedAgents.length) {
+        const orchestratorRaw = await callCue('/orchestrator.v1.OrchestratorService/GetSession', 'POST', saved.accountId, JSON.stringify({ createIfNotExists: false })).catch(() => null);
+        const fallbackAgent = orchestratorRaw ? parseCueOrchestratorAgent(orchestratorRaw) : null;
+        if (fallbackAgent) parsedAgents = [fallbackAgent];
+      }
+      const agents = preserveCueAgentPresentation(parsedAgents, saved.accountId, latestSaved.accountId, latestSaved.agents);
       const next: CueAccount = {
         ...latestSaved,
-        displayName: String(user.displayName || user.display_name || user.name || user.email || user.handle || latestSaved.displayName),
+        displayName: cueUserDisplayName(user) || latestSaved.displayName,
         agents,
         quota: hasQuota ? parsedQuota : latestSaved.quota,
         signedInAt: Date.now(),
