@@ -340,7 +340,7 @@ export function ChatScreen({ route, navigation }: Props) {
           contentContainerStyle={styles.bodyContent}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-          onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}
+          onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: !thread.typing })}
         >
           {meta ? (
             <>

@@ -289,4 +289,8 @@ for (const [name, source] of [['Cue', cue], ['Muse', muse]]) {
   assert.match(source, /private func cookies\(storeId: String\? = nil\) async -> \[HTTPCookie\] \{\s*guard let selectedStoreId = storeId \?\? [^{]+\{ return \[\] \}\s*return await cookiesOnMainActor\(storeId: selectedStoreId\)\s*\}/);
 }
 
+assert.match(muse, /private struct MuseGatewayTicket[\s\S]*?cachedGatewayTicket\(for: accountId\)[\s\S]*?clearGatewayTicket\(for: accountId\)/, 'Muse caches VM lease and gateway tokens per account and invalidates on retry or sign-out');
+assert.match(storeSrc, /Pre-warm Cue Socket\.IO connection[\s\S]*?Pre-warm Muse subscription/, 'Chat history loader pre-warms native Cue and Muse connections');
+assert.match(storeSrc, /const settleDelay = name === 'agent\.status' \? 350 : 1200;/, 'Muse replies settle briskly instead of waiting 8 seconds');
+
 console.log('PASS: Cue and Muse account requests use saved account cookies without shared cookie storage fallbacks');

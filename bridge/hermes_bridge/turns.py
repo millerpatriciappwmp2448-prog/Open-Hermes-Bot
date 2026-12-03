@@ -88,10 +88,10 @@ class Turns:
                             continue
                         live["seq"] = seq
                     name = event.get("event")
-                    if name == "message.delta":
+                    if name in ("message.delta", "assistant.delta"):
                         live["text"] = (live.get("text", "") + str(event.get("delta") or ""))[-2_000_000:]
                     elif name == "tool.started":
-                        live["tool"] = str(event.get("tool") or "")
+                        live["tool"] = str(event.get("tool") or event.get("tool_name") or "")
                     elif name == "tool.completed":
                         live["tool"] = ""
         except Exception:
@@ -110,9 +110,11 @@ class Turns:
             rid = row["id"]
         status = self.hermes.run_status(bot, rid)
         with self.lock:
-            row["status"] = str(status.get("status") or "running")
-            # Only references/status go on disk; the transcript stays in Hermes.
-            self._save()
+            next_status = str(status.get("status") or "running")
+            if row.get("status") != next_status:
+                row["status"] = next_status
+                # Only references/status go on disk; the transcript stays in Hermes.
+                self._save()
             live = self.live.setdefault(key, {})
             if isinstance(status.get("output"), str) and row["status"] in TERMINAL:
                 live["text"] = status["output"]

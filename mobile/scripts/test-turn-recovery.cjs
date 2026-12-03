@@ -128,3 +128,32 @@ test('a nonterminal stop acknowledgement polls status without repeated stop requ
   await clock.tick();
   assert.deepEqual(done, ['cancelled']); assert.equal(stopped, 1);
 });
+
+test('watchTurn polls quickly during streaming, backs off gently when idle, and snaps back on new deltas', async () => {
+  const delays = [];
+  const timers = new Map(); let next = 0;
+  let step = 0;
+  const responses = [
+    { status: 'running', text: '' },
+    { status: 'running', text: '' },
+    { status: 'running', text: '' },
+    { status: 'running', text: '' },
+    { status: 'running', text: 'Hello' },
+    { status: 'completed', text: 'Hello world' },
+  ];
+  const handle = watchTurn({
+    start: async () => responses[step++],
+    read: async () => responses[step++],
+    stop: async () => {},
+  }, { snapshot() {}, done() {}, error() { assert.fail(); } }, {
+    later(fn, ms) { delays.push(ms); timers.set(++next, fn); return next; },
+    cancel(id) { timers.delete(id); },
+  });
+  await new Promise(setImmediate);
+  for (let i = 0; i < 5; i++) {
+    const [id, fn] = timers.entries().next().value;
+    timers.delete(id); fn(); await new Promise(setImmediate);
+  }
+  assert.deepEqual(delays, [250, 350, 500, 750, 250]);
+  handle.detach();
+});

@@ -785,7 +785,7 @@ public final class HermesCueModule: Module {
       if !isReady {
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
-          try await Task.sleep(nanoseconds: 100_000_000)
+          try await Task.sleep(nanoseconds: 25_000_000)
           let (stillConnected, ready) = self.lock.withLock { (self.sockets[socketKey] === task, self.socketReady.contains(socketKey)) }
           guard stillConnected else { throw self.error("Cue socket closed before it became ready", code: 503) }
           if ready {

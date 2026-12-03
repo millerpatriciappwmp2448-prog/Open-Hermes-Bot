@@ -10,11 +10,21 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
   clock = { later: (fn: () => void, ms: number) => setTimeout(fn, ms), cancel: (id: ReturnType<typeof setTimeout>) => clearTimeout(id) },
 ): TurnWatch {
   let accepted = false, ended = false, paused = false, busy = false, wake = false, failures = 0;
+  let lastText = '', lastTool = '', idlePolls = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopRequested = false, stopAcknowledged = false;
   const clear = () => { if (timer !== undefined) clock.cancel(timer); timer = undefined; };
   const consume = (run: T) => {
     if (ended) return;
+    const nextText = run.text || '';
+    const nextTool = run.tool || '';
+    if (nextText !== lastText || nextTool !== lastTool) {
+      lastText = nextText;
+      lastTool = nextTool;
+      idlePolls = 0;
+    } else {
+      idlePolls++;
+    }
     handlers.snapshot(run);
     if (run.status === 'completed') { ended = true; handlers.done(run.text || '', 'completed'); }
     else if (['failed', 'interrupted', 'unknown'].includes(run.status)) {
@@ -50,7 +60,8 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
     } finally {
       busy = false;
       if (!ended && !paused) {
-        const delay = wake ? 0 : failures ? Math.min(15000, 1000 * 2 ** Math.min(failures, 4)) : 1200;
+        const pollDelay = idlePolls <= 1 ? 250 : idlePolls === 2 ? 350 : idlePolls === 3 ? 500 : 750;
+        const delay = wake ? 0 : failures ? Math.min(15000, 1000 * 2 ** Math.min(failures, 4)) : pollDelay;
         wake = false;
         timer = clock.later(() => { void tick(); }, delay);
       }

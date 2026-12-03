@@ -315,8 +315,19 @@ private enum MuseAccountIdentityCheck {
   case inconclusive
 }
 
+private struct MuseGatewayTicket {
+  let vmId: String
+  let vmName: String
+  let gatewayUrl: String
+  let authToken: String
+  let notaryToken: String
+  let expiresAt: Date
+}
+
 public final class HermesMuseModule: Module {
   private let cookieMutationGate = MuseCookieMutationGate()
+  private let ticketLock = NSLock()
+  private var gatewayTickets: [String: MuseGatewayTicket] = [:]
   private var subscriptionTasks: [String: Task<Void, Never>] = [:]
   private var subscriptionAccounts: [String: String] = [:]
   private var subscriptionGenerations: [String: Int] = [:]
@@ -514,6 +525,7 @@ public final class HermesMuseModule: Module {
         let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
         try self.save(accountId, data: stagedData, staged: false)
         self.deleteStaged(accountId)
+        self.clearGatewayTicket(for: accountId)
         self.activeAccountId = accountId
         self.activeLoginStoreId = storeId
         UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
@@ -598,6 +610,7 @@ public final class HermesMuseModule: Module {
         self.subscriptionGenerations[id] = (self.subscriptionGenerations[id] ?? 0) + 1
       }
       await self.cookieMutationGate.acquire()
+      self.clearGatewayTicket(for: accountId)
       self.delete(accountId)
       UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
       if self.activeAccountId == accountId {
@@ -735,9 +748,23 @@ public final class HermesMuseModule: Module {
     }
     throw error("Muse quota Server Action is unavailable on this page", 404)
   }
-  private func gateway(accountId: String, path: String, method: String, body: String?, requestId: String?) async throws -> [String: Any] {
-    guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
-    guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
+  private func cachedGatewayTicket(for accountId: String) -> MuseGatewayTicket? {
+    ticketLock.lock()
+    defer { ticketLock.unlock() }
+    guard let ticket = gatewayTickets[accountId], ticket.expiresAt > Date() else { return nil }
+    return ticket
+  }
+  private func storeGatewayTicket(_ ticket: MuseGatewayTicket, for accountId: String) {
+    ticketLock.lock()
+    gatewayTickets[accountId] = ticket
+    ticketLock.unlock()
+  }
+  private func clearGatewayTicket(for accountId: String) {
+    ticketLock.lock()
+    gatewayTickets.removeValue(forKey: accountId)
+    ticketLock.unlock()
+  }
+  private func fetchGatewayTicket(accountId: String) async throws -> MuseGatewayTicket {
     var leaseObj: [String: Any] = [:]
     var leaseStatus = ""
     var leaseError: Error?
@@ -774,12 +801,45 @@ public final class HermesMuseModule: Module {
       }
     }
     if notary.hasPrefix("delegation.") { notary = "" }
+    let ticket = MuseGatewayTicket(vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, authToken: auth, notaryToken: notary, expiresAt: Date().addingTimeInterval(240))
+    storeGatewayTicket(ticket, for: accountId)
+    return ticket
+  }
+  private func gateway(accountId: String, path: String, method: String, body: String?, requestId: String?) async throws -> [String: Any] {
+    guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
+    guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
-    let result = try await MuseNoiseGateway(url: gatewaySocketUrl, vmId: vmId, authToken: auth, notaryToken: notary).request(path: path, method: method, body: body ?? "{}") { line in
-      guard let requestId else { return }
-      self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": requestId, "line": line])
+    let cached = cachedGatewayTicket(for: accountId)
+    let firstTicket: MuseGatewayTicket
+    if let cached {
+      firstTicket = cached
+    } else {
+      firstTicket = try await fetchGatewayTicket(accountId: accountId)
     }
-    return ["status": result.status, "body": result.body]
+    let execute: (MuseGatewayTicket) async throws -> (status: Int, body: String) = { ticket in
+      try await MuseNoiseGateway(url: gatewaySocketUrl, vmId: ticket.vmId, authToken: ticket.authToken, notaryToken: ticket.notaryToken).request(path: path, method: method, body: body ?? "{}") { line in
+        guard let requestId else { return }
+        self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": requestId, "line": line])
+      }
+    }
+    do {
+      let result = try await execute(firstTicket)
+      if cached != nil && (result.status == 401 || result.status == 403) {
+        clearGatewayTicket(for: accountId)
+        let refreshed = try await fetchGatewayTicket(accountId: accountId)
+        let retry = try await execute(refreshed)
+        return ["status": retry.status, "body": retry.body]
+      }
+      return ["status": result.status, "body": result.body]
+    } catch {
+      if cached != nil && !Task.isCancelled {
+        clearGatewayTicket(for: accountId)
+        let refreshed = try await fetchGatewayTicket(accountId: accountId)
+        let retry = try await execute(refreshed)
+        return ["status": retry.status, "body": retry.body]
+      }
+      throw error
+    }
   }
   private func json(_ value: String) throws -> [String: Any] { guard let data = value.data(using: .utf8), let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw error("Muse returned invalid JSON", 502) }; return object }
   private static func vmId(_ url: String) -> String? { URL(string: url)?.host?.split(separator: ".").first.map(String.init) }

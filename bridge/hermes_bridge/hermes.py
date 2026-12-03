@@ -480,7 +480,11 @@ class Hermes:
                     parsed = _parse_frame(lines)
                     lines = []
                     if parsed:
-                        yield parsed[1]
+                        event_name, payload = parsed
+                        if event_name and event_name != "message" and "event" not in payload:
+                            yield {"event": event_name, **payload}
+                        else:
+                            yield payload
                 else:
                     lines.append(line)
         finally:
