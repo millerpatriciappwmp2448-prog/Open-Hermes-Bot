@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { BloubShape } from './bloubFrames';
 import { parseCueQuota } from './cueAdapter';
 import { parseMuseQuota } from './museQuota';
+import { nativeAccountEmail } from './nativeAccountIdentity';
 
 export type NativeProvider = 'cue' | 'muse';
 
@@ -30,6 +31,7 @@ export type NativeBinding = {
   avatarColor?: string;
   avatarShape?: BloubShape;
   accountName?: string;
+  accountEmail?: string;
   quota?: NativeQuota;
   crossSpace?: boolean;
 };
@@ -37,6 +39,7 @@ export type NativeBinding = {
 export type NativeAccountSnapshot = {
   accountId: string;
   displayName: string;
+  email?: string;
   sessionStoreId?: string;
   signedOut?: boolean;
   signedInAt?: number;
@@ -115,6 +118,7 @@ export function preserveMuseSessionPresentation(
 }
 
 const BINDINGS_KEY = 'hermes.native.agent-bindings';
+const DISMISSED_AUTO_BINDINGS_KEY = 'hermes.native.dismissed-auto-bindings';
 const CROSS_SPACE_MUSE_SESSIONS_KEY = 'hermes.native.cross-space-muse-sessions';
 const CUE_KEY = 'hermes.cue.account.v1';
 const MUSE_KEY = 'hermes.muse.account.v1';
@@ -227,10 +231,110 @@ async function syncNativePresentation(binding: NativeBinding): Promise<void> {
 
 export async function removeNativeBinding(bindingId: string): Promise<NativeBinding[]> {
   return serializeBindingMutation(async () => {
-    const rows = (await readNativeBindings()).filter(binding => binding.id !== bindingId);
+    const existing = await readNativeBindings();
+    const removed = existing.find(binding => binding.id === bindingId);
+    const rows = existing.filter(binding => binding.id !== bindingId);
     await writeNativeBindings(rows);
+    if (removed) {
+      const dismissed = await readJson<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
+      const key = `${removed.provider}:${removed.accountId}`;
+      if (!dismissed.includes(key)) {
+        await SecureStore.setItemAsync(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify([...dismissed, key])).catch(() => undefined);
+      }
+    }
     return rows;
   });
+}
+
+export async function ensureNativeBindingForAccount(
+  provider: NativeProvider,
+  account: NativeAccountSnapshot,
+  options: { force?: boolean } = {},
+): Promise<NativeBinding | null> {
+  if (!account?.accountId) return null;
+  const targets = nativeAccountTargets(provider, account);
+  const firstTarget = targets[0];
+  if (!firstTarget?.sessionId) return null;
+  return serializeBindingMutation(async () => {
+    const key = `${provider}:${account.accountId}`;
+    const dismissed = await readJson<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
+    if (options.force && dismissed.includes(key)) {
+      await SecureStore.setItemAsync(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify(dismissed.filter(item => item !== key))).catch(() => undefined);
+    } else if (!options.force && dismissed.includes(key)) {
+      return null;
+    }
+    const rows = await readNativeBindings();
+    const existing = canonicalizeNativeBindings(rows).find(row => row.provider === provider && row.accountId === account.accountId);
+    const rawQuota = account.quota && typeof account.quota === 'object' ? account.quota as Record<string, any> : undefined;
+    const normalizedQuota: NativeQuota | undefined = rawQuota ? {
+      used: typeof rawQuota.used === 'number' ? rawQuota.used : typeof rawQuota.usedCredits === 'number' ? rawQuota.usedCredits : rawQuota.used_credits,
+      remaining: typeof rawQuota.remaining === 'number' ? rawQuota.remaining : typeof rawQuota.remainingCredits === 'number' ? rawQuota.remainingCredits : rawQuota.remaining_credits,
+      limit: typeof rawQuota.limit === 'number' ? rawQuota.limit : typeof rawQuota.limitCredits === 'number' ? rawQuota.limitCredits : rawQuota.limit_credits,
+      usedPercent: typeof rawQuota.usedPercent === 'number' ? rawQuota.usedPercent : typeof rawQuota.percentUsed === 'number' ? rawQuota.percentUsed : rawQuota.usage?.percentUsed,
+      remainingPercent: typeof rawQuota.remainingPercent === 'number' ? rawQuota.remainingPercent : typeof rawQuota.percentRemaining === 'number' ? rawQuota.percentRemaining : rawQuota.usage?.percentRemaining,
+      weeklyRemaining: typeof rawQuota.weeklyRemainingCredits === 'number' ? rawQuota.weeklyRemainingCredits : rawQuota.weekly_remaining_credits,
+      purchasedRemaining: typeof rawQuota.purchasedRemainingCredits === 'number' ? rawQuota.purchasedRemainingCredits : rawQuota.purchased_remaining_credits,
+      label: rawQuota.usageRowLabel ?? rawQuota.label,
+      detail: rawQuota.statusSubtitle ?? rawQuota.detail,
+      valueLabel: rawQuota.usageRowValueLabel ?? rawQuota.valueLabel,
+      topupLabel: rawQuota.topupRowValueLabel ?? rawQuota.topupLabel,
+    } : undefined;
+    if (existing) {
+      const next: NativeBinding = {
+        ...existing,
+        ...(hasNativeSession(existing) ? {} : { agentId: firstTarget.id, sessionId: firstTarget.sessionId }),
+        ...(account.displayName ? { accountName: account.displayName } : {}),
+        ...(account.email ? { accountEmail: account.email } : {}),
+        ...(normalizedQuota ? { quota: { ...existing.quota, ...normalizedQuota } } : {}),
+      };
+      await writeNativeBindings(rows.map(row => row.id === existing.id ? next : row));
+      return next;
+    }
+    const preferredName =
+      provider === 'cue'
+        ? (firstTarget.name && firstTarget.name !== 'Cue Agent' ? firstTarget.name : (account.displayName && account.displayName !== 'Cue' ? account.displayName : 'Cue (Manus)'))
+        : (account.displayName && account.displayName !== 'Muse' ? account.displayName : 'Meta Muse');
+    const created: NativeBinding = {
+      id: `native:${provider}:${account.accountId}`,
+      provider,
+      accountId: account.accountId,
+      agentId: firstTarget.id,
+      sessionId: firstTarget.sessionId,
+      name: preferredName,
+      accountName: account.displayName || undefined,
+      accountEmail: account.email || undefined,
+      avatarColor: firstTarget.avatarColor || (provider === 'cue' ? '#2563eb' : '#1d4ed8'),
+      avatarShape: firstTarget.avatarShape || 'cercle',
+      quota: normalizedQuota,
+      crossSpace: true,
+    };
+    await writeNativeBindings([...rows, created]);
+    return created;
+  });
+}
+
+export async function autoEnsureBindingsForConnectedAccounts(): Promise<void> {
+  const [cueActive, museActive, cueRegistry, museRegistry] = await Promise.all([
+    readNativeAccount('cue'),
+    readNativeAccount('muse'),
+    readJson<NativeAccountSnapshot[]>(CUE_ACCOUNTS_KEY, []),
+    readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []),
+  ]);
+  const seen = new Set<string>();
+  const pairs: Array<[NativeProvider, NativeAccountSnapshot]> = [];
+  for (const account of [...cueRegistry, ...(cueActive ? [cueActive] : [])]) {
+    if (!account?.accountId || seen.has(`cue:${account.accountId}`)) continue;
+    seen.add(`cue:${account.accountId}`);
+    if (isNativeAccountConnected(account)) pairs.push(['cue', account]);
+  }
+  for (const account of [...museRegistry, ...(museActive ? [museActive] : [])]) {
+    if (!account?.accountId || seen.has(`muse:${account.accountId}`)) continue;
+    seen.add(`muse:${account.accountId}`);
+    if (isNativeAccountConnected(account)) pairs.push(['muse', account]);
+  }
+  for (const [provider, account] of pairs) {
+    await ensureNativeBindingForAccount(provider, account, { force: false }).catch(() => undefined);
+  }
 }
 
 async function cacheMuseSessions(accountId: string, discovered: NonNullable<NativeAccountSnapshot['sessions']>) {
@@ -355,7 +459,7 @@ export async function readNativeAccountTargets(provider: NativeProvider, account
 export async function updateNativeBindingsForAccount(
   provider: NativeProvider,
   accountId: string,
-  patch: { accountName?: string; quota?: NativeQuota | Record<string, any>; sessions?: NativeAccountSnapshot['sessions']; agents?: NativeAccountSnapshot['agents'] },
+  patch: { accountName?: string; accountEmail?: string; quota?: NativeQuota | Record<string, any>; sessions?: NativeAccountSnapshot['sessions']; agents?: NativeAccountSnapshot['agents'] },
 ): Promise<void> {
   return serializeBindingMutation(async () => {
   const rows = await readNativeBindings();
@@ -395,6 +499,7 @@ export async function updateNativeBindingsForAccount(
       ...binding,
       ...(agent?.sessionId ? { sessionId: agent.sessionId } : {}),
       ...(patch.accountName ? { accountName: patch.accountName } : {}),
+      ...(patch.accountEmail ? { accountEmail: patch.accountEmail } : {}),
       ...(mergedQuota ? { quota: mergedQuota } : {}),
     };
   });
@@ -671,10 +776,17 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
       return { ok: false, authExpired: true };
     }
     if (agentsRes.status < 200 || agentsRes.status >= 300) return { ok: false };
-    const [membershipRes, creditsRes] = await Promise.all([
+    const [userInfoRes, membershipRes, creditsRes] = await Promise.all([
+      cueNative.request(accountId, '/user.v1.UserService/UserInfo', 'POST', '{}').catch(() => ({ status: 0, body: '{}' })),
       cueNative.request(accountId, '/user.v1.SubscriptionService/GetAgentsMembership', 'POST', '{}').catch(() => ({ status: 0, body: '{}' })),
       cueNative.request(accountId, '/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', '{}').catch(() => ({ status: 0, body: '{}' })),
     ]);
+    const userInfo = userInfoRes.status >= 200 && userInfoRes.status < 300 ? (() => { try { return JSON.parse(userInfoRes.body) as Record<string, any>; } catch { return {}; } })() : {};
+    const userObj = userInfo.user || userInfo.viewer || userInfo.data || userInfo;
+    const syncedEmail = nativeAccountEmail(userInfo) || saved.email;
+    const syncedFullName = [userObj.firstname || userObj.firstName, userObj.lastname || userObj.lastName].filter(Boolean).map(String).join(' ').trim();
+    const rawName = String(userObj.nickname || syncedFullName || userObj.displayName || userObj.display_name || userObj.displayname || userObj.name || '').trim();
+    const syncedName = (rawName && rawName.toLowerCase() !== 'cue' ? rawName : '') || (syncedEmail ? syncedEmail.split('@')[0] : '') || syncedEmail || saved.displayName;
     const parsedQuota = parseCueQuota(
       membershipRes.status >= 200 && membershipRes.status < 300 ? JSON.parse(membershipRes.body) : {},
       creditsRes.status >= 200 && creditsRes.status < 300 ? JSON.parse(creditsRes.body) : {},
@@ -689,14 +801,15 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
       }
     }
     const agents = preserveCueAgentPresentation(parsedAgents, accountId, saved.accountId, saved.agents as any);
-    const next: NativeAccountSnapshot = { ...saved, signedOut: false, signedInAt: Date.now(), agents, quota: hasQuota ? (parsedQuota as NativeQuota) : saved.quota };
+    const next: NativeAccountSnapshot = { ...saved, displayName: syncedName || saved.displayName, email: syncedEmail, signedOut: false, signedInAt: Date.now(), agents, quota: hasQuota ? (parsedQuota as NativeQuota) : saved.quota };
     await serializeBindingMutation(async () => {
       const latest = await readJson<NativeAccountSnapshot[]>(accountKey, []);
       await SecureStore.setItemAsync(accountKey, JSON.stringify([...latest.filter(row => row.accountId !== accountId), next]));
       const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
       if (active?.accountId === accountId) await SecureStore.setItemAsync(activeKey, JSON.stringify(next));
     });
-    await updateNativeBindingsForAccount('cue', accountId, { accountName: next.displayName, quota: next.quota, agents: next.agents });
+    await updateNativeBindingsForAccount('cue', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, agents: next.agents });
+    await ensureNativeBindingForAccount('cue', next, { force: true }).catch(() => undefined);
     return { ok: true };
   }
   const { museNative, museJson, museSessions } = await import('./museNative');
@@ -706,6 +819,9 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
     return { ok: false, authExpired: true };
   }
   if (authRes.status < 200 || authRes.status >= 300) return { ok: false };
+  const authData = museJson(authRes.body);
+  const museEmail = nativeAccountEmail(authData) || saved.email;
+  const museName = String(authData.name || authData.displayName || authData.display_name || authData.user?.name || '').trim() || (museEmail ? museEmail.split('@')[0] : '') || saved.displayName;
   const [sessionsRes, quotaRes] = await Promise.all([
     museNative.gatewayRequest(accountId, '/api/session/list', 'GET', null),
     museNative.quotaAction(accountId).catch(() => ({ status: 0, body: '' })),
@@ -713,14 +829,15 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   if (sessionsRes.status < 200 || sessionsRes.status >= 300) return { ok: false };
   const parsedQuota = quotaRes.status >= 200 && quotaRes.status < 300 ? parseMuseQuota(quotaRes.body) : null;
   const sessions = preserveMuseSessionPresentation(museSessions(museJson(sessionsRes.body)), saved.sessions);
-  const next: NativeAccountSnapshot = { ...saved, signedOut: false, signedInAt: Date.now(), sessions, quota: parsedQuota || saved.quota };
+  const next: NativeAccountSnapshot = { ...saved, displayName: museName || saved.displayName, email: museEmail, signedOut: false, signedInAt: Date.now(), sessions, quota: parsedQuota || saved.quota };
   await serializeBindingMutation(async () => {
     const latest = await readJson<NativeAccountSnapshot[]>(accountKey, []);
     await SecureStore.setItemAsync(accountKey, JSON.stringify([...latest.filter(row => row.accountId !== accountId), next]));
     const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
     if (active?.accountId === accountId) await SecureStore.setItemAsync(activeKey, JSON.stringify(next));
   });
-  await updateNativeBindingsForAccount('muse', accountId, { accountName: next.displayName, quota: next.quota, sessions: next.sessions });
+  await updateNativeBindingsForAccount('muse', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, sessions: next.sessions });
+  await ensureNativeBindingForAccount('muse', next, { force: true }).catch(() => undefined);
   return { ok: true };
 }
 

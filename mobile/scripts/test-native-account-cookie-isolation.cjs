@@ -14,7 +14,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, filename);
 const { nativeLoginFailureDisposition, nativeLoginRetryDelayMs } = require('../src/nativeLogin.ts');
-const { nativeAccountIdentity, nativeAccountMatches } = require('../src/nativeAccountIdentity.ts');
+const { nativeAccountEmail, nativeAccountIdentity, nativeAccountMatches } = require('../src/nativeAccountIdentity.ts');
 const { parseCueCredentialCookies, parseMuseCredentialCookies } = require('../src/nativeCredentials.ts');
 
 assert.match(cue, /private func accountCookieHeader\(accountId: String, host: String, path: String\) async -> String\?[\s\S]*?UserDefaults\.standard\.string\(forKey: accountStoreKey\(accountId\)\)[\s\S]*?cookies\(storeId: storeId\)[\s\S]*?loadCookieHeader\(accountId: accountId, host: host, path: path\)/);
@@ -135,7 +135,8 @@ assert.match(cueScreen, /setLoginIdentityReady\(Boolean\(currentIdentity\)\)/, '
 assert.match(museScreen, /setLoginIdentityReady\(Boolean\(auth\)\)/, 'Muse login UI readiness depends on a verified account identity rather than cookie presence alone');
 assert.match(cueScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Cue login offers keyboard dismissal when typing');
 assert.match(museScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Muse login offers keyboard dismissal when typing');
-assert.match(accountsScreen, /Safari 系统登录[\s\S]*?导入会话凭据[\s\S]*?testID="botark-account-summary"[\s\S]*?account-filter-/, 'account center follows BotArk summary, platform filter, Safari handoff, and credential import UX');
+assert.match(accountsScreen, /Safari 系统登录[\s\S]*?导入会话凭据[\s\S]*?account-filter-[\s\S]*?testID="botark-account-summary"/, 'account center follows top platform filter pills, summary bar, Safari handoff, and credential import UX');
+assert.match(accountsScreen, /PlatformIconTile[\s\S]*?PlatformTagPill[\s\S]*?手机独立直连/, 'account center renders polished brand tiles, platform pills, and direct-connection metadata');
 assert.match(accountsScreen, /已连接[\s\S]*?个 Cue Agent[\s\S]*?打开 Bot[\s\S]*?授权 \/ 管理账号/, 'account center presents connection status, native agents, the bound bot, and account management');
 assert.match(accountsScreen, /尚未创建 Bot[\s\S]*?创建 Bot/, 'unbound accounts have a clear create-bot action');
 assert.match(cueScreen, /updateNativeBindingsForAccount\('cue',[\s\S]*?navigation\.popTo\('NativeAccounts'\)/, 'Cue sync persists account data and bot bindings before returning to account management');
@@ -232,6 +233,12 @@ assert.equal(nativeAccountIdentity({ viewer_id: 'account-1' }), 'account-1');
 assert.equal(nativeAccountIdentity({ user: { id: 'account-2' } }), 'account-2');
 assert.equal(nativeAccountIdentity({ userId: 'u-123', displayname: 'Alice', email: 'a@example.com' }), 'u-123');
 assert.equal(nativeAccountIdentity({ uid: 'uid-999' }), 'uid-999');
+assert.equal(nativeAccountIdentity({ ownerId: 'owner-1' }), 'owner-1');
+assert.equal(nativeAccountEmail({ user: { email: 'alice@example.com' } }), 'alice@example.com');
+assert.equal(nativeAccountEmail({ agentEmailInfo: { email: 'cue@manus.im' } }), 'cue@manus.im');
+assert.match(muse, /"same-origin"[\s\S]*?"Sec-Fetch-Site"[\s\S]*?"cors"[\s\S]*?"Sec-Fetch-Mode"/, 'Muse native requests include Fetch Metadata headers to pass CSRF protection');
+assert.match(cueScreen, /ensureNativeBindingForAccount\('cue', next/, 'Cue login automatically creates or updates the native Bot binding');
+assert.match(museScreen, /ensureNativeBindingForAccount\('muse', next/, 'Muse login automatically creates or updates the native Bot binding');
 assert.equal(nativeAccountMatches('account-1', { viewer: { id: 'account-1' } }), true);
 assert.equal(nativeAccountMatches('account-1', { data: { user_id: 'account-2' } }), false);
 assert.match(cue, /\("\/user\.v1\.UserService\/UserInfo", "POST"\)/, 'Cue native identity verification calls live UserService/UserInfo');

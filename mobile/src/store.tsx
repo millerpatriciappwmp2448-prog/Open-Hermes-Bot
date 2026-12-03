@@ -37,7 +37,7 @@ import {
   type Thread,
 } from './data';
 import type { BloubShape } from './bloubFrames';
-import { nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, readNativeAccount, readNativeAccountTargets, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingTarget, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
+import { autoEnsureBindingsForConnectedAccounts, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, readNativeAccount, readNativeAccountTargets, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingTarget, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
 import { addMuseGatewayListener, museNative, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
@@ -459,34 +459,65 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const museSubscriptionsRef = useRef<Set<string>>(new Set());
   botsRef.current = bots;
 
+  const nativeBindingPreview = (binding: NativeBinding) => {
+    const host = binding.accountEmail || (binding.provider === 'cue' ? 'cue.im' : 'muse.ai');
+    const quota = nativeQuotaLabel(binding.quota);
+    return `${t('手机独立直连')} · ${host}${quota ? ` · ${quota}` : ''}`;
+  };
+
   const reloadNativeBindings = useCallback(async () => {
     const rows = await readNativeBindings();
+    const canonicalRows = canonicalNativeBindings(rows);
     const byId = new Map(rows.map(binding => [binding.id, binding]));
-    setBots(current => current.map(bot => {
-      const binding = bot.nativeBinding ? byId.get(bot.nativeBinding.id) : undefined;
-      if (!binding) return bot;
-      return {
-        ...bot,
+    setBots(current => {
+      const updated = current.map(bot => {
+        const binding = bot.nativeBinding ? byId.get(bot.nativeBinding.id) : undefined;
+        if (!binding) return bot;
+        return {
+          ...bot,
+          name: binding.name,
+          section: binding.section,
+          shape: binding.avatarShape || bot.shape,
+          color: binding.avatarColor || bot.color,
+          permissions: {
+            crossSpace: binding.crossSpace !== false,
+            manageCreated: false,
+          },
+          nativeBinding: binding,
+        };
+      });
+      const existing = new Set(updated.map(bot => bot.id));
+      const additions = canonicalRows.filter(binding => !existing.has(binding.id)).map(nativeBindingToBot);
+      const next = additions.length ? [...updated, ...additions] : updated;
+      botsRef.current = next;
+      return next;
+    });
+    setThreads(current => {
+      const updated = current.map(thread => {
+        if (thread.kind === 'bot') {
+          const bot = botsRef.current.find(item => item.id === thread.botId);
+          const binding = (bot?.nativeBinding ? byId.get(bot.nativeBinding.id) : undefined) || byId.get(thread.botId);
+          return binding ? { ...thread, name: binding.name, section: binding.section, sessionId: binding.sessionId || thread.sessionId, preview: nativeBindingPreview(binding) } : thread;
+        }
+        const nativeMembers = (thread.nativeMembers || []).map(member => byId.get(member.id) || member);
+        return nativeMembers.length ? { ...thread, nativeMembers } : thread;
+      });
+      const existingIds = new Set(updated.map(thread => thread.id));
+      const additions = canonicalRows.filter(binding => !existingIds.has(`bot:${binding.id}`)).map(binding => ({
+        id: `bot:${binding.id}`,
+        kind: 'bot' as const,
+        botId: binding.id,
         name: binding.name,
         section: binding.section,
-        shape: binding.avatarShape || bot.shape,
-        color: binding.avatarColor || bot.color,
-        permissions: {
-          crossSpace: binding.crossSpace !== false,
-          manageCreated: false,
-        },
-        nativeBinding: binding,
-      };
-    }));
-    setThreads(current => current.map(thread => {
-      if (thread.kind === 'bot') {
-        const bot = botsRef.current.find(item => item.id === thread.botId);
-        const binding = bot?.nativeBinding ? byId.get(bot.nativeBinding.id) : undefined;
-        return binding ? { ...thread, name: binding.name, section: binding.section, sessionId: binding.sessionId || thread.sessionId, preview: `${t('已绑定 {0} 原生账号', { '0': binding.provider === 'cue' ? 'Cue' : 'Muse' })}${nativeQuotaLabel(binding.quota) ? ` · ${nativeQuotaLabel(binding.quota)}` : ''}` } : thread;
-      }
-      const nativeMembers = (thread.nativeMembers || []).map(member => byId.get(member.id) || member);
-      return nativeMembers.length ? { ...thread, nativeMembers } : thread;
-    }));
+        preview: nativeBindingPreview(binding),
+        time: '',
+        threadModel: '',
+        sessionId: binding.sessionId,
+      }));
+      const next = additions.length ? [...additions, ...updated] : updated;
+      threadsRef.current = next;
+      return next;
+    });
   }, []);
 
   const refreshNativeQuotaInBackground = useCallback((provider: 'cue' | 'muse', accountId: string) => {
@@ -564,7 +595,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (nativeBotsLoaded.current) return;
     nativeBotsLoaded.current = true;
-    void Promise.all([readNativeBindings(), readNativeGroupSnapshot()]).then(([rows, snapshot]) => {
+    void autoEnsureBindingsForConnectedAccounts()
+      .catch(() => undefined)
+      .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot()]))
+      .then(([rows, snapshot]) => {
       const canonicalRows = canonicalNativeBindings(rows);
       const groups = canonicalizeNativeGroupBindings(snapshot.threads.map(clearInterruptedGroupTurns), rows);
       setBots(current => {
@@ -580,7 +614,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           botId: binding.id,
           name: binding.name,
           section: binding.section,
-          preview: `${t('已绑定 {0} 原生账号', { '0': binding.provider === 'cue' ? 'Cue' : 'Muse' })}${nativeQuotaLabel(binding.quota) ? ` · ${nativeQuotaLabel(binding.quota)}` : ''}`,
+          preview: nativeBindingPreview(binding),
           time: '',
           threadModel: '',
           sessionId: binding.sessionId,

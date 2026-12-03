@@ -5,7 +5,9 @@ import * as SecureStore from 'expo-secure-store';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 import { Bloub, BloubGroup } from '../components/Bloub';
+import { BrandGlyph, PlatformIconTile, PlatformTagPill, type BrandKind } from '../components/PlatformIcons';
 import { PlusIcon, SearchIcon, SettingsIcon } from '../components/Icons';
+import { nativeQuotaRemainingPercent } from '../nativeAgents';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
 import { Sheet } from '../components/Sheet';
@@ -71,13 +73,20 @@ export function ConversationsScreen() {
     return 'hermes';
   };
 
-  const threadBadge = (thread: Thread): { label: string; bg: string; color: string } | null => {
-    if (thread.kind === 'group') return { label: t('群组'), bg: C.field, color: INK.quiet };
+  const threadBadge = (thread: Thread): { kind: BrandKind | 'group'; label: string } | null => {
+    if (thread.kind === 'group') return { kind: 'group', label: t('群组') };
     const bot = botById(thread.botId);
-    if (bot?.nativeBinding?.provider === 'cue') return { label: 'Cue', bg: '#8b5cf622', color: '#9b87f5' };
-    if (bot?.nativeBinding?.provider === 'muse') return { label: 'Muse', bg: '#2563eb22', color: '#5796ff' };
-    if (bot?.capabilities?.includes('codex-supervisor')) return { label: 'Codex', bg: C.selected, color: C.green };
+    if (bot?.nativeBinding?.provider === 'cue') return { kind: 'cue', label: 'Cue' };
+    if (bot?.nativeBinding?.provider === 'muse') return { kind: 'muse', label: 'Muse' };
+    if (bot?.capabilities?.includes('codex-supervisor')) return { kind: 'codex', label: 'Codex' };
     return null;
+  };
+
+  const threadDisplayTitle = (thread: Thread): string => {
+    if (thread.kind !== 'bot') return thread.name;
+    const bot = botById(thread.botId);
+    const pct = bot?.nativeBinding?.quota ? nativeQuotaRemainingPercent(bot.nativeBinding.quota) : null;
+    return pct != null ? `${thread.name}  (${pct})` : thread.name;
   };
 
   const filterCounts = useMemo(() => {
@@ -141,7 +150,7 @@ export function ConversationsScreen() {
     });
   }
 
-  function faceOf(thread: Thread, size = 38) {
+  function faceOf(thread: Thread, size = 44) {
     if (thread.kind === 'group') {
       const members = (thread.members ?? [])
         .map((id) => botById(id))
@@ -151,6 +160,13 @@ export function ConversationsScreen() {
       return <BloubGroup members={members} size={size} active={thread.typing} />;
     }
     const bot = botById(thread.botId);
+    const nativeProvider = bot?.nativeBinding?.provider;
+    if (nativeProvider === 'cue' || nativeProvider === 'muse') {
+      return <PlatformIconTile kind={nativeProvider} size={size} status="online" ringColor={C.cardRaised} />;
+    }
+    if (bot?.capabilities?.includes('codex-supervisor')) {
+      return <PlatformIconTile kind="codex" size={size} status="online" ringColor={C.cardRaised} />;
+    }
     return <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={size} active={thread.typing} />;
   }
 
@@ -210,9 +226,9 @@ export function ConversationsScreen() {
         >
           {([
             { id: 'all' as const, label: t('全部') },
-            { id: 'hermes' as const, label: 'Hermes' },
-            { id: 'cue' as const, label: 'Cue' },
-            { id: 'muse' as const, label: 'Muse' },
+            { id: 'muse' as const, label: 'Muse', icon: 'muse' as BrandKind },
+            { id: 'cue' as const, label: 'Cue', icon: 'cue' as BrandKind },
+            { id: 'hermes' as const, label: 'Hermes', icon: 'hermes' as BrandKind },
             { id: 'group' as const, label: t('群组') },
           ]).filter(item => item.id === 'all' || filterCounts[item.id] > 0).map(item => {
             const active = workspaceFilter === item.id;
@@ -225,8 +241,9 @@ export function ConversationsScreen() {
                 onPress={() => setWorkspaceFilter(item.id)}
                 style={[styles.filterPill, active && styles.filterPillActive]}
               >
+                {item.icon ? <BrandGlyph kind={item.icon} size={15} /> : null}
                 <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>{item.label}</Text>
-                <Text style={[styles.filterPillCount, active && styles.filterPillTextActive]}>{filterCounts[item.id]}</Text>
+                <Text style={[styles.filterPillCount, active && styles.filterPillCountActive]}>{filterCounts[item.id]}</Text>
               </Pressable>
             );
           })}
@@ -293,111 +310,119 @@ export function ConversationsScreen() {
               <Text style={styles.sectionName}>{sectionName}</Text>
               <Text style={styles.sectionCount}>{sections.grouped[sectionName].length}</Text>
             </Pressable>
-            {!collapsed[sectionName] && sections.grouped[sectionName].map((thread) => (
-              <SwipeRow
-                key={thread.id}
-                left={{
-                  label: thread.pinned ? t("取消置顶") : t("置顶"),
-                  glyph: '⌖',
-                  onPress: () => void changePin(thread.id),
-                }}
-                right={{
-                  label: thread.unread ? t("已读") : t("未读"),
-                  glyph: thread.unread ? '✓' : '●',
-                  onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
-                }}
-              >
-                <Pressable
-                  style={({ pressed }) => [styles.thread, pressed && styles.pressed]}
-                  onPress={() => open(thread)}
-                  onLongPress={() => setMenu(thread)}
-                  delayLongPress={260}
-                >
-                  <View style={styles.avatarWrap}>
-                    {faceOf(thread)}
-                    {thread.unread ? <View style={styles.unread} /> : null}
-                  </View>
-                  <View style={styles.threadCopy}>
-                    <View style={styles.threadTop}>
-                      <View style={styles.threadTitleGroup}>
-                        <Text numberOfLines={1} style={styles.threadTitleText}>
-                          <Text style={styles.threadName}>{thread.name}</Text>
-                          {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
-                        </Text>
-                        {(() => {
-                          const badge = threadBadge(thread);
-                          return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
-                        })()}
-                      </View>
-                      <Text style={styles.threadTime}>{thread.time}</Text>
-                    </View>
-                    <Text
-                      style={[styles.threadPreview, thread.unread && styles.threadPreviewUnread]}
-                      numberOfLines={2}
+            {!collapsed[sectionName] ? (
+              <View style={styles.sectionCard}>
+                {sections.grouped[sectionName].map((thread, idx) => (
+                  <View key={thread.id} style={idx > 0 ? styles.threadDivider : undefined}>
+                    <SwipeRow
+                      left={{
+                        label: thread.pinned ? t("取消置顶") : t("置顶"),
+                        glyph: '⌖',
+                        onPress: () => void changePin(thread.id),
+                      }}
+                      right={{
+                        label: thread.unread ? t("已读") : t("未读"),
+                        glyph: thread.unread ? '✓' : '●',
+                        onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
+                      }}
                     >
-                      {thread.preview}
-                    </Text>
+                      <Pressable
+                        style={({ pressed }) => [styles.thread, pressed && styles.pressed]}
+                        onPress={() => open(thread)}
+                        onLongPress={() => setMenu(thread)}
+                        delayLongPress={260}
+                      >
+                        <View style={styles.avatarWrap}>
+                          {faceOf(thread)}
+                          {thread.unread ? <View style={styles.unread} /> : null}
+                        </View>
+                        <View style={styles.threadCopy}>
+                          <View style={styles.threadTop}>
+                            <View style={styles.threadTitleGroup}>
+                              <Text numberOfLines={1} style={styles.threadTitleText}>
+                                <Text style={styles.threadName}>{threadDisplayTitle(thread)}</Text>
+                                {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
+                              </Text>
+                              {(() => {
+                                const badge = threadBadge(thread);
+                                return badge ? <PlatformTagPill kind={badge.kind} label={badge.label} /> : null;
+                              })()}
+                            </View>
+                            <Text style={styles.threadTime}>{thread.time}</Text>
+                          </View>
+                          <Text
+                            style={[styles.threadPreview, thread.unread && styles.threadPreviewUnread]}
+                            numberOfLines={2}
+                          >
+                            {thread.preview}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    </SwipeRow>
                   </View>
-                </Pressable>
-              </SwipeRow>
-            ))}
+                ))}
+              </View>
+            ) : null}
           </View>
         ))}
 
         {sections.unsectioned.length > 0 && (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionName}>{t("最近")}</Text>
+              <Text style={styles.sectionName}>{t("个人智能体")}</Text>
               <Text style={styles.sectionCount}>{sections.unsectioned.length}</Text>
             </View>
-            {sections.unsectioned.map((thread) => (
-              <SwipeRow
-                key={thread.id}
-                left={{
-                  label: thread.pinned ? t("取消置顶") : t("置顶"),
-                  glyph: '⌖',
-                  onPress: () => void changePin(thread.id),
-                }}
-                right={{
-                  label: thread.unread ? t("已读") : t("未读"),
-                  glyph: thread.unread ? '✓' : '●',
-                  onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
-                }}
-              >
-                <Pressable
-                  style={({ pressed }) => [styles.thread, pressed && styles.pressed]}
-                  onPress={() => open(thread)}
-                  onLongPress={() => setMenu(thread)}
-                  delayLongPress={260}
-                >
-                  <View style={styles.avatarWrap}>
-                    {faceOf(thread)}
-                    {thread.unread ? <View style={styles.unread} /> : null}
-                  </View>
-                  <View style={styles.threadCopy}>
-                    <View style={styles.threadTop}>
-                      <View style={styles.threadTitleGroup}>
-                        <Text numberOfLines={1} style={styles.threadTitleText}>
-                          <Text style={styles.threadName}>{thread.name}</Text>
-                          {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
-                        </Text>
-                        {(() => {
-                          const badge = threadBadge(thread);
-                          return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
-                        })()}
-                      </View>
-                      <Text style={styles.threadTime}>{thread.time}</Text>
-                    </View>
-                    <Text
-                      style={[styles.threadPreview, thread.unread && styles.threadPreviewUnread]}
-                      numberOfLines={2}
+            <View style={styles.sectionCard}>
+              {sections.unsectioned.map((thread, idx) => (
+                <View key={thread.id} style={idx > 0 ? styles.threadDivider : undefined}>
+                  <SwipeRow
+                    left={{
+                      label: thread.pinned ? t("取消置顶") : t("置顶"),
+                      glyph: '⌖',
+                      onPress: () => void changePin(thread.id),
+                    }}
+                    right={{
+                      label: thread.unread ? t("已读") : t("未读"),
+                      glyph: thread.unread ? '✓' : '●',
+                      onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
+                    }}
+                  >
+                    <Pressable
+                      style={({ pressed }) => [styles.thread, pressed && styles.pressed]}
+                      onPress={() => open(thread)}
+                      onLongPress={() => setMenu(thread)}
+                      delayLongPress={260}
                     >
-                      {thread.preview}
-                    </Text>
-                  </View>
-                </Pressable>
-              </SwipeRow>
-            ))}
+                      <View style={styles.avatarWrap}>
+                        {faceOf(thread)}
+                        {thread.unread ? <View style={styles.unread} /> : null}
+                      </View>
+                      <View style={styles.threadCopy}>
+                        <View style={styles.threadTop}>
+                          <View style={styles.threadTitleGroup}>
+                            <Text numberOfLines={1} style={styles.threadTitleText}>
+                              <Text style={styles.threadName}>{threadDisplayTitle(thread)}</Text>
+                              {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
+                            </Text>
+                            {(() => {
+                              const badge = threadBadge(thread);
+                              return badge ? <PlatformTagPill kind={badge.kind} label={badge.label} /> : null;
+                            })()}
+                          </View>
+                          <Text style={styles.threadTime}>{thread.time}</Text>
+                        </View>
+                        <Text
+                          style={[styles.threadPreview, thread.unread && styles.threadPreviewUnread]}
+                          numberOfLines={2}
+                        >
+                          {thread.preview}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  </SwipeRow>
+                </View>
+              ))}
+            </View>
           </View>
         )}
 
@@ -516,27 +541,26 @@ const useStyles = themedStyles(({ C, INK }) => ({
     lineHeight: 23,
   },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  filterBar: { flexGrow: 0, maxHeight: 38, marginBottom: 4 },
-  filterBarContent: { paddingHorizontal: 16, gap: 7, alignItems: 'center' },
+  filterBar: { flexGrow: 0, maxHeight: 44, marginBottom: 6 },
+  filterBarContent: { paddingHorizontal: 16, gap: 8, alignItems: 'center' },
   filterPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     borderRadius: 99,
-    backgroundColor: C.field,
+    backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
   },
-  filterPillActive: { backgroundColor: C.paper, borderColor: C.paper },
-  filterPillText: { color: C.text, fontSize: 11.5, fontWeight: '500' },
-  filterPillCount: { color: INK.quiet, fontSize: 10 },
-  filterPillTextActive: { color: INK.onPaper, fontWeight: '700' },
-  threadTitleGroup: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0 },
+  filterPillActive: { backgroundColor: C.text, borderColor: C.text },
+  filterPillText: { color: C.text, fontSize: 12, fontWeight: '500' },
+  filterPillCount: { color: INK.quiet, fontSize: 11 },
+  filterPillTextActive: { color: C.bg, fontWeight: '700' },
+  filterPillCountActive: { color: C.bg, opacity: 0.78, fontSize: 11 },
+  threadTitleGroup: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
   threadTitleText: { flexShrink: 1 },
-  platformBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, flexShrink: 0 },
-  platformBadgeText: { fontSize: 9.5, fontWeight: '700' },
 
   round: {
     width: 40,
@@ -604,16 +628,27 @@ const useStyles = themedStyles(({ C, INK }) => ({
     fontWeight: '600',
     letterSpacing: 0.5,
   },
-  recentBody: { paddingHorizontal: 7, paddingTop: 12 },
+  recentBody: { paddingHorizontal: 14, paddingTop: 10, paddingBottom: 24 },
+  sectionCard: {
+    borderRadius: 18,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    overflow: 'hidden',
+  },
+  threadDivider: {
+    borderTopWidth: 1,
+    borderTopColor: C.hairline,
+  },
   thread: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
-    paddingVertical: 11,
-    paddingHorizontal: 8,
-    borderRadius: 11,
+    gap: 11,
+    paddingVertical: 13,
+    paddingHorizontal: 13,
+    backgroundColor: C.cardRaised,
   },
-  avatarWrap: { width: 38, height: 38 },
+  avatarWrap: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   unread: {
     position: 'absolute',
     top: -1,

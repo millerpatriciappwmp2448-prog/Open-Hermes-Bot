@@ -11,9 +11,9 @@ import { t, useTranslation } from '../i18n';
 import { museNative, museJson, museSessions } from '../museNative';
 import { parseMuseCredentialCookies } from '../nativeCredentials';
 import { parseMuseQuota } from '../museQuota';
-import { nativeQuotaRemainingPercent, preserveMuseSessionPresentation, updateNativeBindingsForAccount, type NativeAccountSnapshot } from '../nativeAgents';
+import { ensureNativeBindingForAccount, nativeQuotaRemainingPercent, preserveMuseSessionPresentation, updateNativeBindingsForAccount, type NativeAccountSnapshot } from '../nativeAgents';
 import { isMuseCheckpointUrl, isMuseLoginNavigationAllowed } from '../museLogin';
-import { nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
+import { nativeAccountEmail, nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
 import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
 import { useStore } from '../store';
@@ -52,7 +52,7 @@ type AccountWebViewProps = {
 const MuseAccountWebView = Platform.OS === 'ios'
   ? requireNativeViewManager<AccountWebViewProps>('HermesMuse', 'AccountWebView')
   : null;
-type Account = { accountId: string; displayName: string; sessionStoreId?: string; signedOut?: boolean; sessions: NonNullable<NativeAccountSnapshot['sessions']>; quota?: Record<string, any>; quotaError?: string };
+type Account = { accountId: string; displayName: string; email?: string; sessionStoreId?: string; signedOut?: boolean; sessions: NonNullable<NativeAccountSnapshot['sessions']>; quota?: Record<string, any>; quotaError?: string };
 
 export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackParamList, 'MuseAgents'>) {
   useTranslation();
@@ -232,16 +232,50 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       if (!hasAppLogin) {
         throw new Error(t('没有检测到本应用内的 Muse 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
       }
+      await museNative.selectLoginSession(loginStoreId, '');
       await markSyncCheckpoint('读取 Muse 账号身份');
+      let lastAuthError = '';
+      let sawAuthRejection = false;
       const auth = await retryNativeLoginCheck(async () => {
-        const authResult = await museNative.currentRequest('/api/auth/check', 'POST', '{}');
-        if (authResult.status < 200 || authResult.status >= 300) return null;
-        return museJson(authResult.body);
-      }, value => value.ok === true && Boolean(nativeAccountIdentity(value)));
+        try {
+          const authResult = await museNative.currentRequest('/api/auth/check', 'POST', '{}');
+          if (authResult.status >= 200 && authResult.status < 300) {
+            const parsed = museJson(authResult.body);
+            if ((parsed.ok === true || parsed.authenticated === true) && nativeAccountIdentity(parsed)) return parsed;
+            if (parsed.ok === true || parsed.authenticated === true) {
+              for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+                const extraRes = await museNative.currentRequest(extraPath, 'GET', null).catch(() => null);
+                if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
+                  const extra = museJson(extraRes.body);
+                  if (nativeAccountIdentity(extra)) return { ...extra, ...parsed, ok: true };
+                }
+              }
+            }
+            return null;
+          }
+          if (authResult.status === 401) {
+            sawAuthRejection = true;
+            lastAuthError = `HTTP ${authResult.status}`;
+          } else {
+            lastAuthError = `HTTP ${authResult.status}`;
+          }
+          return null;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/No active Muse login session|401/i.test(msg)) sawAuthRejection = true;
+          lastAuthError = msg;
+          return null;
+        }
+      }, value => (value.ok === true || value.authenticated === true) && Boolean(nativeAccountIdentity(value)));
       setLoginIdentityReady(Boolean(auth));
-      if (!auth) throw new Error(t('没有检测到本应用内的 Muse 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
+      if (!auth) {
+        if (!sawAuthRejection && lastAuthError) {
+          throw new Error(t('暂时无法读取 Muse 账号身份（{0}），请检查网络后重试。', { '0': lastAuthError }));
+        }
+        throw new Error(t('没有检测到本应用内的 Muse 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
+      }
       const accountIdValue = nativeAccountIdentity(auth);
-      if (auth.ok !== true || !accountIdValue) throw new Error(t('没有检测到本应用内的 Muse 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
+      if ((auth.ok !== true && auth.authenticated !== true) || !accountIdValue) throw new Error(t('没有检测到本应用内的 Muse 登录。Safari 登录态不会自动共享，请回到应用内完成登录后重试。'));
       const accountId = String(accountIdValue);
       if (account && account.accountId !== accountId) {
         throw new Error(t('登录的是另一个账号。请登录原账号，或选择添加新账号。'));
@@ -251,17 +285,32 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         stage: targetAccountId => museNative.captureAccount(targetAccountId, loginStoreId),
         verify: async targetAccountId => {
           const response = await museNative.stagedRequest(targetAccountId, '/api/auth/check', 'POST', '{}');
-          return response.status >= 200 && response.status < 300 ? museJson(response.body) : null;
+          if (response.status < 200 || response.status >= 300) return null;
+          const parsed = museJson(response.body);
+          if ((parsed.ok === true || parsed.authenticated === true) && nativeAccountIdentity(parsed)) return parsed;
+          if (parsed.ok === true || parsed.authenticated === true) {
+            for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+              const extraRes = await museNative.stagedRequest(targetAccountId, extraPath, 'GET', null).catch(() => null);
+              if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
+                const extra = museJson(extraRes.body);
+                if (nativeAccountIdentity(extra)) return { ...extra, ...parsed, ok: true };
+              }
+            }
+          }
+          return null;
         },
-        matches: (targetAccountId, value) => value.ok === true && nativeAccountMatches(targetAccountId, value),
+        matches: (targetAccountId, value) => (value.ok === true || value.authenticated === true) && nativeAccountMatches(targetAccountId, value),
         commit: targetAccountId => museNative.commitStagedAccount(targetAccountId, loginStoreId),
         discard: museNative.discardStagedAccount,
       });
       if (!capturedIdentity) throw new Error(t('暂未能确认账号身份，未替换已保存的授权。请重试。'));
       const previous = accounts.find(row => row.accountId === accountId);
+      const email = nativeAccountEmail(capturedIdentity) || nativeAccountEmail(auth) || previous?.email;
+      const resolvedDisplayName = String(auth.name || auth.displayName || auth.display_name || auth.user?.name || capturedIdentity.name || (email ? email.split('@')[0] : '') || previous?.displayName || 'Muse').trim() || 'Muse';
       const verifiedAccount: Account = {
         accountId,
-        displayName: String(auth.name || auth.email || previous?.displayName || 'Muse'),
+        displayName: resolvedDisplayName,
+        email,
         sessionStoreId: loginStoreId,
         signedOut: false,
         sessions: previous?.sessions || [],
@@ -287,13 +336,23 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         quota = accounts.find(row => row.accountId === accountId)?.quota;
         quotaError = t('额度暂时无法刷新，显示上次读取结果。');
       }
-      const nextSessions = preserveMuseSessionPresentation(museSessions(sessionsRaw), verifiedAccount.sessions);
-      const next: Account = { accountId, displayName: String(auth.name || auth.email || 'Muse'), sessionStoreId: loginStoreId, signedOut: false, sessions: nextSessions, quota, quotaError };
+      let nextSessions = preserveMuseSessionPresentation(museSessions(sessionsRaw), verifiedAccount.sessions);
+      if (!nextSessions.length) {
+        try {
+          const { createMuseAccountSession } = await import('../museNative');
+          const createdSessionId = await createMuseAccountSession(accountId, museNative.gatewayRequest);
+          if (createdSessionId && createdSessionId !== accountId) {
+            nextSessions = [{ id: createdSessionId, title: 'Muse session' }];
+          }
+        } catch { }
+      }
+      const next: Account = { accountId, displayName: resolvedDisplayName, email, sessionStoreId: loginStoreId, signedOut: false, sessions: nextSessions, quota, quotaError };
       const registry = [...accounts.filter(row => row.accountId !== accountId), next];
       await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(registry)); await SecureStore.setItemAsync(KEY, JSON.stringify(next));
       setAccount(next); setAccounts(registry);
       await markSyncCheckpoint('更新账号 Bot 绑定');
-      await updateNativeBindingsForAccount('muse', accountId, { accountName: next.displayName, quota, sessions: nextSessions });
+      await updateNativeBindingsForAccount('muse', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, sessions: nextSessions });
+      await ensureNativeBindingForAccount('muse', next, { force: true }).catch(() => undefined);
       await reloadNativeBindings();
       syncSucceeded = true;
       navigation.popTo('NativeAccounts');
@@ -376,7 +435,8 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       const latestSaved = registry.find(row => row.accountId === saved.accountId) || (accountRef.current?.accountId === saved.accountId ? accountRef.current : undefined) || saved;
       const next: Account = {
         ...latestSaved,
-        displayName: String(auth.name || auth.email || latestSaved.displayName),
+        displayName: String(auth.name || auth.displayName || auth.email || latestSaved.displayName),
+        email: nativeAccountEmail(auth) || latestSaved.email,
         sessions: preserveMuseSessionPresentation(museSessions(museJson(sessionsResult.body)), latestSaved.sessions),
         quota: parsedQuota || latestSaved.quota,
       };
@@ -387,7 +447,8 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         setAccount(next);
         setAccounts(nextRegistry);
       }
-      await updateNativeBindingsForAccount('muse', next.accountId, { accountName: next.displayName, quota: next.quota, sessions: next.sessions });
+      await updateNativeBindingsForAccount('muse', next.accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, sessions: next.sessions });
+      await ensureNativeBindingForAccount('muse', next).catch(() => undefined);
       await reloadNativeBindings();
     } catch {
       // Keep the last successful account snapshot during temporary service failures.
@@ -475,7 +536,9 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
               <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15, flexShrink: 1 }}>{account.displayName}</Text>
               <View style={{ paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 9.5, fontWeight: '600' }}>{t('已连接')}</Text></View>
             </View>
-            <Text style={{ color: C.text2, fontSize: 12 }}>{account.sessions.length} {t('个原生会话')}</Text>
+            <Text style={{ color: C.text2, fontSize: 12 }}>
+              {account.email && account.email !== account.displayName ? `${account.email} · ` : ''}{account.sessions.length} {t('个原生会话')}
+            </Text>
           </View>
         </View>
         {account.quota ? <View style={{ gap: 6, padding: 10, borderRadius: 11, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}>

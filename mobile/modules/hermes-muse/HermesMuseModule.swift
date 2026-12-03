@@ -618,6 +618,18 @@ public final class HermesMuseModule: Module {
     subscriptionAccounts.removeAll()
     subscriptionGenerations.removeAll()
   }
+  private static let museUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+  private func applyMuseRequestHeaders(_ request: inout URLRequest, cookieHeader: String, accept: String = "application/json", contentType: String? = "application/json", refererPath: String = "/") {
+    request.setValue(accept, forHTTPHeaderField: "Accept")
+    if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+    request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
+    request.setValue("https://muse.ai\(refererPath)", forHTTPHeaderField: "Referer")
+    request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
+    request.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
+    request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
+    request.setValue(Self.museUserAgent, forHTTPHeaderField: "User-Agent")
+    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+  }
   private func http(accountId: String, path: String, method: String, body: String?, staged: Bool = false) async throws -> [String: Any] {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse API path", 400) }
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
@@ -627,9 +639,7 @@ public final class HermesMuseModule: Module {
     cookieHeader = saved
     guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
-    request.setValue("application/json", forHTTPHeaderField: "Accept"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("https://muse.ai", forHTTPHeaderField: "Origin"); request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
-    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader)
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
     let (data, response) = try await accountSession.data(for: request)
     if let response = response as? HTTPURLResponse { await persistResponseCookies(response, accountId: accountId, staged: staged) }
@@ -641,9 +651,7 @@ public final class HermesMuseModule: Module {
     guard let cookieHeader = Self.cookieHeader(await cookies(), host: "muse.ai", path: requestPath) else { throw error("No active Muse login session found. Sign in first.", 401) }
     guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
-    request.setValue("application/json", forHTTPHeaderField: "Accept"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("https://muse.ai", forHTTPHeaderField: "Origin"); request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
-    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader)
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
     let (data, response) = try await accountSession.data(for: request)
     return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": String(data: data, encoding: .utf8) ?? "{}"]
@@ -718,9 +726,8 @@ public final class HermesMuseModule: Module {
     for actionPath in ["/settings", "/"] {
       guard let actionUrl = URL(string: actionPath, relativeTo: base) else { continue }
       var request = URLRequest(url: actionUrl); request.httpMethod = "POST"; request.timeoutInterval = 25
-      request.setValue(cookie, forHTTPHeaderField: "Cookie"); request.setValue(id, forHTTPHeaderField: "Next-Action")
-      request.setValue("text/x-component", forHTTPHeaderField: "Accept"); request.setValue("text/plain;charset=UTF-8", forHTTPHeaderField: "Content-Type")
-      request.setValue("https://muse.ai", forHTTPHeaderField: "Origin"); request.setValue("https://muse.ai\(actionPath)", forHTTPHeaderField: "Referer")
+      applyMuseRequestHeaders(&request, cookieHeader: cookie, accept: "text/x-component", contentType: "text/plain;charset=UTF-8", refererPath: actionPath)
+      request.setValue(id, forHTTPHeaderField: "Next-Action")
       request.httpBody = try JSONSerialization.data(withJSONObject: [["includeAgreement": false]])
       let (data, response) = try await accountSession.data(for: request)
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -784,20 +791,16 @@ public final class HermesMuseModule: Module {
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 20
-    request.setValue("application/json", forHTTPHeaderField: "Accept")
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
-    request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
-    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader)
     request.httpBody = Data("{}".utf8)
     guard let (data, response) = try? await accountSession.data(for: request), let http = response as? HTTPURLResponse else { return .inconclusive }
     if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
     guard http.statusCode == 200,
           Self.cookieHeader(await cookies(storeId: storeId), host: "muse.ai", path: "/") != nil,
           let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .inconclusive }
-    guard payload["ok"] as? Bool == true else { return .inconclusive }
+    guard (payload["ok"] as? Bool == true) || (payload["authenticated"] as? Bool == true) else { return .inconclusive }
     let source = (payload["viewer"] as? [String: Any]) ?? (payload["user"] as? [String: Any]) ?? (payload["data"] as? [String: Any]) ?? payload
-    for key in ["viewer_id", "viewerId", "user_id", "userId", "id", "email"] {
+    for key in ["viewer_id", "viewerId", "user_id", "userId", "ownerId", "owner_id", "uid", "id", "sessionBindingId", "session_binding_id", "email"] {
       if let value = source[key], !(value is NSNull) {
         let identity = String(describing: value).trimmingCharacters(in: .whitespacesAndNewlines)
         if !identity.isEmpty { return identity == accountId ? .matching : .mismatched }

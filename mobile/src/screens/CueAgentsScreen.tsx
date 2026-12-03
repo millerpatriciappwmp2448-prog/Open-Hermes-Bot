@@ -11,8 +11,8 @@ import * as SecureStore from 'expo-secure-store';
 import { cueNative } from '../cueNative';
 import { parseCueAgents, parseCueHistory, parseCueOrchestratorAgent, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation, type CueAgentRecord, type CueQuotaRecord } from '../cueAdapter';
 import { parseCueCredentialCookies } from '../nativeCredentials';
-import { nativeQuotaRemainingPercent, updateNativeAgentPresentation, updateNativeBindingsForAccount } from '../nativeAgents';
-import { nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
+import { ensureNativeBindingForAccount, nativeQuotaRemainingPercent, updateNativeAgentPresentation, updateNativeBindingsForAccount } from '../nativeAgents';
+import { nativeAccountEmail, nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
 import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
 import { Bloub } from '../components/Bloub';
@@ -36,22 +36,25 @@ const CUE_IDENTITY_ENDPOINTS: Array<[string, string]> = [
   ['/api/user/self', 'GET'],
 ];
 
-function cueUserDisplayName(user: Record<string, any>): string {
+function cueUserDisplayName(user: Record<string, any>, fallbackEmail?: string): string {
   const fullName = [user.firstname || user.firstName || user.first_name, user.lastname || user.lastName || user.last_name]
     .map(part => (part == null ? '' : String(part).trim()))
     .filter(Boolean)
     .join(' ');
-  return String(
-    user.displayName ||
-    user.display_name ||
-    user.displayname ||
-    user.nickname ||
-    user.name ||
-    fullName ||
-    user.email ||
-    user.handle ||
-    '',
-  ).trim();
+  const email = nativeAccountEmail(user) || fallbackEmail || '';
+  const candidates = [
+    user.nickname,
+    fullName,
+    user.displayName,
+    user.display_name,
+    user.displayname,
+    user.name,
+    user.handle,
+  ].map(part => (part == null ? '' : String(part).trim())).filter(Boolean);
+  const specific = candidates.find(name => name.toLowerCase() !== 'cue' && name.toLowerCase() !== 'user');
+  if (specific) return specific;
+  if (email) return email.split('@')[0] || email;
+  return candidates[0] || '';
 }
 
 function isCueLoginNavigationAllowed(rawUrl: string): boolean {
@@ -90,7 +93,7 @@ const CueAccountWebView = Platform.OS === 'ios'
   ? requireNativeViewManager<AccountWebViewProps>('HermesCue', 'AccountWebView')
   : null;
 
-type CueAccount = { accountId: string; displayName: string; sessionStoreId?: string; signedOut?: boolean; agents: CueAgent[]; quota: CueQuota; signedInAt: number };
+type CueAccount = { accountId: string; displayName: string; email?: string; sessionStoreId?: string; signedOut?: boolean; agents: CueAgent[]; quota: CueQuota; signedInAt: number };
 type CueAgent = CueAgentRecord & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape };
 type CueQuota = CueQuotaRecord;
 type CueChatMessage = { id: string; role: 'user' | 'bot'; text: string; createdAtMs?: number };
@@ -401,16 +404,20 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           discard: cueNative.discardStagedAccount,
         });
         const user = identity?.user || identity?.viewer || identity?.data || identity || {};
-        const displayName = cueUserDisplayName(user);
+        const email = nativeAccountEmail(identity) || nativeAccountEmail(currentIdentity) || undefined;
+        const displayName = cueUserDisplayName(user, email);
         if (!identity) throw new Error(t('暂未能确认账号身份，未替换已保存的授权。请重试。'));
-        if (!(displayName || user.id || user.userId || user.user_id || user.uid)) throw new Error(t('Cue 尚未确认登录。请完成登录后点“检查账号”。'));
+        if (!(displayName || email || user.id || user.userId || user.user_id || user.uid)) throw new Error(t('Cue 尚未确认登录。请完成登录后点“检查账号”。'));
         await markSyncCheckpoint('保存已验证账号');
         const registryRaw = await SecureStore.getItemAsync(CUE_ACCOUNTS_KEY).catch(() => null);
         const registry = registryRaw ? JSON.parse(registryRaw) as CueAccount[] : [];
         const previous = registry.find(row => row.accountId === currentAccountId) || accounts.find(row => row.accountId === currentAccountId);
+        const resolvedEmail = email || previous?.email;
+        const resolvedName = displayName || (resolvedEmail ? resolvedEmail.split('@')[0] : '') || (previous?.displayName && previous.displayName !== 'Cue' ? previous.displayName : '') || 'Cue';
         const verifiedAccount: CueAccount = {
           accountId: currentAccountId,
-          displayName: displayName || previous?.displayName || 'Cue',
+          displayName: resolvedName,
+          email: resolvedEmail,
           sessionStoreId: loginStoreId,
           signedOut: false,
           agents: previous?.agents || [],
@@ -434,13 +441,14 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           if (fallbackAgent) parsedAgents = [fallbackAgent];
         }
         const agents = preserveCueAgentPresentation(parsedAgents, accountId, savedForAccount?.accountId, savedForAccount?.agents);
-        const next: CueAccount = { accountId, displayName: displayName || 'Cue', sessionStoreId: loginStoreId, signedOut: false, agents, quota: parseCueQuota(membership, credits), signedInAt: Date.now() };
+        const next: CueAccount = { accountId, displayName: resolvedName, email: resolvedEmail, sessionStoreId: loginStoreId, signedOut: false, agents, quota: parseCueQuota(membership, credits), signedInAt: Date.now() };
         const nextRegistry = [...registry.filter(row => row.accountId !== accountId), next];
         await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
         await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(next));
         setAccounts(nextRegistry); setAccount(next); setError('');
         await markSyncCheckpoint('更新账号 Bot 绑定');
-        await updateNativeBindingsForAccount('cue', accountId, { accountName: next.displayName, quota: next.quota, agents: next.agents });
+        await updateNativeBindingsForAccount('cue', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, agents: next.agents });
+        await ensureNativeBindingForAccount('cue', next, { force: true }).catch(() => undefined);
         await reloadNativeBindings();
         syncSucceeded = true;
         navigation.popTo('NativeAccounts');
@@ -589,9 +597,11 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         if (fallbackAgent) parsedAgents = [fallbackAgent];
       }
       const agents = preserveCueAgentPresentation(parsedAgents, saved.accountId, latestSaved.accountId, latestSaved.agents);
+      const refreshedEmail = nativeAccountEmail(identity) || latestSaved.email;
       const next: CueAccount = {
         ...latestSaved,
-        displayName: cueUserDisplayName(user) || latestSaved.displayName,
+        displayName: cueUserDisplayName(user, refreshedEmail) || latestSaved.displayName,
+        email: refreshedEmail,
         agents,
         quota: hasQuota ? parsedQuota : latestSaved.quota,
         signedInAt: Date.now(),
@@ -603,7 +613,8 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         setAccount(next);
         setAccounts(nextRegistry);
       }
-      await updateNativeBindingsForAccount('cue', next.accountId, { accountName: next.displayName, quota: next.quota, agents: next.agents });
+      await updateNativeBindingsForAccount('cue', next.accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, agents: next.agents });
+      await ensureNativeBindingForAccount('cue', next).catch(() => undefined);
       await reloadNativeBindings();
     } catch {
       // A transient refresh failure should not interrupt an existing native session.
@@ -723,7 +734,9 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
               <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15, flexShrink: 1 }}>{account.displayName}</Text>
               <View style={{ paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 9.5, fontWeight: '600' }}>{t('已连接')}</Text></View>
             </View>
-            <Text style={{ color: C.text2, fontSize: 12 }}>{t('{0} 个 Cue Agent', { '0': account.agents.length })}</Text>
+            <Text style={{ color: C.text2, fontSize: 12 }}>
+              {account.email && account.email !== account.displayName ? `${account.email} · ` : ''}{t('{0} 个 Cue Agent', { '0': account.agents.length })}
+            </Text>
           </View>
         </View>
         <View style={{ gap: 6, padding: 10, borderRadius: 11, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}>
