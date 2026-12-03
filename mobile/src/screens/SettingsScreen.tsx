@@ -4,6 +4,7 @@ import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWind
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Bloub } from '../components/Bloub';
+import { PlatformIconTile } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon } from '../components/Icons';
 import { Toggle } from '../components/Toggle';
 import appConfig from '../../app.json';
@@ -88,8 +89,8 @@ export function SettingsScreen() {
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollBody}>
-        <Pressable style={styles.connection} onPress={() => navigation.navigate('Connection')}>
-          <Bloub shape="cercle" color="#8b5cf6" size={30} />
+        <Pressable style={({ pressed }) => [styles.connection, pressed && styles.pressed]} onPress={() => navigation.navigate('Connection')}>
+          <Bloub shape="cercle" color="#8b5cf6" size={32} />
           <View style={styles.connectionCopy}>
             <Text style={styles.connectionName}>{prefs.host || t('你的 Hermes 服务器')}</Text>
             <Text style={styles.connectionMeta}>
@@ -116,12 +117,12 @@ export function SettingsScreen() {
 
         <Pressable
           testID="settings-accounts-card"
-          style={[styles.connection, styles.accountsCard]}
+          style={({ pressed }) => [styles.connection, styles.accountsCard, pressed && styles.pressed]}
           accessibilityRole="button"
           accessibilityLabel={t('账号管理')}
           onPress={() => navigation.navigate('NativeAccounts')}
         >
-          <Bloub shape="goutte" color="#2563eb" size={30} />
+          <PlatformIconTile kind="cue" size={38} status={nativeBotCount > 0 ? 'online' : undefined} ringColor={C.cardRaised} />
           <View style={styles.connectionCopy}>
             <Text style={styles.connectionName}>{t('账号管理')}</Text>
             <Text style={styles.connectionMeta}>
@@ -334,20 +335,25 @@ const useStyles = themedStyles(({ C, INK }) => ({
   connection: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 11,
     padding: 12,
     borderWidth: 1,
     borderColor: C.line,
-    borderRadius: 14,
+    borderRadius: 16,
     backgroundColor: C.cardRaised,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
+  pressed: { opacity: 0.72 },
   accountsCard: { marginTop: 10 },
   connectionCopy: { flex: 1, gap: 2 },
   connectionName: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.14 },
   connectionMeta: { color: INK.quiet, fontSize: 10 },
   connectionState: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  stateDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.green },
-  stateDotOff: { backgroundColor: INK.label },
+  stateDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#10b981' },
+  stateDotOff: { backgroundColor: INK.label, opacity: 0.55 },
   stateText: { color: INK.quiet, fontSize: 9 },
 
   groupLabel: {
@@ -360,7 +366,13 @@ const useStyles = themedStyles(({ C, INK }) => ({
     letterSpacing: 1.04,
     textTransform: 'uppercase',
   },
-  group: { overflow: 'hidden', borderRadius: 13, backgroundColor: C.cardRaised },
+  group: {
+    overflow: 'hidden',
+    borderRadius: 14,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
   row: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 11 },
   line: { borderTopWidth: 1, borderTopColor: C.hairline },
   rowName: { color: C.text, fontSize: 12, fontWeight: '500' },

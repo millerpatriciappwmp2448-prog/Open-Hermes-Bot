@@ -36,17 +36,17 @@ export function MuseGlyph({ size = 22 }: { size?: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 32 32" fill="none">
       <Defs>
-        <LinearGradient id="museWave" x1="4" y1="8" x2="28" y2="24" gradientUnits="userSpaceOnUse">
+        <LinearGradient id="museWave" x1="3" y1="9" x2="29" y2="23" gradientUnits="userSpaceOnUse">
           <Stop offset="0" stopColor="#1d4ed8" />
-          <Stop offset="0.5" stopColor="#2563eb" />
+          <Stop offset="0.55" stopColor="#2563eb" />
           <Stop offset="1" stopColor="#3b82f6" />
         </LinearGradient>
       </Defs>
-      {/* Flowing Meta Muse ribbon "m" */}
+      {/* Fluid continuous Meta Muse wavy "m" ribbon */}
       <Path
-        d="M4.8 20.8C5.9 15.8 7.6 10.6 9.8 10.6c1.9 0 2.1 5.6 2.8 8.9.4 1.7 1.3 1.8 2-.1 1-2.8 2.4-8.8 4.4-8.8 1.8 0 2 5.4 2.7 8.8.4 1.8 1.3 1.8 2-.1 1-2.7 2.2-7.5 3.6-8.4"
+        d="M4.2 21.5C5.4 16.4 7.3 10.4 9.6 10.4c2.1 0 2.2 6.2 2.9 9.5.35 1.65 1.35 1.7 2-.15 1.05-3.05 2.4-9.35 4.45-9.35 1.95 0 2.15 5.95 2.85 9.35.35 1.75 1.35 1.8 2.05-.1 1-2.75 2.3-7.75 3.9-8.85"
         stroke="url(#museWave)"
-        strokeWidth="3.2"
+        strokeWidth="3.35"
         strokeLinecap="round"
         strokeLinejoin="round"
       />

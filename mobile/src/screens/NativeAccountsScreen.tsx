@@ -71,6 +71,12 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const bluePillInk = isDark ? '#7db4ff' : '#2563eb';
   const emeraldBg = isDark ? 'rgba(16,185,129,0.18)' : '#e6f9f0';
   const emeraldInk = isDark ? '#34d399' : '#059669';
+  const cardShadow = isDark
+    ? {}
+    : { shadowColor: '#0f172a', shadowOpacity: 0.045, shadowRadius: 10, shadowOffset: { width: 0, height: 2 } };
+  const pillShadow = isDark
+    ? {}
+    : { shadowColor: '#0f172a', shadowOpacity: 0.035, shadowRadius: 6, shadowOffset: { width: 0, height: 1 } };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -348,7 +354,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               accessibilityRole="button"
               accessibilityLabel={t(rows.length ? '添加 {0} 账号' : '登录 {0} 账号', { '0': label })}
               onPress={() => openProvider(provider, undefined, undefined, true, 'web')}
-              style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: activePillBg }}
+              style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
             >
               <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>+ {t('网页登录')}</Text>
             </Pressable>
@@ -357,7 +363,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                 accessibilityRole="button"
                 accessibilityLabel={t('Safari 系统登录')}
                 onPress={() => openProvider('cue', undefined, undefined, true, 'safari')}
-                style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: bluePillBg }}
+                style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
               >
                 <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('Safari 登录')}</Text>
               </Pressable>
@@ -366,7 +372,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               accessibilityRole="button"
               accessibilityLabel={t('导入会话凭据')}
               onPress={() => openProvider(provider, undefined, undefined, true, 'import')}
-              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line }}
+              style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
             >
               <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
             </Pressable>
@@ -380,6 +386,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             borderWidth: 1,
             borderColor: C.line,
             overflow: 'hidden',
+            ...cardShadow,
           }}
         >
           {rows.length ? rows.map((account, index) => {
@@ -403,64 +410,65 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const identityLine = account.email || domain;
 
             return (
-              <View key={rowKey} style={{ borderTopWidth: index > 0 ? StyleSheet.hairlineWidth : 0, borderTopColor: C.line, paddingHorizontal: 14, paddingVertical: 14, gap: 10 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                  <Pressable
-                    testID={`native-account-${provider}-${account.accountId}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={account.displayName || label}
-                    disabled={busyRow}
-                    onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
-                    style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, opacity: busyRow ? 0.55 : 1, minWidth: 0 }}
-                  >
-                    <PlatformIconTile kind={provider} size={48} status={connected ? 'online' : 'warning'} ringColor={surface} />
-                    <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                        <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 16, flexShrink: 1, letterSpacing: -0.2 }}>
-                          {titleText}
+              <View key={rowKey}>
+                {index > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginLeft: 74 }} /> : null}
+                <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 10 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <Pressable
+                      testID={`native-account-${provider}-${account.accountId}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={account.displayName || label}
+                      disabled={busyRow}
+                      onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
+                      style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, opacity: busyRow ? 0.55 : pressed ? 0.72 : 1, minWidth: 0 })}
+                    >
+                      <PlatformIconTile kind={provider} size={48} status={connected ? 'online' : 'warning'} ringColor={surface} />
+                      <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                          <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 16, flexShrink: 1, letterSpacing: -0.2 }}>
+                            {titleText}
+                          </Text>
+                          <PlatformTagPill kind={provider} label={label} />
+                        </View>
+                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 13 }}>
+                          {t('手机独立直连')} · {identityLine}
                         </Text>
-                        <PlatformTagPill kind={provider} label={label} />
-                        <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: connected ? emeraldBg : '#f59e0b22' }}>
-                          <Text style={{ color: connected ? emeraldInk : '#d97706', fontSize: 10.5, fontWeight: '600' }}>
+                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
+                          <Text style={{ color: connected ? emeraldInk : '#d97706', fontWeight: '600' }}>
                             {connected ? t('已连接') : t('需重新授权')}
                           </Text>
-                        </View>
+                          {` · ${count} ${t(provider === 'cue' ? '个 Cue Agent' : '个原生会话')}${quota ? ` · ${quota}` : ''}`}
+                          {binding ? ` · ${binding.name}` : ` · ${t('尚未创建 Bot')}`}
+                        </Text>
+                        {quotaPercent != null ? (
+                          <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3.5, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden', marginTop: 3 }}>
+                            <View style={{ height: 3.5, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
+                          </View>
+                        ) : null}
                       </View>
-                      <Text numberOfLines={1} style={{ color: C.text2, fontSize: 13 }}>
-                        {t('手机独立直连')} · {identityLine}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5, opacity: 0.85 }}>
-                        {`${count} ${t(provider === 'cue' ? '个 Cue Agent' : '个原生会话')}${quota ? ` · ${quota}` : ''}`}{binding ? ` · ${binding.name}` : ` · ${t('尚未创建 Bot')}`}
-                      </Text>
-                      {quotaPercent != null ? (
-                        <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3.5, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden', marginTop: 3 }}>
-                          <View style={{ height: 3.5, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
-                        </View>
-                      ) : null}
-                    </View>
-                  </Pressable>
-                  {busyRow ? (
-                    <ActivityIndicator color={bluePillInk} />
-                  ) : canOpenBot ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('打开 Bot')}
-                      onPress={() => navigation.navigate('Chat', { threadId: `bot:${bindingId}` })}
-                      style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: bluePillBg }}
-                    >
-                      <Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('打开 Bot')}</Text>
                     </Pressable>
-                  ) : canCreateBot ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('为 {0} 创建 Bot', { '0': account.displayName || label })}
-                      onPress={() => void openBot(provider, account)}
-                      style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: activePillBg }}
-                    >
-                      <Text style={{ color: activePillInk, fontSize: 12, fontWeight: '600' }}>{t('为 {0} 创建 Bot', { '0': account.displayName || label })}</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
+                    {busyRow ? (
+                      <ActivityIndicator color={bluePillInk} />
+                    ) : canOpenBot ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('打开 Bot')}
+                        onPress={() => navigation.navigate('Chat', { threadId: `bot:${bindingId}` })}
+                        style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                      >
+                        <Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('打开 Bot')}</Text>
+                      </Pressable>
+                    ) : canCreateBot ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('为 {0} 创建 Bot', { '0': account.displayName || label })}
+                        onPress={() => void openBot(provider, account)}
+                        style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
+                      >
+                        <Text style={{ color: activePillInk, fontSize: 12, fontWeight: '600' }}>{t('为 {0} 创建 Bot', { '0': account.displayName || label })}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
 
                 {provider === 'cue' && targets.length > 0 ? (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingLeft: 60 }}>
@@ -479,7 +487,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                               navigation.navigate('Chat', { threadId: `bot:${bindingId}` });
                             }
                           }}
-                          style={{
+                          style={({ pressed }) => ({
                             flexDirection: 'row',
                             alignItems: 'center',
                             gap: 5,
@@ -489,7 +497,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                             backgroundColor: activeTarget ? bluePillBg : subtlePillBg,
                             borderWidth: 1,
                             borderColor: activeTarget ? `${bluePillInk}33` : C.line,
-                          }}
+                            opacity: pressed ? 0.72 : 1,
+                          })}
                         >
                           <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: activeTarget ? '#10b981' : C.text2, opacity: activeTarget ? 1 : 0.4 }} />
                           <Text numberOfLines={1} style={{ color: activeTarget ? bluePillInk : C.text2, fontSize: 11.5, fontWeight: activeTarget ? '600' : '500', maxWidth: 150 }}>
@@ -567,6 +576,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                     </>
                   )}
                 </View>
+                </View>
               </View>
             );
           }) : (
@@ -608,7 +618,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 onPress={() => setFilter(tab.id)}
-                style={{
+                style={({ pressed }) => ({
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 6,
@@ -618,7 +628,9 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                   backgroundColor: active ? activePillBg : surface,
                   borderWidth: 1,
                   borderColor: active ? activePillBg : C.line,
-                }}
+                  opacity: pressed ? 0.75 : 1,
+                  ...(active ? {} : pillShadow),
+                })}
               >
                 {tab.icon ? <BrandGlyph kind={tab.icon} size={16} /> : null}
                 <Text style={{ color: active ? activePillInk : C.text, fontSize: 13, fontWeight: active ? '700' : '500' }}>{tab.label}</Text>
@@ -637,6 +649,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             borderWidth: 1,
             borderColor: C.line,
             paddingVertical: 11,
+            ...cardShadow,
           }}
         >
           <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>

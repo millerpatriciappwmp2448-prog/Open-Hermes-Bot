@@ -1,6 +1,6 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -150,7 +150,7 @@ export function ConversationsScreen() {
     });
   }
 
-  function faceOf(thread: Thread, size = 44) {
+  function faceOf(thread: Thread, size = 46) {
     if (thread.kind === 'group') {
       const members = (thread.members ?? [])
         .map((id) => botById(id))
@@ -239,9 +239,9 @@ export function ConversationsScreen() {
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 onPress={() => setWorkspaceFilter(item.id)}
-                style={[styles.filterPill, active && styles.filterPillActive]}
+                style={({ pressed }) => [styles.filterPill, active && styles.filterPillActive, pressed && styles.pressed]}
               >
-                {item.icon ? <BrandGlyph kind={item.icon} size={15} /> : null}
+                {item.icon ? <BrandGlyph kind={item.icon} size={16} /> : null}
                 <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>{item.label}</Text>
                 <Text style={[styles.filterPillCount, active && styles.filterPillCountActive]}>{filterCounts[item.id]}</Text>
               </Pressable>
@@ -313,7 +313,8 @@ export function ConversationsScreen() {
             {!collapsed[sectionName] ? (
               <View style={styles.sectionCard}>
                 {sections.grouped[sectionName].map((thread, idx) => (
-                  <View key={thread.id} style={idx > 0 ? styles.threadDivider : undefined}>
+                  <View key={thread.id}>
+                    {idx > 0 ? <View style={styles.threadDivider} /> : null}
                     <SwipeRow
                       left={{
                         label: thread.pinned ? t("取消置顶") : t("置顶"),
@@ -374,7 +375,8 @@ export function ConversationsScreen() {
             </View>
             <View style={styles.sectionCard}>
               {sections.unsectioned.map((thread, idx) => (
-                <View key={thread.id} style={idx > 0 ? styles.threadDivider : undefined}>
+                <View key={thread.id}>
+                  {idx > 0 ? <View style={styles.threadDivider} /> : null}
                   <SwipeRow
                     left={{
                       label: thread.pinned ? t("取消置顶") : t("置顶"),
@@ -541,8 +543,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
     lineHeight: 23,
   },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  filterBar: { flexGrow: 0, maxHeight: 44, marginBottom: 6 },
-  filterBarContent: { paddingHorizontal: 16, gap: 8, alignItems: 'center' },
+  filterBar: { flexGrow: 0, maxHeight: 48, marginBottom: 4 },
+  filterBarContent: { paddingHorizontal: 16, paddingVertical: 4, gap: 8, alignItems: 'center' },
   filterPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -553,6 +555,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 1 },
   },
   filterPillActive: { backgroundColor: C.text, borderColor: C.text },
   filterPillText: { color: C.text, fontSize: 12, fontWeight: '500' },
@@ -635,10 +641,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderWidth: 1,
     borderColor: C.line,
     overflow: 'hidden',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
   },
   threadDivider: {
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: C.hairline,
+    marginLeft: 66,
   },
   thread: {
     flexDirection: 'row',
@@ -656,12 +667,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
     width: 9,
     height: 9,
     borderWidth: 2,
-    borderColor: C.sidebar,
+    borderColor: C.cardRaised,
     borderRadius: 6,
-    backgroundColor: C.blue,
+    backgroundColor: '#2563eb',
   },
-  threadCopy: { flex: 1, gap: 1 },
-  threadTop: { flexDirection: 'row', alignItems: 'baseline', gap: 7 },
+  threadCopy: { flex: 1, gap: 2 },
+  threadTop: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   threadName: { flex: 1, color: INK.title, fontSize: 13.5, fontWeight: '600', letterSpacing: -0.19 },
     threadTag: { color: INK.meta, fontSize: 11.5, fontWeight: '400', letterSpacing: -0.1 },
   threadTime: { color: INK.meta, fontSize: 10 },

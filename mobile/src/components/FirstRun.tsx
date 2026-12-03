@@ -1,6 +1,7 @@
 import { t, useTranslation } from "../i18n";
 import { Pressable, Text, View } from 'react-native';
 import { Bloub } from './Bloub';
+import { PlatformIconTile, PlatformTagPill } from './PlatformIcons';
 import { PlusIcon } from './Icons';
 import { themedStyles } from '../theme';
 
@@ -21,7 +22,7 @@ export function FirstRunBody({
   onOpenMuse?: () => void;
   onOpenAccounts?: () => void;
 }) {
-  const { styles, INK } = useStyles();
+  const { styles, C, INK } = useStyles();
   useTranslation();
   return (
     <View testID="grok-firstrun" style={styles.body}>
@@ -33,20 +34,20 @@ export function FirstRunBody({
       {onOpenCue || onOpenMuse ? (
         <View style={styles.platformGrid}>
           {onOpenCue ? (
-            <Pressable testID="firstrun-cue" accessibilityRole="button" style={({ pressed }) => [styles.platformCard, pressed && { opacity: 0.7 }]} onPress={onOpenCue}>
+            <Pressable testID="firstrun-cue" accessibilityRole="button" style={({ pressed }) => [styles.platformCard, pressed && { opacity: 0.72 }]} onPress={onOpenCue}>
               <View style={styles.cardTop}>
-                <View style={[styles.emblem, { backgroundColor: '#8b5cf622' }]}><Text style={[styles.emblemText, { color: '#9b87f5' }]}>C</Text></View>
-                <View style={[styles.tag, { backgroundColor: '#8b5cf622' }]}><Text style={[styles.tagText, { color: '#9b87f5' }]}>{t('独立')}</Text></View>
+                <PlatformIconTile kind="cue" size={40} ringColor={C.cardRaised} />
+                <PlatformTagPill kind="cue" label={t('独立')} />
               </View>
               <Text style={styles.cardTitle}>Cue (Manus)</Text>
               <Text style={styles.cardSub} numberOfLines={1}>{t('直连登录或导入凭据')}</Text>
             </Pressable>
           ) : null}
           {onOpenMuse ? (
-            <Pressable testID="firstrun-muse" accessibilityRole="button" style={({ pressed }) => [styles.platformCard, pressed && { opacity: 0.7 }]} onPress={onOpenMuse}>
+            <Pressable testID="firstrun-muse" accessibilityRole="button" style={({ pressed }) => [styles.platformCard, pressed && { opacity: 0.72 }]} onPress={onOpenMuse}>
               <View style={styles.cardTop}>
-                <View style={[styles.emblem, { backgroundColor: '#2563eb22' }]}><Text style={[styles.emblemText, { color: '#5796ff' }]}>M</Text></View>
-                <View style={[styles.tag, { backgroundColor: '#2563eb22' }]}><Text style={[styles.tagText, { color: '#5796ff' }]}>{t('独立')}</Text></View>
+                <PlatformIconTile kind="muse" size={40} ringColor={C.cardRaised} />
+                <PlatformTagPill kind="muse" label={t('独立')} />
               </View>
               <Text style={styles.cardTitle}>Meta Muse</Text>
               <Text style={styles.cardSub} numberOfLines={1}>{t('隔离分区原生直连')}</Text>
@@ -93,12 +94,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
   platformGrid: { width: '100%', maxWidth: 340, flexDirection: 'row', gap: 10, marginBottom: 14 },
   platformCard: {
     flex: 1,
-    padding: 12,
-    borderRadius: 16,
+    padding: 13,
+    borderRadius: 18,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
-    gap: 6,
+    borderColor: C.line,
+    gap: 7,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
   cardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   emblem: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
+import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { ConfirmBlock, PrimaryButton, Field, SectionLabel, SheetHeader } from '../components/UI';
 import { COLORS, SHAPES } from '../data';
 import type { BloubShape } from '../bloubFrames';
@@ -133,41 +134,62 @@ export function BotSheet({
         <Field label={t("角色标签")} value={tag} onChange={setTag} placeholder={t("例如：研究助理")} editable={!busy} />
         <Field label={t("部门 / 分组")} value={section} onChange={setSection} placeholder={t("留空表示最近")} editable={!busy} />
         {nativeBinding ? <View style={styles.nativeCard}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <View style={{ width: 28, height: 28, borderRadius: 9, backgroundColor: nativeBinding.provider === 'cue' ? '#8b5cf622' : '#2563eb22', alignItems: 'center', justifyContent: 'center' }}>
-              <Text style={{ color: nativeBinding.provider === 'cue' ? '#9b87f5' : '#5796ff', fontWeight: '800', fontSize: 13 }}>{nativeBinding.provider === 'cue' ? 'C' : 'M'}</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.nativeTitle}>{nativeBinding.provider === 'cue' ? 'Cue (Manus)' : 'Meta Muse'} · {nativeBinding.accountName || nativeBinding.accountId}</Text>
-              <Text style={styles.nativeMeta}>{nativeQuotaLabel(nativeBinding.quota) || t('额度暂未同步')}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <PlatformIconTile kind={nativeBinding.provider} size={42} status="online" ringColor={C.cardRaised} />
+            <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text numberOfLines={1} style={[styles.nativeTitle, { flexShrink: 1 }]}>
+                  {nativeBinding.accountName && nativeBinding.accountName !== 'Cue' && nativeBinding.accountName !== 'Muse'
+                    ? nativeBinding.accountName
+                    : (nativeBinding.provider === 'cue' ? 'Cue (Manus)' : 'Meta Muse')}
+                </Text>
+                <PlatformTagPill kind={nativeBinding.provider} label={nativeBinding.provider === 'cue' ? 'Cue' : 'Muse'} />
+              </View>
+              <Text numberOfLines={1} style={styles.nativeMeta}>
+                {nativeBinding.accountEmail || (nativeBinding.provider === 'cue' ? 'cue.im' : 'muse.ai')}
+                {nativeQuotaLabel(nativeBinding.quota) ? ` · ${nativeQuotaLabel(nativeBinding.quota)}` : ` · ${t('额度暂未同步')}`}
+              </Text>
             </View>
           </View>
           {(() => {
             const pct = nativeQuotaRemainingPercent(nativeBinding.quota);
             if (pct == null) return null;
-            return <View style={{ height: 4, borderRadius: 2, backgroundColor: C.line, overflow: 'hidden', marginTop: 8 }}>
-              <View style={{ height: 4, width: `${Math.max(4, pct)}%`, borderRadius: 2, backgroundColor: pct < 15 ? C.red : nativeBinding.provider === 'cue' ? '#8b5cf6' : '#2563eb' }} />
+            return <View style={{ height: 4, borderRadius: 2, backgroundColor: C.line, overflow: 'hidden', marginTop: 10 }}>
+              <View style={{ height: 4, width: `${Math.max(4, pct)}%`, borderRadius: 2, backgroundColor: pct < 15 ? C.red : nativeBinding.provider === 'cue' ? '#2563eb' : '#1d4ed8' }} />
             </View>;
           })()}
           <SectionLabel>{t('账号会话')}</SectionLabel>
-          {targets.map(target => <Pressable key={target.id} disabled={targetBusy} onPress={() => void selectTarget(target.id)} style={styles.nativeTarget}>
-            <Text style={styles.nativeMeta}>{target.id === nativeBinding.agentId ? '✓ ' : ''}{target.name}</Text>
-          </Pressable>)}
-          {nativeBinding.provider === 'muse' ? <PrimaryButton tone="quiet" label={t('新建 Muse 会话')} disabled={busy || targetBusy} onPress={() => {
+          {targets.map(target => {
+            const activeTarget = target.id === nativeBinding.agentId;
+            return (
+              <Pressable
+                key={target.id}
+                disabled={targetBusy}
+                onPress={() => void selectTarget(target.id)}
+                style={({ pressed }) => [styles.nativeTarget, activeTarget && styles.nativeTargetActive, pressed && { opacity: 0.72 }]}
+              >
+                <View style={[styles.nativeTargetDot, activeTarget && styles.nativeTargetDotActive]} />
+                <Text numberOfLines={1} style={[styles.nativeTargetText, activeTarget && styles.nativeTargetTextActive]}>
+                  {target.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+          {nativeBinding.provider === 'muse' ? <View style={{ marginTop: 8 }}><PrimaryButton tone="quiet" label={t('新建 Muse 会话')} disabled={busy || targetBusy} onPress={() => {
             setTargetBusy(true); setSaveError('');
             void createNativeBotSession(bot!.id).then(() => listNativeBotTargets(bot!.id).then(setTargets))
               .catch(error => setSaveError(error instanceof Error ? error.message : t('无法创建 Muse 会话。')))
               .finally(() => setTargetBusy(false));
-          }} /> : null}
-          <PrimaryButton tone="quiet" label={targetBusy ? t('正在同步…') : t('刷新会话列表')} disabled={busy || targetBusy} onPress={() => void refreshTargets()} />
-          <PrimaryButton tone="quiet" label={t('管理关联账号 / 重新授权')} disabled={busy} onPress={() => {
+          }} /></View> : null}
+          <View style={{ marginTop: 6 }}><PrimaryButton tone="quiet" label={targetBusy ? t('正在同步…') : t('刷新会话列表')} disabled={busy || targetBusy} onPress={() => void refreshTargets()} /></View>
+          <View style={{ marginTop: 6 }}><PrimaryButton tone="quiet" label={t('管理关联账号 / 重新授权')} disabled={busy} onPress={() => {
             onClose();
             if (nativeBinding.provider === 'cue') {
               navigation.navigate('CueAgents', { accountId: nativeBinding.accountId });
             } else {
               navigation.navigate('MuseAgents', { accountId: nativeBinding.accountId });
             }
-          }} />
+          }} /></View>
         </View> : null}
 
         <SectionLabel>{t("形状")}</SectionLabel>
@@ -244,8 +266,13 @@ const useStyles = themedStyles(({ C, INK }) => ({
   error: { color: C.red, fontSize: 11, lineHeight: 16, marginBottom: 8 },
   gap: { height: 8 },
   note: { marginTop: 12, color: INK.quiet, fontSize: 10, lineHeight: 14 },
-  nativeCard: { marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: C.card },
-  nativeTitle: { color: C.text, fontSize: 11, fontWeight: '600' },
-  nativeMeta: { marginTop: 4, color: INK.quiet, fontSize: 10 },
-  nativeTarget: { minHeight: 34, justifyContent: 'center', paddingHorizontal: 10, borderRadius: 8, backgroundColor: C.field, marginTop: 4 },
+  nativeCard: { marginTop: 10, padding: 12, borderRadius: 14, backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line },
+  nativeTitle: { color: C.text, fontSize: 12.5, fontWeight: '700' },
+  nativeMeta: { marginTop: 2, color: INK.quiet, fontSize: 10.5 },
+  nativeTarget: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.field, borderWidth: 1, borderColor: 'transparent', marginTop: 5 },
+  nativeTargetActive: { borderColor: '#2563eb44', backgroundColor: '#2563eb12' },
+  nativeTargetDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: INK.label, opacity: 0.4 },
+  nativeTargetDotActive: { backgroundColor: '#10b981', opacity: 1 },
+  nativeTargetText: { flex: 1, color: INK.quiet, fontSize: 11, fontWeight: '500' },
+  nativeTargetTextActive: { color: C.text, fontWeight: '600' },
 }));

@@ -14,6 +14,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Bloub, BloubGroup } from '../components/Bloub';
+import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, FileIcon, MicIcon, MoreIcon, PhotoIcon } from '../components/Icons';
 import { Composer, type Outgoing } from '../components/Composer';
 import { TaskDock } from '../components/TaskDock';
@@ -177,11 +178,11 @@ export function ChatScreen({ route, navigation }: Props) {
     return '';
   })();
   const headerBadge = nativeBinding?.provider === 'cue'
-    ? { label: 'Cue', bg: '#8b5cf622', color: '#9b87f5' }
+    ? { kind: 'cue' as const, label: 'Cue' }
     : nativeBinding?.provider === 'muse'
-      ? { label: 'Muse', bg: '#2563eb22', color: '#5796ff' }
+      ? { kind: 'muse' as const, label: 'Muse' }
       : bot?.capabilities?.includes('codex-supervisor')
-        ? { label: 'Codex', bg: C.selected, color: C.green }
+        ? { kind: 'codex' as const, label: 'Codex' }
         : null;
   const starterPrompts = bot?.capabilities?.includes('codex-supervisor')
     ? [t('查看当前监督进度'), t('总结最近一次改动')]
@@ -308,6 +309,10 @@ export function ChatScreen({ route, navigation }: Props) {
             >
               {isGroup ? (
                 <BloubGroup members={faces} size={23} active={thread.typing} />
+              ) : nativeBinding?.provider === 'cue' || nativeBinding?.provider === 'muse' ? (
+                <PlatformIconTile kind={nativeBinding.provider} size={28} status="online" ringColor={C.cardRaised} />
+              ) : bot?.capabilities?.includes('codex-supervisor') ? (
+                <PlatformIconTile kind="codex" size={28} status="online" ringColor={C.cardRaised} />
               ) : (
                 <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={23} animated active={thread.typing} />
               )}
@@ -315,11 +320,7 @@ export function ChatScreen({ route, navigation }: Props) {
                 <Text style={styles.chatName} numberOfLines={1}>
                   {thread.name}
                 </Text>
-                {headerBadge ? (
-                  <View style={[styles.headerBadge, { backgroundColor: headerBadge.bg }]}>
-                    <Text style={[styles.headerBadgeText, { color: headerBadge.color }]}>{headerBadge.label}</Text>
-                  </View>
-                ) : null}
+                {headerBadge ? <PlatformTagPill kind={headerBadge.kind} label={headerBadge.label} /> : null}
               </View>
             </Pressable>
           </View>
@@ -357,10 +358,19 @@ export function ChatScreen({ route, navigation }: Props) {
             <View testID="chat-starter-prompts" style={styles.emptyHero}>
               {isGroup ? (
                 <BloubGroup members={faces} size={64} active={false} />
+              ) : nativeBinding?.provider === 'cue' || nativeBinding?.provider === 'muse' ? (
+                <PlatformIconTile kind={nativeBinding.provider} size={66} status="online" ringColor={C.bg} />
+              ) : bot?.capabilities?.includes('codex-supervisor') ? (
+                <PlatformIconTile kind="codex" size={66} status="online" ringColor={C.bg} />
               ) : (
                 <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={66} animated />
               )}
               <Text style={styles.emptyTitle}>{thread.name}</Text>
+              {nativeBinding ? (
+                <Text style={styles.emptySub}>
+                  {t('手机独立直连')} · {nativeBinding.accountEmail || (nativeBinding.provider === 'cue' ? 'cue.im' : 'muse.ai')}
+                </Text>
+              ) : null}
               <Text style={styles.empty}>
                 {bot?.capabilities?.includes('codex-supervisor')
                   ? t('告诉我需要监督的 Codex 会话和目标，我会持续跟进、自动续做并检查工作。')
@@ -388,11 +398,7 @@ export function ChatScreen({ route, navigation }: Props) {
           {showAuthCheckpoint && nativeBinding ? (
             <View testID="native-auth-checkpoint" style={styles.checkpointCard}>
               <View style={styles.checkpointHeader}>
-                <View style={[styles.checkpointEmblem, { backgroundColor: nativeBinding.provider === 'cue' ? '#8b5cf622' : '#2563eb22' }]}>
-                  <Text style={[styles.checkpointLetter, { color: nativeBinding.provider === 'cue' ? '#9b87f5' : '#5796ff' }]}>
-                    {nativeBinding.provider === 'cue' ? 'C' : 'M'}
-                  </Text>
-                </View>
+                <PlatformIconTile kind={nativeBinding.provider} size={38} status="warning" ringColor={C.cardRaised} />
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={styles.checkpointTitle}>
                     {t('{0} 会话需要重新验证', { '0': nativeBinding.provider === 'cue' ? 'Cue' : 'Muse' })}
@@ -440,7 +446,11 @@ export function ChatScreen({ route, navigation }: Props) {
 
           {meta?.typing || thread.typing ? (
             <View style={styles.typing}>
-              <Bloub shape={bot?.shape ?? 'capsule'} color={bot?.color ?? '#4f9d8f'} size={18} animated active />
+              {nativeBinding?.provider === 'cue' || nativeBinding?.provider === 'muse' ? (
+                <PlatformIconTile kind={nativeBinding.provider} size={22} />
+              ) : (
+                <Bloub shape={bot?.shape ?? 'capsule'} color={bot?.color ?? '#4f9d8f'} size={18} animated active />
+              )}
               <Text style={styles.typingLabel} numberOfLines={1}>
                 {thread.tool
                   ? toolLabel(thread.tool)
@@ -522,6 +532,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   time: { marginBottom: 20, color: INK.meta, fontSize: 12, textAlign: 'center' },
   emptyHero: { alignItems: 'center', paddingTop: 28, paddingBottom: 12, paddingHorizontal: 14, gap: 8 },
   emptyTitle: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3, marginTop: 4 },
+  emptySub: { color: INK.quiet, fontSize: 12.5, fontWeight: '500', marginTop: -2 },
   empty: { color: INK.quiet, fontSize: 12.5, lineHeight: 18.5, textAlign: 'center', maxWidth: 270 },
   starterList: { width: '100%', gap: 7, marginTop: 12 },
   starterChip: {

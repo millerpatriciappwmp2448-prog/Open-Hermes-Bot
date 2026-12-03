@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
+import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, ChevronIcon, CloseIcon } from '../components/Icons';
 import { ModelList } from '../components/ModelList';
 import { ServerModelPicker } from '../components/ServerModelPicker';
@@ -38,7 +39,7 @@ export function NewAgentSheet({
   onCreated?: (threadId: string) => void;
   onReopen?: () => void;
 }) {
-  const { styles, INK, scheme } = useStyles();
+  const { styles, C, INK, scheme } = useStyles();
   useTranslation();
   const navigation = useAppNavigation();
   const screenFocused = useIsFocused();
@@ -227,18 +228,18 @@ export function NewAgentSheet({
             {tab === 'native' ? <View style={styles.section}>
               <Text style={styles.label}>{t('独立直连平台')}</Text>
               <View style={styles.platformGrid}>
-                <Pressable testID="quick-login-cue" disabled={busy} style={styles.platformCard} onPress={() => openDirectPlatformLogin('cue')}>
+                <Pressable testID="quick-login-cue" disabled={busy} style={({ pressed }) => [styles.platformCard, pressed && { opacity: 0.72 }]} onPress={() => openDirectPlatformLogin('cue')}>
                   <View style={styles.platformCardTop}>
-                    <View style={[styles.platformEmblem, { backgroundColor: '#8b5cf622' }]}><Text style={[styles.platformLetter, { color: '#9b87f5' }]}>C</Text></View>
-                    <View style={[styles.platformTag, { backgroundColor: '#8b5cf622' }]}><Text style={[styles.platformTagText, { color: '#9b87f5' }]}>{t('Safari · 隔离')}</Text></View>
+                    <PlatformIconTile kind="cue" size={38} ringColor={C.cardRaised} />
+                    <PlatformTagPill kind="cue" label={t('Safari · 隔离')} />
                   </View>
                   <Text style={styles.platformTitle}>Cue (Manus)</Text>
                   <Text style={styles.platformSub} numberOfLines={1}>{t('直连登录或导入凭据')}</Text>
                 </Pressable>
-                <Pressable testID="quick-login-muse" disabled={busy} style={styles.platformCard} onPress={() => openDirectPlatformLogin('muse')}>
+                <Pressable testID="quick-login-muse" disabled={busy} style={({ pressed }) => [styles.platformCard, pressed && { opacity: 0.72 }]} onPress={() => openDirectPlatformLogin('muse')}>
                   <View style={styles.platformCardTop}>
-                    <View style={[styles.platformEmblem, { backgroundColor: '#2563eb22' }]}><Text style={[styles.platformLetter, { color: '#5796ff' }]}>M</Text></View>
-                    <View style={[styles.platformTag, { backgroundColor: '#2563eb22' }]}><Text style={[styles.platformTagText, { color: '#5796ff' }]}>{t('Noise · 独立')}</Text></View>
+                    <PlatformIconTile kind="muse" size={38} ringColor={C.cardRaised} />
+                    <PlatformTagPill kind="muse" label={t('Noise · 独立')} />
                   </View>
                   <Text style={styles.platformTitle}>Meta Muse</Text>
                   <Text style={styles.platformSub} numberOfLines={1}>{t('隔离分区原生直连')}</Text>
@@ -246,18 +247,18 @@ export function NewAgentSheet({
               </View>
               <Text style={[styles.label, { marginTop: 12 }]}>{t('Cue / Muse 账号 Bot')}</Text>
               <View style={styles.card}>
-                <Pressable testID="open-native-account-center" disabled={busy} style={styles.row} onPress={() => openNativeAccount()}>
+                <Pressable testID="open-native-account-center" disabled={busy} style={({ pressed }) => [styles.row, pressed && { opacity: 0.72 }]} onPress={() => openNativeAccount()}>
                   <View style={styles.rowCopy}><Text style={styles.rowName}>{t('打开 Cue / Muse 账号中心')}</Text><Text style={styles.rowMeta}>{t('一个账号只对应一个 Bot；名称、头像和会话在账号中心管理')}</Text></View>
                   <ChevronIcon />
                 </Pressable>
               </View>
               <View style={styles.card}>
-                {nativeAgents.length === 0 ? <Text style={styles.hint}>{t('请在账号中心登录账号并创建 Bot。已创建且有真实会话的账号 Bot 可在群组成员中选择。')}</Text> : nativeAgents.map(agent => {
+                {nativeAgents.length === 0 ? <Text style={[styles.hint, { padding: 10, marginTop: 0 }]}>{t('请在账号中心登录账号并创建 Bot。已创建且有真实会话的账号 Bot 可在群组成员中选择。')}</Text> : nativeAgents.map((agent, index) => {
                   const bot = nativeGroupBots.find(row => row.id === agent.id);
                   const canCreate = hasNativeSession(agent);
-                  return <Pressable key={agent.id} accessibilityRole="button" disabled={busy || !bot && !canCreate} testID={`native-account-bot-${agent.id}`} accessibilityLabel={bot ? bot.name : agent.accountName || agent.name} onPress={() => bot ? openNativeAccount(undefined, `bot:${bot.id}`) : openNativeAccount({ provider: agent.provider, accountId: agent.accountId })} style={[styles.row, { opacity: !bot && !canCreate ? 0.5 : 1 }]}>
-                  <Bloub shape={agent.avatarShape || 'cercle'} color={agent.avatarColor || '#8b5cf6'} size={28} />
-                  <View style={styles.rowCopy}><Text style={styles.rowName}>{bot ? bot.name : agent.accountName || agent.name}{bot ? ` · ${t('已绑定')}` : ''}</Text><Text style={styles.rowMeta}>{agent.provider === 'cue' ? 'Cue' : 'Muse'} · {bot ? agent.name : canCreate ? t('已登录，可创建 Bot') : t('暂无可用会话')}{nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}</Text></View>
+                  return <Pressable key={agent.id} accessibilityRole="button" disabled={busy || !bot && !canCreate} testID={`native-account-bot-${agent.id}`} accessibilityLabel={bot ? bot.name : agent.accountName || agent.name} onPress={() => bot ? openNativeAccount(undefined, `bot:${bot.id}`) : openNativeAccount({ provider: agent.provider, accountId: agent.accountId })} style={({ pressed }) => [styles.row, index > 0 && styles.rowLine, { opacity: !bot && !canCreate ? 0.5 : pressed ? 0.72 : 1 }]}>
+                  <PlatformIconTile kind={agent.provider} size={32} status={bot ? 'online' : undefined} ringColor={C.cardRaised} />
+                  <View style={styles.rowCopy}><Text style={styles.rowName}>{bot ? bot.name : agent.accountName || agent.name}{bot ? ` · ${t('已绑定')}` : ''}</Text><Text style={styles.rowMeta}>{agent.provider === 'cue' ? 'Cue' : 'Muse'} · {agent.accountEmail || (bot ? agent.name : canCreate ? t('已登录，可创建 Bot') : t('暂无可用会话'))}{nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}</Text></View>
                   <ChevronIcon />
                   </Pressable>;
                 })}
@@ -358,7 +359,11 @@ export function NewAgentSheet({
                           )
                         }
                       >
-                        <Bloub shape={bot?.shape || agent?.avatarShape || 'cercle'} color={bot?.color || agent?.avatarColor || '#8b5cf6'} size={26} />
+                        {agent ? (
+                          <PlatformIconTile kind={agent.provider} size={30} status="online" ringColor={C.cardRaised} />
+                        ) : (
+                          <Bloub shape={bot?.shape || 'cercle'} color={bot?.color || '#8b5cf6'} size={26} />
+                        )}
                         <View style={styles.rowCopy}>
                           <Text style={styles.rowName}>{bot?.name || agent?.name}</Text>
                           <Text style={styles.rowMeta} numberOfLines={1}>{agent ? `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}` : modelPicks?.[id]?.model || modelOptions[id]?.current || t('跟随服务器')}</Text>
@@ -458,9 +463,21 @@ const useStyles = themedStyles(({ C, INK }) => ({
   dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: C.border },
   dotActive: { borderWidth: 2, borderColor: C.paper },
 
-  card: { overflow: 'hidden', borderRadius: 11, backgroundColor: C.card },
+  card: { overflow: 'hidden', borderRadius: 13, backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line },
   platformGrid: { flexDirection: 'row', gap: 9 },
-  platformCard: { flex: 1, padding: 11, borderRadius: 14, backgroundColor: C.card, borderWidth: 1, borderColor: C.border, gap: 6 },
+  platformCard: {
+    flex: 1,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    gap: 7,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
   platformCardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   platformEmblem: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   platformLetter: { fontSize: 15, fontWeight: '800' },

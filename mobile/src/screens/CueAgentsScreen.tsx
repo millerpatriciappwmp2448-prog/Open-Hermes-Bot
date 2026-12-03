@@ -16,6 +16,7 @@ import { nativeAccountEmail, nativeAccountIdentity, nativeAccountMatches } from 
 import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
 import { Bloub } from '../components/Bloub';
+import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon } from '../components/Icons';
 import { COLORS, SHAPES } from '../data';
 import type { BloubShape } from '../bloubFrames';
@@ -101,7 +102,11 @@ type CueChatMessage = { id: string; role: 'user' | 'bot'; text: string; createdA
 export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParamList, 'CueAgents'>) {
   useTranslation();
   const navigation = useAppNavigation();
-  const { C } = useTheme();
+  const { C, scheme } = useTheme();
+  const isDark = scheme === 'dark';
+  const emeraldInk = isDark ? '#34d399' : '#059669';
+  const bluePillBg = isDark ? 'rgba(59,130,246,0.20)' : '#e8f1ff';
+  const bluePillInk = isDark ? '#7db4ff' : '#2563eb';
   const insets = useSafeAreaInsets();
   const { reloadNativeBindings } = useStore();
   const focused = useIsFocused();
@@ -724,34 +729,32 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
   return <Page title={t('Cue 手机账号')} immersive={!sessionAuthorized}>
     {sessionAuthorized ? <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="always" automaticallyAdjustKeyboardInsets>
       {account ? <Card><View style={{ padding: 14, gap: 12 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
-          <View style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: '#8b5cf622', alignItems: 'center', justifyContent: 'center' }}>
-            <Text style={{ color: '#9b87f5', fontWeight: '800', fontSize: 17 }}>C</Text>
-            <View style={{ position: 'absolute', right: -1, bottom: -1, width: 10, height: 10, borderRadius: 5, backgroundColor: C.green, borderWidth: 2, borderColor: C.card }} />
-          </View>
-          <View style={{ flex: 1, gap: 3 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <PlatformIconTile kind="cue" size={46} status="online" ringColor={C.cardRaised} />
+          <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15, flexShrink: 1 }}>{account.displayName}</Text>
-              <View style={{ paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 9.5, fontWeight: '600' }}>{t('已连接')}</Text></View>
+              <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15.5, flexShrink: 1 }}>{account.displayName}</Text>
+              <PlatformTagPill kind="cue" label="Cue" />
             </View>
-            <Text style={{ color: C.text2, fontSize: 12 }}>
-              {account.email && account.email !== account.displayName ? `${account.email} · ` : ''}{t('{0} 个 Cue Agent', { '0': account.agents.length })}
+            <Text numberOfLines={1} style={{ color: C.text2, fontSize: 12 }}>
+              <Text style={{ color: emeraldInk, fontWeight: '600' }}>{t('已连接')}</Text>
+              {account.email && account.email !== account.displayName ? ` · ${account.email}` : ''} · {t('{0} 个 Cue Agent', { '0': account.agents.length })}
             </Text>
           </View>
         </View>
-        <View style={{ gap: 6, padding: 10, borderRadius: 11, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}>
+        <View style={{ gap: 6, padding: 10, borderRadius: 12, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <Text style={{ color: C.text2, fontSize: 11 }}>{t('Cue 账号额度')}</Text>
             <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '600' }}>{t('剩余')} {account.quota.remainingCredits ?? account.quota.weeklyRemainingCredits ?? '—'} · {t('已用')} {account.quota.usedCredits ?? '—'}</Text>
           </View>
-          {cueQuotaPercent != null ? <View style={{ height: 5, borderRadius: 3, backgroundColor: C.line, overflow: 'hidden' }}><View style={{ height: 5, width: `${Math.max(4, cueQuotaPercent)}%`, borderRadius: 3, backgroundColor: cueQuotaPercent < 15 ? C.red : '#8b5cf6' }} /></View> : null}
+          {cueQuotaPercent != null ? <View style={{ height: 5, borderRadius: 3, backgroundColor: C.line, overflow: 'hidden' }}><View style={{ height: 5, width: `${Math.max(4, cueQuotaPercent)}%`, borderRadius: 3, backgroundColor: cueQuotaPercent < 15 ? C.red : '#2563eb' }} /></View> : null}
           <Text style={{ color: C.text2, fontSize: 10.5 }}>{t('周额度剩余')}：{account.quota.weeklyRemainingCredits ?? '—'} · {t('购买额度剩余')}：{account.quota.purchasedRemainingCredits ?? '—'}</Text>
         </View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
-          <Pressable accessibilityRole="button" disabled={checking} onPress={probeAccount} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text, opacity: checking ? 0.5 : 1 }}><Text style={{ color: C.bg, fontSize: 12, fontWeight: '600' }}>{checking ? t('正在同步…') : t('同步 Cue 账号')}</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => navigation.popTo('NativeAccounts')} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.selected }}><Text style={{ color: C.green, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
-          <Pressable accessibilityRole="button" disabled={checking} onPress={() => void addAnotherAccount()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('授权另一个 Cue 账号')}</Text></Pressable>
-          <Pressable accessibilityRole="button" disabled={checking} onPress={() => void signOut()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.red, fontSize: 12, fontWeight: '600' }}>{t('退出 Cue 授权')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={checking} onPress={probeAccount} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text, opacity: checking ? 0.5 : pressed ? 0.72 : 1 })}><Text style={{ color: C.bg, fontSize: 12, fontWeight: '600' }}>{checking ? t('正在同步…') : t('同步 Cue 账号')}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => navigation.popTo('NativeAccounts')} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={checking} onPress={() => void addAnotherAccount()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('授权另一个 Cue 账号')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={checking} onPress={() => void signOut()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: C.red, fontSize: 12, fontWeight: '600' }}>{t('退出 Cue 授权')}</Text></Pressable>
         </View>
       </View></Card> : null}
       <SectionLabel>{t('Cue 账号 Agent')}</SectionLabel>
@@ -782,21 +785,21 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       {error ? <Text accessibilityRole="alert" style={{ color: C.red }}>{error}</Text> : null}
     </ScrollView> : <View testID="cue-fullscreen-login" style={{ flex: 1, minHeight: 0 }}>
       <View style={{ minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 10, borderBottomWidth: 1, borderBottomColor: C.line, backgroundColor: C.bg }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('返回')} onPress={() => navigation.goBack()} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 17, backgroundColor: C.card, borderWidth: 1, borderColor: C.line }}><BackIcon /></Pressable>
-        <View style={{ width: 30, height: 30, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: '#8b5cf622' }}><Text style={{ color: '#9b87f5', fontWeight: '800', fontSize: 14 }}>C</Text></View>
-        <View style={{ flex: 1, gap: 1 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('返回')} onPress={() => navigation.goBack()} style={({ pressed }) => ({ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 17, backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><BackIcon /></Pressable>
+        <PlatformIconTile kind="cue" size={34} ringColor={C.bg} />
+        <View style={{ flex: 1, gap: 1, minWidth: 0 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
             <Text numberOfLines={1} style={{ color: C.text, fontSize: 14, fontWeight: '700' }}>Cue (Manus)</Text>
-            <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, backgroundColor: '#8b5cf622' }}><Text style={{ color: '#9b87f5', fontSize: 9.5, fontWeight: '600' }}>{t('独立')}</Text></View>
+            <PlatformTagPill kind="cue" label={t('独立')} />
           </View>
           <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5 }}>{browserState.isPopup ? t('安全登录窗口 · Cue') : displayHostFor(currentUrl, 'cue.im')}</Text>
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('Safari 系统登录')} disabled={safariBusy || checking || !loginStoreId} onPress={() => void startSafariLogin()} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: C.selected, opacity: safariBusy ? 0.5 : 1 }}>
-          <Text style={{ color: C.green, fontSize: 11, fontWeight: '600' }}>{safariBusy ? t('授权中…') : t('Safari 登录')}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('Safari 系统登录')} disabled={safariBusy || checking || !loginStoreId} onPress={() => void startSafariLogin()} style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: bluePillBg, opacity: safariBusy ? 0.5 : pressed ? 0.72 : 1 })}>
+          <Text style={{ color: bluePillInk, fontSize: 11, fontWeight: '600' }}>{safariBusy ? t('授权中…') : t('Safari 登录')}</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('刷新登录页')} onPress={() => { autoSyncState.current = { storeId: loginStoreId, attempts: 0, lastAt: 0 }; setReloadSignal(value => value + 1); }} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 16, backgroundColor: C.card, borderWidth: 1, borderColor: C.line }}><Text style={{ color: C.text, fontSize: 15 }}>↻</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('刷新登录页')} onPress={() => { autoSyncState.current = { storeId: loginStoreId, attempts: 0, lastAt: 0 }; setReloadSignal(value => value + 1); }} style={({ pressed }) => ({ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 16, backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: C.text, fontSize: 15 }}>↻</Text></Pressable>
       </View>
-      {isLoading && loadProgress < 0.99 ? <View style={{ height: 2, backgroundColor: C.line }}><View style={{ height: 2, width: `${Math.max(12, Math.round(loadProgress * 100))}%`, backgroundColor: '#8b5cf6' }} /></View> : null}
+      {isLoading && loadProgress < 0.99 ? <View style={{ height: 2, backgroundColor: C.line }}><View style={{ height: 2, width: `${Math.max(12, Math.round(loadProgress * 100))}%`, backgroundColor: '#2563eb' }} /></View> : null}
       {Platform.OS !== 'ios' || !CueAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Cue 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="cue-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <CueAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl={account ? 'https://cue.im/' : 'https://cue.im/login'} backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={[...CUE_ORIGINS, 'manus.ai', 'manuscdn.com', 'youtube.com', 'msftauth.net', 'cloudflare.com', 'challenges.cloudflare.com', 'stripe.com', 'chromiumapp.org', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'microsoft.com', 'microsoftonline.com', 'msauth.net', 'live.com', 'hcaptcha.com']} onLoadEnd={() => { setIsLoading(false); setLoadProgress(1); }} onProgress={handleCueProgress} onNavigation={handleCueNavigation} onOpenWindow={handleCueOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setIsLoading(false); setError(event.nativeEvent?.message || t('Cue 登录页加载失败，请检查网络后重试。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
       {showImport ? <View testID="cue-credential-import" style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -819,7 +822,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       </View>
       <View testID="cue-login-actions" style={{ paddingHorizontal: 14, paddingTop: 9, paddingBottom: Math.max(10, insets.bottom + 6), gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
-        {loginIdentityReady || authCookieReady ? <Text style={{ color: C.green, textAlign: 'center', fontSize: 11 }}>{checking ? t('已检测到 Cue 会话，正在自动同步账号…') : t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('登录后自动同步；若点击「继续」提示 Load failed，请检查代理是否放行 api.manus.im，或点右上角「Safari 登录」。')}</Text>}
+        {loginIdentityReady || authCookieReady ? <Text style={{ color: emeraldInk, textAlign: 'center', fontSize: 11, fontWeight: '600' }}>{checking ? t('已检测到 Cue 会话，正在自动同步账号…') : t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('登录后自动同步；若点击「继续」提示 Load failed，请检查代理是否放行 api.manus.im，或点右上角「Safari 登录」。')}</Text>}
         <PrimaryButton label={checking ? t('正在检查 Cue 账号…') : t('登录完成，检查并同步账号')} disabled={checking || safariBusy || !webSessionReady || !loginStoreId} onPress={() => void probeAccount()} />
       </View>
     </View>}
