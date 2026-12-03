@@ -246,15 +246,18 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           const authResult = await museNative.currentRequest('/api/auth/check', 'POST', '{}');
           if (authResult.status >= 200 && authResult.status < 300) {
             const parsed = museJson(authResult.body);
-            if ((parsed.ok === true || parsed.authenticated === true) && nativeAccountIdentity(parsed)) return parsed;
             if (parsed.ok === true || parsed.authenticated === true) {
-              for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
-                const extraRes = await museNative.currentRequest(extraPath, 'GET', null).catch(() => null);
-                if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
-                  const extra = museJson(extraRes.body);
-                  if (nativeAccountIdentity(extra)) return { ...extra, ...parsed, ok: true };
+              if (!nativeAccountIdentity(parsed) || !nativeAccountEmail(parsed)) {
+                for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+                  const extraRes = await museNative.currentRequest(extraPath, 'GET', null).catch(() => null);
+                  if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
+                    const extra = museJson(extraRes.body);
+                    const merged: Record<string, any> = { ...extra, ...parsed, ...(nativeAccountEmail(extra) && !nativeAccountEmail(parsed) ? { email: nativeAccountEmail(extra) } : {}), ok: true };
+                    if (nativeAccountIdentity(merged)) return merged;
+                  }
                 }
               }
+              if (nativeAccountIdentity(parsed)) return parsed;
             }
             return null;
           }
@@ -292,15 +295,18 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           const response = await museNative.stagedRequest(targetAccountId, '/api/auth/check', 'POST', '{}');
           if (response.status < 200 || response.status >= 300) return null;
           const parsed = museJson(response.body);
-          if ((parsed.ok === true || parsed.authenticated === true) && nativeAccountIdentity(parsed)) return parsed;
           if (parsed.ok === true || parsed.authenticated === true) {
-            for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
-              const extraRes = await museNative.stagedRequest(targetAccountId, extraPath, 'GET', null).catch(() => null);
-              if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
-                const extra = museJson(extraRes.body);
-                if (nativeAccountIdentity(extra)) return { ...extra, ...parsed, ok: true };
+            if (!nativeAccountIdentity(parsed) || !nativeAccountEmail(parsed)) {
+              for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+                const extraRes = await museNative.stagedRequest(targetAccountId, extraPath, 'GET', null).catch(() => null);
+                if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
+                  const extra = museJson(extraRes.body);
+                  const merged: Record<string, any> = { ...extra, ...parsed, ...(nativeAccountEmail(extra) && !nativeAccountEmail(parsed) ? { email: nativeAccountEmail(extra) } : {}), ok: true };
+                  if (nativeAccountIdentity(merged)) return merged;
+                }
               }
             }
+            if (nativeAccountIdentity(parsed)) return parsed;
           }
           return null;
         },
@@ -327,9 +333,14 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       await SecureStore.setItemAsync(KEY, JSON.stringify(verifiedAccount));
       setAccount(verifiedAccount); setAccounts(verifiedRegistry);
       await markSyncCheckpoint('同步会话与额度');
-      const sessionsResult = await museNative.gatewayRequest(accountId, '/api/session/list', 'GET', null);
-      if (sessionsResult.status < 200 || sessionsResult.status >= 300) throw new Error(`Muse 会话列表读取失败（HTTP ${sessionsResult.status}）`);
-      const sessionsRaw = museJson(sessionsResult.body);
+      const { createMuseAccountSession, listMuseAccountSessions } = await import('../museNative');
+      let listedSessions: ReturnType<typeof museSessions> = [];
+      let sessionSyncNote = '';
+      try {
+        listedSessions = await listMuseAccountSessions(accountId);
+      } catch (listErr) {
+        sessionSyncNote = listErr instanceof Error ? listErr.message : String(listErr);
+      }
       let quota: Record<string, any> | undefined;
       let quotaError: string | undefined;
       try {
@@ -341,17 +352,19 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         quota = accounts.find(row => row.accountId === accountId)?.quota;
         quotaError = t('额度暂时无法刷新，显示上次读取结果。');
       }
-      let nextSessions = preserveMuseSessionPresentation(museSessions(sessionsRaw), verifiedAccount.sessions);
+      let nextSessions = preserveMuseSessionPresentation(listedSessions, verifiedAccount.sessions);
       if (!nextSessions.length) {
         try {
-          const { createMuseAccountSession } = await import('../museNative');
           const createdSessionId = await createMuseAccountSession(accountId, museNative.gatewayRequest);
           if (createdSessionId && createdSessionId !== accountId) {
             nextSessions = [{ id: createdSessionId, title: 'Muse session' }];
+            sessionSyncNote = '';
           }
-        } catch { }
+        } catch (createErr) {
+          if (!sessionSyncNote) sessionSyncNote = createErr instanceof Error ? createErr.message : String(createErr);
+        }
       }
-      const next: Account = { accountId, displayName: resolvedDisplayName, email, sessionStoreId: loginStoreId, signedOut: false, sessions: nextSessions, quota, quotaError };
+      const next: Account = { accountId, displayName: resolvedDisplayName, email, sessionStoreId: loginStoreId, signedOut: false, sessions: nextSessions, quota, quotaError: quotaError || sessionSyncNote || undefined };
       const registry = [...accounts.filter(row => row.accountId !== accountId), next];
       await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(registry)); await SecureStore.setItemAsync(KEY, JSON.stringify(next));
       setAccount(next); setAccounts(registry);
@@ -429,20 +442,30 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       const auth = authResult.status >= 200 && authResult.status < 300 ? museJson(authResult.body) : {};
       const authId = nativeAccountIdentity(auth) || '';
       if (auth.ok !== true || !nativeAccountMatches(saved.accountId, { ...auth, userId: authId })) return;
-      const [sessionsResult, quotaResult] = await Promise.all([
-        museNative.gatewayRequest(saved.accountId, '/api/session/list', 'GET', null),
-        museNative.quotaAction(saved.accountId),
+      const { listMuseAccountSessions } = await import('../museNative');
+      let refreshedEmail = nativeAccountEmail(auth) || saved.email;
+      if (!refreshedEmail) {
+        for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+          const extraRes = await museNative.request(saved.accountId, extraPath, 'GET', null).catch(() => null);
+          if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
+            const found = nativeAccountEmail(museJson(extraRes.body));
+            if (found) { refreshedEmail = found; break; }
+          }
+        }
+      }
+      const [listedSessions, quotaResult] = await Promise.all([
+        listMuseAccountSessions(saved.accountId).catch(() => null),
+        museNative.quotaAction(saved.accountId).catch(() => ({ status: 0, body: '' })),
       ]);
-      if (sessionsResult.status < 200 || sessionsResult.status >= 300) return;
       const parsedQuota = quotaResult.status >= 200 && quotaResult.status < 300 ? parseMuseQuota(quotaResult.body) : null;
       const registryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY).catch(() => null);
       const registry = registryRaw ? JSON.parse(registryRaw) as Account[] : [];
       const latestSaved = registry.find(row => row.accountId === saved.accountId) || (accountRef.current?.accountId === saved.accountId ? accountRef.current : undefined) || saved;
       const next: Account = {
         ...latestSaved,
-        displayName: String(auth.name || auth.displayName || auth.email || latestSaved.displayName),
-        email: nativeAccountEmail(auth) || latestSaved.email,
-        sessions: preserveMuseSessionPresentation(museSessions(museJson(sessionsResult.body)), latestSaved.sessions),
+        displayName: String(auth.name || auth.displayName || auth.display_name || (refreshedEmail ? refreshedEmail.split('@')[0] : '') || latestSaved.displayName),
+        email: refreshedEmail || latestSaved.email,
+        sessions: preserveMuseSessionPresentation(listedSessions || latestSaved.sessions, latestSaved.sessions),
         quota: parsedQuota || latestSaved.quota,
       };
       const nextRegistry = [...registry.filter(row => row.accountId !== next.accountId), next];
@@ -603,7 +626,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       </View>
       <View testID="muse-login-actions" style={{ paddingHorizontal: 14, paddingTop: 9, paddingBottom: Math.max(10, insets.bottom + 6), gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
-        {loginIdentityReady || authCookieReady ? <Text style={{ color: emeraldInk, textAlign: 'center', fontSize: 11, fontWeight: '600' }}>{busy ? t('已检测到 Muse 会话，正在自动同步账号…') : t('已验证应用内 Muse 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{loading ? t('正在打开 Muse 官方登录页…') : t('登录后会自动同步；若外部浏览器已完成登录，可点「粘贴 Cookie」导入。')}</Text>}
+        {loginIdentityReady || authCookieReady ? <Text style={{ color: emeraldInk, textAlign: 'center', fontSize: 11, fontWeight: '600' }}>{busy ? t('已检测到 Muse 会话，正在自动同步账号…') : t('已验证应用内 Muse 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{loading ? t('正在打开 Muse 官方登录页…') : t('登录后自动同步；若规则模式无法打开或验证，可返回账号管理复制分流规则或配置应用独立代理。')}</Text>}
         <PrimaryButton label={busy ? t('正在同步 Muse…') : t('登录完成，检查并同步账号')} disabled={busy || !webSessionReady || !loginStoreId} onPress={() => void sync()} />
       </View>
     </View>}

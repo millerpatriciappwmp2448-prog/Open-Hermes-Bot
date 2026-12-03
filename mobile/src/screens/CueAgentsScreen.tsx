@@ -822,7 +822,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       </View>
       <View testID="cue-login-actions" style={{ paddingHorizontal: 14, paddingTop: 9, paddingBottom: Math.max(10, insets.bottom + 6), gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         {error ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{error}</Text> : null}
-        {loginIdentityReady || authCookieReady ? <Text style={{ color: emeraldInk, textAlign: 'center', fontSize: 11, fontWeight: '600' }}>{checking ? t('已检测到 Cue 会话，正在自动同步账号…') : t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('登录后自动同步；若点击「继续」提示 Load failed，请检查代理是否放行 api.manus.im，或点右上角「Safari 登录」。')}</Text>}
+        {loginIdentityReady || authCookieReady ? <Text style={{ color: emeraldInk, textAlign: 'center', fontSize: 11, fontWeight: '600' }}>{checking ? t('已检测到 Cue 会话，正在自动同步账号…') : t('已验证应用内 Cue 账号，可以安全同步。')}</Text> : <Text style={{ color: C.text2, textAlign: 'center', fontSize: 11 }}>{isLoading ? t('正在打开 Cue 官方登录页…') : t('登录后自动同步；若规则模式无法验证，可返回账号管理复制分流规则或配置应用独立代理，也可点「Safari 登录」。')}</Text>}
         <PrimaryButton label={checking ? t('正在检查 Cue 账号…') : t('登录完成，检查并同步账号')} disabled={checking || safariBusy || !webSessionReady || !loginStoreId} onPress={() => void probeAccount()} />
       </View>
     </View>}

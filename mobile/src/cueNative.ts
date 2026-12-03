@@ -6,6 +6,7 @@ type CueNativeEvents = {
 };
 
 type CueCookieEntry = { name: string; value: string; domain?: string; path?: string };
+type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };
 
 type CueNativeModule = {
   selectLoginSession(storeId: string, accountId: string): Promise<void>;
@@ -19,6 +20,7 @@ type CueNativeModule = {
   hasAuthCookie(storeId: string): Promise<boolean>;
   startSystemBrowserLogin(storeId: string, preferEphemeral: boolean): Promise<{ ok: boolean }>;
   importSessionCookies(storeId: string, entries: CueCookieEntry[]): Promise<void>;
+  setProxyConfig(config: NativeProxyPayload): Promise<void>;
   currentRequest(path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   stagedRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   request(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
@@ -43,6 +45,7 @@ const nativeModule: CueNativeModule = Platform.OS === 'ios' ? requireNativeModul
   hasAuthCookie: async () => false,
   startSystemBrowserLogin: unavailable as CueNativeModule['startSystemBrowserLogin'],
   importSessionCookies: unavailable as CueNativeModule['importSessionCookies'],
+  setProxyConfig: async () => undefined,
   currentRequest: unavailable as CueNativeModule['currentRequest'],
   stagedRequest: unavailable as CueNativeModule['stagedRequest'],
   request: unavailable as CueNativeModule['request'],
@@ -67,6 +70,7 @@ export const cueNative = {
   hasAuthCookie: nativeModule.hasAuthCookie,
   startSystemBrowserLogin: nativeModule.startSystemBrowserLogin,
   importSessionCookies: nativeModule.importSessionCookies,
+  setProxyConfig: nativeModule.setProxyConfig,
   currentRequest: nativeModule.currentRequest,
   stagedRequest: nativeModule.stagedRequest,
   request: nativeModule.request,

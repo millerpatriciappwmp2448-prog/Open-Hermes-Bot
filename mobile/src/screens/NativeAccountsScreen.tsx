@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import * as Clipboard from 'expo-clipboard';
 import { Page } from '../components/Page';
 import { Card, Hint, PrimaryButton, SectionLabel } from '../components/UI';
 import { Bloub } from '../components/Bloub';
@@ -10,6 +11,8 @@ import type { BloubShape } from '../bloubFrames';
 import { useStore } from '../store';
 import { t, useTranslation } from '../i18n';
 import {
+  canonicalNativeBindingId,
+  ensureNativeBindingsForAccount,
   hasNativeSession,
   isNativeAccountConnected,
   nativeAccountTargets,
@@ -24,6 +27,16 @@ import {
   type NativeBinding,
   type NativeProvider,
 } from '../nativeAgents';
+import {
+  DEFAULT_NATIVE_PROXY_CONFIG,
+  formatNativeProxyAddress,
+  formatRuleProxySnippet,
+  parseNativeProxyInput,
+  readNativeProxyConfig,
+  saveNativeProxyConfig,
+  type NativeProxyConfig,
+  type NativeProxyScheme,
+} from '../nativeProxy';
 import { SHAPES } from '../data';
 import type { RootStackParamList } from '../nav';
 import { useAppNavigation } from '../nav';
@@ -33,25 +46,50 @@ import type { CodexSidebar, CodexSupervisorStatus } from '../codexSupervisor';
 
 type AccountRow = Awaited<ReturnType<typeof readNativeAccountDirectory>>[number];
 type AccountFilter = 'all' | 'cue' | 'muse' | 'codex';
+type BotDraft = {
+  provider: NativeProvider;
+  accountId: string;
+  agentId?: string;
+  binding: NativeBinding;
+  name: string;
+  section: string;
+  shape: BloubShape;
+  color: string;
+};
+
+const PROXY_PRESETS: Array<{ label: string; scheme: NativeProxyScheme; value: string }> = [
+  { label: 'Shadowrocket (1082)', scheme: 'http', value: 'http://127.0.0.1:1082' },
+  { label: 'Clash / Stash (7890)', scheme: 'http', value: 'http://127.0.0.1:7890' },
+  { label: 'Surge (6152)', scheme: 'http', value: 'http://127.0.0.1:6152' },
+  { label: 'SOCKS5 (1080)', scheme: 'socks5', value: 'socks5://127.0.0.1:1080' },
+];
 
 export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStackParamList, 'NativeAccounts'>) {
   useTranslation();
   const navigation = useAppNavigation();
   const { C, scheme } = useTheme();
   const isDark = scheme === 'dark';
-  const { bots, addBot, updateBot, reloadNativeBindings, setNativeBotTarget, connection, loadCodexStatus, loadCodexChats } = useStore();
+  const { bots, addBot, updateBot, reloadNativeBindings, connection, loadCodexStatus, loadCodexChats } = useStore();
   const focused = useIsFocused();
   const [filter, setFilter] = useState<AccountFilter>('all');
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [creatingAccountId, setCreatingAccountId] = useState<string | null>(null);
+  const [creatingHint, setCreatingHint] = useState('');
   const [syncingAccountKey, setSyncingAccountKey] = useState<string | null>(null);
-  const [switchingAgentKey, setSwitchingAgentKey] = useState<string | null>(null);
   const [confirmSignOutKey, setConfirmSignOutKey] = useState<string | null>(null);
   const [accountStatusMessage, setAccountStatusMessage] = useState('');
-  const [draft, setDraft] = useState<{ provider: NativeProvider; accountId: string; binding: NativeBinding; name: string; section: string; shape: BloubShape; color: string } | null>(null);
+  const [draft, setDraft] = useState<BotDraft | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const [draftError, setDraftError] = useState('');
+  const [draftErrorAccountKey, setDraftErrorAccountKey] = useState('');
+  const [proxyExpanded, setProxyExpanded] = useState(false);
+  const [proxyConfig, setProxyConfig] = useState<NativeProxyConfig>(DEFAULT_NATIVE_PROXY_CONFIG);
+  const [proxyScheme, setProxyScheme] = useState<NativeProxyScheme>('http');
+  const [proxyInput, setProxyInput] = useState('');
+  const [proxySaving, setProxySaving] = useState(false);
+  const [proxyFeedback, setProxyFeedback] = useState('');
+  const [proxyError, setProxyError] = useState('');
   const [codexSidebar, setCodexSidebar] = useState<CodexSidebar | null>(null);
   const [codexStatus, setCodexStatus] = useState<CodexSupervisorStatus | null>(null);
   const [codexLoading, setCodexLoading] = useState(false);
@@ -71,6 +109,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const bluePillInk = isDark ? '#7db4ff' : '#2563eb';
   const emeraldBg = isDark ? 'rgba(16,185,129,0.18)' : '#e6f9f0';
   const emeraldInk = isDark ? '#34d399' : '#059669';
+  const redSoftBg = isDark ? 'rgba(239,68,68,0.16)' : '#fef2f2';
   const cardShadow = isDark
     ? {}
     : { shadowColor: '#0f172a', shadowOpacity: 0.045, shadowRadius: 10, shadowOffset: { width: 0, height: 2 } };
@@ -81,7 +120,14 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      setAccounts(await readNativeAccountDirectory());
+      const [directory, savedProxy] = await Promise.all([
+        readNativeAccountDirectory(),
+        readNativeProxyConfig().catch(() => DEFAULT_NATIVE_PROXY_CONFIG),
+      ]);
+      setAccounts(directory);
+      setProxyConfig(savedProxy);
+      setProxyScheme(savedProxy.scheme);
+      setProxyInput(savedProxy.host ? formatNativeProxyAddress(savedProxy) : '');
     } finally {
       setLoading(false);
     }
@@ -175,51 +221,119 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     }
   };
 
-  const openBot = useCallback(async (provider: NativeProvider, account: AccountRow) => {
+  const findExistingBotForDraft = useCallback((candidate: Pick<BotDraft, 'provider' | 'accountId' | 'binding'>) => {
+    return bots.find(row =>
+      row.id === candidate.binding.id ||
+      (row.nativeBinding?.provider === candidate.provider &&
+        row.nativeBinding.accountId === candidate.accountId &&
+        (candidate.provider !== 'cue' || !candidate.binding.agentId || row.nativeBinding.agentId === candidate.binding.agentId)),
+    );
+  }, [bots]);
+
+  const openBot = useCallback(async (provider: NativeProvider, account: AccountRow, targetAgentId?: string) => {
+    const accountKey = `${provider}:${account.accountId}`;
     if (creatingAccountId || savingDraft) return;
-    if (draft?.accountId === account.accountId && draft.provider === provider) { setDraft(null); return; }
-    setCreatingAccountId(`${provider}:${account.accountId}`);
+    if (
+      draft?.accountId === account.accountId &&
+      draft.provider === provider &&
+      (!targetAgentId || draft.agentId === targetAgentId || draft.binding.agentId === targetAgentId)
+    ) {
+      setDraft(null);
+      setDraftError('');
+      setDraftErrorAccountKey('');
+      return;
+    }
+    setCreatingAccountId(accountKey);
+    setCreatingHint(provider === 'muse' ? t('正在连接 Muse 云端环境并准备会话，可能需要几秒…') : '');
     setDraftError('');
+    setDraftErrorAccountKey('');
     try {
-      const current = bots.find(row => row.nativeBinding?.provider === provider && row.nativeBinding.accountId === account.accountId);
       const bindings = await readNativeBindings();
-      const existing = bindings.find(row => row.id === account.botBinding?.id) || bindings.find(row => row.provider === provider && row.accountId === account.accountId);
       const targets = nativeAccountTargets(provider, account);
-      let target = targets.find(row => row.id === existing?.agentId && row.sessionId === existing?.sessionId) || (existing?.agentId ? undefined : targets[0]);
-      if (!target && provider === 'cue') throw new Error(t('Cue 账号尚无可用 Agent 会话，请先在账号管理中同步并确认 Agent。'));
+      const existing = provider === 'cue'
+        ? (targetAgentId
+          ? bindings.find(row => row.provider === 'cue' && row.accountId === account.accountId && row.agentId === targetAgentId)
+          : bindings.find(row => row.id === account.botBinding?.id) || bindings.find(row => row.provider === 'cue' && row.accountId === account.accountId))
+        : (bindings.find(row => row.id === account.botBinding?.id) || bindings.find(row => row.provider === 'muse' && row.accountId === account.accountId));
+      const current = bots.find(row =>
+        (existing && row.id === existing.id) ||
+        (row.nativeBinding?.provider === provider &&
+          row.nativeBinding.accountId === account.accountId &&
+          (provider !== 'cue' || !targetAgentId || row.nativeBinding.agentId === targetAgentId)),
+      );
+      let target = targetAgentId
+        ? targets.find(row => row.id === targetAgentId)
+        : (targets.find(row => row.id === existing?.agentId && row.sessionId === existing?.sessionId) ||
+          targets.find(row => !account.linkedBots.some(bound => bound.agentId === row.id)) ||
+          targets[0]);
+      if (!target && provider === 'cue') {
+        throw new Error(t('Cue 账号尚无可用 Agent 会话，请先在账号管理中同步并确认 Agent。'));
+      }
       if (!target && provider === 'muse') {
-        if (!account.sessionStoreId) throw new Error(t('Muse 账号尚无已验证的登录会话，请先重新授权。'));
-        const { createMuseAccountSession, museNative, museSessions } = await import('../museNative');
-        const sessionsResult = await museNative.gatewayRequest(account.accountId, '/api/session/list', 'GET', null);
-        if (sessionsResult.status < 200 || sessionsResult.status >= 300) throw new Error(t('Muse 会话列表读取失败（HTTP {0}）。', { '0': String(sessionsResult.status) }));
-        const sessions = museSessions(JSON.parse(sessionsResult.body)).filter(session => session.id && session.id !== account.accountId);
-        const sessionId = sessions[0]?.id || await createMuseAccountSession(account.accountId, museNative.gatewayRequest);
-        target = { id: sessionId, name: sessions.find(session => session.id === sessionId)?.title || 'Muse session', sessionId };
+        if (!isNativeAccountConnected(account)) {
+          throw new Error(t('Muse 账号尚无已验证的登录会话，请先重新授权。'));
+        }
+        const { createMuseAccountSession, listMuseAccountSessions, museNative } = await import('../museNative');
+        let sessions: Array<{ id: string; title: string; preview?: string }> = [];
+        let listError = '';
+        try {
+          sessions = (await listMuseAccountSessions(account.accountId)).filter(session => session.id && session.id !== account.accountId);
+        } catch (err) {
+          listError = err instanceof Error ? err.message : String(err);
+        }
+        let sessionId = sessions[0]?.id;
+        if (!sessionId) {
+          try {
+            sessionId = await createMuseAccountSession(account.accountId, museNative.gatewayRequest);
+          } catch (createErr) {
+            const detail = createErr instanceof Error ? createErr.message : String(createErr);
+            throw new Error(listError && !detail.includes(listError) ? `${detail} (${listError})` : detail);
+          }
+        }
+        const matchedSession = sessions.find(session => session.id === sessionId) || { id: sessionId, title: 'Muse session' };
+        target = { id: sessionId, name: matchedSession.title || 'Muse session', sessionId };
         const { cacheMuseAccountSession } = await import('../nativeAgents');
-        await cacheMuseAccountSession(account.accountId, sessions.find(session => session.id === sessionId) || { id: sessionId, title: 'Muse session' });
+        await cacheMuseAccountSession(account.accountId, matchedSession);
         const refreshedAccounts = await readNativeAccountDirectory();
         setAccounts(refreshedAccounts);
         account = refreshedAccounts.find(row => row.provider === provider && row.accountId === account.accountId) || account;
       }
+      const bindingId = existing?.id || canonicalNativeBindingId(provider, account.accountId, provider === 'cue' ? target?.id : undefined);
+      const defaultName = provider === 'cue'
+        ? (target?.name && target.name !== 'Cue Agent' ? target.name : (account.displayName || 'Cue'))
+        : (account.displayName || 'Muse');
       const binding: NativeBinding = existing ? {
         ...existing,
         ...(target ? { agentId: target.id, sessionId: target.sessionId } : {}),
+        ...(account.email ? { accountEmail: account.email } : {}),
       } : {
-        id: `native:${provider}:${account.accountId}`,
+        id: bindingId,
         provider,
         accountId: account.accountId,
         agentId: target?.id || '',
         sessionId: target?.sessionId,
-        name: account.displayName || (provider === 'cue' ? 'Cue' : 'Muse'),
+        name: defaultName,
         accountName: account.displayName,
         accountEmail: account.email,
         quota: account.quota as NativeBinding['quota'],
+        crossSpace: true,
       };
-      setDraft({ provider, accountId: account.accountId, binding, name: current?.name || binding.name || account.displayName, section: current?.section || binding.section || '', shape: current?.shape || binding.avatarShape || 'cercle', color: current?.color || binding.avatarColor || '#2563eb' });
+      setDraft({
+        provider,
+        accountId: account.accountId,
+        agentId: target?.id || binding.agentId,
+        binding,
+        name: current?.name || binding.name || defaultName,
+        section: current?.section || binding.section || '',
+        shape: current?.shape || binding.avatarShape || target?.avatarShape || 'cercle',
+        color: current?.color || binding.avatarColor || target?.avatarColor || '#2563eb',
+      });
     } catch (error) {
+      setDraftErrorAccountKey(accountKey);
       setDraftError(error instanceof Error ? error.message : t('无法绑定 Bot。'));
     } finally {
       setCreatingAccountId(null);
+      setCreatingHint('');
     }
   }, [bots, creatingAccountId, draft, savingDraft]);
 
@@ -237,9 +351,15 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     if (!draft || savingDraft || !draft.name.trim() || !hasNativeSession(draft.binding)) return;
     setSavingDraft(true);
     setDraftError('');
+    setDraftErrorAccountKey(`${draft.provider}:${draft.accountId}`);
     try {
-      const presentation = { name: draft.name.trim(), section: draft.section.trim() || undefined, avatarShape: draft.shape, avatarColor: draft.color };
-      const existingBot = bots.find(row => row.id === draft.binding.id || row.nativeBinding?.provider === draft.provider && row.nativeBinding.accountId === draft.accountId);
+      const presentation = {
+        name: draft.name.trim(),
+        section: draft.section.trim() || undefined,
+        avatarShape: draft.shape,
+        avatarColor: draft.color,
+      };
+      const existingBot = findExistingBotForDraft(draft);
       if (existingBot) {
         const savedBinding = await persistNativeBinding({ ...draft.binding, ...presentation });
         if (!savedBinding.sessionId) throw new Error(t('该账号尚无可用的原生会话。'));
@@ -248,7 +368,14 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
         let binding = await persistNativeBinding({ ...draft.binding, ...presentation });
         if (!binding.sessionId) throw new Error(t('该账号尚无可用的原生会话。'));
         binding = await updateNativeBotPresentation(binding.id, presentation) || binding;
-        const created = await addBot({ name: binding.name, shape: binding.avatarShape || draft.shape, color: binding.avatarColor || draft.color, model: '', section: binding.section, nativeBinding: binding });
+        const created = await addBot({
+          name: binding.name,
+          shape: binding.avatarShape || draft.shape,
+          color: binding.avatarColor || draft.color,
+          model: '',
+          section: binding.section,
+          nativeBinding: binding,
+        });
         if (typeof created !== 'string') throw new Error(t('Bot 创建未完成，请重试。'));
         navigation.navigate('Chat', { threadId: created });
       }
@@ -256,12 +383,33 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       const refreshed = await readNativeAccountDirectory();
       setAccounts(refreshed);
       setDraft(null);
+      setDraftErrorAccountKey('');
     } catch (error) {
+      setDraftErrorAccountKey(`${draft.provider}:${draft.accountId}`);
       setDraftError(error instanceof Error ? error.message : t('Bot 创建未完成，请重试。'));
     } finally {
       setSavingDraft(false);
     }
-  }, [accounts, addBot, bots, draft, reloadNativeBindings, updateBot]);
+  }, [addBot, draft, findExistingBotForDraft, navigation, reloadNativeBindings, savingDraft, updateBot]);
+
+  const bindAllCueAgents = useCallback(async (account: AccountRow) => {
+    const key = `cue:${account.accountId}`;
+    if (syncingAccountKey || creatingAccountId) return;
+    setSyncingAccountKey(key);
+    setAccountStatusMessage('');
+    try {
+      const created = await ensureNativeBindingsForAccount('cue', account, { force: true });
+      await reloadNativeBindings();
+      setAccounts(await readNativeAccountDirectory());
+      if (created.length > 0) {
+        setAccountStatusMessage(t('已为 {0} 同步全部 {1} 个 Cue Bot。', { '0': account.displayName || 'Cue', '1': String(created.length) }));
+      }
+    } catch (error) {
+      setAccountStatusMessage(error instanceof Error ? error.message : t('无法绑定 Bot。'));
+    } finally {
+      setSyncingAccountKey(null);
+    }
+  }, [creatingAccountId, reloadNativeBindings, syncingAccountKey]);
 
   const syncOneAccount = useCallback(async (provider: NativeProvider, account: AccountRow) => {
     const key = `${provider}:${account.accountId}`;
@@ -269,6 +417,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     setSyncingAccountKey(key);
     setConfirmSignOutKey(null);
     setAccountStatusMessage('');
+    setDraftError('');
+    setDraftErrorAccountKey('');
     try {
       const result = await syncNativeAccountDirectoryItem(provider, account.accountId);
       await reloadNativeBindings();
@@ -284,22 +434,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       setSyncingAccountKey(null);
     }
   }, [reloadNativeBindings, syncingAccountKey]);
-
-  const switchAccountTarget = useCallback(async (bindingId: string, targetId: string) => {
-    if (!bindingId || switchingAgentKey || typeof setNativeBotTarget !== 'function') return;
-    const key = `${bindingId}:${targetId}`;
-    setSwitchingAgentKey(key);
-    setAccountStatusMessage('');
-    try {
-      await setNativeBotTarget(bindingId, targetId);
-      await reloadNativeBindings();
-      setAccounts(await readNativeAccountDirectory());
-    } catch (error) {
-      setAccountStatusMessage(error instanceof Error ? error.message : t('无法切换账号会话。'));
-    } finally {
-      setSwitchingAgentKey(null);
-    }
-  }, [reloadNativeBindings, setNativeBotTarget, switchingAgentKey]);
 
   const signOutOneAccount = useCallback(async (provider: NativeProvider, account: AccountRow) => {
     const key = `${provider}:${account.accountId}`;
@@ -320,15 +454,61 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     }
   }, [confirmSignOutKey]);
 
+  const saveProxy = useCallback(async (rawOverride?: string, schemeOverride?: NativeProxyScheme) => {
+    if (proxySaving) return;
+    setProxySaving(true);
+    setProxyError('');
+    setProxyFeedback('');
+    try {
+      const raw = (rawOverride ?? proxyInput).trim();
+      if (!raw) {
+        const disabled = await saveNativeProxyConfig({ ...DEFAULT_NATIVE_PROXY_CONFIG, enabled: false });
+        setProxyConfig(disabled);
+        setProxyInput('');
+        setProxyFeedback(t('已关闭应用独立代理，恢复系统网络 / 规则分流。'));
+        return;
+      }
+      const parsed = parseNativeProxyInput(raw, schemeOverride ?? proxyScheme);
+      if (!parsed) {
+        setProxyError(t('代理地址格式无效，请输入如 127.0.0.1:7890 或 socks5://127.0.0.1:1080'));
+        return;
+      }
+      const saved = await saveNativeProxyConfig(parsed);
+      setProxyConfig(saved);
+      setProxyScheme(saved.scheme);
+      setProxyInput(formatNativeProxyAddress(saved));
+      setProxyFeedback(t('已启用应用独立代理（仅用于 Cue / Muse）：{0}', { '0': formatNativeProxyAddress(saved) }));
+    } catch (error) {
+      setProxyError(error instanceof Error ? error.message : t('保存代理配置失败。'));
+    } finally {
+      setProxySaving(false);
+    }
+  }, [proxyInput, proxySaving, proxyScheme]);
+
+  const copySplitRules = useCallback(async (format: 'clash' | 'surge' | 'qx', label: string) => {
+    const snippet = formatRuleProxySnippet(format);
+    await Clipboard.setStringAsync(snippet);
+    setProxyError('');
+    setProxyFeedback(t('已复制 {0} 分流规则，粘贴到代理工具规则模式即可免开全局。', { '0': label }));
+  }, []);
+
   const grouped = (provider: NativeProvider) => accounts.filter(account => account.provider === provider);
   const cueRows = grouped('cue');
   const museRows = grouped('muse');
   const connectedAccountCount = accounts.filter(isNativeAccountConnected).length;
-  const boundNativeCount = accounts.filter(account => {
-    const bot = account.botId ? bots.find(row => row.id === account.botId) : undefined;
-    const binding = bot?.nativeBinding || account.botBinding;
-    return Boolean(binding && hasNativeSession(binding));
-  }).length;
+  const boundNativeCount = useMemo(() => {
+    const ids = new Set<string>();
+    for (const account of accounts) {
+      for (const linked of account.linkedBots || []) {
+        if (hasNativeSession(linked)) ids.add(linked.id);
+      }
+      if (account.botBinding && hasNativeSession(account.botBinding)) ids.add(account.botBinding.id);
+    }
+    for (const bot of bots) {
+      if (bot.nativeBinding && hasNativeSession(bot.nativeBinding)) ids.add(bot.id);
+    }
+    return ids.size;
+  }, [accounts, bots]);
   const relayReadyCount = bots.filter(bot => bot.nativeBinding && hasNativeSession(bot.nativeBinding) && bot.nativeBinding.crossSpace !== false).length;
   const codexBot = bots.find(bot => bot.capabilities?.includes('codex-supervisor'));
   const codexProjects = codexSidebar ? orderCodexSidebar(codexSidebar) : [];
@@ -339,6 +519,126 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     { id: 'cue', label: 'Cue', count: cueRows.length, icon: 'cue' },
     { id: 'codex', label: 'Codex', count: codexProjects.length, icon: 'codex' },
   ];
+
+  const renderDraftEditor = (currentDraft: BotDraft) => {
+    const editingExisting = Boolean(findExistingBotForDraft(currentDraft));
+    return (
+      <View
+        testID="native-bot-draft-card"
+        style={{
+          marginTop: 4,
+          padding: 13,
+          borderRadius: 16,
+          backgroundColor: subtlePillBg,
+          borderWidth: 1,
+          borderColor: `${bluePillInk}33`,
+          gap: 11,
+        }}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: C.text, fontSize: 14.5, fontWeight: '700' }}>
+            {editingExisting ? t('编辑 Bot') : t('创建 Bot')}
+          </Text>
+          <PlatformTagPill kind={currentDraft.provider} label={currentDraft.provider === 'cue' ? 'Cue' : 'Muse'} />
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
+          <Bloub shape={currentDraft.shape} color={currentDraft.color} size={42} />
+          <TextInput
+            accessibilityLabel={t('Bot 名称')}
+            value={currentDraft.name}
+            onChangeText={name => setDraft(current => current ? { ...current, name } : current)}
+            editable={!savingDraft}
+            placeholder={t('Bot 名称')}
+            placeholderTextColor={C.text2}
+            style={{
+              flex: 1,
+              color: C.text,
+              backgroundColor: surface,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: C.line,
+              paddingHorizontal: 11,
+              paddingVertical: 8,
+              fontSize: 14,
+            }}
+          />
+        </View>
+        <TextInput
+          accessibilityLabel={t('部门 / 分组')}
+          value={currentDraft.section}
+          onChangeText={section => setDraft(current => current ? { ...current, section } : current)}
+          editable={!savingDraft}
+          placeholder={t('部门 / 分组')}
+          placeholderTextColor={C.text2}
+          style={{
+            color: C.text,
+            backgroundColor: surface,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: C.line,
+            paddingHorizontal: 11,
+            paddingVertical: 8,
+            fontSize: 13.5,
+          }}
+        />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 9 }}>
+          {['#2563eb', '#8b5cf6', '#10b981', '#ef4444', '#f97316', '#ec4899'].map(color => (
+            <Pressable
+              key={color}
+              accessibilityRole="button"
+              accessibilityLabel={color}
+              onPress={() => setDraft(current => current ? { ...current, color } : current)}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 14,
+                backgroundColor: color,
+                borderWidth: currentDraft.color === color ? 3 : 0,
+                borderColor: C.text,
+              }}
+            />
+          ))}
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {SHAPES.map(option => (
+            <Pressable
+              key={option.id}
+              accessibilityRole="button"
+              accessibilityLabel={option.id}
+              onPress={() => setDraft(current => current ? { ...current, shape: option.id } : current)}
+              style={{
+                padding: 5,
+                borderWidth: currentDraft.shape === option.id ? 1.5 : 1,
+                borderColor: currentDraft.shape === option.id ? bluePillInk : 'transparent',
+                backgroundColor: currentDraft.shape === option.id ? surface : 'transparent',
+                borderRadius: 10,
+              }}
+            >
+              <Bloub shape={option.id} color={currentDraft.color} size={26} />
+            </Pressable>
+          ))}
+        </View>
+        {draftError ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{draftError}</Text> : null}
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <PrimaryButton
+              label={t('取消')}
+              tone="quiet"
+              disabled={savingDraft}
+              onPress={() => { setDraft(null); setDraftError(''); setDraftErrorAccountKey(''); }}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <PrimaryButton
+              label={savingDraft ? t('正在处理…') : editingExisting ? t('保存更改') : t('创建 Bot')}
+              disabled={savingDraft || !currentDraft.name.trim()}
+              onPress={() => void saveBot()}
+            />
+          </View>
+        </View>
+      </View>
+    );
+  };
 
   const renderProvider = (provider: NativeProvider, label: string, domain: string) => {
     const rows = grouped(provider);
@@ -395,19 +695,63 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const count = provider === 'cue' ? account.agents?.length || 0 : account.sessions?.length || 0;
             const quota = nativeQuotaLabel(account.quota as any);
             const quotaPercent = nativeQuotaRemainingPercent(account.quota as any);
-            const bot = account.botId ? bots.find(row => row.id === account.botId) : undefined;
-            const binding = bot?.nativeBinding || account.botBinding;
-            const bindingId = bot?.id || binding?.id;
+            const linkedBindings = (account.linkedBots && account.linkedBots.length > 0)
+              ? account.linkedBots
+              : (account.botBinding ? [account.botBinding] : []);
+            const primaryBinding = linkedBindings.find(hasNativeSession) || linkedBindings[0];
+            const primaryBot = primaryBinding
+              ? (bots.find(row => row.id === primaryBinding.id) || bots.find(row => row.nativeBinding?.provider === provider && row.nativeBinding.accountId === account.accountId))
+              : (account.botId ? bots.find(row => row.id === account.botId) : undefined);
+            const binding = primaryBot?.nativeBinding || primaryBinding;
+            const bindingId = primaryBot?.id || binding?.id;
             const canOpenBot = Boolean(binding && bindingId && hasNativeSession(binding));
             const targets = nativeAccountTargets(provider, account);
-            const canCreateBot = targets.length > 0 || (provider === 'muse' && Boolean(account.sessionStoreId));
+            const canCreateBot = targets.length > 0 || (provider === 'muse' && connected);
             const busyRow = creatingAccountId === rowKey || syncingAccountKey === rowKey;
             const confirmingSignOut = confirmSignOutKey === rowKey;
-            const baseTitle = account.displayName && account.displayName !== 'Cue' && account.displayName !== 'Muse'
+            const accountEmail = account.email || linkedBindings.find(row => row.accountEmail)?.accountEmail || '';
+            const genericName = !account.displayName || account.displayName === 'Cue' || account.displayName === 'Muse' || (accountEmail && account.displayName === accountEmail);
+            const baseTitle = !genericName
               ? account.displayName
               : (provider === 'cue' ? 'Cue (Manus)' : 'Meta Muse');
             const titleText = quotaPercent != null ? `${baseTitle}  (${quotaPercent})` : baseTitle;
-            const identityLine = account.email || domain;
+            const rowDraft = draft && draft.provider === provider && draft.accountId === account.accountId ? draft : null;
+            const rowError = !rowDraft && draftError && draftErrorAccountKey === rowKey ? draftError : '';
+            const cueAgentRows = provider === 'cue' ? (() => {
+              const items: Array<{ id: string; name: string; binding?: NativeBinding; bot?: typeof bots[number]; color: string; shape: BloubShape }> = [];
+              const seenAgentIds = new Set<string>();
+              for (const target of targets) {
+                seenAgentIds.add(target.id);
+                const matchedBinding = linkedBindings.find(row => row.agentId === target.id)
+                  || (targets.length === 1 && linkedBindings.length === 1 && !linkedBindings[0].agentId ? linkedBindings[0] : undefined);
+                const matchedBot = matchedBinding
+                  ? bots.find(row => row.id === matchedBinding.id)
+                  : bots.find(row => row.nativeBinding?.provider === 'cue' && row.nativeBinding.accountId === account.accountId && row.nativeBinding.agentId === target.id);
+                items.push({
+                  id: target.id,
+                  name: matchedBot?.name || matchedBinding?.name || target.name,
+                  binding: matchedBot?.nativeBinding || matchedBinding,
+                  bot: matchedBot,
+                  color: matchedBot?.color || matchedBinding?.avatarColor || target.avatarColor || '#2563eb',
+                  shape: matchedBot?.shape || matchedBinding?.avatarShape || target.avatarShape || 'cercle',
+                });
+              }
+              for (const linked of linkedBindings) {
+                if (linked.agentId && seenAgentIds.has(linked.agentId)) continue;
+                const matchedBot = bots.find(row => row.id === linked.id);
+                items.push({
+                  id: linked.agentId || linked.id,
+                  name: matchedBot?.name || linked.name,
+                  binding: matchedBot?.nativeBinding || linked,
+                  bot: matchedBot,
+                  color: matchedBot?.color || linked.avatarColor || '#2563eb',
+                  shape: matchedBot?.shape || linked.avatarShape || 'cercle',
+                });
+              }
+              return items;
+            })() : [];
+            const boundCueCount = cueAgentRows.filter(item => item.binding && hasNativeSession(item.binding)).length;
+            const unboundCueCount = cueAgentRows.filter(item => !item.binding || !hasNativeSession(item.binding)).length;
 
             return (
               <View key={rowKey}>
@@ -431,14 +775,16 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           <PlatformTagPill kind={provider} label={label} />
                         </View>
                         <Text numberOfLines={1} style={{ color: C.text2, fontSize: 13 }}>
-                          {t('手机独立直连')} · {identityLine}
+                          {t('手机独立直连')} · <Text style={{ color: accountEmail ? C.text : C.text2, fontWeight: accountEmail ? '500' : '400' }}>{accountEmail || domain}</Text>
                         </Text>
                         <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
                           <Text style={{ color: connected ? emeraldInk : '#d97706', fontWeight: '600' }}>
                             {connected ? t('已连接') : t('需重新授权')}
                           </Text>
                           {` · ${count} ${t(provider === 'cue' ? '个 Cue Agent' : '个原生会话')}${quota ? ` · ${quota}` : ''}`}
-                          {binding ? ` · ${binding.name}` : ` · ${t('尚未创建 Bot')}`}
+                          {provider === 'cue' && boundCueCount > 1
+                            ? ` · ${t('已建 {0} 个 Bot', { '0': String(boundCueCount) })}`
+                            : binding ? ` · ${binding.name}` : ` · ${t('尚未创建 Bot')}`}
                         </Text>
                         {quotaPercent != null ? (
                           <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3.5, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden', marginTop: 3 }}>
@@ -470,112 +816,166 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                     ) : null}
                   </View>
 
-                {provider === 'cue' && targets.length > 0 ? (
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingLeft: 60 }}>
-                    {targets.map(target => {
-                      const activeTarget = binding?.agentId === target.id;
-                      const switching = switchingAgentKey === `${bindingId}:${target.id}`;
-                      return (
-                        <Pressable
-                          key={target.id}
-                          accessibilityRole="button"
-                          disabled={switching || !bindingId}
-                          onPress={() => {
-                            if (bindingId && !activeTarget) {
-                              void switchAccountTarget(bindingId, target.id);
-                            } else if (bindingId) {
-                              navigation.navigate('Chat', { threadId: `bot:${bindingId}` });
-                            }
-                          }}
-                          style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 5,
-                            paddingHorizontal: 9,
-                            paddingVertical: 4.5,
-                            borderRadius: 999,
-                            backgroundColor: activeTarget ? bluePillBg : subtlePillBg,
-                            borderWidth: 1,
-                            borderColor: activeTarget ? `${bluePillInk}33` : C.line,
-                            opacity: pressed ? 0.72 : 1,
-                          })}
-                        >
-                          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: activeTarget ? '#10b981' : C.text2, opacity: activeTarget ? 1 : 0.4 }} />
-                          <Text numberOfLines={1} style={{ color: activeTarget ? bluePillInk : C.text2, fontSize: 11.5, fontWeight: activeTarget ? '600' : '500', maxWidth: 150 }}>
-                            {target.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : null}
+                  {creatingAccountId === rowKey && creatingHint ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11, paddingVertical: 8, borderRadius: 12, backgroundColor: bluePillBg }}>
+                      <ActivityIndicator size="small" color={bluePillInk} />
+                      <Text style={{ color: bluePillInk, fontSize: 12, flex: 1 }}>{creatingHint}</Text>
+                    </View>
+                  ) : null}
 
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingLeft: 60 }}>
-                  {connected ? (
-                    <>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('同步 {0}', { '0': account.displayName || label })}
-                        disabled={busyRow}
-                        onPress={() => void syncOneAccount(provider, account)}
-                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
-                      >
-                        <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>
-                          {syncingAccountKey === rowKey ? t('正在同步…') : t('立即同步')}
-                        </Text>
-                      </Pressable>
-                      {binding ? (
+                  {provider === 'cue' && cueAgentRows.length > 0 ? (
+                    <View
+                      testID={`cue-account-bots-${account.accountId}`}
+                      style={{
+                        marginLeft: 60,
+                        borderRadius: 14,
+                        backgroundColor: subtlePillBg,
+                        borderWidth: 1,
+                        borderColor: C.line,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {cueAgentRows.map((item, agentIndex) => {
+                        const itemId = item.bot?.id || item.binding?.id;
+                        const itemBound = Boolean(item.binding && itemId && hasNativeSession(item.binding));
+                        return (
+                          <View key={item.id}>
+                            {agentIndex > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginLeft: 44 }} /> : null}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 8, gap: 9 }}>
+                              <Bloub shape={item.shape} color={item.color} size={26} />
+                              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                <Text numberOfLines={1} style={{ color: C.text, fontSize: 13, fontWeight: '600' }}>
+                                  {item.name}
+                                </Text>
+                                <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11 }}>
+                                  {itemBound
+                                    ? (item.binding?.section || t('已添加到对话列表'))
+                                    : t('未添加到对话')}
+                                </Text>
+                              </View>
+                              {itemBound && itemId ? (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('编辑 {0}', { '0': item.name })}
+                                    disabled={savingDraft}
+                                    onPress={() => void openBot('cue', account, item.id)}
+                                    style={({ pressed }) => ({ paddingHorizontal: 8, paddingVertical: 4.5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                                  >
+                                    <Text style={{ color: C.text2, fontSize: 11, fontWeight: '500' }}>{t('编辑')}</Text>
+                                  </Pressable>
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('打开 {0}', { '0': item.name })}
+                                    onPress={() => navigation.navigate('Chat', { threadId: `bot:${itemId}` })}
+                                    style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 4.5, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                                  >
+                                    <Text style={{ color: bluePillInk, fontSize: 11, fontWeight: '600' }}>{t('对话')}</Text>
+                                  </Pressable>
+                                </View>
+                              ) : (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={t('添加 {0} 到对话', { '0': item.name })}
+                                  disabled={busyRow || savingDraft}
+                                  onPress={() => void openBot('cue', account, item.id)}
+                                  style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 4.5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
+                                >
+                                  <Text style={{ color: activePillInk, fontSize: 11, fontWeight: '600' }}>{t('绑定 Bot')}</Text>
+                                </Pressable>
+                              )}
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingLeft: 60 }}>
+                    {connected ? (
+                      <>
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={t(canOpenBot ? '编辑 Bot 名称与头像' : '重新绑定 Bot 会话')}
-                          disabled={savingDraft || (!canCreateBot && canOpenBot)}
-                          onPress={() => void openBot(provider, account)}
+                          accessibilityLabel={t('同步 {0}', { '0': account.displayName || label })}
+                          disabled={busyRow}
+                          onPress={() => void syncOneAccount(provider, account)}
                           style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
                         >
-                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('编辑 Bot')}</Text>
+                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>
+                            {syncingAccountKey === rowKey ? t('正在同步…') : t('立即同步')}
+                          </Text>
                         </Pressable>
-                      ) : null}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('授权 / 管理账号')}
-                        onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
-                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
-                      >
-                        <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('授权 / 管理账号')}</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={confirmingSignOut ? t('确认退出授权') : t('退出授权')}
-                        disabled={busyRow}
-                        onPress={() => void signOutOneAccount(provider, account)}
-                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: confirmingSignOut ? `${C.red}1f` : subtlePillBg }}
-                      >
-                        <Text style={{ color: confirmingSignOut ? C.red : C.text2, fontSize: 11.5, fontWeight: confirmingSignOut ? '600' : '500' }}>
-                          {confirmingSignOut ? t('再次点击确认退出') : t('退出授权')}
-                        </Text>
-                      </Pressable>
-                    </>
-                  ) : (
-                    <>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('重新登录')}
-                        onPress={() => openProvider(provider, account.accountId, undefined, false, 'web')}
-                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: '#f59e0b22' }}
-                      >
-                        <Text style={{ color: '#d97706', fontSize: 11.5, fontWeight: '600' }}>{t('重新登录')}</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('导入凭据重新授权')}
-                        onPress={() => openProvider(provider, account.accountId, undefined, false, 'import')}
-                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
-                      >
-                        <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
-                      </Pressable>
-                    </>
-                  )}
-                </View>
+                        {provider === 'cue' && unboundCueCount > 0 ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('一键添加全部 Cue Bot')}
+                            disabled={busyRow}
+                            onPress={() => void bindAllCueAgents(account)}
+                            style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: bluePillBg }}
+                          >
+                            <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('添加全部 Bot')}</Text>
+                          </Pressable>
+                        ) : null}
+                        {binding && provider === 'muse' ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t(canOpenBot ? '编辑 Bot 名称与头像' : '重新绑定 Bot 会话')}
+                            disabled={savingDraft || (!canCreateBot && canOpenBot)}
+                            onPress={() => void openBot(provider, account)}
+                            style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
+                          >
+                            <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('编辑 Bot')}</Text>
+                          </Pressable>
+                        ) : null}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('授权 / 管理账号')}
+                          onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
+                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
+                        >
+                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('授权 / 管理账号')}</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={confirmingSignOut ? t('确认退出授权') : t('退出授权')}
+                          disabled={busyRow}
+                          onPress={() => void signOutOneAccount(provider, account)}
+                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: confirmingSignOut ? `${C.red}1f` : subtlePillBg }}
+                        >
+                          <Text style={{ color: confirmingSignOut ? C.red : C.text2, fontSize: 11.5, fontWeight: confirmingSignOut ? '600' : '500' }}>
+                            {confirmingSignOut ? t('再次点击确认退出') : t('退出授权')}
+                          </Text>
+                        </Pressable>
+                      </>
+                    ) : (
+                      <>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('重新登录')}
+                          onPress={() => openProvider(provider, account.accountId, undefined, false, 'web')}
+                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: '#f59e0b22' }}
+                        >
+                          <Text style={{ color: '#d97706', fontSize: 11.5, fontWeight: '600' }}>{t('重新登录')}</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('导入凭据重新授权')}
+                          onPress={() => openProvider(provider, account.accountId, undefined, false, 'import')}
+                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
+                        >
+                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
+                        </Pressable>
+                      </>
+                    )}
+                  </View>
+
+                  {rowError ? (
+                    <View style={{ paddingHorizontal: 11, paddingVertical: 9, borderRadius: 12, backgroundColor: redSoftBg, borderWidth: 1, borderColor: `${C.red}33` }}>
+                      <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12, lineHeight: 17 }}>{rowError}</Text>
+                    </View>
+                  ) : null}
+
+                  {rowDraft ? renderDraftEditor(rowDraft) : null}
                 </View>
               </View>
             );
@@ -604,6 +1004,13 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       </View>
     );
   };
+
+  const draftVisibleInProvider = Boolean(
+    draft &&
+      ((draft.provider === 'cue' && (filter === 'all' || filter === 'cue')) ||
+        (draft.provider === 'muse' && (filter === 'all' || filter === 'muse'))) &&
+      accounts.some(row => row.provider === draft.provider && row.accountId === draft.accountId),
+  );
 
   return (
     <Page title={t('账号管理')}>
@@ -668,6 +1075,178 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
           </View>
         </View>
 
+        <View
+          testID="native-proxy-card"
+          style={{
+            borderRadius: 18,
+            backgroundColor: surface,
+            borderWidth: 1,
+            borderColor: proxyConfig.enabled ? `${bluePillInk}44` : C.line,
+            overflow: 'hidden',
+            ...cardShadow,
+          }}
+        >
+          <Pressable
+            testID="native-proxy-toggle"
+            accessibilityRole="button"
+            accessibilityState={{ expanded: proxyExpanded }}
+            onPress={() => setProxyExpanded(value => !value)}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              paddingHorizontal: 14,
+              paddingVertical: 11,
+              opacity: pressed ? 0.78 : 1,
+            })}
+          >
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: proxyConfig.enabled ? '#2563eb' : '#10b981' }} />
+            <View style={{ flex: 1, gap: 1, minWidth: 0 }}>
+              <Text numberOfLines={1} style={{ color: C.text, fontSize: 13.5, fontWeight: '600' }}>
+                {t('规则分流与独立网络代理')}
+              </Text>
+              <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
+                {proxyConfig.enabled
+                  ? t('仅本应用代理已启用 · {0}', { '0': formatNativeProxyAddress(proxyConfig) })
+                  : t('免开全局代理 · 已优化规则模式，可点此复制分流或填本地端口')}
+              </Text>
+            </View>
+            <View style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: proxyConfig.enabled ? bluePillBg : subtlePillBg }}>
+              <Text style={{ color: proxyConfig.enabled ? bluePillInk : C.text2, fontSize: 11.5, fontWeight: '600' }}>
+                {proxyExpanded ? t('收起') : t('配置')}
+              </Text>
+            </View>
+          </Pressable>
+
+          {proxyExpanded ? (
+            <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, padding: 13, gap: 10 }}>
+              <Text style={{ color: C.text2, fontSize: 12, lineHeight: 17 }}>
+                {t('无需再开系统全局代理：可直接复制下方域名分流规则到规则模式，或填写本机代理端口，仅让 Cue 与 Muse 走独立代理通道。')}
+              </Text>
+
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('方式一：一键复制规则模式分流（推荐）')}</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void copySplitRules('clash', 'Clash / Stash')}
+                    style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                  >
+                    <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('复制 Clash / Stash 规则')}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void copySplitRules('surge', 'Shadowrocket / Surge')}
+                    style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                  >
+                    <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>{t('复制 Shadowrocket / Surge')}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void copySplitRules('qx', 'Quantumult X')}
+                    style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                  >
+                    <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>{t('复制 Quantumult X')}</Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line }} />
+
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('方式二：应用内独立代理（仅作用于 Cue / Muse）')}</Text>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {(['http', 'socks5'] as const).map(item => {
+                    const selected = proxyScheme === item;
+                    return (
+                      <Pressable
+                        key={item}
+                        accessibilityRole="button"
+                        onPress={() => setProxyScheme(item)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 5,
+                          borderRadius: 999,
+                          backgroundColor: selected ? activePillBg : subtlePillBg,
+                        }}
+                      >
+                        <Text style={{ color: selected ? activePillInk : C.text2, fontSize: 11.5, fontWeight: '600' }}>
+                          {item.toUpperCase()}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <TextInput
+                  testID="native-proxy-input"
+                  accessibilityLabel={t('独立代理地址')}
+                  value={proxyInput}
+                  onChangeText={setProxyInput}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder={t('例如 127.0.0.1:7890 或 socks5://127.0.0.1:1080')}
+                  placeholderTextColor={C.text2}
+                  style={{
+                    color: C.text,
+                    backgroundColor: subtlePillBg,
+                    borderRadius: 11,
+                    borderWidth: 1,
+                    borderColor: C.line,
+                    paddingHorizontal: 11,
+                    paddingVertical: 9,
+                    fontSize: 13,
+                  }}
+                />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {PROXY_PRESETS.map(preset => (
+                    <Pressable
+                      key={preset.label}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setProxyScheme(preset.scheme);
+                        setProxyInput(preset.value);
+                      }}
+                      style={({ pressed }) => ({
+                        paddingHorizontal: 9,
+                        paddingVertical: 4.5,
+                        borderRadius: 999,
+                        backgroundColor: subtlePillBg,
+                        borderWidth: 1,
+                        borderColor: C.line,
+                        opacity: pressed ? 0.72 : 1,
+                      })}
+                    >
+                      <Text style={{ color: C.text2, fontSize: 11 }}>{preset.label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {proxyConfig.enabled ? (
+                    <View style={{ flex: 1 }}>
+                      <PrimaryButton
+                        label={t('关闭代理')}
+                        tone="quiet"
+                        disabled={proxySaving}
+                        onPress={() => void saveProxy('')}
+                      />
+                    </View>
+                  ) : null}
+                  <View style={{ flex: 1 }}>
+                    <PrimaryButton
+                      label={proxySaving ? t('正在应用…') : t('保存并生效')}
+                      disabled={proxySaving || (!proxyInput.trim() && !proxyConfig.enabled)}
+                      onPress={() => void saveProxy()}
+                    />
+                  </View>
+                </View>
+              </View>
+
+              {proxyFeedback ? <Text style={{ color: emeraldInk, fontSize: 12, fontWeight: '500' }}>{proxyFeedback}</Text> : null}
+              {proxyError ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{proxyError}</Text> : null}
+            </View>
+          ) : null}
+        </View>
+
         {connection.status === 'connected' && relayReadyCount > 0 ? (
           <View testID="native-relay-ready-pill" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 14, backgroundColor: emeraldBg }}>
             <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#10b981' }} />
@@ -696,7 +1275,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
         {filter === 'all' || filter === 'codex' ? (
           <View style={{ gap: 8 }}>
             <SectionLabel>{t('Codex 工作区 · Magpie')}</SectionLabel>
-            <View style={{ borderRadius: 20, backgroundColor: surface, borderWidth: 1, borderColor: C.line, overflow: 'hidden' }}>
+            <View style={{ borderRadius: 20, backgroundColor: surface, borderWidth: 1, borderColor: C.line, overflow: 'hidden', ...cardShadow }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 }}>
                 <PlatformIconTile kind="codex" size={46} status={connection.status === 'connected' ? 'online' : 'offline'} ringColor={surface} />
                 <View style={{ flex: 1, gap: 2 }}>
@@ -778,37 +1357,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
           </View>
         ) : null}
 
-        {draft ? (
-          <Card>
-            <View style={{ padding: 14, gap: 12 }}>
-              <Text style={{ color: C.text, fontSize: 16, fontWeight: '700' }}>{bots.some(row => row.nativeBinding?.provider === draft.provider && row.nativeBinding.accountId === draft.accountId) ? t('编辑 Bot') : t('创建 Bot')}</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                <Bloub shape={draft.shape} color={draft.color} size={44} />
-                <TextInput accessibilityLabel={t('Bot 名称')} value={draft.name} onChangeText={name => setDraft(current => current ? { ...current, name } : current)} editable={!savingDraft} placeholder={t('Bot 名称')} placeholderTextColor={C.text2} style={{ flex: 1, color: C.text, borderBottomWidth: 1, borderBottomColor: C.line, paddingVertical: 8 }} />
-              </View>
-              <TextInput accessibilityLabel={t('部门 / 分组')} value={draft.section} onChangeText={section => setDraft(current => current ? { ...current, section } : current)} editable={!savingDraft} placeholder={t('部门 / 分组')} placeholderTextColor={C.text2} style={{ color: C.text, borderBottomWidth: 1, borderBottomColor: C.line, paddingVertical: 8 }} />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 9 }}>
-                {['#2563eb', '#8b5cf6', '#10b981', '#ef4444', '#f97316', '#ec4899'].map(color => (
-                  <Pressable key={color} accessibilityRole="button" accessibilityLabel={color} onPress={() => setDraft(current => current ? { ...current, color } : current)} style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: color, borderWidth: draft.color === color ? 3 : 0, borderColor: C.text }} />
-                ))}
-              </View>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                {SHAPES.map(option => (
-                  <Pressable key={option.id} accessibilityRole="button" accessibilityLabel={option.id} onPress={() => setDraft(current => current ? { ...current, shape: option.id } : current)} style={{ padding: 6, borderWidth: draft.shape === option.id ? 1 : 0, borderColor: bluePillInk, borderRadius: 9 }}>
-                    <Bloub shape={option.id} color={draft.color} size={28} />
-                  </Pressable>
-                ))}
-              </View>
-              {draftError ? <Text accessibilityRole="alert" style={{ color: C.red }}>{draftError}</Text> : null}
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <View style={{ flex: 1 }}><PrimaryButton label={t('取消')} tone="quiet" disabled={savingDraft} onPress={() => { setDraft(null); setDraftError(''); }} /></View>
-                <View style={{ flex: 1 }}><PrimaryButton label={savingDraft ? t('正在处理…') : bots.some(row => row.nativeBinding?.provider === draft.provider && row.nativeBinding.accountId === draft.accountId) ? t('保存更改') : t('创建 Bot')} disabled={savingDraft || !draft.name.trim()} onPress={() => void saveBot()} /></View>
-              </View>
-            </View>
-          </Card>
-        ) : null}
-
-        {draftError && !draft ? <Hint>{draftError}</Hint> : null}
+        {draft && !draftVisibleInProvider ? <Card><View style={{ padding: 10 }}>{renderDraftEditor(draft)}</View></Card> : null}
+        {draftError && !draft && !draftErrorAccountKey ? <Hint>{draftError}</Hint> : null}
         <PrimaryButton label={t('刷新账号列表')} tone="quiet" onPress={() => void refresh()} />
         {accounts.length > 0 ? <Hint>{t('账号登录状态由手机本机保存；账号不可用时可进入对应平台重新授权。')}</Hint> : null}
       </ScrollView>

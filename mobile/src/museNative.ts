@@ -3,6 +3,7 @@ import { EventEmitter, requireNativeModule } from 'expo-modules-core';
 export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
 
 type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
+type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };
 
 type MuseModule = {
   request(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
@@ -14,6 +15,7 @@ type MuseModule = {
   hasLoginSession(storeId: string): Promise<boolean>;
   hasAuthCookie(storeId: string): Promise<boolean>;
   importSessionCookies(storeId: string, entries: MuseCookieEntry[]): Promise<void>;
+  setProxyConfig(config: NativeProxyPayload): Promise<void>;
   quotaAction(accountId: string): Promise<{ status: number; body: string }>;
   gatewayRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   gatewayStream(accountId: string, path: string, method: string, body: string | null, requestId: string): Promise<{ status: number; body: string }>;
@@ -28,7 +30,7 @@ type MuseModule = {
 
 const unavailable = async () => { throw new Error('Muse account access is only available in the iOS app.'); };
 const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModule>('HermesMuse') : {
-  request: unavailable as MuseModule['request'], currentRequest: unavailable as MuseModule['currentRequest'], stagedRequest: unavailable as MuseModule['stagedRequest'], selectLoginSession: unavailable as MuseModule['selectLoginSession'], clearLoginSession: async () => undefined, removeLoginStore: async () => undefined, hasLoginSession: async () => false, hasAuthCookie: async () => false, importSessionCookies: unavailable as MuseModule['importSessionCookies'], captureAccount: unavailable as MuseModule['captureAccount'],
+  request: unavailable as MuseModule['request'], currentRequest: unavailable as MuseModule['currentRequest'], stagedRequest: unavailable as MuseModule['stagedRequest'], selectLoginSession: unavailable as MuseModule['selectLoginSession'], clearLoginSession: async () => undefined, removeLoginStore: async () => undefined, hasLoginSession: async () => false, hasAuthCookie: async () => false, importSessionCookies: unavailable as MuseModule['importSessionCookies'], setProxyConfig: async () => undefined, captureAccount: unavailable as MuseModule['captureAccount'],
   commitStagedAccount: unavailable as MuseModule['commitStagedAccount'], discardStagedAccount: unavailable as MuseModule['discardStagedAccount'],
   quotaAction: unavailable as MuseModule['quotaAction'],
   gatewayRequest: unavailable as MuseModule['gatewayRequest'],
@@ -59,9 +61,23 @@ export function museSessions(value: unknown): { id: string; title: string; previ
     break;
   }
   const root = payload && typeof payload === 'object' ? payload as Record<string, any> : {};
-  const rows = Array.isArray(root.sessions) ? root.sessions : Array.isArray(root.items) ? root.items : Array.isArray(root.results) ? root.results : Array.isArray(payload) ? payload : [];
+  const rows = Array.isArray(root.sessions)
+    ? root.sessions
+    : Array.isArray(root.items)
+      ? root.items
+      : Array.isArray(root.results)
+        ? root.results
+        : Array.isArray(root.threads)
+          ? root.threads
+          : Array.isArray(root.conversations)
+            ? root.conversations
+            : Array.isArray(root.chat_sessions)
+              ? root.chat_sessions
+              : Array.isArray(payload)
+                ? payload
+                : [];
   return rows.map((row: any) => ({
-    id: String(row.id || row.session_id || row.sessionId || ''),
+    id: String(row.id || row.session_id || row.sessionId || row.thread_id || row.threadId || row.conversation_id || row.conversationId || ''),
     title: String(row.title || row.name || row.display_title || row.displayTitle || 'Muse session'),
     preview: String(row.preview || row.snippet || row.last_message_preview || row.subtitle || ''),
   })).filter((row: any) => row.id);
@@ -76,13 +92,13 @@ export function extractMuseStartedSessionId(value: unknown): string | null {
     if (Array.isArray(candidate) || typeof candidate !== 'object') return null;
     const row = candidate as Record<string, unknown>;
     if (row.ok === false || row.success === false || row.error) return null;
-    for (const key of ['result', 'data', 'session', 'thread']) {
+    for (const key of ['result', 'data', 'session', 'thread', 'conversation']) {
       if (!(key in row)) continue;
       const id = visit(row[key], depth + 1);
       if (id) return id;
       if (key === 'result' || key === 'data') return null;
     }
-    for (const key of ['session_id', 'sessionId', 'thread_id', 'threadId', 'id']) {
+    for (const key of ['session_id', 'sessionId', 'thread_id', 'threadId', 'conversation_id', 'conversationId', 'id']) {
       const id = row[key];
       if (typeof id === 'string' && id.trim()) return id.trim();
     }
@@ -92,18 +108,26 @@ export function extractMuseStartedSessionId(value: unknown): string | null {
 }
 
 export async function listMuseAccountSessions(accountId: string): Promise<ReturnType<typeof museSessions>> {
-  const response = await museNative.gatewayRequest(accountId, '/api/session/list', 'GET', null);
-  if (response.status < 200 || response.status >= 300) throw new Error(`Muse 会话列表读取失败（HTTP ${response.status}）。`);
-  const data: unknown = JSON.parse(response.body);
-  let payload = data;
-  for (let depth = 0; depth < 4 && payload && typeof payload === 'object'; depth++) {
-    if (Array.isArray(payload)) return museSessions(data);
-    const row = payload as Record<string, unknown>;
-    if (row.ok === false || row.success === false || row.error) break;
-    if (['sessions', 'items', 'results'].some(key => Array.isArray(row[key]))) return museSessions(data);
-    payload = row.result ?? row.data;
+  const paths = ['/api/session/list', '/session/list', '/api/sessions'];
+  let lastStatus = 0;
+  for (const path of paths) {
+    const response = await museNative.gatewayRequest(accountId, path, 'GET', null);
+    lastStatus = response.status;
+    if (response.status >= 200 && response.status < 300) {
+      const data: unknown = JSON.parse(response.body);
+      let payload = data;
+      for (let depth = 0; depth < 4 && payload && typeof payload === 'object'; depth++) {
+        if (Array.isArray(payload)) return museSessions(data);
+        const row = payload as Record<string, unknown>;
+        if (row.ok === false || row.success === false || row.error) break;
+        if (['sessions', 'items', 'results', 'threads', 'conversations', 'chat_sessions'].some(key => Array.isArray(row[key]))) return museSessions(data);
+        payload = row.result ?? row.data;
+      }
+      return museSessions(data);
+    }
+    if (response.status !== 404 && response.status !== 405) break;
   }
-  throw new Error('Muse 未返回有效的会话列表，未创建新会话。');
+  throw new Error(`Muse 会话列表读取失败（HTTP ${lastStatus || '未知'}）。`);
 }
 
 export async function createMuseAccountSession(
@@ -112,19 +136,24 @@ export async function createMuseAccountSession(
 ): Promise<string> {
   const candidates = [
     { path: '/api/session/start', body: { method: '/api/session/start' } },
+    { path: '/api/session/start', body: {} },
     { path: '/session/start', body: { method: '/api/session/start' } },
+    { path: '/api/session/create', body: {} },
+    { path: '/api/sessions', body: {} },
   ];
   let lastStatus = 0;
+  let lastSnippet = '';
   for (const candidate of candidates) {
     const response = await gatewayRequest(accountId, candidate.path, 'POST', JSON.stringify(candidate.body));
     lastStatus = response.status;
+    lastSnippet = (response.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
     if (response.status >= 200 && response.status < 300) {
       const body = museJson(response.body);
       const sessionId = extractMuseStartedSessionId(body);
       if (sessionId && sessionId !== accountId) return sessionId;
       throw new Error('Muse 创建会话没有返回有效会话 ID。');
     }
-    if (response.status !== 404 && response.status !== 405) break;
+    if (response.status !== 404 && response.status !== 405 && response.status !== 400) break;
   }
-  throw new Error(`Muse 创建会话失败（HTTP ${lastStatus || '未知'}）。`);
+  throw new Error(`Muse 创建会话失败（HTTP ${lastStatus || '未知'}${lastSnippet ? `：${lastSnippet}` : ''}）。`);
 }

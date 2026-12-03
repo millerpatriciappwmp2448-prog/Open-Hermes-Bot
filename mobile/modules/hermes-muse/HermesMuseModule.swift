@@ -1,19 +1,79 @@
 import ExpoModulesCore
 import Foundation
+import Network
 import Security
 import UIKit
 import WebKit
 import CryptoKit
+
+private enum MuseProxySettings {
+  static let enabledKey = "hermes.native.proxy.enabled"
+  static let schemeKey = "hermes.native.proxy.scheme"
+  static let hostKey = "hermes.native.proxy.host"
+  static let portKey = "hermes.native.proxy.port"
+  static let usernameKey = "hermes.native.proxy.username"
+  static let passwordKey = "hermes.native.proxy.password"
+
+  static func save(_ config: [String: Any]) {
+    let defaults = UserDefaults.standard
+    let enabled = (config["enabled"] as? Bool) ?? false
+    let scheme = ((config["scheme"] as? String) ?? "http").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let host = ((config["host"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let port = (config["port"] as? Int) ?? Int((config["port"] as? Double) ?? 0)
+    let username = (config["username"] as? String) ?? ""
+    let password = (config["password"] as? String) ?? ""
+    defaults.set(enabled && !host.isEmpty && port >= 1 && port <= 65535, forKey: enabledKey)
+    defaults.set(scheme == "socks5" ? "socks5" : "http", forKey: schemeKey)
+    defaults.set(host, forKey: hostKey)
+    defaults.set(port, forKey: portKey)
+    defaults.set(username, forKey: usernameKey)
+    defaults.set(password, forKey: passwordKey)
+  }
+
+  @available(iOS 17.0, *)
+  static func configurations() -> [ProxyConfiguration] {
+    let defaults = UserDefaults.standard
+    guard defaults.bool(forKey: enabledKey) else { return [] }
+    let host = (defaults.string(forKey: hostKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let port = defaults.integer(forKey: portKey)
+    guard !host.isEmpty, port >= 1, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return [] }
+    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+    let scheme = (defaults.string(forKey: schemeKey) ?? "http").lowercased()
+    var proxy = scheme == "socks5" ? ProxyConfiguration(socksv5Proxy: endpoint) : ProxyConfiguration(httpCONNECTProxy: endpoint)
+    let username = defaults.string(forKey: usernameKey) ?? ""
+    let password = defaults.string(forKey: passwordKey) ?? ""
+    if !username.isEmpty {
+      proxy.applyCredential(username: username, password: password)
+    }
+    return [proxy]
+  }
+}
 
 @MainActor
 private enum MuseWebsiteDataStoreRegistry {
   private static var cache: [UUID: WKWebsiteDataStore] = [:]
 
   static func store(for identifier: UUID) -> WKWebsiteDataStore {
-    if let existing = cache[identifier] { return existing }
+    if let existing = cache[identifier] {
+      if #available(iOS 17.0, *) {
+        existing.proxyConfigurations = MuseProxySettings.configurations()
+      }
+      return existing
+    }
     let created = WKWebsiteDataStore(forIdentifier: identifier)
+    if #available(iOS 17.0, *) {
+      created.proxyConfigurations = MuseProxySettings.configurations()
+    }
     cache[identifier] = created
     return created
+  }
+
+  static func applyProxyToCachedStores() {
+    guard #available(iOS 17.0, *) else { return }
+    let configs = MuseProxySettings.configurations()
+    for store in cache.values {
+      store.proxyConfigurations = configs
+    }
   }
 
   static func remove(for identifier: UUID) async {
@@ -337,8 +397,26 @@ public final class HermesMuseModule: Module {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
+    if #available(iOS 17.0, *) {
+      configuration.proxyConfigurations = MuseProxySettings.configurations()
+    }
     return URLSession(configuration: configuration)
   }()
+
+  private func rebuildNetworkSessions() {
+    ticketLock.lock()
+    gatewayTickets.removeAll()
+    ticketLock.unlock()
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    if #available(iOS 17.0, *) {
+      configuration.proxyConfigurations = MuseProxySettings.configurations()
+    }
+    let oldSession = accountSession
+    accountSession = URLSession(configuration: configuration)
+    oldSession.finishTasksAndInvalidate()
+  }
 
   public func definition() -> ModuleDefinition {
     Name("HermesMuse")
@@ -440,6 +518,14 @@ public final class HermesMuseModule: Module {
         await self.setCookie(cookie, storeId: storeId)
       }
       await self.cookieMutationGate.release()
+    }
+
+    AsyncFunction("setProxyConfig") { (config: [String: Any]) async -> Void in
+      MuseProxySettings.save(config)
+      await MainActor.run {
+        MuseWebsiteDataStoreRegistry.applyProxyToCachedStores()
+      }
+      self.rebuildNetworkSessions()
     }
 
     AsyncFunction("quotaAction") { (accountId: String) async throws -> [String: Any] in
@@ -633,6 +719,7 @@ public final class HermesMuseModule: Module {
   }
   private static let museUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
   private func applyMuseRequestHeaders(_ request: inout URLRequest, cookieHeader: String, accept: String = "application/json", contentType: String? = "application/json", refererPath: String = "/") {
+    if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
     request.setValue(accept, forHTTPHeaderField: "Accept")
     if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
     request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
@@ -686,6 +773,7 @@ public final class HermesMuseModule: Module {
     for pagePath in ["/settings", "/chat", "/"] {
       guard let pageUrl = URL(string: pagePath, relativeTo: base) else { continue }
       var pageRequest = URLRequest(url: pageUrl); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+      if #available(iOS 14.5, *) { pageRequest.assumesHTTP3Capable = false }
       pageRequest.setValue("text/html", forHTTPHeaderField: "Accept"); pageRequest.timeoutInterval = 20
       guard let (page, response) = try? await accountSession.data(for: pageRequest), (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
       let html = String(decoding: page, as: UTF8.self); let range = NSRange(html.startIndex..., in: html)
@@ -715,6 +803,7 @@ public final class HermesMuseModule: Module {
         for source in batch {
           group.addTask {
             var scriptRequest = URLRequest(url: source)
+            if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
             scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
             scriptRequest.timeoutInterval = 12
             guard let (data, _) = try? await self.accountSession.data(for: scriptRequest) else { return nil }
@@ -765,34 +854,72 @@ public final class HermesMuseModule: Module {
     ticketLock.unlock()
   }
   private func fetchGatewayTicket(accountId: String) async throws -> MuseGatewayTicket {
-    var leaseObj: [String: Any] = [:]
-    var leaseStatus = ""
     var leaseError: Error?
-    for vmType in ["standard", "hatch_vm"] {
-      do {
-        let lease = try await http(accountId: accountId, path: "/api/hatch/lease-vm", method: "POST", body: "{\"vmType\":\"\(vmType)\"}")
-        guard (lease["status"] as? Int ?? 0) >= 200, (lease["status"] as? Int ?? 0) < 300 else {
-          leaseError = error("Muse VM lease request failed", lease["status"] as? Int ?? 503); continue
-        }
-        leaseObj = try json(lease["body"] as? String ?? "{}")
-        leaseStatus = String(leaseObj["status"] as? String ?? "")
-        let candidate = String(leaseObj["gatewayUrl"] as? String ?? "")
-        if leaseStatus == "assigned" && !candidate.isEmpty { break }
-        leaseError = error("Muse VM lease status: \(leaseStatus.isEmpty ? "unknown" : leaseStatus)", 503)
-      } catch { leaseError = error }
-    }
-    let vmName = String(leaseObj["vmName"] as? String ?? "")
-    let gatewayUrl = String(leaseObj["gatewayUrl"] as? String ?? "")
-    let vmId = String(leaseObj["vmId"] as? String ?? Self.vmId(gatewayUrl) ?? vmName)
-    guard leaseStatus == "assigned", !gatewayUrl.isEmpty, !vmId.isEmpty else {
-      if !vmId.isEmpty {
-        _ = try? await http(accountId: accountId, path: "/api/hatch/vm/wake", method: "POST", body: "{\"vm_id\":\"\(vmId)\",\"retry_count\":0}")
+    var vmName = ""
+    var gatewayUrl = ""
+    var vmId = ""
+    var ready = false
+    let readyStatuses: Set<String> = ["assigned", "ready", "running", "active", "allocated", "provisioned", "ok", "healthy"]
+    let wakingStatuses: Set<String> = ["sleeping", "stopped", "suspended", "waking", "starting", "provisioning", "pending"]
+    let leaseBodies = [
+      "{\"vmType\":\"standard\"}",
+      "{\"vmType\":\"hatch_vm\"}",
+      "{\"vmType\":\"hatch_cvm\"}",
+      "{}",
+    ]
+
+    for attempt in 0..<4 {
+      if Task.isCancelled { throw CancellationError() }
+      var sawWakingVm = false
+      for body in leaseBodies {
+        do {
+          let lease = try await http(accountId: accountId, path: "/api/hatch/lease-vm", method: "POST", body: body)
+          let statusCode = lease["status"] as? Int ?? 0
+          guard statusCode >= 200, statusCode < 300 else {
+            leaseError = error("Muse VM lease request failed (HTTP \(statusCode))", statusCode > 0 ? statusCode : 503)
+            continue
+          }
+          let root = try json(lease["body"] as? String ?? "{}")
+          let parsed = (root["data"] as? [String: Any]) ?? (root["vm"] as? [String: Any]) ?? root
+          let status = String(parsed["status"] as? String ?? root["status"] as? String ?? "").lowercased()
+          let candidateGateway = String(parsed["gatewayUrl"] as? String ?? parsed["gateway_url"] as? String ?? root["gatewayUrl"] as? String ?? root["gateway_url"] as? String ?? "")
+          let candidateName = String(parsed["vmName"] as? String ?? parsed["vm_name"] as? String ?? root["vmName"] as? String ?? root["vm_name"] as? String ?? "")
+          let candidateId = String(parsed["vmId"] as? String ?? parsed["vm_id"] as? String ?? root["vmId"] as? String ?? root["vm_id"] as? String ?? Self.vmId(candidateGateway) ?? candidateName)
+          if !candidateName.isEmpty { vmName = candidateName }
+          if !candidateGateway.isEmpty { gatewayUrl = candidateGateway }
+          if !candidateId.isEmpty { vmId = candidateId }
+          if (readyStatuses.contains(status) || status.isEmpty) && !candidateGateway.isEmpty && !candidateId.isEmpty {
+            ready = true
+            break
+          }
+          leaseError = error("Muse VM lease status: \(status.isEmpty ? "unknown" : status)", 503)
+          if wakingStatuses.contains(status) && !candidateId.isEmpty {
+            sawWakingVm = true
+            break
+          }
+        } catch { leaseError = error }
       }
+      if ready && !gatewayUrl.isEmpty && !vmId.isEmpty {
+        break
+      }
+      if !vmId.isEmpty {
+        _ = try? await http(accountId: accountId, path: "/api/hatch/vm/wake", method: "POST", body: "{\"vm_id\":\"\(vmId)\",\"vmId\":\"\(vmId)\",\"retry_count\":\(attempt)}")
+      } else if !sawWakingVm && attempt >= 1 {
+        break
+      }
+      if attempt < 3 {
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+      }
+    }
+    guard ready, !gatewayUrl.isEmpty, !vmId.isEmpty else {
       throw leaseError ?? error("Muse VM is unavailable", 503)
     }
     let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: "{\"vmAddress\":\"\(gatewayUrl)\",\"vmName\":\"\(vmName)\"}")
-    let tokenObj = try json(token["body"] as? String ?? "{}"); let auth = String(tokenObj["token"] as? String ?? ""); guard !auth.isEmpty else { throw error("Muse gateway token unavailable", 502) }
-    guard (token["status"] as? Int ?? 0) >= 200, (token["status"] as? Int ?? 0) < 300 else { throw error("Muse gateway token request failed", token["status"] as? Int ?? 502) }
+    let tokenStatus = token["status"] as? Int ?? 0
+    guard tokenStatus >= 200, tokenStatus < 300 else { throw error("Muse gateway token request failed (HTTP \(tokenStatus))", tokenStatus > 0 ? tokenStatus : 502) }
+    let tokenObj = try json(token["body"] as? String ?? "{}")
+    let auth = String(tokenObj["token"] as? String ?? "")
+    guard !auth.isEmpty else { throw error("Muse gateway token unavailable", 502) }
     var notary = String(tokenObj["notary_token"] as? String ?? tokenObj["notaryToken"] as? String ?? "")
     if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: "{\"vmName\":\"\(vmName)\"}") {
       if (fallback["status"] as? Int ?? 0) >= 200 && (fallback["status"] as? Int ?? 0) < 300 {
@@ -1077,9 +1204,13 @@ private final class MuseNoiseGateway {
     components.queryItems = items
     guard let requestUrl = components.url else { throw MuseError(message: "Muse gateway request URL is invalid") }
     var request = URLRequest(url: requestUrl); request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
+    if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
+    if #available(iOS 17.0, *) {
+      configuration.proxyConfigurations = MuseProxySettings.configurations()
+    }
     let session = URLSession(configuration: configuration)
     let socket = session.webSocketTask(with: request); socket.resume()
     return try await withTaskCancellationHandler {

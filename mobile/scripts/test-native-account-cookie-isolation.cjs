@@ -290,7 +290,29 @@ for (const [name, source] of [['Cue', cue], ['Muse', muse]]) {
 }
 
 assert.match(muse, /private struct MuseGatewayTicket[\s\S]*?cachedGatewayTicket\(for: accountId\)[\s\S]*?clearGatewayTicket\(for: accountId\)/, 'Muse caches VM lease and gateway tokens per account and invalidates on retry or sign-out');
+assert.match(muse, /hatch_cvm[\s\S]*?\/api\/hatch\/vm\/wake[\s\S]*?Task\.sleep/, 'Muse wakes sleeping VMs and retries VM lease across hatch_vm and hatch_cvm');
+assert.match(cue, /assumesHTTP3Capable = false/, 'Cue disables QUIC HTTP/3 for rule-mode proxy reliability');
+assert.match(cue, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Cue supports iOS 17 per-app ProxyConfiguration');
+assert.match(muse, /assumesHTTP3Capable = false/, 'Muse disables QUIC HTTP/3 for rule-mode proxy reliability');
+assert.match(muse, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Muse supports iOS 17 per-app ProxyConfiguration');
+assert.match(accountsScreen, /testID="native-proxy-card"[\s\S]*?规则分流与独立网络代理/, 'Account Management provides collapsible rule-mode split rules and in-app proxy controls');
+assert.match(accountsScreen, /testID=\{`cue-account-bots-\$\{account\.accountId\}`\}/, 'Account Management displays every Cue Agent/Bot under its Cue account');
+assert.doesNotMatch(conversationsScreen, /PlatformIconTile/, 'Home screen keeps its original Bloub conversation list instead of Account Management cards');
 assert.match(storeSrc, /Pre-warm Cue Socket\.IO connection[\s\S]*?Pre-warm Muse subscription/, 'Chat history loader pre-warms native Cue and Muse connections');
 assert.match(storeSrc, /const settleDelay = name === 'agent\.status' \? 350 : 1200;/, 'Muse replies settle briskly instead of waiting 8 seconds');
+
+const Module = require('node:module');
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'expo-secure-store') return { getItemAsync: async () => null, setItemAsync: async () => {} };
+  return origLoad.call(this, request, parent, isMain);
+};
+const { parseNativeProxyInput, formatRuleProxySnippet } = require('../src/nativeProxy.ts');
+Module._load = origLoad;
+assert.deepEqual(parseNativeProxyInput('127.0.0.1:7890'), { enabled: true, scheme: 'http', host: '127.0.0.1', port: 7890, username: undefined, password: undefined });
+assert.deepEqual(parseNativeProxyInput('socks5://u:p@192.168.1.2:1080'), { enabled: true, scheme: 'socks5', host: '192.168.1.2', port: 1080, username: 'u', password: 'p' });
+assert.equal(parseNativeProxyInput('not a valid :999999'), null);
+assert.match(formatRuleProxySnippet('clash'), /DOMAIN-SUFFIX,api\.manus\.im|DOMAIN-SUFFIX,manus\.im[\s\S]*?DOMAIN-SUFFIX,muse\.ai[\s\S]*?DOMAIN-SUFFIX,metaaivm\.com/);
+assert.match(formatRuleProxySnippet('qx'), /HOST-SUFFIX,cue\.im[\s\S]*?HOST-SUFFIX,muse\.ai/);
 
 console.log('PASS: Cue and Muse account requests use saved account cookies without shared cookie storage fallbacks');

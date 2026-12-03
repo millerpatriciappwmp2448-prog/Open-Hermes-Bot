@@ -309,10 +309,6 @@ export function ChatScreen({ route, navigation }: Props) {
             >
               {isGroup ? (
                 <BloubGroup members={faces} size={23} active={thread.typing} />
-              ) : nativeBinding?.provider === 'cue' || nativeBinding?.provider === 'muse' ? (
-                <PlatformIconTile kind={nativeBinding.provider} size={28} status="online" ringColor={C.cardRaised} />
-              ) : bot?.capabilities?.includes('codex-supervisor') ? (
-                <PlatformIconTile kind="codex" size={28} status="online" ringColor={C.cardRaised} />
               ) : (
                 <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={23} animated active={thread.typing} />
               )}
@@ -358,10 +354,6 @@ export function ChatScreen({ route, navigation }: Props) {
             <View testID="chat-starter-prompts" style={styles.emptyHero}>
               {isGroup ? (
                 <BloubGroup members={faces} size={64} active={false} />
-              ) : nativeBinding?.provider === 'cue' || nativeBinding?.provider === 'muse' ? (
-                <PlatformIconTile kind={nativeBinding.provider} size={66} status="online" ringColor={C.bg} />
-              ) : bot?.capabilities?.includes('codex-supervisor') ? (
-                <PlatformIconTile kind="codex" size={66} status="online" ringColor={C.bg} />
               ) : (
                 <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={66} animated />
               )}
@@ -446,11 +438,7 @@ export function ChatScreen({ route, navigation }: Props) {
 
           {meta?.typing || thread.typing ? (
             <View style={styles.typing}>
-              {nativeBinding?.provider === 'cue' || nativeBinding?.provider === 'muse' ? (
-                <PlatformIconTile kind={nativeBinding.provider} size={22} />
-              ) : (
-                <Bloub shape={bot?.shape ?? 'capsule'} color={bot?.color ?? '#4f9d8f'} size={18} animated active />
-              )}
+              <Bloub shape={bot?.shape ?? 'capsule'} color={bot?.color ?? '#4f9d8f'} size={18} animated active />
               <Text style={styles.typingLabel} numberOfLines={1}>
                 {thread.tool
                   ? toolLabel(thread.tool)

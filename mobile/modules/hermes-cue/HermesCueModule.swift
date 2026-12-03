@@ -1,19 +1,79 @@
 import AuthenticationServices
 import ExpoModulesCore
 import Foundation
+import Network
 import Security
 import UIKit
 import WebKit
+
+private enum CueProxySettings {
+  static let enabledKey = "hermes.native.proxy.enabled"
+  static let schemeKey = "hermes.native.proxy.scheme"
+  static let hostKey = "hermes.native.proxy.host"
+  static let portKey = "hermes.native.proxy.port"
+  static let usernameKey = "hermes.native.proxy.username"
+  static let passwordKey = "hermes.native.proxy.password"
+
+  static func save(_ config: [String: Any]) {
+    let defaults = UserDefaults.standard
+    let enabled = (config["enabled"] as? Bool) ?? false
+    let scheme = ((config["scheme"] as? String) ?? "http").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let host = ((config["host"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let port = (config["port"] as? Int) ?? Int((config["port"] as? Double) ?? 0)
+    let username = (config["username"] as? String) ?? ""
+    let password = (config["password"] as? String) ?? ""
+    defaults.set(enabled && !host.isEmpty && port >= 1 && port <= 65535, forKey: enabledKey)
+    defaults.set(scheme == "socks5" ? "socks5" : "http", forKey: schemeKey)
+    defaults.set(host, forKey: hostKey)
+    defaults.set(port, forKey: portKey)
+    defaults.set(username, forKey: usernameKey)
+    defaults.set(password, forKey: passwordKey)
+  }
+
+  @available(iOS 17.0, *)
+  static func configurations() -> [ProxyConfiguration] {
+    let defaults = UserDefaults.standard
+    guard defaults.bool(forKey: enabledKey) else { return [] }
+    let host = (defaults.string(forKey: hostKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let port = defaults.integer(forKey: portKey)
+    guard !host.isEmpty, port >= 1, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return [] }
+    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+    let scheme = (defaults.string(forKey: schemeKey) ?? "http").lowercased()
+    var proxy = scheme == "socks5" ? ProxyConfiguration(socksv5Proxy: endpoint) : ProxyConfiguration(httpCONNECTProxy: endpoint)
+    let username = defaults.string(forKey: usernameKey) ?? ""
+    let password = defaults.string(forKey: passwordKey) ?? ""
+    if !username.isEmpty {
+      proxy.applyCredential(username: username, password: password)
+    }
+    return [proxy]
+  }
+}
 
 @MainActor
 private enum CueWebsiteDataStoreRegistry {
   private static var cache: [UUID: WKWebsiteDataStore] = [:]
 
   static func store(for identifier: UUID) -> WKWebsiteDataStore {
-    if let existing = cache[identifier] { return existing }
+    if let existing = cache[identifier] {
+      if #available(iOS 17.0, *) {
+        existing.proxyConfigurations = CueProxySettings.configurations()
+      }
+      return existing
+    }
     let created = WKWebsiteDataStore(forIdentifier: identifier)
+    if #available(iOS 17.0, *) {
+      created.proxyConfigurations = CueProxySettings.configurations()
+    }
     cache[identifier] = created
     return created
+  }
+
+  static func applyProxyToCachedStores() {
+    guard #available(iOS 17.0, *) else { return }
+    let configs = CueProxySettings.configurations()
+    for store in cache.values {
+      store.proxyConfigurations = configs
+    }
   }
 
   static func remove(for identifier: UUID) async {
@@ -394,14 +454,43 @@ public final class HermesCueModule: Module {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
+    if #available(iOS 17.0, *) {
+      configuration.proxyConfigurations = CueProxySettings.configurations()
+    }
     return URLSession(configuration: configuration)
   }()
   private lazy var socketSession: URLSession = {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
+    if #available(iOS 17.0, *) {
+      configuration.proxyConfigurations = CueProxySettings.configurations()
+    }
     return URLSession(configuration: configuration, delegate: socketDelegate, delegateQueue: nil)
   }()
+
+  private func rebuildNetworkSessions() {
+    stopAllSockets()
+    let accountConfig = URLSessionConfiguration.ephemeral
+    accountConfig.httpCookieStorage = nil
+    accountConfig.httpShouldSetCookies = false
+    if #available(iOS 17.0, *) {
+      accountConfig.proxyConfigurations = CueProxySettings.configurations()
+    }
+    let oldAccount = accountSession
+    accountSession = URLSession(configuration: accountConfig)
+    oldAccount.finishTasksAndInvalidate()
+
+    let socketConfig = URLSessionConfiguration.ephemeral
+    socketConfig.httpCookieStorage = nil
+    socketConfig.httpShouldSetCookies = false
+    if #available(iOS 17.0, *) {
+      socketConfig.proxyConfigurations = CueProxySettings.configurations()
+    }
+    let oldSocket = socketSession
+    socketSession = URLSession(configuration: socketConfig, delegate: socketDelegate, delegateQueue: nil)
+    oldSocket.finishTasksAndInvalidate()
+  }
 
   public func definition() -> ModuleDefinition {
     Name("HermesCue")
@@ -597,6 +686,7 @@ public final class HermesCueModule: Module {
       }
       guard let url = URL(string: "https://api.manus.im\(path)") else { throw self.error("Invalid Cue request URL", code: 400) }
       var request = URLRequest(url: url)
+      if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
       request.httpMethod = method == "GET" ? "GET" : "POST"
       request.timeoutInterval = 30
       request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -626,6 +716,7 @@ public final class HermesCueModule: Module {
       guard let credentials = await self.currentCredentials(host: "api.manus.im", path: requestPath), !credentials.cookieHeader.isEmpty else { throw self.error("No Cue website session found. Sign in first.", code: 401) }
       guard let url = URL(string: "https://api.manus.im\(path)") else { throw self.error("Invalid Cue request URL", code: 400) }
       var request = URLRequest(url: url)
+      if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
       request.httpMethod = method == "GET" ? "GET" : "POST"
       request.timeoutInterval = 30
       request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -731,6 +822,14 @@ public final class HermesCueModule: Module {
       await self.cookieMutationGate.release()
     }
 
+    AsyncFunction("setProxyConfig") { (config: [String: Any]) async -> Void in
+      CueProxySettings.save(config)
+      await MainActor.run {
+        CueWebsiteDataStoreRegistry.applyProxyToCachedStores()
+      }
+      self.rebuildNetworkSessions()
+    }
+
     AsyncFunction("startSocket") { (accountId: String, sessionId: String) async throws -> Void in
       guard !accountId.isEmpty, !sessionId.isEmpty else { throw self.error("Missing Cue account or session id", code: 400) }
       let socketKey = self.key(accountId, sessionId)
@@ -754,6 +853,7 @@ public final class HermesCueModule: Module {
       ]
       guard let socketUrl = components.url else { throw self.error("Invalid Cue WebSocket URL", code: 500) }
       var request = URLRequest(url: socketUrl)
+      if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
       request.setValue("https://cue.im", forHTTPHeaderField: "Origin")
       request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
       if let sessionCookie = Self.sessionToken(in: cookieHeader) {
@@ -1020,6 +1120,7 @@ public final class HermesCueModule: Module {
     for endpoint in endpoints {
       guard let url = URL(string: "https://api.manus.im\(endpoint.path)") else { continue }
       var request = URLRequest(url: url)
+      if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
       request.httpMethod = endpoint.method
       request.timeoutInterval = 20
       request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -1178,6 +1279,7 @@ public final class HermesCueModule: Module {
     }
     guard let url = URL(string: "https://api.manus.im\(path)") else { throw error("Invalid Cue request URL", code: 400) }
     var request = URLRequest(url: url)
+    if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
     request.httpMethod = method == "GET" ? "GET" : "POST"
     request.timeoutInterval = 30
     request.setValue("application/json", forHTTPHeaderField: "Accept")

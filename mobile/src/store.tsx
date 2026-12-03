@@ -37,7 +37,8 @@ import {
   type Thread,
 } from './data';
 import type { BloubShape } from './bloubFrames';
-import { autoEnsureBindingsForConnectedAccounts, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, readNativeAccount, readNativeAccountTargets, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingTarget, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
+import { autoEnsureBindingsForConnectedAccounts, canonicalizeNativeBindings, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, readNativeAccount, readNativeAccountTargets, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingTarget, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
+import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
 import { addMuseGatewayListener, museNative, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
@@ -78,15 +79,7 @@ function cuePendingKey(accountId: string, sessionId: string): string {
 }
 
 function canonicalNativeBindings(rows: NativeBinding[]): NativeBinding[] {
-  const byAccount = new Map<string, NativeBinding>();
-  for (const binding of rows) {
-    const key = `${binding.provider}:${binding.accountId}`;
-    const current = byAccount.get(key);
-    if (!current || (binding.id === `native:${key}` && current.id !== `native:${key}`)) {
-      byAccount.set(key, binding);
-    }
-  }
-  return [...byAccount.values()];
+  return canonicalizeNativeBindings(rows);
 }
 
 function nativeBindingToBot(binding: NativeBinding): Bot {
@@ -597,6 +590,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (nativeBotsLoaded.current) return;
     nativeBotsLoaded.current = true;
+    void readNativeProxyConfig().then(applyNativeProxyConfig).catch(() => undefined);
     void autoEnsureBindingsForConnectedAccounts()
       .catch(() => undefined)
       .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot()]))
@@ -2183,9 +2177,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setBots(current => {
       const next = current.filter(bot => bot.id !== id);
       if (!nativeBot) return next;
-      const canonical = remainingBindings.find(binding => binding.provider === nativeBot.provider && binding.accountId === nativeBot.accountId);
-      if (!canonical) return next;
-      return [...next.filter(bot => bot.id !== canonical.id), nativeBindingToBot(canonical)];
+      const remaining = canonicalNativeBindings(remainingBindings);
+      const existingIds = new Set(next.map(bot => bot.id));
+      const restored = remaining.filter(binding => !existingIds.has(binding.id)).map(nativeBindingToBot);
+      return restored.length ? [...next, ...restored] : next;
     });
     setThreads(threadsRef.current);
     setMessages(current => Object.fromEntries(Object.entries(current).filter(([key]) => !removed.has(key))));
