@@ -521,23 +521,36 @@ export function ChatScreen({ route, navigation }: Props) {
 
           <View style={styles.navRight}>
             {!isGroup ? (
+              <View style={styles.navRightCapsule}>
+                <Pressable
+                  testID="chat-computer-viewer"
+                  style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
+                  onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('远程电脑画面')}
+                >
+                  <MonitorIcon size={16} color={C.text} />
+                </Pressable>
+                <View style={styles.navCapsuleSep} />
+                <Pressable
+                  style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
+                  onPress={() => navigation.navigate('ChatSettings', { threadId: thread.id })}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("会话详情")}
+                >
+                  <MoreIcon size={17} color={C.text} />
+                </Pressable>
+              </View>
+            ) : (
               <Pressable
-                testID="chat-computer-viewer"
                 style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
-                onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+                onPress={() => setDetailsOpen(true)}
                 accessibilityRole="button"
-                accessibilityLabel={t('远程电脑画面')}
+                accessibilityLabel={t("群组详情")}
               >
-                <MonitorIcon size={17} color={C.text} />
+                <MoreIcon size={18} color={C.text} />
               </Pressable>
-            ) : null}
-            <Pressable
-              style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
-              onPress={() => (isGroup ? setDetailsOpen(true) : navigation.navigate('ChatSettings', { threadId: thread.id }))}
-              accessibilityLabel={isGroup ? t("群组详情") : t("会话详情")}
-            >
-              <MoreIcon size={18} color={C.text} />
-            </Pressable>
+            )}
           </View>
         </View>
 
@@ -848,7 +861,32 @@ const useStyles = themedStyles(({ C, INK }) => ({
   headerBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, flexShrink: 0 },
   headerBadgeText: { fontSize: 9.5, fontWeight: '700' },
   navCenter: { flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center' },
-  navRight: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  navRight: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
+  navRightCapsule: {
+    height: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 20,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    overflow: 'hidden',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  navCapsuleBtn: {
+    width: 36,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navCapsuleSep: {
+    width: StyleSheet.hairlineWidth,
+    height: 18,
+    backgroundColor: C.line,
+  },
   navPlaceholder: { width: 40, flexShrink: 0 },
 
   bodyStage: { flex: 1, position: 'relative' },

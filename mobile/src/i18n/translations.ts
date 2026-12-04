@@ -1141,5 +1141,22 @@ export const english: Readonly<Record<string, string>> = {
   "仅作用于 Cue 与 Muse，可选填写本地代理端口": "Used only by Cue & Muse; optional local proxy port",
   "填写本机代理端口后，仅让 Cue 与 Muse 走独立代理通道，不影响系统其他应用。": "Enter a local proxy port to route only Cue & Muse traffic without affecting other apps.",
   "清除搜索": "Clear search",
-  "关闭提示": "Dismiss notice"
+  "关闭提示": "Dismiss notice",
+  "编辑形象与资料": "Edit avatar & profile",
+  "已静音": "Muted",
+  "静音通知": "Mute notifications",
+  "开启通知": "Enable notifications",
+  "远程画面": "Computer",
+  "查看远程电脑画面": "View remote computer screen",
+  "导出": "Export",
+  "导出对话记录": "Export chat transcript",
+  "所属部门": "Department",
+  "角色设定": "Persona",
+  "对话偏好": "Chat preferences",
+  "能力与工作区": "Capabilities & workspace",
+  "危险操作": "Danger zone",
+  "管理原生账号": "Manage native accounts",
+  "当前会话": "Active session",
+  "主智能体": "Primary agent",
+  "正在刷新…": "Refreshing…"
 };
