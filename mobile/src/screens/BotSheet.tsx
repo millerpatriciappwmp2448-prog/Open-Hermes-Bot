@@ -48,6 +48,7 @@ export function BotSheet({
   const [saveError, setSaveError] = useState('');
   const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>([]);
   const [targetBusy, setTargetBusy] = useState(false);
+  const [previewReaction, setPreviewReaction] = useState(0);
   const busy = saving || deleting;
 
   // A different bot is a different face: the sheet is reused, the fields are not.
@@ -137,14 +138,23 @@ export function BotSheet({
       ) : (
       <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <View style={styles.face}>
-          <BotAvatar
-            shape={shape}
-            color={color}
-            provider={nativeBinding?.provider}
-            avatarStyle={nativeBinding ? avatarStyle : 'bloub'}
-            size={72}
-            ringColor={C.sheet}
-          />
+          <Pressable
+            onPress={() => setPreviewReaction((n) => n + 1)}
+            accessibilityRole="button"
+            accessibilityLabel={name.trim() || bot.name}
+            hitSlop={8}
+          >
+            <BotAvatar
+              shape={shape}
+              color={color}
+              provider={nativeBinding?.provider}
+              avatarStyle={nativeBinding ? avatarStyle : 'bloub'}
+              size={72}
+              animated
+              reactionKey={previewReaction}
+              ringColor={C.sheet}
+            />
+          </Pressable>
         </View>
 
         <Field label={t("名称")} value={name} onChange={setName} placeholder={t("智能体名称")} editable={!busy} />

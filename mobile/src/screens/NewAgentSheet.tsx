@@ -59,6 +59,7 @@ export function NewAgentSheet({
   const [nativeGroupBots, setNativeGroupBots] = useState<NativeBinding[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [previewReaction, setPreviewReaction] = useState(0);
   const creating = useRef(false);
   const pendingNativeRoute = useRef<
     | { screen: 'NativeAccounts'; params: RootStackParamList['NativeAccounts'] }
@@ -265,7 +266,14 @@ export function NewAgentSheet({
               </View>
             </View> : null}
             {tab !== 'native' ? <View style={styles.preview}>
-              <Bloub shape={shape} color={color} size={56} />
+              <Pressable
+                onPress={() => setPreviewReaction((n) => n + 1)}
+                accessibilityRole="button"
+                accessibilityLabel={name.trim() || t("智能体")}
+                hitSlop={8}
+              >
+                <Bloub shape={shape} color={color} size={56} reactionKey={previewReaction} />
+              </Pressable>
               <View style={styles.nameField}>
                 <Text style={styles.fieldLabel}>{tab === 'group' ? t("群组名称") : t("智能体名称")}</Text>
                 <TextInput keyboardAppearance={scheme}

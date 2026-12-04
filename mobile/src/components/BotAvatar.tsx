@@ -1,9 +1,336 @@
+import { memo, useEffect, useId, useRef, useState } from 'react';
+import { useIsFocused } from '@react-navigation/native';
+import { Animated, Easing, Platform, View } from 'react-native';
+import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { Bloub } from './Bloub';
-import { PlatformIconTile } from './PlatformIcons';
+import { useAvatarMotion } from './AvatarMotion';
+import { PlatformIconTile, type CueMood } from './PlatformIcons';
 import type { BloubShape } from '../bloubFrames';
 import type { NativeProvider } from '../nativeAgents';
 
 export type BotAvatarStyle = 'bloub' | 'brand';
+
+const CUE_IDLE_SEQUENCE: readonly { mood: CueMood; ms: number }[] = [
+  { mood: 'normal', ms: 2200 },
+  { mood: 'lookLeft', ms: 1300 },
+  { mood: 'blink', ms: 180 },
+  { mood: 'normal', ms: 1900 },
+  { mood: 'flipWink', ms: 1100 },
+  { mood: 'lookRight', ms: 1200 },
+  { mood: 'blink', ms: 180 },
+  { mood: 'happy', ms: 1200 },
+  { mood: 'normal', ms: 2100 },
+  { mood: 'wide', ms: 950 },
+  { mood: 'lookUp', ms: 1200 },
+];
+
+const CUE_ACTIVE_SEQUENCE: readonly { mood: CueMood; ms: number }[] = [
+  { mood: 'lookUp', ms: 950 },
+  { mood: 'wide', ms: 800 },
+  { mood: 'lookLeft', ms: 850 },
+  { mood: 'blink', ms: 160 },
+  { mood: 'lookRight', ms: 850 },
+  { mood: 'flipWink', ms: 750 },
+];
+
+const CUE_REACTIONS: readonly CueMood[] = ['happy', 'flipWink', 'wide', 'lookUp'];
+
+const BRAND_RING_MIN_PX = 36;
+
+const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
+  provider,
+  size,
+  animated,
+  active,
+  ringColor,
+  reactionKey,
+}: {
+  provider: 'cue' | 'muse';
+  size: number;
+  animated: boolean;
+  active: boolean;
+  ringColor?: string;
+  reactionKey: number;
+}) {
+  const allowed = useAvatarMotion();
+  const focused = useIsFocused();
+  const moving = animated && allowed && focused;
+  const rawId = useId();
+  const haloId = `brand-halo-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  const sway = useRef(new Animated.Value(0)).current;
+  const pop = useRef(new Animated.Value(0)).current;
+  const haloSpin = useRef(new Animated.Value(0)).current;
+  const prevActive = useRef(active);
+  const prevReaction = useRef(reactionKey);
+  const reactionStep = useRef(0);
+
+  const [cueMood, setCueMood] = useState<CueMood>('normal');
+  const [cueDotPhase, setCueDotPhase] = useState<number | undefined>(undefined);
+  const [museShimmer, setMuseShimmer] = useState(0);
+  const [celebrating, setCelebrating] = useState(false);
+
+  const triggerBounce = (nextMood?: CueMood) => {
+    if (!moving) return;
+    if (provider === 'cue' && nextMood) setCueMood(nextMood);
+    setCelebrating(true);
+    pop.setValue(0);
+    const easeOut = typeof Easing.out === 'function' && typeof Easing.quad === 'function'
+      ? Easing.out(Easing.quad)
+      : undefined;
+    Animated.sequence([
+      Animated.timing(pop, {
+        toValue: 1,
+        duration: 180,
+        ...(easeOut ? { easing: easeOut } : {}),
+        useNativeDriver: Platform.OS !== 'web',
+        isInteraction: false,
+      }),
+      Animated.timing(pop, {
+        toValue: 0,
+        duration: 280,
+        ...(easeOut ? { easing: easeOut } : {}),
+        useNativeDriver: Platform.OS !== 'web',
+        isInteraction: false,
+      }),
+    ]).start();
+  };
+
+  useEffect(() => {
+    if (!celebrating) return;
+    const timer = setTimeout(() => setCelebrating(false), 950);
+    return () => clearTimeout(timer);
+  }, [celebrating]);
+
+  useEffect(() => {
+    if (prevActive.current && !active && moving) {
+      triggerBounce('happy');
+    }
+    prevActive.current = active;
+  }, [active, moving]);
+
+  useEffect(() => {
+    if (reactionKey > prevReaction.current && moving) {
+      const mood = CUE_REACTIONS[reactionStep.current % CUE_REACTIONS.length] ?? 'happy';
+      reactionStep.current += 1;
+      triggerBounce(mood);
+    }
+    prevReaction.current = reactionKey;
+  }, [reactionKey, moving]);
+
+  useEffect(() => {
+    sway.setValue(0);
+    if (!moving) return;
+    const duration = active ? 2200 : 2800;
+    const ease = typeof Easing.inOut === 'function' && typeof Easing.sin === 'function'
+      ? Easing.inOut(Easing.sin)
+      : undefined;
+    const step = (toValue: number) => Animated.timing(sway, {
+      toValue,
+      duration,
+      ...(ease ? { easing: ease } : {}),
+      useNativeDriver: Platform.OS !== 'web',
+      isInteraction: false,
+    });
+    const loop = Animated.loop(Animated.sequence([step(1), step(0)]));
+    loop.start();
+    return () => {
+      loop.stop();
+      sway.setValue(0);
+    };
+  }, [active, moving, sway]);
+
+  useEffect(() => {
+    haloSpin.setValue(0);
+    if (!moving || !active || size < BRAND_RING_MIN_PX) return;
+    const linear = typeof Easing.linear === 'function' ? Easing.linear : undefined;
+    const loop = Animated.loop(
+      Animated.timing(haloSpin, {
+        toValue: 1,
+        duration: 2400,
+        ...(linear ? { easing: linear } : {}),
+        useNativeDriver: Platform.OS !== 'web',
+        isInteraction: false,
+      }),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      haloSpin.setValue(0);
+    };
+  }, [active, haloSpin, moving, size]);
+
+  useEffect(() => {
+    if (!moving) {
+      setCueMood('normal');
+      setCueDotPhase(undefined);
+      setMuseShimmer(0);
+      return;
+    }
+
+    let cancelled = false;
+    let moodTimer: ReturnType<typeof setTimeout> | null = null;
+    let dotTimer: ReturnType<typeof setTimeout> | null = null;
+
+    if (provider === 'cue') {
+      const seq = active ? CUE_ACTIVE_SEQUENCE : CUE_IDLE_SEQUENCE;
+      let idx = 0;
+      const advanceMood = () => {
+        if (cancelled) return;
+        const item = seq[idx % seq.length] ?? seq[0];
+        idx += 1;
+        setCueMood(item.mood);
+        moodTimer = setTimeout(advanceMood, item.ms);
+      };
+      moodTimer = setTimeout(advanceMood, active ? 500 : 1200);
+
+      let dotIdx = 0;
+      const advanceDot = () => {
+        if (cancelled) return;
+        const phase = dotIdx % 4;
+        dotIdx += 1;
+        setCueDotPhase(phase < 3 ? phase : undefined);
+        dotTimer = setTimeout(advanceDot, active ? 320 : phase === 3 ? 2200 : 280);
+      };
+      dotTimer = setTimeout(advanceDot, active ? 260 : 1400);
+    } else {
+      let shimmerIdx = 0;
+      const advanceShimmer = () => {
+        if (cancelled) return;
+        shimmerIdx = (shimmerIdx + 1) % 3;
+        setMuseShimmer(shimmerIdx);
+        moodTimer = setTimeout(advanceShimmer, active ? 750 : 1900);
+      };
+      moodTimer = setTimeout(advanceShimmer, active ? 500 : 1400);
+    }
+
+    return () => {
+      cancelled = true;
+      if (moodTimer) clearTimeout(moodTimer);
+      if (dotTimer) clearTimeout(dotTimer);
+    };
+  }, [active, moving, provider]);
+
+  const showHalo = moving && active && size >= BRAND_RING_MIN_PX;
+  const haloPad = 4;
+  const haloSize = size + haloPad * 2;
+  const haloRadius = haloSize / 2 - 1.5;
+  const haloCircumference = 2 * Math.PI * haloRadius;
+
+  const liftAmp = size * (active ? 0.042 : 0.024);
+  const tiltDeg = active ? 3.2 : 2.1;
+
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'visible',
+      }}
+    >
+      {showHalo ? (
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            width: haloSize,
+            height: haloSize,
+            transform: [
+              {
+                rotate: haloSpin.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: ['0deg', '360deg'],
+                }),
+              },
+            ],
+          }}
+        >
+          <Svg width={haloSize} height={haloSize} viewBox={`0 0 ${haloSize} ${haloSize}`} fill="none">
+            <Defs>
+              <LinearGradient id={haloId} x1="0" y1="0" x2={String(haloSize)} y2={String(haloSize)} gradientUnits="userSpaceOnUse">
+                <Stop offset="0" stopColor="#38bdf8" stopOpacity="0.95" />
+                <Stop offset="0.55" stopColor="#3b82f6" stopOpacity="0.6" />
+                <Stop offset="1" stopColor="#8b5cf6" stopOpacity="0.08" />
+              </LinearGradient>
+            </Defs>
+            <Circle
+              cx={haloSize / 2}
+              cy={haloSize / 2}
+              r={haloRadius}
+              stroke={`url(#${haloId})`}
+              strokeWidth={1.8}
+              strokeLinecap="round"
+              strokeDasharray={`${(haloCircumference * 0.34).toFixed(2)} ${(haloCircumference * 0.66).toFixed(2)}`}
+            />
+          </Svg>
+        </Animated.View>
+      ) : null}
+
+      <Animated.View
+        testID={moving ? (active ? 'avatar-thinking' : 'avatar-idle') : 'avatar-still'}
+        style={
+          moving
+            ? {
+                width: size,
+                height: size,
+                transform: [
+                  {
+                    translateY: sway.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0, -liftAmp],
+                    }),
+                  },
+                  {
+                    rotate: sway.interpolate({
+                      inputRange: [0, 0.5, 1],
+                      outputRange: [`-${tiltDeg}deg`, '0deg', `${tiltDeg}deg`],
+                    }),
+                  },
+                ],
+              }
+            : { width: size, height: size }
+        }
+      >
+        <Animated.View
+          style={
+            moving
+              ? {
+                  width: size,
+                  height: size,
+                  transform: [
+                    {
+                      translateY: pop.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0, -size * 0.085],
+                      }),
+                    },
+                    {
+                      scale: pop.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [1, 1.07],
+                      }),
+                    },
+                  ],
+                }
+              : { width: size, height: size }
+          }
+        >
+          <PlatformIconTile
+            kind={provider}
+            size={size}
+            ringColor={ringColor}
+            cueMood={moving && provider === 'cue' ? cueMood : 'normal'}
+            cueDotPhase={moving && provider === 'cue' ? cueDotPhase : undefined}
+            museShimmer={moving && provider === 'muse' ? museShimmer : 0}
+            museSparkle={moving && provider === 'muse' && (active || celebrating)}
+          />
+        </Animated.View>
+      </Animated.View>
+    </View>
+  );
+});
 
 export function BotAvatar({
   shape = 'cercle',
@@ -11,9 +338,10 @@ export function BotAvatar({
   provider,
   avatarStyle = 'bloub',
   size = 38,
-  animated = false,
+  animated = size >= 30,
   active = false,
   ringColor,
+  reactionKey = 0,
 }: {
   shape?: BloubShape;
   color?: string;
@@ -23,9 +351,28 @@ export function BotAvatar({
   animated?: boolean;
   active?: boolean;
   ringColor?: string;
+  reactionKey?: number;
 }) {
   if (avatarStyle === 'brand' && (provider === 'cue' || provider === 'muse')) {
-    return <PlatformIconTile kind={provider} size={size} ringColor={ringColor} />;
+    return (
+      <AnimatedBrandAvatar
+        provider={provider}
+        size={size}
+        animated={animated}
+        active={active}
+        ringColor={ringColor}
+        reactionKey={reactionKey}
+      />
+    );
   }
-  return <Bloub shape={shape} color={color} size={size} animated={animated} active={active} />;
+  return (
+    <Bloub
+      shape={shape}
+      color={color}
+      size={size}
+      animated={animated}
+      active={active}
+      reactionKey={reactionKey}
+    />
+  );
 }

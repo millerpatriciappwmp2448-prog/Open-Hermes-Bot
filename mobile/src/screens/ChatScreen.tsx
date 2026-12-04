@@ -85,6 +85,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [botOpen, setBotOpen] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
+  const [avatarReaction, setAvatarReaction] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const scroll = useRef<ScrollViewInstance>(null);
 
@@ -378,15 +379,24 @@ export function ChatScreen({ route, navigation }: Props) {
               {isGroup ? (
                 <BloubGroup members={faces} size={64} active={false} />
               ) : (
-                <BotAvatar
-                  shape={bot?.shape}
-                  color={bot?.color ?? '#8b5cf6'}
-                  provider={nativeBinding?.provider}
-                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
-                  size={66}
-                  animated
-                  ringColor={C.bg}
-                />
+                <Pressable
+                  onPress={() => setAvatarReaction((n) => n + 1)}
+                  accessibilityRole="button"
+                  accessibilityLabel={thread.name}
+                  hitSlop={8}
+                >
+                  <BotAvatar
+                    shape={bot?.shape}
+                    color={bot?.color ?? '#8b5cf6'}
+                    provider={nativeBinding?.provider}
+                    avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                    size={66}
+                    animated
+                    active={thread.typing}
+                    reactionKey={avatarReaction}
+                    ringColor={C.bg}
+                  />
+                </Pressable>
               )}
               <Text style={styles.emptyTitle}>{thread.name}</Text>
               {nativeBinding ? (

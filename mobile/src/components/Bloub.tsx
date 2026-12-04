@@ -37,8 +37,24 @@ type Kit = {
   radii: (shape: BloubShape) => number[] | null;
   /** The resting face: short slanted capsules, close to Grok's eyes. */
   neutral: Expr;
+  /** Alert, focused eyes when waking up or scanning. */
+  attentive: Expr;
   /** A soft happy squint, held for a moment now and then. */
   squint: Expr;
+  /** Joyful curved smiling eyes for laughter and reply completion. */
+  laugh: Expr;
+  /** Asymmetric curious head-tilt expressions (left and right). */
+  curious: [Expr, Expr];
+  /** Surprised / delighted wide eyes tuned for small avatars. */
+  wide: Expr;
+  /** Thoughtful asymmetric squint while reasoning. */
+  ponder: Expr;
+  /** Warm confident upturned smile. */
+  proud: Expr;
+  /** Cozy half-lidded drowsy eyes. */
+  sleepy: Expr;
+  /** Bashful close-set gentle eyes. */
+  shy: Expr;
   /** One eye closed to a short line, the other open. */
   wink: [Expr, Expr];
 };
@@ -61,6 +77,7 @@ function loadKit(): Kit | null {
     const neutre = expressions.EXPRESSION_BY_ID.get('neutre');
     const heureux = expressions.EXPRESSION_BY_ID.get('heureux');
     if (!neutre || !heureux) throw new Error('bloub expressions missing');
+    const pickExpr = (id: string) => expressions.EXPRESSION_BY_ID.get(id) ?? neutre;
     // The vendored 0.186 x 0.412 capsule reads as a long slash on a small
     // avatar. These eyes are about 1.5 : 1, slanted by the head roll. Every
     // custom face keeps the id 'neutre': the engine's eye-fit table is keyed
@@ -74,15 +91,38 @@ function loadKit(): Kit | null {
         { ...neutre.eyes[1], w: 0.2, h: 0.31 },
       ],
     };
-    const squint: Expr = {
-      ...expressions.blendExpression(neutral, heureux, 0.5),
-      id: 'neutre',
-      gaze: neutral.gaze,
+    const tuned = (source: Expr, weight: number, roll: number): Expr => {
+      const mixed = expressions.blendExpression(neutral, source, weight);
+      return {
+        ...mixed,
+        id: 'neutre',
+        gaze: { ...neutral.gaze, roll },
+      };
     };
+    const attentive = tuned(pickExpr('attentif'), 0.48, -6);
+    const squint = tuned(heureux, 0.56, -2);
+    const laugh = tuned(pickExpr('hilare'), 0.72, 0);
+    const curiousLeft = tuned(pickExpr('curieux'), 0.72, -18);
+    const curiousRight: Expr = {
+      ...curiousLeft,
+      gaze: { ...neutral.gaze, roll: 10 },
+      eyes: [
+        { ...curiousLeft.eyes[1], tilt: -(curiousLeft.eyes[1].tilt ?? 0) },
+        { ...curiousLeft.eyes[0], tilt: -(curiousLeft.eyes[0].tilt ?? 0) },
+      ],
+    };
+    const wide = tuned(pickExpr('surpris'), 0.48, -4);
+    const ponder = tuned(pickExpr('confus'), 0.68, 7);
+    const proud = tuned(pickExpr('fier'), 0.6, -3);
+    const sleepy = tuned(pickExpr('somnolent'), 0.75, -5);
+    const shy = tuned(pickExpr('timide'), 0.65, -13);
     const winkOf = (side: 0 | 1): Expr => ({
       ...neutral,
+      gaze: { ...neutral.gaze, roll: side === 0 ? -13 : -6 },
       eyes: neutral.eyes.map((eye, index) => (
-        index === side ? { ...eye, w: 0.34, h: 0.09 } : eye
+        index === side
+          ? { ...eye, w: 0.34, h: 0.09, tilt: side === 0 ? 10 : -10 }
+          : { ...eye, h: 0.33 }
       )) as Expr['eyes'],
     });
     kit = {
@@ -95,7 +135,15 @@ function loadKit(): Kit | null {
       scale: repere.RAYON,
       radii: (shape) => skins.SHAPE_BY_ID.get(shape)?.radii ?? null,
       neutral,
+      attentive,
       squint,
+      laugh,
+      curious: [curiousLeft, curiousRight],
+      wide,
+      ponder,
+      proud,
+      sleepy,
+      shy,
       wink: [winkOf(0), winkOf(1)],
     };
   } catch {
@@ -190,19 +238,66 @@ const RING_MIN_PX = 40;
 const easeInOutCubic = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2);
 
 type Gaze = { yaw: number; pitch: number };
-type ActKind = 'wink' | 'tour' | 'squint';
-type Act = { kind: ActKind; at: number; until: number };
-const ACT_SECONDS: Record<ActKind, number> = { wink: 0.6, tour: 1.5, squint: 1 };
+type ActKind =
+  | 'wink'
+  | 'doubleWink'
+  | 'squint'
+  | 'laugh'
+  | 'curious'
+  | 'peek'
+  | 'nod'
+  | 'surprised'
+  | 'sleepy'
+  | 'shy'
+  | 'ponder'
+  | 'scan'
+  | 'aha'
+  | 'celebrate'
+  | 'tour';
+type Act = { kind: ActKind; at: number; until: number; side: 0 | 1; stage: number };
+const ACT_SECONDS: Record<ActKind, number> = {
+  wink: 0.68,
+  doubleWink: 1.28,
+  squint: 1.15,
+  laugh: 1.35,
+  curious: 1.65,
+  peek: 1.55,
+  nod: 1.25,
+  surprised: 1.05,
+  sleepy: 1.85,
+  shy: 1.45,
+  ponder: 1.55,
+  scan: 1.5,
+  aha: 1.1,
+  celebrate: 1.3,
+  tour: 1.5,
+};
+const IDLE_ACTS: readonly ActKind[] = [
+  'wink',
+  'doubleWink',
+  'squint',
+  'laugh',
+  'curious',
+  'peek',
+  'nod',
+  'surprised',
+  'shy',
+  'sleepy',
+  'tour',
+];
+const ACTIVE_ACTS: readonly ActKind[] = ['ponder', 'scan', 'curious', 'aha', 'wink'];
+const REACTION_ACTS: readonly ActKind[] = ['laugh', 'doubleWink', 'surprised', 'nod', 'curious', 'tour'];
 type FaceFrame = BotFrame & { bodyTransform: string };
 
 /**
  * Drives one face. The engine is a pure function of time and already blinks,
- * drifts the gaze and breathes; this decides where the face looks and when it
- * does something. The eyes turn across the face while the body gently tilts
- * with them, without squashing its chosen shape. Every 5-9 s it does one small thing: a wink, a squint, or a
- * spin that carries both eyes once round the ball (round faces only). Coloured
- * rings appear only while the agent works: the face looks up and to the right
- * and three slow rings fade in around it, then fade out when it is done.
+ * drifts the gaze and breathes; this decides where the face looks and what
+ * micro-expressions and choreography it plays. The eyes turn across the face
+ * while the body gently tilts, nods, leans or hops with them, without
+ * squashing its chosen shape. Coloured rings appear only while the agent
+ * works: the face shifts into focused thinking expressions as three slow
+ * rings fade in around it, then celebrates briefly and fades the rings out
+ * when it finishes.
  */
 class FaceDriver {
   private engine: InstanceType<Kit['BotEngine']>;
@@ -224,6 +319,8 @@ class FaceDriver {
   private nextLookAt: number;
   private nextActAt: number;
   private act: Act | null = null;
+  private lastAct: ActKind | null = null;
+  private reactionStep = 0;
 
   constructor(
     private readonly tools: Kit,
@@ -242,15 +339,15 @@ class FaceDriver {
     // Rings keep their own clock, so a rewind never makes them jump, and a
     // per-face start keeps two working faces from turning in step.
     this.ringEpoch = now - (seed % 997) / 100;
-    this.turn = seed % 3;
+    this.turn = seed % 6;
     const t = this.offset;
     this.rest = { yaw: this.span(22, 28), pitch: this.span(16, 22) };
     this.busy = { yaw: this.span(14, 20), pitch: this.span(30, 34) };
     this.goal = this.rest;
     this.snapLook(t);
     this.lookAt = t - LOOK_SECONDS;
-    this.nextLookAt = t + this.span(0.8, 2.4);
-    this.nextActAt = t + this.span(3, 7);
+    this.nextLookAt = t + this.span(0.7, 2.0);
+    this.nextActAt = t + this.span(1.6, 3.8);
   }
 
   private span(lo: number, hi: number) {
@@ -269,6 +366,12 @@ class FaceDriver {
   /** Sets the look so it is already reached at `t`. */
   private snapLook(t: number, spin = 0) {
     this.engine.setLook(this.look(this.goal, spin), t - 1 / 60, 1 / 60);
+  }
+
+  private steerLook(gaze: Gaze, t: number, duration: number) {
+    this.goal = gaze;
+    this.engine.setLook(this.look(gaze), t, duration);
+    this.lookAt = t;
   }
 
   private wear(expr: Expr, t: number) {
@@ -292,64 +395,265 @@ class FaceDriver {
   }
 
   /**
-   * Looks away from rest or back to it. The way out takes turns, left, down,
-   * then up, so every face visibly turns its head within a few glances.
+   * Looks away from rest or back to it across six varied directions (or four
+   * focused scanning angles while thinking), so every face feels curious and
+   * alive rather than repeating one loop.
    */
   private glance(t: number) {
     let hold: number;
     if (this.away) {
       this.goal = this.active ? this.busy : this.rest;
       this.away = false;
-      hold = this.span(1.4, 3.2);
+      hold = this.span(1.2, 2.6);
+    } else if (this.active) {
+      const pick = this.turn % 4;
+      this.turn = (this.turn + 1) % 6;
+      if (pick === 0) this.goal = { yaw: this.span(-10, 0), pitch: this.span(26, 33) };
+      else if (pick === 1) this.goal = { yaw: this.span(18, 28), pitch: this.span(28, 34) };
+      else if (pick === 2) this.goal = { yaw: this.span(-16, -6), pitch: this.span(16, 24) };
+      else this.goal = { yaw: this.span(4, 14), pitch: this.span(30, 35) };
+      this.away = true;
+      hold = this.span(0.9, 2.0);
     } else {
       const pick = this.turn;
-      this.turn = (this.turn + 1) % 3;
-      if (pick === 0) this.goal = { yaw: this.span(-18, -6), pitch: this.span(12, 20) };
-      else if (pick === 1) this.goal = { yaw: this.rest.yaw, pitch: this.span(0, 8) };
-      else this.goal = { yaw: this.span(8, 16), pitch: this.span(28, 32) };
+      this.turn = (this.turn + 1) % 6;
+      if (pick === 0) this.goal = { yaw: this.span(-20, -8), pitch: this.span(12, 20) };
+      else if (pick === 1) this.goal = { yaw: this.span(20, 28), pitch: this.span(0, 8) };
+      else if (pick === 2) this.goal = { yaw: this.span(8, 18), pitch: this.span(28, 34) };
+      else if (pick === 3) this.goal = { yaw: this.span(34, 42), pitch: this.span(14, 22) };
+      else if (pick === 4) this.goal = { yaw: this.span(-14, -4), pitch: this.span(24, 30) };
+      else this.goal = { yaw: this.span(-12, -2), pitch: this.span(2, 10) };
       this.away = true;
-      hold = this.span(1.2, 3);
+      hold = this.span(1.0, 2.4);
     }
-    this.engine.setLook(this.look(this.goal), t, this.span(LOOK_SECONDS, LOOK_SECONDS + 0.1));
+    this.engine.setLook(this.look(this.goal), t, this.span(LOOK_SECONDS - 0.15, LOOK_SECONDS + 0.05));
     this.lookAt = t;
     this.nextLookAt = t + LOOK_SECONDS + hold;
   }
 
-  private startAct(t: number) {
-    const r = this.rand();
-    let kind: ActKind = r < 0.5 ? 'wink' : r < 0.8 && !this.active ? 'tour' : 'squint';
-    // A spin starts from a settled look, so the eyes do not jump into it.
-    if (kind === 'tour' && (this.shape !== 'cercle' || t - this.lookAt < 1.2)) {
-      kind = r < 0.65 ? 'wink' : 'squint';
+  private beginAct(kind: ActKind, t: number) {
+    // A spin starts from a settled look on round faces, so the eyes never jump.
+    if (kind === 'tour' && (this.shape !== 'cercle' || t - this.lookAt < 1.1)) {
+      kind = this.rand() < 0.5 ? 'doubleWink' : 'laugh';
     }
-    this.act = { kind, at: t, until: t + ACT_SECONDS[kind] };
-    if (kind === 'wink') this.wear(this.tools.wink[this.rand() < 0.5 ? 0 : 1], t);
-    else if (kind === 'squint') this.wear(this.tools.squint, t);
+    const side: 0 | 1 = this.rand() < 0.5 ? 0 : 1;
+    this.act = { kind, at: t, until: t + ACT_SECONDS[kind], side, stage: 0 };
+    this.lastAct = kind;
+
+    switch (kind) {
+      case 'wink':
+        this.wear(this.tools.wink[side], t);
+        break;
+      case 'doubleWink':
+        this.wear(this.tools.wink[side], t);
+        break;
+      case 'squint':
+        this.wear(this.tools.squint, t);
+        break;
+      case 'laugh':
+      case 'celebrate':
+        this.wear(this.tools.laugh, t);
+        this.steerLook({ yaw: this.span(18, 26), pitch: this.span(18, 24) }, t, 0.35);
+        this.away = false;
+        break;
+      case 'curious':
+        this.wear(this.tools.curious[side], t);
+        this.steerLook(
+          { yaw: side === 0 ? this.span(-22, -10) : this.span(30, 40), pitch: this.span(18, 26) },
+          t,
+          0.45,
+        );
+        this.away = true;
+        break;
+      case 'peek':
+        this.wear(this.tools.wide, t);
+        this.steerLook({ yaw: this.span(-22, -12), pitch: this.span(14, 22) }, t, 0.36);
+        this.away = true;
+        break;
+      case 'nod':
+        this.wear(this.tools.proud, t);
+        this.steerLook({ yaw: this.rest.yaw, pitch: this.span(2, 8) }, t, 0.24);
+        this.away = true;
+        break;
+      case 'surprised':
+        this.wear(this.tools.wide, t);
+        this.steerLook({ yaw: this.span(12, 22), pitch: this.span(26, 34) }, t, 0.28);
+        this.away = true;
+        break;
+      case 'sleepy':
+        this.wear(this.tools.sleepy, t);
+        this.steerLook({ yaw: this.span(10, 20), pitch: this.span(0, 6) }, t, 0.55);
+        this.away = true;
+        break;
+      case 'shy':
+        this.wear(this.tools.shy, t);
+        this.steerLook(
+          { yaw: side === 0 ? this.span(-24, -14) : this.span(30, 38), pitch: this.span(2, 8) },
+          t,
+          0.45,
+        );
+        this.away = true;
+        break;
+      case 'ponder':
+        this.wear(this.tools.ponder, t);
+        this.steerLook({ yaw: this.span(-14, -4), pitch: this.span(26, 33) }, t, 0.45);
+        this.away = true;
+        break;
+      case 'scan':
+        this.wear(this.tools.attentive, t);
+        this.steerLook({ yaw: this.span(-18, -10), pitch: this.span(20, 28) }, t, 0.35);
+        this.away = true;
+        break;
+      case 'aha':
+        this.wear(this.tools.wide, t);
+        this.steerLook({ yaw: this.span(10, 20), pitch: this.span(30, 36) }, t, 0.28);
+        this.away = true;
+        break;
+      case 'tour':
+        break;
+    }
+  }
+
+  private startAct(t: number) {
+    const pool = this.active ? ACTIVE_ACTS : IDLE_ACTS;
+    const candidates = pool.filter((kind) => {
+      if (kind === this.lastAct) return false;
+      if (kind === 'tour' && (this.shape !== 'cercle' || t - this.lookAt < 1.1)) return false;
+      return true;
+    });
+    const list = candidates.length > 0 ? candidates : pool;
+    const chosen = list[Math.floor(this.rand() * list.length)] ?? 'wink';
+    this.beginAct(chosen, t);
   }
 
   private endAct(t: number) {
     const act = this.act;
     if (!act) return;
     this.act = null;
-    if (act.kind === 'tour') this.snapLook(t);
-    else this.wear(this.tools.neutral, t);
-    this.nextActAt = t + this.span(5, 9);
-    this.nextLookAt = Math.max(this.nextLookAt, t + 0.6);
+    if (act.kind === 'tour') {
+      this.snapLook(t);
+    } else {
+      this.wear(this.active ? this.tools.attentive : this.tools.neutral, t);
+      if (
+        act.kind === 'curious' ||
+        act.kind === 'peek' ||
+        act.kind === 'nod' ||
+        act.kind === 'surprised' ||
+        act.kind === 'sleepy' ||
+        act.kind === 'shy' ||
+        act.kind === 'ponder' ||
+        act.kind === 'scan' ||
+        act.kind === 'aha'
+      ) {
+        const home = this.active ? this.busy : this.rest;
+        this.away = false;
+        this.steerLook(home, t, 0.55);
+      }
+    }
+    this.nextActAt = t + (this.active ? this.span(2.2, 4.2) : this.span(2.6, 5.2));
+    this.nextLookAt = Math.max(this.nextLookAt, t + 0.55);
   }
 
   private update(t: number) {
     const act = this.act;
     if (act) {
-      if (t >= act.until) this.endAct(t);
-      else if (act.kind === 'tour') {
-        // 360 deg is the same angle as 0, so the spin starts and ends in place.
-        const p = (t - act.at) / (act.until - act.at);
-        this.snapLook(t, 360 * (1 - easeInOutCubic(p)));
+      if (t >= act.until) {
+        this.endAct(t);
+        return;
+      }
+      const p = (t - act.at) / (act.until - act.at);
+      switch (act.kind) {
+        case 'tour':
+          // 360 deg is the same angle as 0, so the spin starts and ends in place.
+          this.snapLook(t, 360 * (1 - easeInOutCubic(p)));
+          break;
+        case 'doubleWink':
+          if (act.stage === 0 && p >= 0.36) {
+            act.stage = 1;
+            this.wear(this.tools.neutral, t);
+          } else if (act.stage === 1 && p >= 0.58) {
+            act.stage = 2;
+            this.wear(this.tools.wink[act.side === 0 ? 1 : 0], t);
+          }
+          break;
+        case 'peek':
+          if (act.stage === 0 && p >= 0.36) {
+            act.stage = 1;
+            this.steerLook({ yaw: this.span(30, 40), pitch: this.span(14, 22) }, t, 0.36);
+          } else if (act.stage === 1 && p >= 0.72) {
+            act.stage = 2;
+            this.wear(this.tools.squint, t);
+            this.steerLook(this.rest, t, 0.35);
+          }
+          break;
+        case 'nod':
+          if (act.stage === 0 && p >= 0.28) {
+            act.stage = 1;
+            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(22, 28) }, t, 0.24);
+          } else if (act.stage === 1 && p >= 0.54) {
+            act.stage = 2;
+            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(3, 9) }, t, 0.24);
+          } else if (act.stage === 2 && p >= 0.78) {
+            act.stage = 3;
+            this.steerLook(this.rest, t, 0.28);
+          }
+          break;
+        case 'surprised':
+          if (act.stage === 0 && p >= 0.55) {
+            act.stage = 1;
+            this.wear(this.tools.attentive, t);
+          }
+          break;
+        case 'sleepy':
+          if (act.stage === 0 && p >= 0.68) {
+            act.stage = 1;
+            this.wear(this.tools.attentive, t);
+            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(20, 26) }, t, 0.35);
+          }
+          break;
+        case 'shy':
+          if (act.stage === 0 && p >= 0.58) {
+            act.stage = 1;
+            this.wear(this.tools.squint, t);
+            this.steerLook(this.rest, t, 0.4);
+          }
+          break;
+        case 'ponder':
+          if (act.stage === 0 && p >= 0.5) {
+            act.stage = 1;
+            this.steerLook({ yaw: this.span(18, 28), pitch: this.span(28, 34) }, t, 0.48);
+          }
+          break;
+        case 'scan':
+          if (act.stage === 0 && p >= 0.38) {
+            act.stage = 1;
+            this.steerLook({ yaw: this.span(24, 34), pitch: this.span(22, 30) }, t, 0.42);
+          } else if (act.stage === 1 && p >= 0.72) {
+            act.stage = 2;
+            this.steerLook(this.busy, t, 0.36);
+          }
+          break;
+        case 'aha':
+          if (act.stage === 0 && p >= 0.55) {
+            act.stage = 1;
+            this.wear(this.tools.proud, t);
+          }
+          break;
+        default:
+          break;
       }
       return;
     }
     if (t >= this.nextActAt) this.startAct(t);
     else if (t >= this.nextLookAt) this.glance(t);
+  }
+
+  /** Trigger an immediate playful reaction (e.g. when the user taps the avatar). */
+  react(now: number) {
+    const t = this.time(now);
+    const kind = REACTION_ACTS[this.reactionStep % REACTION_ACTS.length] ?? 'laugh';
+    this.reactionStep += 1;
+    this.beginAct(kind, t);
   }
 
   setActive(active: boolean, now: number) {
@@ -361,22 +665,22 @@ class FaceDriver {
     if (active) {
       const act = this.act;
       this.act = null;
-      if (this.expr !== this.tools.neutral) this.wear(this.tools.neutral, t);
+      this.wear(this.tools.attentive, t);
       // Start looking towards the rings, then keep glancing while working.
       // Keep the chosen silhouette instead of the engine's thinking dots.
       this.goal = this.busy;
       this.away = false;
       this.engine.setLook(this.look(this.busy), t, act?.kind === 'tour' ? 0.3 : 0.6);
       this.lookAt = t;
-      this.nextLookAt = t + this.span(1, 2);
-      this.nextActAt = t + this.span(3, 6);
+      this.nextLookAt = t + this.span(0.9, 1.8);
+      this.nextActAt = t + this.span(1.8, 3.4);
     } else {
+      // Reply finished: briefly celebrate with happy eyes and a gentle hop while rings fade out.
       this.goal = this.rest;
       this.away = false;
-      this.engine.setLook(this.look(this.rest), t, 0.8);
-      this.lookAt = t;
-      this.nextLookAt = t + this.span(0.8, 2);
-      this.nextActAt = t + this.span(3, 6);
+      this.beginAct('celebrate', t);
+      this.nextLookAt = t + this.span(1.6, 2.8);
+      this.nextActAt = t + this.span(3.0, 5.4);
     }
     return true;
   }
@@ -395,12 +699,46 @@ class FaceDriver {
     // this group, so they do not drag the face around with them.
     const phase = now - this.ringEpoch;
     const strength = this.ringLevel(now);
-    const turn = Math.sin(phase * Math.PI * 2 / 6.8);
+    const turn = Math.sin((phase * Math.PI * 2) / 6.8);
     // The engine already adds subtle breathing. A second non-uniform scale
     // exaggerated it into visible deformation, especially on round faces.
-    const rotation = (2.5 + 1.5 * strength) * turn;
-    const lift = (1.5 + 2 * strength) * Math.sin(phase * Math.PI * 2 / 5.3);
-    const bodyTransform = `translate(0 ${lift.toFixed(3)}) rotate(${rotation.toFixed(3)})`;
+    let rotation = (2.5 + 1.5 * strength) * turn;
+    let lift = (1.5 + 2 * strength) * Math.sin((phase * Math.PI * 2) / 5.3);
+    let shiftX = 0;
+
+    const act = this.act;
+    if (act) {
+      const p = Math.min(1, Math.max(0, (t - act.at) / (act.until - act.at)));
+      const env = Math.sin(p * Math.PI);
+      if (act.kind === 'laugh' || act.kind === 'celebrate') {
+        lift -= 6.5 * Math.abs(Math.sin(p * Math.PI * 2)) * env;
+      } else if (act.kind === 'nod') {
+        lift += 4.2 * Math.sin(p * Math.PI * 4) * env;
+      } else if (act.kind === 'surprised' || act.kind === 'aha') {
+        lift -= 6.0 * Math.sin(Math.min(1, p * 2.2) * Math.PI);
+      } else if (act.kind === 'curious') {
+        const dir = act.side === 0 ? -1 : 1;
+        shiftX += dir * 3.4 * env;
+        rotation += dir * 1.2 * env;
+      } else if (act.kind === 'peek') {
+        shiftX += -3.6 * Math.sin(p * Math.PI * 2) * env;
+        rotation += -0.9 * Math.sin(p * Math.PI * 2) * env;
+      } else if (act.kind === 'sleepy') {
+        lift += 3.5 * Math.sin(Math.min(1, p * 1.4) * Math.PI);
+      } else if (act.kind === 'shy') {
+        shiftX += (act.side === 0 ? -2.4 : 2.4) * env;
+        lift += 2.2 * env;
+      } else if (act.kind === 'wink' || act.kind === 'doubleWink') {
+        const beats = act.kind === 'doubleWink' ? 2 : 1;
+        rotation += (act.side === 0 ? -1.0 : 1.0) * Math.sin(p * Math.PI * beats) * env;
+      } else if (act.kind === 'ponder' || act.kind === 'scan') {
+        shiftX += 2.6 * Math.sin(p * Math.PI * 2) * env;
+      }
+    }
+
+    // Keep head tilt gently bounded across every shape and act combination.
+    rotation = Math.max(-4.0, Math.min(4.0, rotation));
+    const bodyTransform = `translate(${shiftX.toFixed(3)} ${lift.toFixed(3)}) rotate(${rotation.toFixed(3)})`;
     const base: FaceFrame = { ...this.engine.sample(t), bodyTransform };
     const level = this.rings ? this.ringLevel(now) : 0;
     if (level <= 0.01) return base;
@@ -440,6 +778,7 @@ type FaceProps = {
   shape: BloubShape;
   color: string;
   active: boolean;
+  reactionKey: number;
   px: number;
   view: number;
   maskId: string;
@@ -451,8 +790,9 @@ type FaceProps = {
  * +-158 canvas, enlarged and centred so the body matches the still frame; the
  * extra margin, outside the avatar's box, is where the rings pass.
  */
-function LiveFace({ shape, color, active, px, view, maskId, tools }: FaceProps) {
+function LiveFace({ shape, color, active, reactionKey, px, view, maskId, tools }: FaceProps) {
   const [driver] = useState(() => new FaceDriver(tools, shape, seedOf(`${shape}:${color}`), clock(), px >= RING_MIN_PX));
+  const lastReaction = useRef(reactionKey);
   const [frame, setFrame] = useState(() => {
     const now = clock();
     driver.setActive(active, now);
@@ -463,6 +803,17 @@ function LiveFace({ shape, color, active, px, view, maskId, tools }: FaceProps) 
     const now = clock();
     if (driver.setActive(active, now)) setFrame(driver.frame(now));
   }, [active, driver]);
+
+  useEffect(() => {
+    if (reactionKey > lastReaction.current) {
+      lastReaction.current = reactionKey;
+      const now = clock();
+      driver.react(now);
+      setFrame(driver.frame(now));
+    } else {
+      lastReaction.current = reactionKey;
+    }
+  }, [reactionKey, driver]);
 
   useEffect(() => onFrame((now) => {
     const next = driver.frame(now);
@@ -554,9 +905,10 @@ type BloubProps = {
   size?: number;
   animated?: boolean;
   active?: boolean;
+  reactionKey?: number;
 };
 
-export const Bloub = memo(function Bloub({ shape = 'cercle', color, variant = 'neutral', size = 40, animated = size >= 30, active = false }: BloubProps) {
+export const Bloub = memo(function Bloub({ shape = 'cercle', color, variant = 'neutral', size = 40, animated = size >= 30, active = false, reactionKey = 0 }: BloubProps) {
   const raw = useId();
   const maskId = `bloub-${raw.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const data = BLOUB_FRAMES[shape] ?? BLOUB_FRAMES.cercle;
@@ -603,6 +955,7 @@ export const Bloub = memo(function Bloub({ shape = 'cercle', color, variant = 'n
           shape={shape}
           color={color}
           active={active}
+          reactionKey={reactionKey}
           px={px}
           view={view}
           maskId={maskId}

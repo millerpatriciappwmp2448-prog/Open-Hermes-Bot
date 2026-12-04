@@ -4,6 +4,7 @@ const React = require('react');
 const { act, create } = require('react-test-renderer');
 const harness = require('./helpers/native-screen-harness.cjs');
 const { Bloub } = require('../src/components/Bloub.tsx');
+const { BotAvatar } = require('../src/components/BotAvatar.tsx');
 const { AvatarMotionProvider } = require('../src/components/AvatarMotion.tsx');
 const { BLOUB_SHAPES } = require('../src/bloubFrames.ts');
 
@@ -155,4 +156,88 @@ test('unavailable face engine falls back to a slow sway without stretching the a
     harness.native.Animated.timing = timing;
     harness.native.Easing = easing;
   }
+});
+
+test('idle Bloub plays diverse expressions and responds immediately to tap reactions within safe motion bounds', async () => {
+  const tree = await mount({ shape: 'cercle', active: false, reactionKey: 0 });
+  const eyeShapes = new Set();
+  const bodyTransforms = new Set();
+  const sampleEyePaths = () => tree.root.findByType('Mask').findAllByType('Path').slice(1).map(n => n.props.d).join('|');
+
+  // Step through idle choreography (18s) to observe multiple distinct expressions.
+  for (let i = 0; i < 90; i++) {
+    await step(200);
+    eyeShapes.add(sampleEyePaths());
+    bodyTransforms.add(pose(tree));
+  }
+  assert.ok(eyeShapes.size >= 4, `expected rich idle expression variety, got ${eyeShapes.size}`);
+
+  // Trigger several tap reactions and confirm immediate diverse expressions + safe tilt bounds.
+  const reactionEyeShapes = new Set();
+  for (let tap = 1; tap <= 5; tap++) {
+    await act(async () => tree.update(element({ shape: 'cercle', active: false, reactionKey: tap })));
+    await step(250);
+    reactionEyeShapes.add(sampleEyePaths());
+    bodyTransforms.add(pose(tree));
+  }
+  assert.ok(reactionEyeShapes.size >= 3, `expected varied tap reaction expressions, got ${reactionEyeShapes.size}`);
+
+  for (const transform of bodyTransforms) {
+    const turn = Number(transform.match(/rotate\(([-\d.]+)\)/)?.[1] ?? 0);
+    assert.ok(Math.abs(turn) <= 4.1, `idle/reaction tilt stays gentle (${turn})`);
+    assert.equal(transform.includes('scale('), false, 'body transform preserves aspect ratio without scaling');
+    assert.equal(transform.includes('skewX('), false, 'body transform preserves silhouette without shear');
+  }
+});
+
+test('BotAvatar defaults animated to size >= 30 and animates Cue/Muse brand avatars with reduced-motion support', async () => {
+  harness.native.AccessibilityInfo.isReduceMotionEnabled = async () => false;
+
+  const renderAvatar = (props) => React.createElement(AvatarMotionProvider, null, React.createElement(BotAvatar, props));
+
+  // Default Bloub at list size (38) animates; small size (24) stays still unless requested.
+  let listBloub;
+  await act(async () => { listBloub = create(renderAvatar({ shape: 'cercle', color: '#8b5cf6', size: 38 })); });
+  trees.add(listBloub);
+  assert.equal(listBloub.root.findByType('Animated.View').props.testID, 'avatar-idle');
+
+  let smallBloub;
+  await act(async () => { smallBloub = create(renderAvatar({ shape: 'cercle', color: '#8b5cf6', size: 24 })); });
+  trees.add(smallBloub);
+  assert.equal(smallBloub.root.findByType('Animated.View').props.testID, 'avatar-still');
+
+  // Cue and Muse brand avatars animate when motion is enabled, show thinking halo when active & size >= 36, and react to taps.
+  for (const provider of ['cue', 'muse']) {
+    let brand;
+    await act(async () => {
+      brand = create(renderAvatar({ provider, avatarStyle: 'brand', size: 46, active: false, reactionKey: 0 }));
+    });
+    trees.add(brand);
+    assert.equal(brand.root.findByProps({ testID: 'avatar-idle' }).props.testID, 'avatar-idle');
+
+    await act(async () => {
+      brand.update(renderAvatar({ provider, avatarStyle: 'brand', size: 46, active: true, reactionKey: 0 }));
+    });
+    assert.equal(brand.root.findByProps({ testID: 'avatar-thinking' }).props.testID, 'avatar-thinking');
+    const haloCircles = brand.root.findAllByType('Circle').filter(node => typeof node.props.strokeDasharray === 'string');
+    assert.equal(haloCircles.length, 1, `${provider}: active brand avatar renders thinking halo`);
+
+    // Tap reaction + completion back to idle should transition cleanly without errors.
+    await act(async () => {
+      brand.update(renderAvatar({ provider, avatarStyle: 'brand', size: 46, active: false, reactionKey: 1 }));
+    });
+    assert.equal(brand.root.findByProps({ testID: 'avatar-idle' }).props.testID, 'avatar-idle');
+
+    await act(async () => brand.unmount());
+    trees.delete(brand);
+  }
+
+  // Reduced motion freezes Cue brand avatar completely.
+  harness.native.AccessibilityInfo.isReduceMotionEnabled = async () => true;
+  let stillBrand;
+  await act(async () => {
+    stillBrand = create(renderAvatar({ provider: 'cue', avatarStyle: 'brand', size: 46, active: true }));
+  });
+  trees.add(stillBrand);
+  assert.equal(stillBrand.root.findByProps({ testID: 'avatar-still' }).props.testID, 'avatar-still');
 });
