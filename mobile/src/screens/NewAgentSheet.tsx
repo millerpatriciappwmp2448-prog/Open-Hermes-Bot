@@ -258,7 +258,7 @@ export function NewAgentSheet({
                   const canCreate = hasNativeSession(agent);
                   return <Pressable key={agent.id} accessibilityRole="button" disabled={busy || !bot && !canCreate} testID={`native-account-bot-${agent.id}`} accessibilityLabel={bot ? bot.name : agent.accountName || agent.name} onPress={() => bot ? openNativeAccount(undefined, `bot:${bot.id}`) : openNativeAccount({ provider: agent.provider, accountId: agent.accountId })} style={({ pressed }) => [styles.row, index > 0 && styles.rowLine, { opacity: !bot && !canCreate ? 0.5 : pressed ? 0.72 : 1 }]}>
                   <PlatformIconTile kind={agent.provider} size={32} status={bot ? 'online' : undefined} ringColor={C.cardRaised} />
-                  <View style={styles.rowCopy}><Text style={styles.rowName}>{bot ? bot.name : agent.accountName || agent.name}{bot ? ` · ${t('已绑定')}` : ''}</Text><Text style={styles.rowMeta}>{agent.provider === 'cue' ? 'Cue' : 'Muse'} · {agent.accountEmail || (bot ? agent.name : canCreate ? t('已登录，可创建 Bot') : t('暂无可用会话'))}{nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}</Text></View>
+                  <View style={styles.rowCopy}><Text style={styles.rowName}>{bot ? bot.name : agent.accountName || agent.name}{agent.provider === 'cue' && agent.isPrimary ? ` · ${t('主 Bot')}` : ''}{bot ? ` · ${t('已绑定')}` : ''}</Text><Text style={styles.rowMeta}>{agent.provider === 'cue' ? 'Cue' : 'Muse'} · {agent.accountEmail || (bot ? agent.name : canCreate ? t('已登录，可创建 Bot') : t('暂无可用会话'))}{nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}</Text></View>
                   <ChevronIcon />
                   </Pressable>;
                 })}

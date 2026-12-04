@@ -226,7 +226,34 @@ const { persistNativeBinding, preserveMuseSessionPresentation, readNativeBinding
   storage.set('hermes.native.agent-bindings', JSON.stringify([binding]));
   const changed = await updateNativeBindingTarget(binding.id, 'agent-2');
   assert.deepEqual([changed.id, changed.name, changed.agentId, changed.sessionId], [binding.id, binding.name, 'agent-2', 'session-2']);
-  const reused = await persistNativeBinding({ ...changed, id: 'native:cue:account-1', name: 'New account name' });
+  const reused = await persistNativeBinding({ ...changed, id: 'native:cue:account-1', name: 'New account name', avatarStyle: 'brand' });
   assert.equal(reused.id, binding.id, 'updating an existing agent binding reuses its canonical bot ID');
+  assert.equal(reused.avatarStyle, 'brand', 'brand avatarStyle persists on binding');
+  await updateNativeBotPresentation(reused.id, { avatarStyle: 'bloub' });
+  assert.equal((await readNativeBindings()).find(row => row.id === reused.id).avatarStyle, 'bloub');
+
+  // Primary Cue agent is sorted first by nativeAccountTargets
+  const sortedCueTargets = require('../src/nativeAgents.ts').nativeAccountTargets('cue', {
+    accountId: 'cue-order',
+    displayName: 'Cue Order',
+    agents: [
+      { id: 'sub-1', name: 'Sub Bot', sessionId: 's-sub', isPrimary: false },
+      { id: 'main-1', name: 'Main Bot', sessionId: 's-main', isPrimary: true },
+    ],
+  });
+  assert.deepEqual(sortedCueTargets.map(item => [item.id, item.isPrimary]), [['main-1', true], ['sub-1', false]]);
+
+  // Connected Muse account with 0 sessions still ensures a lazy Muse Bot and upgrades cleanly once a real session arrives
+  storage.set('hermes.native.agent-bindings', JSON.stringify([]));
+  storage.set('hermes.muse.accounts', JSON.stringify([{ accountId: 'muse-lazy', displayName: 'Muse Lazy', sessionStoreId: 'store-muse', sessions: [] }]));
+  const ensuredMuse = await require('../src/nativeAgents.ts').ensureNativeBindingsForAccount('muse', {
+    accountId: 'muse-lazy', displayName: 'Muse Lazy', sessionStoreId: 'store-muse', sessions: [],
+  }, { force: true });
+  assert.equal(ensuredMuse.length, 1);
+  assert.equal(ensuredMuse[0].sessionId, 'muse:auto');
+  const upgraded = await require('../src/nativeAgents.ts').attachMuseBindingSession(ensuredMuse[0].id, 'real-muse-sess-99', 'First chat');
+  assert.equal(upgraded.sessionId, 'real-muse-sess-99');
+  assert.equal((await readNativeBindings()).find(row => row.id === ensuredMuse[0].id).sessionId, 'real-muse-sess-99');
+  assert.equal(JSON.parse(storage.get('hermes.muse.accounts'))[0].sessions[0].id, 'real-muse-sess-99');
   console.log('PASS: native agent presentation persists to group picker and account registry');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { Module._load = originalLoad; });

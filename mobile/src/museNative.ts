@@ -107,27 +107,48 @@ export function extractMuseStartedSessionId(value: unknown): string | null {
   return visit(value, 0);
 }
 
+export const MUSE_LAZY_SESSION_ID = 'muse:auto';
+
+export function isMuseLazySessionId(sessionId?: string | null): boolean {
+  return !sessionId || sessionId === MUSE_LAZY_SESSION_ID;
+}
+
 export async function listMuseAccountSessions(accountId: string): Promise<ReturnType<typeof museSessions>> {
-  const paths = ['/api/session/list', '/session/list', '/api/sessions'];
+  const candidates: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { path: '/sessions/list', method: 'GET', body: null },
+    { path: '/sessions/list', method: 'POST', body: '{}' },
+    { path: '/api/sessions/list', method: 'GET', body: null },
+    { path: '/api/sessions/list', method: 'POST', body: '{}' },
+    { path: '/api/session/list', method: 'GET', body: null },
+    { path: '/api/session/list', method: 'POST', body: '{}' },
+    { path: '/session/list', method: 'GET', body: null },
+    { path: '/session/list', method: 'POST', body: '{}' },
+    { path: '/sessions', method: 'GET', body: null },
+    { path: '/api/sessions', method: 'GET', body: null },
+  ];
   let lastStatus = 0;
-  for (const path of paths) {
-    const response = await museNative.gatewayRequest(accountId, path, 'GET', null);
+  let lastSnippet = '';
+  for (const candidate of candidates) {
+    const response = await museNative.gatewayRequest(accountId, candidate.path, candidate.method, candidate.body);
     lastStatus = response.status;
+    lastSnippet = (response.body || '').replace(/\s+/g, ' ').trim().slice(0, 100);
     if (response.status >= 200 && response.status < 300) {
-      const data: unknown = JSON.parse(response.body);
+      const data: unknown = museJson(response.body);
       let payload = data;
+      let explicitFailure = false;
       for (let depth = 0; depth < 4 && payload && typeof payload === 'object'; depth++) {
         if (Array.isArray(payload)) return museSessions(data);
         const row = payload as Record<string, unknown>;
-        if (row.ok === false || row.success === false || row.error) break;
+        if (row.ok === false || row.success === false || row.error) { explicitFailure = true; break; }
         if (['sessions', 'items', 'results', 'threads', 'conversations', 'chat_sessions'].some(key => Array.isArray(row[key]))) return museSessions(data);
         payload = row.result ?? row.data;
       }
-      return museSessions(data);
+      if (!explicitFailure) return museSessions(data);
+      continue;
     }
-    if (response.status !== 404 && response.status !== 405) break;
+    if (![400, 404, 405, 501].includes(response.status)) break;
   }
-  throw new Error(`Muse 会话列表读取失败（HTTP ${lastStatus || '未知'}）。`);
+  throw new Error(`Muse 会话列表读取失败（HTTP ${lastStatus || '未知'}${lastSnippet ? `：${lastSnippet}` : ''}）。`);
 }
 
 export async function createMuseAccountSession(
@@ -135,10 +156,14 @@ export async function createMuseAccountSession(
   gatewayRequest: MuseModule['gatewayRequest'],
 ): Promise<string> {
   const candidates = [
+    { path: '/session/start', body: { method: '/api/session/start' } },
+    { path: '/session/start', body: {} },
     { path: '/api/session/start', body: { method: '/api/session/start' } },
     { path: '/api/session/start', body: {} },
-    { path: '/session/start', body: { method: '/api/session/start' } },
+    { path: '/sessions/start', body: {} },
+    { path: '/api/sessions/start', body: {} },
     { path: '/api/session/create', body: {} },
+    { path: '/sessions', body: {} },
     { path: '/api/sessions', body: {} },
   ];
   let lastStatus = 0;
@@ -151,9 +176,9 @@ export async function createMuseAccountSession(
       const body = museJson(response.body);
       const sessionId = extractMuseStartedSessionId(body);
       if (sessionId && sessionId !== accountId) return sessionId;
-      throw new Error('Muse 创建会话没有返回有效会话 ID。');
+      continue;
     }
-    if (response.status !== 404 && response.status !== 405 && response.status !== 400) break;
+    if (![400, 404, 405, 501].includes(response.status)) break;
   }
   throw new Error(`Muse 创建会话失败（HTTP ${lastStatus || '未知'}${lastSnippet ? `：${lastSnippet}` : ''}）。`);
 }

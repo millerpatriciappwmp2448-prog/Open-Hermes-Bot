@@ -9,13 +9,14 @@ import type { RootStackParamList } from '../nav';
 import { useAppNavigation } from '../nav';
 import * as SecureStore from 'expo-secure-store';
 import { cueNative } from '../cueNative';
-import { parseCueAgents, parseCueHistory, parseCueOrchestratorAgent, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation, type CueAgentRecord, type CueQuotaRecord } from '../cueAdapter';
+import { markPrimaryCueAgents, parseCueAgents, parseCueHistory, parseCueOrchestratorAgent, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation, type CueAgentRecord, type CueQuotaRecord } from '../cueAdapter';
 import { parseCueCredentialCookies } from '../nativeCredentials';
 import { ensureNativeBindingForAccount, nativeQuotaRemainingPercent, updateNativeAgentPresentation, updateNativeBindingsForAccount } from '../nativeAgents';
 import { nativeAccountEmail, nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
 import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
 import { Bloub } from '../components/Bloub';
+import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon } from '../components/Icons';
 import { COLORS, SHAPES } from '../data';
@@ -95,7 +96,7 @@ const CueAccountWebView = Platform.OS === 'ios'
   : null;
 
 type CueAccount = { accountId: string; displayName: string; email?: string; sessionStoreId?: string; signedOut?: boolean; agents: CueAgent[]; quota: CueQuota; signedInAt: number };
-type CueAgent = CueAgentRecord & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape };
+type CueAgent = CueAgentRecord & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' };
 type CueQuota = CueQuotaRecord;
 type CueChatMessage = { id: string; role: 'user' | 'bot'; text: string; createdAtMs?: number };
 
@@ -434,17 +435,16 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(verifiedAccount));
         setAccounts(verifiedRegistry); setAccount(verifiedAccount);
         await markSyncCheckpoint('同步 Agent 与额度');
-        const agentsRaw = await callCue('/agents.v1.AgentsService/ListAgents', 'POST', currentAccountId, JSON.stringify({ limit: 100 }));
-        const membership = await callCue('/user.v1.SubscriptionService/GetAgentsMembership', 'POST', currentAccountId).catch(() => ({}));
-        const credits = await callCue('/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', currentAccountId).catch(() => ({}));
+        const [agentsRaw, membership, credits, orchestratorRaw] = await Promise.all([
+          callCue('/agents.v1.AgentsService/ListAgents', 'POST', currentAccountId, JSON.stringify({ limit: 100 })),
+          callCue('/user.v1.SubscriptionService/GetAgentsMembership', 'POST', currentAccountId).catch(() => ({})),
+          callCue('/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', currentAccountId).catch(() => ({})),
+          callCue('/orchestrator.v1.OrchestratorService/GetSession', 'POST', currentAccountId, JSON.stringify({ createIfNotExists: false })).catch(() => null),
+        ]);
         const accountId = currentAccountId;
         const savedForAccount = previous || verifiedAccount;
-        let parsedAgents = parseCueAgents(agentsRaw);
-        if (!parsedAgents.length) {
-          const orchestratorRaw = await callCue('/orchestrator.v1.OrchestratorService/GetSession', 'POST', currentAccountId, JSON.stringify({ createIfNotExists: false })).catch(() => null);
-          const fallbackAgent = orchestratorRaw ? parseCueOrchestratorAgent(orchestratorRaw) : null;
-          if (fallbackAgent) parsedAgents = [fallbackAgent];
-        }
+        const orchestratorAgent = orchestratorRaw ? parseCueOrchestratorAgent(orchestratorRaw) : null;
+        const parsedAgents = markPrimaryCueAgents(parseCueAgents(agentsRaw), orchestratorAgent);
         const agents = preserveCueAgentPresentation(parsedAgents, accountId, savedForAccount?.accountId, savedForAccount?.agents);
         const next: CueAccount = { accountId, displayName: resolvedName, email: resolvedEmail, sessionStoreId: loginStoreId, signedOut: false, agents, quota: parseCueQuota(membership, credits), signedInAt: Date.now() };
         const nextRegistry = [...registry.filter(row => row.accountId !== accountId), next];
@@ -583,10 +583,11 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       );
       const identity = identityCandidates.find(value => value && nativeAccountIdentity(value));
       if (!identity || !nativeAccountMatches(saved.accountId, identity)) return;
-      const [agentsRaw, membership, credits] = await Promise.all([
+      const [agentsRaw, membership, credits, orchestratorRaw] = await Promise.all([
         callCue('/agents.v1.AgentsService/ListAgents', 'POST', saved.accountId, JSON.stringify({ limit: 100 })),
         callCue('/user.v1.SubscriptionService/GetAgentsMembership', 'POST', saved.accountId).catch(() => ({})),
         callCue('/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', saved.accountId).catch(() => ({})),
+        callCue('/orchestrator.v1.OrchestratorService/GetSession', 'POST', saved.accountId, JSON.stringify({ createIfNotExists: false })).catch(() => null),
       ]);
       const parsedQuota = parseCueQuota(membership, credits);
       const hasQuota = Object.values(parsedQuota).some(value => value != null);
@@ -595,12 +596,8 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       const registry = registryRaw ? JSON.parse(registryRaw) as CueAccount[] : [];
       const latestActive = accountRef.current?.accountId === saved.accountId ? accountRef.current : undefined;
       const latestSaved = registry.find(row => row.accountId === saved.accountId) || latestActive || saved;
-      let parsedAgents = parseCueAgents(agentsRaw);
-      if (!parsedAgents.length) {
-        const orchestratorRaw = await callCue('/orchestrator.v1.OrchestratorService/GetSession', 'POST', saved.accountId, JSON.stringify({ createIfNotExists: false })).catch(() => null);
-        const fallbackAgent = orchestratorRaw ? parseCueOrchestratorAgent(orchestratorRaw) : null;
-        if (fallbackAgent) parsedAgents = [fallbackAgent];
-      }
+      const orchestratorAgent = orchestratorRaw ? parseCueOrchestratorAgent(orchestratorRaw) : null;
+      const parsedAgents = markPrimaryCueAgents(parseCueAgents(agentsRaw), orchestratorAgent);
       const agents = preserveCueAgentPresentation(parsedAgents, saved.accountId, latestSaved.accountId, latestSaved.agents);
       const refreshedEmail = nativeAccountEmail(identity) || latestSaved.email;
       const next: CueAccount = {
@@ -656,6 +653,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           section: agent.section,
           avatarColor: agent.avatarColor,
           avatarShape: agent.avatarShape,
+          avatarStyle: agent.avatarStyle,
         })).then(() => reloadNativeBindings()).catch(() => setError(t('设置未保存，请重试。')));
       }
       return next;
@@ -758,29 +756,60 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         </View>
       </View></Card> : null}
       <SectionLabel>{t('Cue 账号 Agent')}</SectionLabel>
-      {account?.agents.map(agent => {
-        const editing = editingAgentId === agent.id;
-        return <Card key={agent.id}><View style={{ padding: 12, gap: 10 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <Pressable onPress={() => openAgent(agent)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-              <Bloub shape={agent.avatarShape || 'cercle'} color={agent.avatarColor || '#8b5cf6'} size={40} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text numberOfLines={1} style={{ color: C.text, fontWeight: '600', fontSize: 14 }}>{agent.displayName || agent.name}</Text>
-                <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11 }}>{agent.sessionId ? `${t('原生会话')} · ${agent.sessionId.slice(0, 14)}` : t('未返回原生会话 ID')}</Text>
+      {(() => {
+        const list = account?.agents || [];
+        const hasMarkedPrimary = list.some(item => item.isPrimary);
+        return list.map((agent, index) => {
+          const editing = editingAgentId === agent.id;
+          const isPrimaryAgent = hasMarkedPrimary ? Boolean(agent.isPrimary) : index === 0;
+          const avatarStyle = agent.avatarStyle || 'bloub';
+          return <Card key={agent.id}><View style={{ padding: 12, gap: 10 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Pressable onPress={() => openAgent(agent)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <BotAvatar shape={agent.avatarShape || 'cercle'} color={agent.avatarColor || '#8b5cf6'} provider="cue" avatarStyle={avatarStyle} size={40} ringColor={C.cardRaised} />
+                <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text numberOfLines={1} style={{ color: C.text, fontWeight: '600', fontSize: 14, flexShrink: 1 }}>{agent.displayName || agent.name}</Text>
+                    {isPrimaryAgent ? (
+                      <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: bluePillBg }}>
+                        <Text style={{ color: bluePillInk, fontSize: 10.5, fontWeight: '700' }}>{t('主 Bot')}</Text>
+                      </View>
+                    ) : list.length > 1 ? (
+                      <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line }}>
+                        <Text style={{ color: C.text2, fontSize: 10.5, fontWeight: '500' }}>{t('副 Bot')}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11 }}>{agent.description || (agent.sessionId ? `${t('原生会话')} · ${agent.sessionId.slice(0, 14)}` : t('未返回原生会话 ID'))}</Text>
+                </View>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => setEditingAgentId(editing ? null : agent.id)} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: editing ? C.selected : C.bg, borderWidth: 1, borderColor: C.line }}>
+                <Text style={{ color: editing ? C.green : C.text2, fontSize: 11, fontWeight: '600' }}>{editing ? t('收起') : t('自定义外观')}</Text>
+              </Pressable>
+            </View>
+            {editing ? <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: C.line }}>
+              <TextInput value={agent.displayName ?? agent.name} onChangeText={value => updateAgent(agent.id, { displayName: value })} placeholder={t('智能体名称')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
+              <TextInput value={agent.section || ''} onChangeText={value => updateAgent(agent.id, { section: value.trim() || undefined })} placeholder={t('部门 / 分组')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <Pressable accessibilityRole="button" onPress={() => updateAgent(agent.id, { avatarStyle: 'brand' })} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, borderRadius: 10, backgroundColor: avatarStyle === 'brand' ? bluePillBg : C.bg, borderWidth: 1, borderColor: avatarStyle === 'brand' ? bluePillInk : C.line }}>
+                  <PlatformIconTile kind="cue" size={20} ringColor={C.bg} />
+                  <Text style={{ color: avatarStyle === 'brand' ? bluePillInk : C.text2, fontSize: 12, fontWeight: '600' }}>{t('Cue 默认头像')}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={() => updateAgent(agent.id, { avatarStyle: 'bloub' })} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, borderRadius: 10, backgroundColor: avatarStyle !== 'brand' ? bluePillBg : C.bg, borderWidth: 1, borderColor: avatarStyle !== 'brand' ? bluePillInk : C.line }}>
+                  <Bloub shape={agent.avatarShape || 'cercle'} color={agent.avatarColor || '#8b5cf6'} size={20} />
+                  <Text style={{ color: avatarStyle !== 'brand' ? bluePillInk : C.text2, fontSize: 12, fontWeight: '600' }}>{t('自定义 Bloub')}</Text>
+                </Pressable>
               </View>
-            </Pressable>
-            <Pressable accessibilityRole="button" onPress={() => setEditingAgentId(editing ? null : agent.id)} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: editing ? C.selected : C.bg, borderWidth: 1, borderColor: C.line }}>
-              <Text style={{ color: editing ? C.green : C.text2, fontSize: 11, fontWeight: '600' }}>{editing ? t('收起') : t('自定义外观')}</Text>
-            </Pressable>
-          </View>
-          {editing ? <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: C.line }}>
-            <TextInput value={agent.displayName ?? agent.name} onChangeText={value => updateAgent(agent.id, { displayName: value })} placeholder={t('智能体名称')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
-            <TextInput value={agent.section || ''} onChangeText={value => updateAgent(agent.id, { section: value.trim() || undefined })} placeholder={t('部门 / 分组')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{COLORS.map(color => <Pressable key={color} onPress={() => updateAgent(agent.id, { avatarColor: color })} accessibilityRole="button" accessibilityLabel={t('颜色 {0}', { '0': color })} style={{ width: 25, height: 25, borderRadius: 13, backgroundColor: color, borderWidth: (agent.avatarColor || '#8b5cf6') === color ? 3 : 0, borderColor: C.text }} />)}</View>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{SHAPES.map(shape => <Pressable key={shape.id} onPress={() => updateAgent(agent.id, { avatarShape: shape.id as BloubShape })} accessibilityRole="button" accessibilityLabel={t(shape.label)} style={{ padding: 4, borderRadius: 8, borderWidth: (agent.avatarShape || 'cercle') === shape.id ? 1 : 0, borderColor: C.green }}><Bloub shape={shape.id} color={agent.avatarColor || '#8b5cf6'} size={25} /></Pressable>)}</View>
-          </View> : null}
-        </View></Card>;
-      })}
+              {avatarStyle !== 'brand' ? (
+                <>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{COLORS.map(color => <Pressable key={color} onPress={() => updateAgent(agent.id, { avatarColor: color })} accessibilityRole="button" accessibilityLabel={t('颜色 {0}', { '0': color })} style={{ width: 25, height: 25, borderRadius: 13, backgroundColor: color, borderWidth: (agent.avatarColor || '#8b5cf6') === color ? 3 : 0, borderColor: C.text }} />)}</View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{SHAPES.map(shape => <Pressable key={shape.id} onPress={() => updateAgent(agent.id, { avatarShape: shape.id as BloubShape })} accessibilityRole="button" accessibilityLabel={t(shape.label)} style={{ padding: 4, borderRadius: 8, borderWidth: (agent.avatarShape || 'cercle') === shape.id ? 1 : 0, borderColor: C.green }}><Bloub shape={shape.id} color={agent.avatarColor || '#8b5cf6'} size={25} /></Pressable>)}</View>
+                </>
+              ) : null}
+            </View> : null}
+          </View></Card>;
+        });
+      })()}
       {selectedAgent ? <><SectionLabel>{selectedAgent.name} · {t('原生会话')}</SectionLabel>{messages.map(row => <Card key={row.id}><View style={{ padding: 12, gap: 4 }}><Text style={{ color: C.text2, fontSize: 11 }}>{row.role === 'user' ? t('你') : selectedAgent.name}</Text><Text selectable style={{ color: C.text }}>{row.text}</Text></View></Card>)}<TextInput value={draft} onChangeText={setDraft} editable={!sending} placeholder={t('发送消息')} placeholderTextColor={C.text2} multiline style={{ minHeight: 44, padding: 12, color: C.text, backgroundColor: C.line, borderRadius: 12 }} /><PrimaryButton label={sending ? t('正在回复…') : t('发送消息')} disabled={sending || !draft.trim()} onPress={sendCueMessage} /></> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: C.red }}>{error}</Text> : null}
     </ScrollView> : <View testID="cue-fullscreen-login" style={{ flex: 1, minHeight: 0 }}>

@@ -13,7 +13,8 @@ import {
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bloub, BloubGroup } from '../components/Bloub';
+import { BloubGroup } from '../components/Bloub';
+import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, FileIcon, MicIcon, MoreIcon, PhotoIcon } from '../components/Icons';
 import { Composer, type Outgoing } from '../components/Composer';
@@ -150,7 +151,9 @@ export function ChatScreen({ route, navigation }: Props) {
       name: member.name,
       shape: member.avatarShape || 'cercle' as const,
       color: member.avatarColor || '#8b5cf6',
+      avatarStyle: member.avatarStyle,
       role: member.provider === 'cue' ? 'Cue' : 'Muse',
+      nativeBinding: member,
     } as Bot)),
   ];
   const faces =
@@ -177,8 +180,11 @@ export function ChatScreen({ route, navigation }: Props) {
     }
     return '';
   })();
+  const sameAccountCueCount = nativeBinding?.provider === 'cue'
+    ? bots.filter(item => item.nativeBinding?.provider === 'cue' && item.nativeBinding.accountId === nativeBinding.accountId).length
+    : 0;
   const headerBadge = nativeBinding?.provider === 'cue'
-    ? { kind: 'cue' as const, label: 'Cue' }
+    ? { kind: 'cue' as const, label: nativeBinding.isPrimary && sameAccountCueCount > 1 ? t('Cue · 主') : 'Cue' }
     : nativeBinding?.provider === 'muse'
       ? { kind: 'muse' as const, label: 'Muse' }
       : bot?.capabilities?.includes('codex-supervisor')
@@ -225,7 +231,15 @@ export function ChatScreen({ route, navigation }: Props) {
       >
         {isGroup && !mine && author ? (
           <View style={styles.msgAvatar}>
-            <Bloub shape={author.shape} color={author.color} size={24} animated={liveFaces.has(message.id)} />
+            <BotAvatar
+              shape={author.shape}
+              color={author.color}
+              provider={author.nativeBinding?.provider}
+              avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle}
+              size={24}
+              animated={liveFaces.has(message.id)}
+              ringColor={C.bg}
+            />
           </View>
         ) : null}
 
@@ -310,7 +324,16 @@ export function ChatScreen({ route, navigation }: Props) {
               {isGroup ? (
                 <BloubGroup members={faces} size={23} active={thread.typing} />
               ) : (
-                <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={23} animated active={thread.typing} />
+                <BotAvatar
+                  shape={bot?.shape}
+                  color={bot?.color ?? '#8b5cf6'}
+                  provider={nativeBinding?.provider}
+                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                  size={23}
+                  animated
+                  active={thread.typing}
+                  ringColor={C.bg}
+                />
               )}
               <View style={styles.chatTitles}>
                 <Text style={styles.chatName} numberOfLines={1}>
@@ -355,7 +378,15 @@ export function ChatScreen({ route, navigation }: Props) {
               {isGroup ? (
                 <BloubGroup members={faces} size={64} active={false} />
               ) : (
-                <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={66} animated />
+                <BotAvatar
+                  shape={bot?.shape}
+                  color={bot?.color ?? '#8b5cf6'}
+                  provider={nativeBinding?.provider}
+                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                  size={66}
+                  animated
+                  ringColor={C.bg}
+                />
               )}
               <Text style={styles.emptyTitle}>{thread.name}</Text>
               {nativeBinding ? (
@@ -438,7 +469,16 @@ export function ChatScreen({ route, navigation }: Props) {
 
           {meta?.typing || thread.typing ? (
             <View style={styles.typing}>
-              <Bloub shape={bot?.shape ?? 'capsule'} color={bot?.color ?? '#4f9d8f'} size={18} animated active />
+              <BotAvatar
+                shape={bot?.shape ?? 'capsule'}
+                color={bot?.color ?? '#4f9d8f'}
+                provider={nativeBinding?.provider}
+                avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                size={18}
+                animated
+                active
+                ringColor={C.bg}
+              />
               <Text style={styles.typingLabel} numberOfLines={1}>
                 {thread.tool
                   ? toolLabel(thread.tool)

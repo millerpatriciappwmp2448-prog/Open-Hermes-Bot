@@ -1,7 +1,7 @@
 import type { BloubShape } from './bloubFrames';
 
-export type CueAgentRecord = { id: string; name: string; description?: string; sessionId?: string };
-export type CueAgentPresentation = Pick<CueAgentRecord, 'id'> & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape };
+export type CueAgentRecord = { id: string; name: string; description?: string; sessionId?: string; isPrimary?: boolean };
+export type CueAgentPresentation = Pick<CueAgentRecord, 'id'> & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' };
 export type CueQuotaRecord = { usedCredits: number | null; remainingCredits: number | null; weeklyRemainingCredits: number | null; purchasedRemainingCredits: number | null; limitCredits: number | null };
 export type CueSocketEvent =
   | { kind: 'user-message'; sessionId: string; messageId: string; text: string }
@@ -65,11 +65,18 @@ export function parseCueAgents(value: unknown): CueAgentRecord[] {
   visit(value);
   return rows.map(item => {
     const agent = record(item);
+    const kindTag = String(agent.type || agent.role || agent.agentType || agent.agent_type || '').trim();
+    const isPrimary = Boolean(
+      agent.isPrimary || agent.is_primary || agent.isDefault || agent.is_default ||
+      agent.isMain || agent.is_main || agent.isOrchestrator || agent.is_orchestrator ||
+      /^(main|primary|default|orchestrator)$/i.test(kindTag),
+    );
     return {
       id: String(agent.id || agent.agentId || agent.agent_id || agent.uid || ''),
       name: String(agent.name || agent.nickname || agent.displayName || agent.displayname || agent.title || 'Cue Agent'),
       description: String(agent.description || agent.about || ''),
       sessionId: String(agent.sessionId || agent.session_id || agent.sessionUid || agent.session_uid || agent.defaultSessionUid || agent.default_session_uid || agent.taskId || agent.task_id || agent.conversationId || agent.conversation_id || '') || undefined,
+      ...(isPrimary ? { isPrimary: true } : {}),
     };
   }).filter(agent => agent.id);
 }
@@ -82,7 +89,29 @@ export function parseCueOrchestratorAgent(value: unknown): CueAgentRecord | null
   const personality = record(row.personality || session.personality);
   const name = String(personality.nickname || personality.name || 'Cue').trim() || 'Cue';
   const description = String(personality.about || '').trim();
-  return { id: `orchestrator:${sessionUid}`, name, description, sessionId: sessionUid };
+  return { id: `orchestrator:${sessionUid}`, name, description, sessionId: sessionUid, isPrimary: true };
+}
+
+export function markPrimaryCueAgents(agents: CueAgentRecord[], orchestrator?: CueAgentRecord | null): CueAgentRecord[] {
+  if (!agents.length) return orchestrator ? [orchestrator] : [];
+  let primaryIndex = -1;
+  if (orchestrator?.sessionId) {
+    primaryIndex = agents.findIndex(agent => agent.sessionId === orchestrator.sessionId || agent.id === orchestrator.id);
+  }
+  if (primaryIndex < 0) {
+    primaryIndex = agents.findIndex(agent => agent.isPrimary);
+  }
+  if (primaryIndex < 0) {
+    primaryIndex = 0;
+  }
+  const tagged = agents.map((agent, index) => ({
+    ...agent,
+    isPrimary: index === primaryIndex,
+  }));
+  return [
+    ...tagged.filter(agent => agent.isPrimary),
+    ...tagged.filter(agent => !agent.isPrimary),
+  ];
 }
 
 export function preserveCueAgentPresentation<T extends CueAgentRecord>(
@@ -101,6 +130,7 @@ export function preserveCueAgentPresentation<T extends CueAgentRecord>(
       section: previous.section,
       avatarColor: previous.avatarColor,
       avatarShape: previous.avatarShape,
+      ...(previous.avatarStyle ? { avatarStyle: previous.avatarStyle } : {}),
     } : agent;
   });
 }

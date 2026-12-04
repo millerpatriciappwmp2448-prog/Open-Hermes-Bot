@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, Switch, Text, TextInput, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bloub } from '../components/Bloub';
+import { BotAvatar } from '../components/BotAvatar';
 import { DescriptionEditor, JobsPage } from '../components/BotAutomation';
 import { BackIcon, ChevronIcon, ExportIcon } from '../components/Icons';
 import { Sheet } from '../components/Sheet';
@@ -147,7 +147,14 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
           <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive"
             contentContainerStyle={[styles.body, { paddingBottom: Math.max(insets.bottom, 24) }]}>
             <View style={styles.identity}>
-              <Bloub shape={bot?.shape} color={bot?.color ?? C.green} size={40} />
+              <BotAvatar
+                shape={bot?.shape}
+                color={bot?.color ?? C.green}
+                provider={bot?.nativeBinding?.provider}
+                avatarStyle={bot?.avatarStyle || bot?.nativeBinding?.avatarStyle}
+                size={40}
+                ringColor={C.bg}
+              />
               <View style={styles.flex}>
                 <Text style={styles.name} numberOfLines={2}>{thread.name}</Text>
                 <Text style={styles.meta}>

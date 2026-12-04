@@ -1102,5 +1102,18 @@ export const english: Readonly<Record<string, string>> = {
   "例如 127.0.0.1:7890 或 socks5://127.0.0.1:1080": "e.g. 127.0.0.1:7890 or socks5://127.0.0.1:1080",
   "关闭代理": "Disable proxy",
   "正在应用…": "Applying…",
-  "保存并生效": "Save & apply"
+  "保存并生效": "Save & apply",
+  "主 Bot": "Primary",
+  "副 Bot": "Secondary",
+  "Cue · 主": "Cue · Main",
+  "头像风格": "Avatar style",
+  "Cue 默认头像": "Cue default",
+  "Muse 默认头像": "Muse default",
+  "自定义 Bloub": "Custom Bloub",
+  "使用平台默认头像": "Use platform default avatar",
+  "自定义 Bloub 头像": "Custom Bloub avatar",
+  "首条消息自动建会话": "Session starts on first message",
+  "{0} 已连接，会话同步提示：{1}": "{0} connected; session notice: {1}",
+  "Muse 云端环境可能需要先在网页版完成安全确认，仍可先创建 Bot，发首条消息时会自动重试连接。": "Muse cloud VM may need security verification on the web first. You can still create this bot and it will retry when you send your first message.",
+  "暂未读取到历史会话，Bot 创建后将在发送第一条消息时自动初始化会话。": "No existing conversation found yet. After creating the bot, a conversation will initialize automatically on your first message."
 };

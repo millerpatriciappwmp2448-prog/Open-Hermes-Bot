@@ -860,13 +860,24 @@ public final class HermesMuseModule: Module {
     var vmId = ""
     var ready = false
     let readyStatuses: Set<String> = ["assigned", "ready", "running", "active", "allocated", "provisioned", "ok", "healthy"]
-    let wakingStatuses: Set<String> = ["sleeping", "stopped", "suspended", "waking", "starting", "provisioning", "pending"]
+    let wakingStatuses: Set<String> = ["sleeping", "stopped", "suspended", "waking", "starting", "provisioning", "pending", "creating"]
     let leaseBodies = [
       "{\"vmType\":\"standard\"}",
       "{\"vmType\":\"hatch_vm\"}",
       "{\"vmType\":\"hatch_cvm\"}",
       "{}",
     ]
+    func firstString(_ dicts: [[String: Any]], keys: [String]) -> String {
+      for dict in dicts {
+        for key in keys {
+          if let val = dict[key] as? String {
+            let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+          }
+        }
+      }
+      return ""
+    }
 
     for attempt in 0..<4 {
       if Task.isCancelled { throw CancellationError() }
@@ -875,25 +886,41 @@ public final class HermesMuseModule: Module {
         do {
           let lease = try await http(accountId: accountId, path: "/api/hatch/lease-vm", method: "POST", body: body)
           let statusCode = lease["status"] as? Int ?? 0
+          let rawBody = lease["body"] as? String ?? "{}"
           guard statusCode >= 200, statusCode < 300 else {
-            leaseError = error("Muse VM lease request failed (HTTP \(statusCode))", statusCode > 0 ? statusCode : 503)
+            let snippet = rawBody.replacingOccurrences(of: "\n", with: " ").prefix(120)
+            leaseError = error("Muse VM lease failed (HTTP \(statusCode)\(snippet.isEmpty ? "" : ": \(snippet)"))", statusCode > 0 ? statusCode : 503)
             continue
           }
-          let root = try json(lease["body"] as? String ?? "{}")
-          let parsed = (root["data"] as? [String: Any]) ?? (root["vm"] as? [String: Any]) ?? root
-          let status = String(parsed["status"] as? String ?? root["status"] as? String ?? "").lowercased()
-          let candidateGateway = String(parsed["gatewayUrl"] as? String ?? parsed["gateway_url"] as? String ?? root["gatewayUrl"] as? String ?? root["gateway_url"] as? String ?? "")
-          let candidateName = String(parsed["vmName"] as? String ?? parsed["vm_name"] as? String ?? root["vmName"] as? String ?? root["vm_name"] as? String ?? "")
-          let candidateId = String(parsed["vmId"] as? String ?? parsed["vm_id"] as? String ?? root["vmId"] as? String ?? root["vm_id"] as? String ?? Self.vmId(candidateGateway) ?? candidateName)
+          let root = try json(rawBody)
+          let nested = [
+            root["data"] as? [String: Any],
+            root["vm"] as? [String: Any],
+            root["lease"] as? [String: Any],
+            root,
+          ].compactMap { $0 }
+          let status = firstString(nested, keys: ["status", "state", "vmState", "vm_state"]).lowercased()
+          let candidateName = firstString(nested, keys: ["vmName", "vm_name", "name"])
+          var candidateGateway = firstString(nested, keys: ["gatewayUrl", "gateway_url", "vmAddress", "vm_address", "vmHostname", "vm_hostname", "hostname", "url", "endpoint"])
+          let candidateId = firstString(nested, keys: ["vmId", "vm_id", "id"])
+            .isEmpty ? (Self.vmId(candidateGateway) ?? candidateName) : firstString(nested, keys: ["vmId", "vm_id", "id"])
+          if candidateGateway.isEmpty, !candidateId.isEmpty {
+            candidateGateway = "https://\(candidateId).metaaivm.com"
+          }
           if !candidateName.isEmpty { vmName = candidateName }
+          else if vmName.isEmpty && !candidateId.isEmpty { vmName = candidateId }
           if !candidateGateway.isEmpty { gatewayUrl = candidateGateway }
           if !candidateId.isEmpty { vmId = candidateId }
-          if (readyStatuses.contains(status) || status.isEmpty) && !candidateGateway.isEmpty && !candidateId.isEmpty {
+          if status.contains("cvm_") || status.contains("owner") || status.contains("locked") {
+            leaseError = error("Muse CVM verification required (\(status)). Open Muse web in Account Management once to complete verification.", 412)
+            continue
+          }
+          if (readyStatuses.contains(status) || status.isEmpty) && !gatewayUrl.isEmpty && !vmId.isEmpty {
             ready = true
             break
           }
           leaseError = error("Muse VM lease status: \(status.isEmpty ? "unknown" : status)", 503)
-          if wakingStatuses.contains(status) && !candidateId.isEmpty {
+          if wakingStatuses.contains(status) && !vmId.isEmpty {
             sawWakingVm = true
             break
           }
@@ -914,17 +941,18 @@ public final class HermesMuseModule: Module {
     guard ready, !gatewayUrl.isEmpty, !vmId.isEmpty else {
       throw leaseError ?? error("Muse VM is unavailable", 503)
     }
-    let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: "{\"vmAddress\":\"\(gatewayUrl)\",\"vmName\":\"\(vmName)\"}")
+    let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: "{\"vmAddress\":\"\(gatewayUrl)\",\"vmName\":\"\(vmName)\",\"vmId\":\"\(vmId)\"}")
     let tokenStatus = token["status"] as? Int ?? 0
     guard tokenStatus >= 200, tokenStatus < 300 else { throw error("Muse gateway token request failed (HTTP \(tokenStatus))", tokenStatus > 0 ? tokenStatus : 502) }
-    let tokenObj = try json(token["body"] as? String ?? "{}")
-    let auth = String(tokenObj["token"] as? String ?? "")
+    let tokenRoot = try json(token["body"] as? String ?? "{}")
+    let tokenDicts = [tokenRoot["data"] as? [String: Any], tokenRoot].compactMap { $0 }
+    let auth = firstString(tokenDicts, keys: ["token", "accessToken", "access_token", "gatewayToken", "gateway_token"])
     guard !auth.isEmpty else { throw error("Muse gateway token unavailable", 502) }
-    var notary = String(tokenObj["notary_token"] as? String ?? tokenObj["notaryToken"] as? String ?? "")
-    if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: "{\"vmName\":\"\(vmName)\"}") {
+    var notary = firstString(tokenDicts, keys: ["notary_token", "notaryToken"])
+    if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: "{\"vmName\":\"\(vmName)\",\"vmId\":\"\(vmId)\"}") {
       if (fallback["status"] as? Int ?? 0) >= 200 && (fallback["status"] as? Int ?? 0) < 300 {
         let fallbackObj = (try? json(fallback["body"] as? String ?? "{}")) ?? [:]
-        notary = String(fallbackObj["notary_token"] as? String ?? fallbackObj["notaryToken"] as? String ?? "")
+        notary = firstString([fallbackObj["data"] as? [String: Any], fallbackObj].compactMap { $0 }, keys: ["notary_token", "notaryToken"])
       }
     }
     if notary.hasPrefix("delegation.") { notary = "" }
@@ -969,7 +997,13 @@ public final class HermesMuseModule: Module {
     }
   }
   private func json(_ value: String) throws -> [String: Any] { guard let data = value.data(using: .utf8), let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw error("Muse returned invalid JSON", 502) }; return object }
-  private static func vmId(_ url: String) -> String? { URL(string: url)?.host?.split(separator: ".").first.map(String.init) }
+  private static func vmId(_ url: String) -> String? {
+    let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let host = URL(string: trimmed)?.host ?? (trimmed.contains("://") ? nil : trimmed.split(separator: "/").first.map(String.init))
+    let first = host?.split(separator: ".").first.map(String.init)
+    return (first?.isEmpty == false) ? first : nil
+  }
   private func accountStoreKey(_ accountId: String) -> String { "hermes.muse.account-store.\(accountId)" }
   private func verifyAccountIdentity(accountId: String, storeId: String) async -> MuseAccountIdentityCheck {
     let initialCookies = await cookies(storeId: storeId)
@@ -1431,11 +1465,19 @@ private enum MuseProto {
       case 0:
         guard let value = readVarint(data, &index) else { return out }
         out[field] = varint(value)
+      case 1:
+        guard index + 8 <= data.count else { return out }
+        out[field] = data.subdata(in: index..<(index + 8))
+        index += 8
       case 2:
         guard let rawLength = readVarint(data, &index), rawLength <= UInt64(data.count - index) else { return out }
         let length = Int(rawLength)
         out[field] = data.subdata(in: index..<(index + length))
         index += length
+      case 5:
+        guard index + 4 <= data.count else { return out }
+        out[field] = data.subdata(in: index..<(index + 4))
+        index += 4
       default:
         return out
       }

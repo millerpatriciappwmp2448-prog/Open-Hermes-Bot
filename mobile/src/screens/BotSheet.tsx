@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
+import { BotAvatar, type BotAvatarStyle } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { ConfirmBlock, PrimaryButton, Field, SectionLabel, SheetHeader } from '../components/UI';
 import { COLORS, SHAPES } from '../data';
@@ -39,12 +40,13 @@ export function BotSheet({
   const [section, setSection] = useState(bot?.section ?? '');
   const [shape, setShape] = useState<BloubShape>(bot?.shape ?? 'cercle');
   const [color, setColor] = useState(bot?.color ?? COLORS[0]);
+  const [avatarStyle, setAvatarStyle] = useState<BotAvatarStyle>(bot?.avatarStyle ?? bot?.nativeBinding?.avatarStyle ?? 'bloub');
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string }>>([]);
+  const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>([]);
   const [targetBusy, setTargetBusy] = useState(false);
   const busy = saving || deleting;
 
@@ -56,6 +58,7 @@ export function BotSheet({
     setSection(bot.section ?? '');
     setShape(bot.shape);
     setColor(bot.color);
+    setAvatarStyle(bot.avatarStyle ?? bot.nativeBinding?.avatarStyle ?? 'bloub');
     // A question asked about another bot is not asked about this one.
     setConfirming(false);
     setDeleteError('');
@@ -94,7 +97,14 @@ export function BotSheet({
     if (busy) return;
     setSaving(true); setSaveError('');
     try {
-      await updateBot(bot!.id, { name: name.trim() || bot!.name, tag: tag.trim(), section: section.trim(), shape, color });
+      await updateBot(bot!.id, {
+        name: name.trim() || bot!.name,
+        tag: tag.trim(),
+        section: section.trim(),
+        shape,
+        color,
+        ...(nativeBinding ? { avatarStyle } : {}),
+      });
       onClose();
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : t('无法保存智能体。'));
@@ -127,7 +137,14 @@ export function BotSheet({
       ) : (
       <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <View style={styles.face}>
-          <Bloub shape={shape} color={color} size={72} />
+          <BotAvatar
+            shape={shape}
+            color={color}
+            provider={nativeBinding?.provider}
+            avatarStyle={nativeBinding ? avatarStyle : 'bloub'}
+            size={72}
+            ringColor={C.sheet}
+          />
         </View>
 
         <Field label={t("名称")} value={name} onChange={setName} placeholder={t("智能体名称")} editable={!busy} />
@@ -172,6 +189,11 @@ export function BotSheet({
                 <Text numberOfLines={1} style={[styles.nativeTargetText, activeTarget && styles.nativeTargetTextActive]}>
                   {target.name}
                 </Text>
+                {nativeBinding.provider === 'cue' && target.isPrimary ? (
+                  <View style={styles.primaryBadge}>
+                    <Text style={styles.primaryBadgeText}>{t('主 Bot')}</Text>
+                  </View>
+                ) : null}
               </Pressable>
             );
           })}
@@ -192,33 +214,71 @@ export function BotSheet({
           }} /></View>
         </View> : null}
 
-        <SectionLabel>{t("形状")}</SectionLabel>
-        <View style={styles.shapeGrid}>
-          {SHAPES.map((option) => (
-            <Pressable
-              key={option.id}
-              disabled={busy}
-              style={[styles.shapeOption, shape === option.id && styles.shapeOn]}
-              onPress={() => setShape(option.id)}
-              accessibilityLabel={t(option.label)}
-            >
-              <Bloub shape={option.id} color="#9a9aa2" size={22} />
-            </Pressable>
-          ))}
-        </View>
+        {nativeBinding ? (
+          <>
+            <SectionLabel>{t('头像风格')}</SectionLabel>
+            <View style={styles.avatarStyleRow}>
+              <Pressable
+                testID="botsheet-avatar-brand"
+                accessibilityRole="button"
+                accessibilityState={{ selected: avatarStyle === 'brand' }}
+                disabled={busy}
+                onPress={() => setAvatarStyle('brand')}
+                style={[styles.avatarStyleOption, avatarStyle === 'brand' && styles.avatarStyleOn]}
+              >
+                <PlatformIconTile kind={nativeBinding.provider} size={24} ringColor={C.card} />
+                <Text style={[styles.avatarStyleText, avatarStyle === 'brand' && styles.avatarStyleTextOn]}>
+                  {t(nativeBinding.provider === 'cue' ? 'Cue 默认头像' : 'Muse 默认头像')}
+                </Text>
+              </Pressable>
+              <Pressable
+                testID="botsheet-avatar-bloub"
+                accessibilityRole="button"
+                accessibilityState={{ selected: avatarStyle !== 'brand' }}
+                disabled={busy}
+                onPress={() => setAvatarStyle('bloub')}
+                style={[styles.avatarStyleOption, avatarStyle !== 'brand' && styles.avatarStyleOn]}
+              >
+                <Bloub shape={shape} color={color} size={24} />
+                <Text style={[styles.avatarStyleText, avatarStyle !== 'brand' && styles.avatarStyleTextOn]}>
+                  {t('自定义 Bloub')}
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        ) : null}
 
-        <SectionLabel>{t("颜色")}</SectionLabel>
-        <View style={styles.colorGrid}>
-          {COLORS.map((dot) => (
-            <Pressable
-              key={dot}
-              disabled={busy}
-              onPress={() => setColor(dot)}
-              style={[styles.dot, { backgroundColor: dot }, color === dot && styles.dotOn]}
-              accessibilityLabel={t("颜色 {0}", {"0": dot})}
-            />
-          ))}
-        </View>
+        {(!nativeBinding || avatarStyle !== 'brand') ? (
+          <>
+            <SectionLabel>{t("形状")}</SectionLabel>
+            <View style={styles.shapeGrid}>
+              {SHAPES.map((option) => (
+                <Pressable
+                  key={option.id}
+                  disabled={busy}
+                  style={[styles.shapeOption, shape === option.id && styles.shapeOn]}
+                  onPress={() => setShape(option.id)}
+                  accessibilityLabel={t(option.label)}
+                >
+                  <Bloub shape={option.id} color="#9a9aa2" size={22} />
+                </Pressable>
+              ))}
+            </View>
+
+            <SectionLabel>{t("颜色")}</SectionLabel>
+            <View style={styles.colorGrid}>
+              {COLORS.map((dot) => (
+                <Pressable
+                  key={dot}
+                  disabled={busy}
+                  onPress={() => setColor(dot)}
+                  style={[styles.dot, { backgroundColor: dot }, color === dot && styles.dotOn]}
+                  accessibilityLabel={t("颜色 {0}", {"0": dot})}
+                />
+              ))}
+            </View>
+          </>
+        ) : null}
 
         <View style={styles.buttons}>
           {saveError ? <Text accessibilityRole="alert" style={styles.error}>{saveError}</Text> : null}
@@ -275,4 +335,11 @@ const useStyles = themedStyles(({ C, INK }) => ({
   nativeTargetDotActive: { backgroundColor: '#10b981', opacity: 1 },
   nativeTargetText: { flex: 1, color: INK.quiet, fontSize: 11, fontWeight: '500' },
   nativeTargetTextActive: { color: C.text, fontWeight: '600' },
+  primaryBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: '#2563eb1e' },
+  primaryBadgeText: { color: '#2563eb', fontSize: 10, fontWeight: '700' },
+  avatarStyleRow: { flexDirection: 'row', gap: 8 },
+  avatarStyleOption: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 9, paddingHorizontal: 10, borderRadius: 11, backgroundColor: C.card, borderWidth: 1, borderColor: C.line },
+  avatarStyleOn: { backgroundColor: '#2563eb14', borderColor: '#2563eb' },
+  avatarStyleText: { color: INK.quiet, fontSize: 12, fontWeight: '500' },
+  avatarStyleTextOn: { color: '#2563eb', fontWeight: '700' },
 }));

@@ -37,11 +37,11 @@ import {
   type Thread,
 } from './data';
 import type { BloubShape } from './bloubFrames';
-import { autoEnsureBindingsForConnectedAccounts, canonicalizeNativeBindings, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, readNativeAccount, readNativeAccountTargets, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingTarget, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
+import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canonicalizeNativeBindings, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, readNativeAccount, readNativeAccountTargets, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingTarget, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, museNative, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, museNative, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { withNativeSessionQueue } from './nativeSessionQueue';
@@ -88,6 +88,7 @@ function nativeBindingToBot(binding: NativeBinding): Bot {
     name: binding.name,
     shape: binding.avatarShape || 'cercle' as BloubShape,
     color: binding.avatarColor || '#8b5cf6',
+    avatarStyle: binding.avatarStyle,
     role: binding.provider === 'cue' ? 'Cue' : 'Muse',
     session: binding.sessionId?.slice(0, 8) || '',
     section: binding.section,
@@ -211,7 +212,7 @@ type Store = {
   threadById: (id: string) => Thread | undefined;
 
   addBot: (input: NewBot) => Promise<string>;
-  updateBot: (id: string, patch: Partial<Pick<Bot, 'name' | 'shape' | 'color' | 'tag' | 'section'>>) => Promise<void>;
+  updateBot: (id: string, patch: Partial<Pick<Bot, 'name' | 'shape' | 'color' | 'avatarStyle' | 'tag' | 'section'>>) => Promise<void>;
   removeBot: (id: string) => Promise<void>;
   /** Write what the bot is for into its SOUL.md; it applies from its next session. */
   saveDescription: (botId: string, text: string) => Promise<void>;
@@ -229,7 +230,7 @@ type Store = {
   setNativeBotTarget: (botId: string, targetId: string) => Promise<void>;
   createNativeBotSession: (botId: string) => Promise<void>;
   refreshNativeBotTargets: (botId: string) => Promise<void>;
-  listNativeBotTargets: (botId: string) => Promise<Array<{ id: string; name: string; sessionId: string }>>;
+  listNativeBotTargets: (botId: string) => Promise<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>;
 
   addGroup: (input: NewGroup) => Promise<string>;
   updateGroup: (id: string, patch: Partial<Pick<Thread, 'name' | 'members' | 'nativeMembers' | 'nativeGroupMode'>>) => Promise<string>;
@@ -474,6 +475,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           section: binding.section,
           shape: binding.avatarShape || bot.shape,
           color: binding.avatarColor || bot.color,
+          avatarStyle: binding.avatarStyle ?? bot.avatarStyle,
           permissions: {
             crossSpace: binding.crossSpace !== false,
             manageCreated: false,
@@ -554,20 +556,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const binding = botsRef.current.find(row => row.id === botId)?.nativeBinding;
     if (!binding) return;
     if (binding.provider === 'cue') {
-      const { parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
+      const { markPrimaryCueAgents, parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
       const { cueNative: native } = await import('./cueNative');
       const [active, accounts] = await Promise.all([readNativeAccount('cue'), SecureStore.getItemAsync('hermes.cue.accounts')]);
       const saved = accounts ? (JSON.parse(accounts) as Array<{ accountId: string; agents?: import('./cueAdapter').CueAgentPresentation[] }>).find(row => row.accountId === binding.accountId) : undefined;
-      const response = await native.request(binding.accountId, '/agents.v1.AgentsService/ListAgents', 'POST', JSON.stringify({ limit: 100 }));
+      const [response, orchestratorRes] = await Promise.all([
+        native.request(binding.accountId, '/agents.v1.AgentsService/ListAgents', 'POST', JSON.stringify({ limit: 100 })),
+        native.request(binding.accountId, '/orchestrator.v1.OrchestratorService/GetSession', 'POST', JSON.stringify({ createIfNotExists: false })).catch(() => ({ status: 0, body: '{}' })),
+      ]);
       if (response.status < 200 || response.status >= 300) throw new BridgeError(t('Cue Agent 列表刷新失败。'));
-      let agents = parseCueAgents(JSON.parse(response.body));
-      if (!agents.length) {
-        const orchestratorRes = await native.request(binding.accountId, '/orchestrator.v1.OrchestratorService/GetSession', 'POST', JSON.stringify({ createIfNotExists: false })).catch(() => ({ status: 0, body: '{}' }));
-        if (orchestratorRes.status >= 200 && orchestratorRes.status < 300) {
-          const fallbackAgent = parseCueOrchestratorAgent(JSON.parse(orchestratorRes.body));
-          if (fallbackAgent) agents = [fallbackAgent];
-        }
-      }
+      const orchestratorAgent = orchestratorRes.status >= 200 && orchestratorRes.status < 300
+        ? (() => { try { return parseCueOrchestratorAgent(JSON.parse(orchestratorRes.body)); } catch { return null; } })()
+        : null;
+      const agents = markPrimaryCueAgents(parseCueAgents(JSON.parse(response.body)), orchestratorAgent);
       const previous = saved?.agents || (active?.accountId === binding.accountId ? active.agents || [] : []);
       const merged = preserveCueAgentPresentation(agents, binding.accountId, binding.accountId, previous);
       await updateNativeBindingsForAccount('cue', binding.accountId, { agents: merged });
@@ -777,7 +778,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const direct = directCandidate && (!event.accountId || directCandidate.accountId === event.accountId) ? directCandidate : undefined;
       const candidates = direct ? [[event.requestId, direct] as const] : Object.entries(musePendingRef.current).filter(([, pending]) => {
         if (event.accountId && pending.accountId !== event.accountId) return false;
-        return !sessionId || pending.sessionId === sessionId;
+        return !sessionId || isMuseLazySessionId(pending.sessionId) || pending.sessionId === sessionId;
       });
       if (candidates.length === 1 && !candidates[0][1].acknowledged) {
         const pending = candidates[0][1];
@@ -1804,7 +1805,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     async ({ name, shape, color, model, section, selectedModel, nativeBinding }) => {
       const label = name.trim() || t("新智能体");
       if (nativeBinding) {
-        const createdBinding = await persistNativeBinding({ ...nativeBinding, name: label, section: section?.trim() || nativeBinding.section, avatarColor: color, avatarShape: shape });
+        const createdBinding = await persistNativeBinding({ ...nativeBinding, name: label, section: section?.trim() || nativeBinding.section, avatarColor: color, avatarShape: shape, avatarStyle: nativeBinding.avatarStyle });
         if (!createdBinding.sessionId) throw new BridgeError(t('该账号尚无可用的原生会话。请先刷新账号会话后再创建 Bot。'));
         await reloadNativeBindings();
         const id = createdBinding.id;
@@ -1813,6 +1814,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           name: label,
           shape: createdBinding.avatarShape || shape,
           color: createdBinding.avatarColor || color,
+          avatarStyle: createdBinding.avatarStyle,
           section: createdBinding.section || undefined,
           session: createdBinding.sessionId.slice(0, 8),
         };
@@ -1937,10 +1939,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ...(patch.section !== undefined ? { section: patch.section.trim() || undefined } : {}),
           ...(patch.color !== undefined ? { avatarColor: patch.color } : {}),
           ...(patch.shape !== undefined ? { avatarShape: patch.shape } : {}),
+          ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
         });
         if (!nextBinding) throw new BridgeError(t('找不到已绑定的账号。'));
         setBots(current => current.map(bot => bot.id === id ? {
-          ...bot, ...patch, section: nextBinding.section, nativeBinding: nextBinding,
+          ...bot, ...patch, avatarStyle: nextBinding.avatarStyle, section: nextBinding.section, nativeBinding: nextBinding,
         } : bot));
         setThreads(current => current.map(thread => thread.kind === 'bot' && thread.botId === id ? {
           ...thread,
@@ -2118,7 +2121,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     // Pre-warm Muse subscription and VM gateway ticket cache in parallel with history loading.
     void ensureMuseSubscription(binding.accountId).catch(() => undefined);
-    const result = await museNative.gatewayRequest(binding.accountId, '/chat/history?session_id=' + encodeURIComponent(binding.sessionId) + '&limit=50', 'GET', null);
+    let museSessionId = binding.sessionId;
+    if (isMuseLazySessionId(museSessionId)) {
+      const discovered = await listMuseAccountSessions(binding.accountId)
+        .then(list => list.find(item => item.id && item.id !== binding.accountId))
+        .catch(() => undefined);
+      if (!discovered?.id) return;
+      museSessionId = discovered.id;
+      await attachMuseBindingSession(binding.id, discovered.id, discovered.title || 'Muse session').catch(() => undefined);
+      await reloadNativeBindings().catch(() => undefined);
+    }
+    const result = await museNative.gatewayRequest(binding.accountId, '/chat/history?session_id=' + encodeURIComponent(museSessionId) + '&limit=50', 'GET', null);
     if (result.status < 200 || result.status >= 300) throw new Error(`Muse 历史读取失败（HTTP ${result.status}）`);
     const parsed = museJson(result.body);
     const events = museHistoryEvents(parsed);
@@ -2135,7 +2148,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const currentThread = threadsRef.current.find(row => row.id === threadId);
     const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
-    if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'muse' || currentBinding.accountId !== expectedAccountId || currentBinding.sessionId !== expectedSessionId || !history.length) return;
+    if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'muse' || currentBinding.accountId !== expectedAccountId || (currentBinding.sessionId !== expectedSessionId && currentBinding.sessionId !== museSessionId) || !history.length) return;
     setMessages(current => {
       const existing = current[threadId] || [];
       const live = existing.filter(row => !row.id.startsWith('muse-history:'));
@@ -2143,7 +2156,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     const last = history[history.length - 1];
     if (last) patchNativeThread(threadId, last.text);
-  }, [patchNativeThread]);
+  }, [patchNativeThread, reloadNativeBindings]);
   nativeHistoryLoader.current = loadNativeHistory;
 
   const removeBot = useCallback<Store['removeBot']>(async (id) => {
@@ -2579,20 +2592,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               patchNativeThread(threadId, text);
               refreshNativeQuotaInBackground('cue', nativeBot.accountId);
             } else if (nativeBot.provider === 'muse' && nativeBot.sessionId) {
-              const text = await withNativeSessionQueue(nativeBot.accountId, nativeBot.sessionId, async () => {
+              const queueKey = isMuseLazySessionId(nativeBot.sessionId) ? `lazy:${nativeBot.accountId}` : nativeBot.sessionId;
+              const text = await withNativeSessionQueue(nativeBot.accountId, queueKey, async () => {
+                let activeSessionId = nativeBot.sessionId!;
+                if (isMuseLazySessionId(activeSessionId)) {
+                  const discovered = await listMuseAccountSessions(nativeBot.accountId)
+                    .then(list => list.find(item => item.id && item.id !== nativeBot.accountId))
+                    .catch(() => undefined);
+                  const created = discovered?.id || await createMuseAccountSession(nativeBot.accountId, museNative.gatewayRequest).catch(() => '');
+                  if (created && created !== nativeBot.accountId && !isMuseLazySessionId(created)) {
+                    activeSessionId = created;
+                    await attachMuseBindingSession(nativeBot.id, created, discovered?.title || 'Muse session').catch(() => undefined);
+                    void reloadNativeBindings().catch(() => undefined);
+                  }
+                }
                 const requestId = `muse-${assistantId}`;
                 const subscriptionId = await ensureMuseSubscription(nativeBot.accountId);
                 const reply = new Promise<string>((resolve, reject) => {
                   const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 120_000);
-                  musePendingRef.current[requestId] = { threadId, botId: thread.botId, assistantId, text: '', accountId: nativeBot.accountId, sessionId: nativeBot.sessionId!, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
+                  musePendingRef.current[requestId] = { threadId, botId: thread.botId, assistantId, text: '', accountId: nativeBot.accountId, sessionId: activeSessionId, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
                 });
                 try {
-                  const result = await museNative.gatewayStream(nativeBot.accountId, '/chat/stream', 'POST', JSON.stringify({ session_id: nativeBot.sessionId, items: [{ type: 'text', text: body }], capabilities: MUSE_CHAT_CAPABILITIES }), requestId);
+                  const streamPayload: Record<string, unknown> = {
+                    ...(isMuseLazySessionId(activeSessionId) ? {} : { session_id: activeSessionId }),
+                    items: [{ type: 'text', text: body }],
+                    capabilities: MUSE_CHAT_CAPABILITIES,
+                  };
+                  const result = await museNative.gatewayStream(nativeBot.accountId, '/chat/stream', 'POST', JSON.stringify(streamPayload), requestId);
                   if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
                   const ackError = museStreamAckError(result.body);
                   if (ackError) throw new Error(ackError);
                   const ack = museStreamAck(result.body) || museJson(result.body);
                   const ackResult = ack.result && typeof ack.result === 'object' ? ack.result as Record<string, any> : {};
+                  const ackSessionId = String(ack.session_id || ack.sessionId || ackResult.session_id || ackResult.sessionId || '').trim();
+                  if (ackSessionId && ackSessionId !== nativeBot.accountId && isMuseLazySessionId(activeSessionId)) {
+                    activeSessionId = ackSessionId;
+                    const activePending = musePendingRef.current[requestId];
+                    if (activePending) activePending.sessionId = ackSessionId;
+                    await attachMuseBindingSession(nativeBot.id, ackSessionId).catch(() => undefined);
+                    void reloadNativeBindings().catch(() => undefined);
+                  }
                   const pending = musePendingRef.current[requestId];
                   if (pending) {
                     pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
@@ -2601,9 +2640,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     pending.earlyEvents = [];
                     for (const event of earlyEvents) museEventHandlerRef.current(event);
                   }
-                  if (pending?.userMessageId && !pending.text.trim()) {
+                  if (pending?.userMessageId && !pending.text.trim() && !isMuseLazySessionId(activeSessionId)) {
                     const targetUserMessageId = pending.userMessageId;
-                    const targetSessionId = nativeBot.sessionId!;
+                    const targetSessionId = activeSessionId;
                     pending.fallbackTimer = setTimeout(() => {
                       const currentPending = musePendingRef.current[requestId];
                       if (!currentPending || currentPending.text.trim()) return;

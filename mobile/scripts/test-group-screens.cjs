@@ -172,8 +172,8 @@ test('account center shows emails, lists every Cue agent as its own bot, support
     email: 'alice@example.com',
     sessionStoreId: 'store-cue',
     agents: [
-      { id: 'agent-1', name: 'Cue Researcher', sessionId: 'sess-1' },
-      { id: 'agent-2', name: 'Cue Coder', sessionId: 'sess-2' },
+      { id: 'agent-1', name: 'Cue Researcher', sessionId: 'sess-1', isPrimary: true },
+      { id: 'agent-2', name: 'Cue Coder', sessionId: 'sess-2', isPrimary: false },
     ],
   }]));
   harness.savedPreferences.set(museKey, JSON.stringify([{
@@ -201,13 +201,15 @@ test('account center shows emails, lists every Cue agent as its own bot, support
     assert.ok(serialized.includes('muse@example.com'), 'Muse account email is displayed');
     const cueSubList = tree.root.findByProps({ testID: 'cue-account-bots-cue-multi' });
     assert.ok(cueSubList);
+    assert.ok(tree.root.findByProps({ testID: 'cue-primary-badge-agent-1' }), 'primary Cue bot carries a Primary badge');
     assert.ok(serialized.includes('Cue Researcher') && serialized.includes('Cue Coder'), 'both Cue agents are visible under one Cue account');
 
-    // Bind the second Cue Agent as a separate Bot without overwriting agent-1
+    // Bind the second Cue Agent as a separate Bot and pick the Cue default brand avatar
     await act(async () => button(tree, t('添加 {0} 到对话', { '0': 'Cue Coder' })).props.onPress());
+    await act(async () => tree.root.findByProps({ testID: 'bot-avatar-style-brand' }).props.onPress());
     await act(async () => button(tree, t('创建 Bot')).props.onPress());
     assert.equal(createdBindings.length, 1);
-    assert.deepEqual([createdBindings[0].id, createdBindings[0].agentId, createdBindings[0].sessionId], ['native:cue:cue-multi:agent-2', 'agent-2', 'sess-2']);
+    assert.deepEqual([createdBindings[0].id, createdBindings[0].agentId, createdBindings[0].sessionId, createdBindings[0].avatarStyle], ['native:cue:cue-multi:agent-2', 'agent-2', 'sess-2', 'brand']);
 
     // Create Muse Bot even without sessionStoreId (session already available)
     await act(async () => button(tree, t('为 {0} 创建 Bot', { '0': 'Muse Studio' })).props.onPress());
@@ -229,6 +231,47 @@ test('account center shows emails, lists every Cue agent as its own bot, support
     harness.savedPreferences.delete(cueKey);
     harness.savedPreferences.delete(museKey);
     harness.savedPreferences.delete(proxyKey);
+  }
+});
+
+test('connected Muse account with 0 sessions still creates a Muse bot with brand avatar', async () => {
+  const bindingKey = 'hermes.native.agent-bindings';
+  const museKey = 'hermes.muse.accounts';
+  harness.savedPreferences.set(bindingKey, JSON.stringify([]));
+  harness.savedPreferences.set(museKey, JSON.stringify([{
+    accountId: 'muse-empty-1',
+    displayName: 'Muse Fresh',
+    email: 'fresh@example.com',
+    sessionStoreId: 'store-muse-fresh',
+    sessions: [],
+  }]));
+  const createdBindings = [];
+  const oldNavigate = harness.navigation.navigate;
+  harness.navigation.navigate = () => {};
+  store({
+    bots: [...bots],
+    addBot: async input => {
+      const saved = await require('../src/nativeAgents.ts').persistNativeBinding(input.nativeBinding);
+      createdBindings.push(saved);
+      return `bot:${saved.id}`;
+    },
+  });
+  const tree = await mount(NativeAccountsScreen, { route: { params: {} } });
+  try {
+    await act(async () => new Promise(resolve => setTimeout(resolve, 25)));
+    await act(async () => button(tree, t('为 {0} 创建 Bot', { '0': 'Muse Fresh' })).props.onPress());
+    await act(async () => tree.root.findByProps({ testID: 'bot-avatar-style-brand' }).props.onPress());
+    await act(async () => button(tree, t('创建 Bot')).props.onPress());
+    assert.equal(createdBindings.length, 1);
+    assert.deepEqual(
+      [createdBindings[0].provider, createdBindings[0].accountId, createdBindings[0].sessionId, createdBindings[0].avatarStyle],
+      ['muse', 'muse-empty-1', 'muse:auto', 'brand'],
+    );
+  } finally {
+    await act(async () => tree.unmount());
+    harness.navigation.navigate = oldNavigate;
+    harness.savedPreferences.delete(bindingKey);
+    harness.savedPreferences.delete(museKey);
   }
 });
 

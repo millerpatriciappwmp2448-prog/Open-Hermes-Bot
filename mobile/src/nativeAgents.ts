@@ -30,6 +30,9 @@ export type NativeBinding = {
   section?: string;
   avatarColor?: string;
   avatarShape?: BloubShape;
+  avatarStyle?: 'bloub' | 'brand';
+  isPrimary?: boolean;
+  description?: string;
   accountName?: string;
   accountEmail?: string;
   quota?: NativeQuota;
@@ -47,12 +50,15 @@ export type NativeAccountSnapshot = {
     id: string;
     name?: string;
     displayName?: string;
+    description?: string;
+    isPrimary?: boolean;
     sessionId?: string;
     section?: string;
     avatarColor?: string;
     avatarShape?: BloubShape;
+    avatarStyle?: 'bloub' | 'brand';
   }>;
-  sessions?: Array<{ id: string; title?: string; displayName?: string; preview?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape }>;
+  sessions?: Array<{ id: string; title?: string; displayName?: string; preview?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' }>;
   quota?: NativeQuota | Record<string, any>;
 };
 
@@ -113,6 +119,7 @@ export function preserveMuseSessionPresentation(
       section: saved.section,
       avatarColor: saved.avatarColor,
       avatarShape: saved.avatarShape,
+      ...(saved.avatarStyle ? { avatarStyle: saved.avatarStyle } : {}),
     } : session;
   });
 }
@@ -193,14 +200,25 @@ export async function persistNativeBinding(binding: NativeBinding): Promise<Nati
     let targetAgentId = binding.agentId;
     let targetSessionId = binding.sessionId;
     if (binding.provider === 'muse' && !hasNativeSession(binding)) {
-      const { createMuseAccountSession, listMuseAccountSessions, museNative } = await import('./museNative');
+      const { createMuseAccountSession, listMuseAccountSessions, MUSE_LAZY_SESSION_ID, museNative } = await import('./museNative');
       const existingSessions = await listMuseAccountSessions(binding.accountId)
         .then(list => list.filter(session => session.id && session.id !== binding.accountId))
         .catch(() => [] as Array<{ id: string; title: string; preview?: string }>);
       const session = existingSessions[0];
-      targetSessionId = session?.id || await createMuseAccountSession(binding.accountId, museNative.gatewayRequest);
-      targetAgentId = targetSessionId;
-      await cacheMuseSessions(binding.accountId, session ? existingSessions : [{ id: targetSessionId, title: 'Muse session' }]);
+      if (session?.id) {
+        targetSessionId = session.id;
+        targetAgentId = session.id;
+        await cacheMuseSessions(binding.accountId, existingSessions);
+      } else {
+        try {
+          targetSessionId = await createMuseAccountSession(binding.accountId, museNative.gatewayRequest);
+          targetAgentId = targetSessionId;
+          await cacheMuseSessions(binding.accountId, [{ id: targetSessionId, title: 'Muse session' }]);
+        } catch {
+          targetSessionId = MUSE_LAZY_SESSION_ID;
+          targetAgentId = MUSE_LAZY_SESSION_ID;
+        }
+      }
     }
     if (!hasNativeSession({ ...binding, agentId: targetAgentId, sessionId: targetSessionId })) throw new Error('该账号尚无可用的原生会话。');
     const resolvedId = existing?.id || binding.id || canonicalNativeBindingId(binding.provider, binding.accountId, targetAgentId);
@@ -229,6 +247,7 @@ async function syncNativePresentation(binding: NativeBinding): Promise<void> {
         section: binding.section,
         avatarColor: binding.avatarColor,
         avatarShape: binding.avatarShape,
+        avatarStyle: binding.avatarStyle,
       }),
     } : {
       sessions: (account.sessions || []).map(session => session.id !== binding.sessionId ? session : {
@@ -237,6 +256,7 @@ async function syncNativePresentation(binding: NativeBinding): Promise<void> {
         section: binding.section,
         avatarColor: binding.avatarColor,
         avatarShape: binding.avatarShape,
+        avatarStyle: binding.avatarStyle,
       }),
     }),
   });
@@ -276,7 +296,10 @@ export async function ensureNativeBindingsForAccount(
 ): Promise<NativeBinding[]> {
   if (!account?.accountId) return [];
   const allTargets = nativeAccountTargets(provider, account);
-  const targetsToEnsure = provider === 'cue' ? allTargets : allTargets.slice(0, 1);
+  let targetsToEnsure = provider === 'cue' ? allTargets : allTargets.slice(0, 1);
+  if (provider === 'muse' && !targetsToEnsure.length && isNativeAccountConnected(account)) {
+    targetsToEnsure = [{ id: 'muse:auto', name: account.displayName || 'Meta Muse', sessionId: 'muse:auto' }];
+  }
   if (!targetsToEnsure.length) return [];
   return serializeBindingMutation(async () => {
     let dismissed = await readJson<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
@@ -317,10 +340,14 @@ export async function ensureNativeBindingsForAccount(
         : canonicalizeNativeBindings(rows).find(row => row.provider === 'muse' && row.accountId === account.accountId);
 
       if (existing) {
+        const upgradeMuseLazy = provider === 'muse' && existing.sessionId === 'muse:auto' && target.sessionId && target.sessionId !== 'muse:auto';
         const next: NativeBinding = {
           ...existing,
-          ...(hasNativeSession(existing) ? {} : { agentId: target.id, sessionId: target.sessionId }),
+          ...(hasNativeSession(existing) && !upgradeMuseLazy ? {} : { agentId: target.id, sessionId: target.sessionId }),
           ...(provider === 'cue' && target.sessionId ? { sessionId: target.sessionId } : {}),
+          ...(provider === 'cue' && target.isPrimary !== undefined ? { isPrimary: target.isPrimary } : {}),
+          ...(provider === 'cue' && target.description ? { description: target.description } : {}),
+          ...(target.avatarStyle && !existing.avatarStyle ? { avatarStyle: target.avatarStyle } : {}),
           ...(account.displayName ? { accountName: account.displayName } : {}),
           ...(account.email ? { accountEmail: account.email } : {}),
           ...(normalizedQuota ? { quota: { ...existing.quota, ...normalizedQuota } } : {}),
@@ -342,10 +369,13 @@ export async function ensureNativeBindingsForAccount(
         agentId: target.id,
         sessionId: target.sessionId,
         name: preferredName,
+        ...(provider === 'cue' && target.isPrimary !== undefined ? { isPrimary: target.isPrimary } : {}),
+        ...(provider === 'cue' && target.description ? { description: target.description } : {}),
         accountName: account.displayName || undefined,
         accountEmail: account.email || undefined,
         avatarColor: target.avatarColor || (provider === 'cue' ? CUE_BOT_COLORS[index % CUE_BOT_COLORS.length] : '#1d4ed8'),
         avatarShape: target.avatarShape || (provider === 'cue' ? CUE_BOT_SHAPES[index % CUE_BOT_SHAPES.length] : 'cercle'),
+        ...(target.avatarStyle ? { avatarStyle: target.avatarStyle } : {}),
         quota: normalizedQuota,
         crossSpace: true,
       };
@@ -461,10 +491,52 @@ export async function cacheMuseAccountSession(accountId: string, session: NonNul
   await serializeBindingMutation(() => cacheMuseSessions(accountId, [session]));
 }
 
-export function nativeAccountTargets(provider: NativeProvider, account: NativeAccountSnapshot): Array<{ id: string; name: string; sessionId: string; avatarColor?: string; avatarShape?: BloubShape }> {
-  return provider === 'cue'
-    ? (account.agents || []).flatMap(row => row.id && row.sessionId ? [{ id: row.id, name: row.displayName || row.name || 'Cue Agent', sessionId: row.sessionId, avatarColor: row.avatarColor, avatarShape: row.avatarShape }] : [])
-    : (account.sessions || []).flatMap(row => row.id && row.id !== account.accountId ? [{ id: row.id, name: row.displayName || row.title || 'Muse session', sessionId: row.id, avatarColor: row.avatarColor, avatarShape: row.avatarShape }] : []);
+export async function attachMuseBindingSession(bindingId: string, sessionId: string, title = 'Muse session'): Promise<NativeBinding | null> {
+  const trimmed = sessionId.trim();
+  if (!trimmed || trimmed === 'muse:auto') return null;
+  return serializeBindingMutation(async () => {
+    const rows = await readNativeBindings();
+    const binding = rows.find(row => row.id === bindingId && row.provider === 'muse');
+    if (!binding || trimmed === binding.accountId) return null;
+    await cacheMuseSessions(binding.accountId, [{ id: trimmed, title }]);
+    const next: NativeBinding = { ...binding, agentId: trimmed, sessionId: trimmed };
+    await writeNativeBindings(rows.map(row => row.id === bindingId ? next : row));
+    await syncNativePresentation(next);
+    return next;
+  });
+}
+
+export function nativeAccountTargets(provider: NativeProvider, account: NativeAccountSnapshot): Array<{ id: string; name: string; sessionId: string; description?: string; isPrimary?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' }> {
+  if (provider === 'cue') {
+    const raw = (account.agents || []).flatMap(row => row.id && row.sessionId ? [{
+      id: row.id,
+      name: row.displayName || row.name || 'Cue Agent',
+      sessionId: row.sessionId,
+      description: row.description,
+      isPrimary: row.isPrimary,
+      avatarColor: row.avatarColor,
+      avatarShape: row.avatarShape,
+      avatarStyle: row.avatarStyle,
+    }] : []);
+    if (!raw.length) return raw;
+    const hasMarkedPrimary = raw.some(item => item.isPrimary);
+    const normalized = raw.map((item, idx) => ({
+      ...item,
+      isPrimary: hasMarkedPrimary ? Boolean(item.isPrimary) : idx === 0,
+    }));
+    return [
+      ...normalized.filter(item => item.isPrimary),
+      ...normalized.filter(item => !item.isPrimary),
+    ];
+  }
+  return (account.sessions || []).flatMap(row => row.id && row.id !== account.accountId ? [{
+    id: row.id,
+    name: row.displayName || row.title || 'Muse session',
+    sessionId: row.id,
+    avatarColor: row.avatarColor,
+    avatarShape: row.avatarShape,
+    avatarStyle: row.avatarStyle,
+  }] : []);
 }
 
 export function hasNativeSession(binding: NativeBinding): boolean {
@@ -494,7 +566,7 @@ export async function ensureNativeAccountSession(provider: NativeProvider, accou
     const rows = await readNativeBindings();
     const binding = canonicalizeNativeBindings(rows).find(row => row.provider === provider && row.accountId === accountId);
     if (!binding) throw new Error('该账号尚未创建 Bot。');
-    if (hasNativeSession(binding)) return binding;
+    if (hasNativeSession(binding) && (provider !== 'muse' || binding.sessionId !== 'muse:auto')) return binding;
     if (provider !== 'muse') throw new Error('Cue 账号尚无可用的原生 Agent 会话。');
     const { createMuseAccountSession, listMuseAccountSessions, museNative } = await import('./museNative');
     const existingSessions = (await listMuseAccountSessions(accountId)).filter(session => session.id && session.id !== accountId);
@@ -539,9 +611,13 @@ export async function updateNativeBindingsForAccount(
     valueLabel: rawQuota.usageRowValueLabel,
     topupLabel: rawQuota.topupRowValueLabel,
   } : undefined;
+  const firstValidMuseSession = provider === 'muse'
+    ? (patch.sessions || []).find(session => session.id && session.id !== accountId && session.id !== 'muse:auto')
+    : undefined;
   const next = rows.map(binding => {
     if (binding.provider !== provider || binding.accountId !== accountId) return binding;
     const agent = agents.get(binding.agentId);
+    const upgradeLazyMuse = provider === 'muse' && binding.sessionId === 'muse:auto' && firstValidMuseSession?.id;
     const mergedQuota = quota ? {
       used: quota.used ?? binding.quota?.used,
       remaining: quota.remaining ?? binding.quota?.remaining,
@@ -557,7 +633,10 @@ export async function updateNativeBindingsForAccount(
     } : undefined;
     return {
       ...binding,
+      ...(upgradeLazyMuse ? { agentId: firstValidMuseSession.id, sessionId: firstValidMuseSession.id } : {}),
       ...(agent?.sessionId ? { sessionId: agent.sessionId } : {}),
+      ...(agent && agent.isPrimary !== undefined ? { isPrimary: agent.isPrimary } : {}),
+      ...(agent?.description ? { description: agent.description } : {}),
       ...(patch.accountName ? { accountName: patch.accountName } : {}),
       ...(patch.accountEmail ? { accountEmail: patch.accountEmail } : {}),
       ...(mergedQuota ? { quota: mergedQuota } : {}),
@@ -571,7 +650,7 @@ export async function updateNativeAgentPresentation(
   provider: NativeProvider,
   accountId: string,
   agentId: string,
-  patch: Partial<Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape'>>,
+  patch: Partial<Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape' | 'avatarStyle'>>,
 ): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
   const rows = await readNativeBindings();
@@ -594,6 +673,7 @@ export async function updateNativeAgentPresentation(
         ...(patch.section !== undefined ? { section: patch.section } : {}),
         ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
         ...(patch.avatarShape !== undefined ? { avatarShape: patch.avatarShape } : {}),
+        ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
       }),
     } : {
       sessions: (account.sessions || []).map(session => session.id !== agentId ? session : {
@@ -602,6 +682,7 @@ export async function updateNativeAgentPresentation(
         ...(patch.section !== undefined ? { section: patch.section } : {}),
         ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
         ...(patch.avatarShape !== undefined ? { avatarShape: patch.avatarShape } : {}),
+        ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
       }),
     }),
   });
@@ -612,7 +693,7 @@ export async function updateNativeAgentPresentation(
 
 export async function updateNativeBotPresentation(
   bindingId: string,
-  patch: Partial<Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape'>>,
+  patch: Partial<Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape' | 'avatarStyle'>>,
 ): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
     const rows = await readNativeBindings();
@@ -630,6 +711,7 @@ export async function updateNativeBotPresentation(
           ...(patch.section !== undefined ? { section: patch.section } : {}),
           ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
           ...(patch.avatarShape !== undefined ? { avatarShape: patch.avatarShape } : {}),
+          ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
         }) }
       : { ...account, sessions: (account.sessions || []).map(session => session.id !== binding.sessionId ? session : {
           ...session,
@@ -637,6 +719,7 @@ export async function updateNativeBotPresentation(
           ...(patch.section !== undefined ? { section: patch.section } : {}),
           ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
           ...(patch.avatarShape !== undefined ? { avatarShape: patch.avatarShape } : {}),
+          ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
         }) };
     const nextAccounts = accounts.map(account => account.accountId === binding.accountId ? updateTargets(account) : account);
     await SecureStore.setItemAsync(key, JSON.stringify(nextAccounts));
@@ -648,7 +731,7 @@ export async function updateNativeBotPresentation(
 
 export async function updateNativeBindingPresentation(
   bindingId: string,
-  patch: Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape'>,
+  patch: Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape' | 'avatarStyle'>,
 ): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
     const rows = await readNativeBindings();
@@ -661,7 +744,7 @@ export async function updateNativeBindingPresentation(
 }
 
 export async function updateNativeBindingPresentations(
-  patches: Array<{ bindingId: string; presentation: Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape'> }>,
+  patches: Array<{ bindingId: string; presentation: Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape' | 'avatarStyle'> }>,
 ): Promise<void> {
   return serializeBindingMutation(async () => {
     const pending = new Map(patches.map(row => [row.bindingId, row.presentation]));
@@ -782,8 +865,11 @@ export async function readNativePickerAgents(): Promise<NativeBinding[]> {
             sessionId: target.sessionId,
             name: previous?.name || target.name || account.displayName || 'Cue',
             section: previous?.section,
+            isPrimary: target.isPrimary ?? previous?.isPrimary,
+            description: target.description || previous?.description,
             avatarColor: previous?.avatarColor || target.avatarColor,
             avatarShape: previous?.avatarShape || target.avatarShape,
+            avatarStyle: previous?.avatarStyle || target.avatarStyle,
             accountName: account.displayName,
             accountEmail: account.email || previous?.accountEmail,
             quota: quotaFor(account.quota) || previous?.quota,
@@ -805,6 +891,7 @@ export async function readNativePickerAgents(): Promise<NativeBinding[]> {
       section: previous?.section,
       avatarColor: previous?.avatarColor,
       avatarShape: previous?.avatarShape,
+      avatarStyle: previous?.avatarStyle,
       accountName: account.displayName,
       accountEmail: account.email || previous?.accountEmail,
       quota: quotaFor(account.quota) || previous?.quota,
@@ -851,7 +938,7 @@ export async function readNativeAccountDirectory(): Promise<Array<NativeAccountS
   return rows;
 }
 
-export async function syncNativeAccountDirectoryItem(provider: NativeProvider, accountId: string): Promise<{ ok: boolean; authExpired?: boolean }> {
+export async function syncNativeAccountDirectoryItem(provider: NativeProvider, accountId: string): Promise<{ ok: boolean; authExpired?: boolean; warning?: string }> {
   const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
   const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
   const accounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
@@ -859,17 +946,18 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   if (!saved) return { ok: false };
   if (provider === 'cue') {
     const { cueNative } = await import('./cueNative');
-    const { parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
+    const { markPrimaryCueAgents, parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
     const agentsRes = await cueNative.request(accountId, '/agents.v1.AgentsService/ListAgents', 'POST', JSON.stringify({ limit: 100 }));
     if (agentsRes.status === 401 || agentsRes.status === 403) {
       await markNativeAccountSignedOut('cue', accountId);
       return { ok: false, authExpired: true };
     }
     if (agentsRes.status < 200 || agentsRes.status >= 300) return { ok: false };
-    const [userInfoRes, membershipRes, creditsRes] = await Promise.all([
+    const [userInfoRes, membershipRes, creditsRes, orchestratorRes] = await Promise.all([
       cueNative.request(accountId, '/user.v1.UserService/UserInfo', 'POST', '{}').catch(() => ({ status: 0, body: '{}' })),
       cueNative.request(accountId, '/user.v1.SubscriptionService/GetAgentsMembership', 'POST', '{}').catch(() => ({ status: 0, body: '{}' })),
       cueNative.request(accountId, '/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', '{}').catch(() => ({ status: 0, body: '{}' })),
+      cueNative.request(accountId, '/orchestrator.v1.OrchestratorService/GetSession', 'POST', JSON.stringify({ createIfNotExists: false })).catch(() => ({ status: 0, body: '{}' })),
     ]);
     const userInfo = userInfoRes.status >= 200 && userInfoRes.status < 300 ? (() => { try { return JSON.parse(userInfoRes.body) as Record<string, any>; } catch { return {}; } })() : {};
     const userObj = userInfo.user || userInfo.viewer || userInfo.data || userInfo;
@@ -882,14 +970,10 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
       creditsRes.status >= 200 && creditsRes.status < 300 ? JSON.parse(creditsRes.body) : {},
     );
     const hasQuota = Object.values(parsedQuota).some(value => value != null);
-    let parsedAgents = parseCueAgents(JSON.parse(agentsRes.body));
-    if (!parsedAgents.length) {
-      const orchestratorRes = await cueNative.request(accountId, '/orchestrator.v1.OrchestratorService/GetSession', 'POST', JSON.stringify({ createIfNotExists: false })).catch(() => ({ status: 0, body: '{}' }));
-      if (orchestratorRes.status >= 200 && orchestratorRes.status < 300) {
-        const fallbackAgent = parseCueOrchestratorAgent(JSON.parse(orchestratorRes.body));
-        if (fallbackAgent) parsedAgents = [fallbackAgent];
-      }
-    }
+    const orchestratorAgent = orchestratorRes.status >= 200 && orchestratorRes.status < 300
+      ? (() => { try { return parseCueOrchestratorAgent(JSON.parse(orchestratorRes.body)); } catch { return null; } })()
+      : null;
+    const parsedAgents = markPrimaryCueAgents(parseCueAgents(JSON.parse(agentsRes.body)), orchestratorAgent);
     const agents = preserveCueAgentPresentation(parsedAgents, accountId, saved.accountId, saved.agents as any);
     const next: NativeAccountSnapshot = { ...saved, displayName: syncedName || saved.displayName, email: syncedEmail, signedOut: false, signedInAt: Date.now(), agents, quota: hasQuota ? (parsedQuota as NativeQuota) : saved.quota };
     await serializeBindingMutation(async () => {
@@ -902,7 +986,7 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
     await ensureNativeBindingForAccount('cue', next, { force: true }).catch(() => undefined);
     return { ok: true };
   }
-  const { museNative, museJson, museSessions, createMuseAccountSession, listMuseAccountSessions } = await import('./museNative');
+  const { museNative, museJson, createMuseAccountSession, listMuseAccountSessions } = await import('./museNative');
   const authRes = await museNative.request(accountId, '/api/auth/check', 'POST', '{}');
   if (authRes.status === 401 || authRes.status === 403) {
     await markNativeAccountSignedOut('muse', accountId);
@@ -921,8 +1005,12 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
     }
   }
   const museName = String(authData.name || authData.displayName || authData.display_name || authData.user?.name || '').trim() || (museEmail ? museEmail.split('@')[0] : '') || saved.displayName;
+  let sessionWarning = '';
   const [listedSessions, quotaRes] = await Promise.all([
-    listMuseAccountSessions(accountId).catch(() => null),
+    listMuseAccountSessions(accountId).catch(err => {
+      sessionWarning = err instanceof Error ? err.message : String(err);
+      return null;
+    }),
     museNative.quotaAction(accountId).catch(() => ({ status: 0, body: '' })),
   ]);
   const parsedQuota = quotaRes.status >= 200 && quotaRes.status < 300 ? parseMuseQuota(quotaRes.body) : null;
@@ -930,8 +1018,13 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   if (!sessions.length) {
     try {
       const createdId = await createMuseAccountSession(accountId, museNative.gatewayRequest);
-      if (createdId && createdId !== accountId) sessions = [{ id: createdId, title: 'Muse session' }];
-    } catch { }
+      if (createdId && createdId !== accountId) {
+        sessions = [{ id: createdId, title: 'Muse session' }];
+        sessionWarning = '';
+      }
+    } catch (err) {
+      if (!sessionWarning) sessionWarning = err instanceof Error ? err.message : String(err);
+    }
   }
   const next: NativeAccountSnapshot = { ...saved, displayName: museName || saved.displayName, email: museEmail, signedOut: false, signedInAt: Date.now(), sessions, quota: parsedQuota || saved.quota };
   await serializeBindingMutation(async () => {
@@ -942,7 +1035,7 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   });
   await updateNativeBindingsForAccount('muse', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, sessions: next.sessions });
   await ensureNativeBindingForAccount('muse', next, { force: true }).catch(() => undefined);
-  return { ok: true };
+  return { ok: true, ...(sessionWarning ? { warning: sessionWarning } : {}) };
 }
 
 async function markNativeAccountSignedOut(provider: NativeProvider, accountId: string): Promise<void> {

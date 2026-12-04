@@ -314,5 +314,12 @@ assert.deepEqual(parseNativeProxyInput('socks5://u:p@192.168.1.2:1080'), { enabl
 assert.equal(parseNativeProxyInput('not a valid :999999'), null);
 assert.match(formatRuleProxySnippet('clash'), /DOMAIN-SUFFIX,api\.manus\.im|DOMAIN-SUFFIX,manus\.im[\s\S]*?DOMAIN-SUFFIX,muse\.ai[\s\S]*?DOMAIN-SUFFIX,metaaivm\.com/);
 assert.match(formatRuleProxySnippet('qx'), /HOST-SUFFIX,cue\.im[\s\S]*?HOST-SUFFIX,muse\.ai/);
+const museNativeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'museNative.ts'), 'utf8');
+assert.match(museNativeSrc, /MUSE_LAZY_SESSION_ID = 'muse:auto'/, 'Muse supports lazy session initialization when gateway session list is empty');
+assert.match(museNativeSrc, /'\/sessions\/list'/, 'Muse session listing probes the live /sessions/list gateway endpoint');
+assert.match(muse, /vmHostname[\s\S]*?metaaivm\.com/, 'Muse gateway ticket extraction handles vmHostname and metaaivm.com fallback');
+assert.match(muse, /case 1:[\s\S]*?case 5:/, 'Muse protobuf parser skips 64-bit and 32-bit wire types cleanly');
+assert.match(cueScreen, /markPrimaryCueAgents/, 'Cue account screen identifies and sorts the primary Cue bot first');
+assert.match(accountsScreen, /testID="bot-avatar-style-brand"/, 'Account Management lets users select Cue/Muse default brand avatar');
 
 console.log('PASS: Cue and Muse account requests use saved account cookies without shared cookie storage fallbacks');

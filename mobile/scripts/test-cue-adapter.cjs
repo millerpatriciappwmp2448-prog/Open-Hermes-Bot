@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
-const { parseCueAgents, parseCueHistory, parseCueOrchestratorAgent, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation } = require('../src/cueAdapter.ts');
+const { markPrimaryCueAgents, parseCueAgents, parseCueHistory, parseCueOrchestratorAgent, parseCueQuota, parseCueSocketEvent, preserveCueAgentPresentation } = require('../src/cueAdapter.ts');
 
 assert.deepEqual(parseCueAgents({ agents: [{ agentId: 'agent-1', name: 'Writer', session_uid: 'session-1' }, { name: 'missing id' }] }), [
   { id: 'agent-1', name: 'Writer', description: '', sessionId: 'session-1' },
@@ -13,14 +13,30 @@ assert.deepEqual(parseCueAgents([{ id: 'agent-2', name: 'Direct array', session_
 assert.deepEqual(parseCueAgents({ data: [{ id: 'agent-3', title: 'Data array', conversation_id: 'session-3' }] }), [
   { id: 'agent-3', name: 'Data array', description: '', sessionId: 'session-3' },
 ]);
-assert.deepEqual(parseCueOrchestratorAgent({ sessionUid: 'orch-1', personality: { nickname: 'Cue Main', about: 'Primary assistant' } }), {
-  id: 'orchestrator:orch-1', name: 'Cue Main', description: 'Primary assistant', sessionId: 'orch-1',
+const orch = parseCueOrchestratorAgent({ sessionUid: 'orch-1', personality: { nickname: 'Cue Main', about: 'Primary assistant' } });
+assert.deepEqual(orch, {
+  id: 'orchestrator:orch-1', name: 'Cue Main', description: 'Primary assistant', sessionId: 'orch-1', isPrimary: true,
 });
+const markedByOrch = markPrimaryCueAgents([
+  { id: 'a-secondary', name: 'Side Bot', sessionId: 'sess-side' },
+  { id: 'a-main', name: 'Cue Main', sessionId: 'orch-1' },
+], orch);
+assert.deepEqual(markedByOrch.map(a => [a.id, a.isPrimary]), [['a-main', true], ['a-secondary', false]], 'orchestrator session identifies and sorts primary Cue bot first');
+const markedFallback = markPrimaryCueAgents([
+  { id: 'first', name: 'First', sessionId: 's1' },
+  { id: 'second', name: 'Second', sessionId: 's2' },
+], null);
+assert.deepEqual(markedFallback.map(a => [a.id, a.isPrimary]), [['first', true], ['second', false]]);
 const freshCueAgent = [{ id: 'reused-agent-id', name: 'Server name', sessionId: 'new-session' }];
 const priorCueAgent = [{ id: 'reused-agent-id', displayName: 'My Bot', section: 'Work', avatarColor: '#123456', avatarShape: 'star' }];
 assert.deepEqual(preserveCueAgentPresentation(freshCueAgent, 'account-1', 'account-1', priorCueAgent), [
   { ...freshCueAgent[0], ...priorCueAgent[0] },
 ]);
+assert.equal(
+  preserveCueAgentPresentation(freshCueAgent, 'account-1', 'account-1', [{ ...priorCueAgent[0], avatarStyle: 'brand' }])[0].avatarStyle,
+  'brand',
+  'Cue default brand avatar choice is preserved across syncs',
+);
 assert.deepEqual(preserveCueAgentPresentation(freshCueAgent, 'account-2', 'account-1', priorCueAgent), freshCueAgent, 'presentation settings must not cross account boundaries');
 assert.deepEqual(parseCueQuota({ membership: { limit_credits: 100 } }, { credits: { used_credits: 30, available_credits: 70 } }), {
   usedCredits: 30, remainingCredits: 70, weeklyRemainingCredits: null, purchasedRemainingCredits: null, limitCredits: 100,

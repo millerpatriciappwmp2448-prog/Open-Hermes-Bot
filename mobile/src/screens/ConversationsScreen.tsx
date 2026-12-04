@@ -4,7 +4,8 @@ import { Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-nativ
 import * as SecureStore from 'expo-secure-store';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
-import { Bloub, BloubGroup } from '../components/Bloub';
+import { BloubGroup } from '../components/Bloub';
+import { BotAvatar } from '../components/BotAvatar';
 import { PlusIcon, SearchIcon, SettingsIcon } from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
@@ -74,7 +75,15 @@ export function ConversationsScreen() {
   const threadBadge = (thread: Thread): { label: string; bg: string; color: string } | null => {
     if (thread.kind === 'group') return { label: t('群组'), bg: C.field, color: INK.quiet };
     const bot = botById(thread.botId);
-    if (bot?.nativeBinding?.provider === 'cue') return { label: 'Cue', bg: '#8b5cf622', color: '#9b87f5' };
+    if (bot?.nativeBinding?.provider === 'cue') {
+      const sameAccountCueCount = bots.filter(
+        item => item.nativeBinding?.provider === 'cue' && item.nativeBinding.accountId === bot.nativeBinding!.accountId,
+      ).length;
+      if (bot.nativeBinding.isPrimary && sameAccountCueCount > 1) {
+        return { label: t('Cue · 主'), bg: '#2563eb24', color: '#2563eb' };
+      }
+      return { label: 'Cue', bg: '#8b5cf622', color: '#9b87f5' };
+    }
     if (bot?.nativeBinding?.provider === 'muse') return { label: 'Muse', bg: '#2563eb22', color: '#5796ff' };
     if (bot?.capabilities?.includes('codex-supervisor')) return { label: 'Codex', bg: C.selected, color: C.green };
     return null;
@@ -151,7 +160,17 @@ export function ConversationsScreen() {
       return <BloubGroup members={members} size={size} active={thread.typing} />;
     }
     const bot = botById(thread.botId);
-    return <Bloub shape={bot?.shape} color={bot?.color ?? '#8b5cf6'} size={size} active={thread.typing} />;
+    return (
+      <BotAvatar
+        shape={bot?.shape}
+        color={bot?.color ?? '#8b5cf6'}
+        provider={bot?.nativeBinding?.provider}
+        avatarStyle={bot?.avatarStyle || bot?.nativeBinding?.avatarStyle}
+        size={size}
+        active={thread.typing}
+        ringColor={C.bg}
+      />
+    );
   }
 
   function open(thread: Thread) {
