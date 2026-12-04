@@ -5,6 +5,7 @@ import {
   Easing,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   View,
@@ -14,21 +15,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { themedStyles } from '../theme';
 
 /**
- * A sheet that covers the bottom of the window: the create form, the model
- * picker, the group details. Same grabber, same radius, same scrim as the
- * mockup.
- *
- * It does not travel: it is already where it belongs, and the dim under it
- * comes up while the sheet fades in. Nothing slides.
- *
- * The dim is the part that must feel immediate: it darkens two and a half
- * times faster than the sheet itself, so the room goes quiet before the
- * panel is legible.
+ * A bottom sheet with iOS-style spring slide-up, dimmed backdrop, and
+ * grabber drag-to-dismiss.
  */
-const FADE_IN = 420;
-const FADE_OUT = 200;
-const DIM_IN = Math.round(FADE_IN / 2.5);
-const DIM_OUT = Math.round(FADE_OUT / 2.5);
+const FADE_IN = 260;
+const FADE_OUT = 180;
+const DIM_IN = 140;
+const DIM_OUT = 100;
+const SLIDE_OFFSET = 44;
 
 type SheetProps = {
   visible: boolean;
@@ -47,14 +41,52 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
   const insets = useSafeAreaInsets();
   const fade = useRef(new Animated.Value(0)).current;
   const dim = useRef(new Animated.Value(0)).current;
+  const translateY = useRef(new Animated.Value(SLIDE_OFFSET)).current;
   // The modal has to outlive `visible` by the length of the fade out, and so
   // does what it holds: the caller lets go of its content at once.
   const [mounted, setMounted] = useState(visible);
   const [content, setContent] = useState<ReactNode>(children);
   const wasShown = useRef(visible);
-  const latest = useRef({ visible, onDismiss });
+  const latest = useRef({ visible, onDismiss, onClose });
   const Root = avoidKeyboard ? KeyboardAvoidingView : View;
-  latest.current = { visible, onDismiss };
+  latest.current = { visible, onDismiss, onClose };
+
+  const panResponder = useRef(
+    PanResponder?.create
+      ? PanResponder.create({
+          onStartShouldSetPanResponder: () => true,
+          onMoveShouldSetPanResponder: (_, gesture) =>
+            Math.abs(gesture.dy) > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+          onPanResponderMove: (_, gesture) => {
+            if (gesture.dy >= 0) {
+              translateY.setValue(gesture.dy);
+            } else {
+              translateY.setValue(gesture.dy * 0.16);
+            }
+          },
+          onPanResponderRelease: (_, gesture) => {
+            if (gesture.dy > 76 || gesture.vy > 0.65) {
+              latest.current.onClose();
+            } else {
+              Animated.spring(translateY, {
+                toValue: 0,
+                damping: 22,
+                stiffness: 280,
+                useNativeDriver: true,
+              }).start();
+            }
+          },
+          onPanResponderTerminate: () => {
+            Animated.spring(translateY, {
+              toValue: 0,
+              damping: 22,
+              stiffness: 280,
+              useNativeDriver: true,
+            }).start();
+          },
+        })
+      : { panHandlers: {} },
+  ).current;
 
   function dismissed() {
     if (!wasShown.current || latest.current.visible) return;
@@ -66,6 +98,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
     if (visible) {
       wasShown.current = true;
       setMounted(true);
+      translateY.setValue(SLIDE_OFFSET);
       const animation = Animated.parallel([
         Animated.timing(dim, {
           toValue: 1,
@@ -77,6 +110,13 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
           toValue: 1,
           duration: FADE_IN,
           easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.spring(translateY, {
+          toValue: 0,
+          damping: 24,
+          stiffness: 260,
+          mass: 0.9,
           useNativeDriver: true,
         }),
       ]);
@@ -97,12 +137,18 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
         easing: Easing.in(Easing.quad),
         useNativeDriver: true,
       }),
+      Animated.timing(translateY, {
+        toValue: SLIDE_OFFSET,
+        duration: FADE_OUT,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+      }),
     ]);
     animation.start(({ finished }) => {
       if (finished) setMounted(false);
     });
     return () => animation.stop();
-  }, [dim, fade, visible]);
+  }, [dim, fade, translateY, visible]);
 
   useEffect(() => {
     if (visible) setContent(children);
@@ -130,10 +176,17 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
         <Animated.View
           style={[
             styles.sheet,
-            { opacity: fade, maxHeight: height, paddingBottom: Math.max(insets.bottom, 10) },
+            {
+              opacity: fade,
+              transform: [{ translateY }],
+              maxHeight: height,
+              paddingBottom: Math.max(insets.bottom, 12),
+            },
           ]}
         >
-          <Animated.View style={styles.grabber} />
+          <View style={styles.grabberZone} {...panResponder.panHandlers}>
+            <View style={styles.grabber} />
+          </View>
           {content}
         </Animated.View>
       </Root>
@@ -155,25 +208,27 @@ const useStyles = themedStyles(({ C }) => ({
     backgroundColor: C.scrim,
   },
   sheet: {
-    marginHorizontal: 5,
-    marginBottom: 5,
-    paddingTop: 1,
+    marginHorizontal: 6,
+    marginBottom: 6,
     borderWidth: 1,
     borderColor: C.line,
-    borderRadius: 27,
+    borderRadius: 30,
     backgroundColor: C.sheet,
     overflow: 'hidden',
     shadowColor: '#000',
-    shadowOpacity: 0.55,
-    shadowRadius: 30,
-    shadowOffset: { width: 0, height: 24 },
+    shadowOpacity: 0.28,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 12 },
+  },
+  grabberZone: {
+    alignItems: 'center',
+    paddingTop: 9,
+    paddingBottom: 6,
   },
   grabber: {
-    width: 34,
-    height: 4,
-    borderRadius: 2,
+    width: 38,
+    height: 4.5,
+    borderRadius: 99,
     backgroundColor: C.handle,
-    alignSelf: 'center',
-    marginTop: 7,
   },
 }));

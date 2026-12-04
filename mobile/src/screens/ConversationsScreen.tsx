@@ -1,12 +1,12 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, LayoutAnimation, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
-import { BloubGroup } from '../components/Bloub';
+import { Bloub, BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
-import { CheckIcon, ChevronIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon } from '../components/Icons';
+import { CheckIcon, ChevronIcon, PlusIcon, SearchIcon, StarIcon } from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
 import { Sheet } from '../components/Sheet';
@@ -168,6 +168,9 @@ export function ConversationsScreen() {
 
   function toggleSection(name: string) {
     void Haptics.selectionAsync().catch(() => undefined);
+    if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
     setCollapsed(prev => {
       const next = { ...prev, [name]: !prev[name] };
       if (!next[name]) delete next[name];
@@ -175,6 +178,11 @@ export function ConversationsScreen() {
       return next;
     });
   }
+
+  const primaryBot = useMemo(
+    () => bots.find(bot => bot.primary || bot.nativeBinding?.isPrimary) ?? bots[0],
+    [bots],
+  );
 
   async function assignMenuDepartment(section: string) {
     if (!menu || menu.kind !== 'bot' || assigningDepartment) return;
@@ -190,7 +198,7 @@ export function ConversationsScreen() {
     }
   }
 
-  function faceOf(thread: Thread, size = 38) {
+  function faceOf(thread: Thread, size = 42) {
     if (thread.kind === 'group') {
       const members = (thread.members ?? [])
         .map((id) => botById(id))
@@ -224,6 +232,9 @@ export function ConversationsScreen() {
   }
 
   function toggleSearch() {
+    if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
     if (searchExpanded && query) {
       setQuery('');
     }
@@ -234,11 +245,12 @@ export function ConversationsScreen() {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.head}>
         <Pressable
-          style={styles.round}
+          style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
+          accessibilityRole="button"
           accessibilityLabel={t("设置")}
           onPress={() => navigation.navigate('Settings')}
         >
-          <SettingsIcon />
+          <Bloub shape="cercle" color={primaryBot?.color ?? '#8b5cf6'} size={24} animated={false} />
         </Pressable>
         <View style={styles.actions}>
           <Pressable
@@ -333,34 +345,65 @@ export function ConversationsScreen() {
         <>
       {pinned.length > 0 ? (
         <View style={styles.pinned}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pinnedGrid}>
-            {pinned.map((thread) => {
-              const pinnedBot = thread.kind === 'bot' ? botById(thread.botId) : undefined;
-              const isPrimaryBot = Boolean(pinnedBot?.primary || pinnedBot?.nativeBinding?.isPrimary);
-              return (
-              <Pressable
-                key={thread.id}
-                style={({ pressed }) => [styles.pinnedItem, pressed && styles.pressed]}
-                onPress={() => open(thread)}
-                onLongPress={() => setMenu(thread)}
-                delayLongPress={260}
-              >
-                <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
-                  {faceOf(thread, 54)}
-                  {thread.unread ? <View style={styles.pinnedUnread} /> : null}
-                  {isPrimaryBot ? (
-                    <View style={styles.pinnedStarBadge}>
-                      <StarIcon size={9} color="#ffffff" />
+          {pinned.length <= 3 ? (
+            <View style={styles.pinnedShowcase}>
+              {pinned.map((thread) => {
+                const pinnedBot = thread.kind === 'bot' ? botById(thread.botId) : undefined;
+                const isPrimaryBot = Boolean(pinnedBot?.primary || pinnedBot?.nativeBinding?.isPrimary);
+                return (
+                  <Pressable
+                    key={thread.id}
+                    style={({ pressed }) => [styles.pinnedShowcaseItem, pressed && styles.pressed]}
+                    onPress={() => open(thread)}
+                    onLongPress={() => setMenu(thread)}
+                    delayLongPress={260}
+                  >
+                    <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
+                      {faceOf(thread, 66)}
+                      {thread.unread ? <View style={styles.pinnedUnread} /> : null}
+                      {isPrimaryBot ? (
+                        <View style={styles.pinnedStarBadge}>
+                          <StarIcon size={9} color="#ffffff" />
+                        </View>
+                      ) : null}
                     </View>
-                  ) : null}
-                </View>
-                <Text style={[styles.pinnedName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
-                  {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
-                </Text>
-              </Pressable>
-              );
-            })}
-          </ScrollView>
+                    <Text style={[styles.pinnedName, styles.pinnedShowcaseName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
+                      {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pinnedGrid}>
+              {pinned.map((thread) => {
+                const pinnedBot = thread.kind === 'bot' ? botById(thread.botId) : undefined;
+                const isPrimaryBot = Boolean(pinnedBot?.primary || pinnedBot?.nativeBinding?.isPrimary);
+                return (
+                  <Pressable
+                    key={thread.id}
+                    style={({ pressed }) => [styles.pinnedItem, pressed && styles.pressed]}
+                    onPress={() => open(thread)}
+                    onLongPress={() => setMenu(thread)}
+                    delayLongPress={260}
+                  >
+                    <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
+                      {faceOf(thread, 56)}
+                      {thread.unread ? <View style={styles.pinnedUnread} /> : null}
+                      {isPrimaryBot ? (
+                        <View style={styles.pinnedStarBadge}>
+                          <StarIcon size={9} color="#ffffff" />
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={[styles.pinnedName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
+                      {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
         </View>
       ) : null}
 
@@ -745,14 +788,18 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: C.hairline,
     borderRadius: 20,
-    backgroundColor: C.field,
+    backgroundColor: C.cardRaised,
   },
   headerAction: {
-    borderWidth: 0.75,
-    borderColor: C.border,
-    backgroundColor: `${C.cardRaised}b3`,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    backgroundColor: C.cardRaised,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
   },
   searchBox: { paddingHorizontal: 16, paddingBottom: 4 },
   search: {
@@ -777,7 +824,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   searchClearText: { color: C.text, fontSize: 13, fontWeight: '600', lineHeight: 15 },
 
-  pinned: { paddingHorizontal: 9, paddingTop: 15, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: C.divider },
+  pinned: { paddingHorizontal: 10, paddingTop: 14, paddingBottom: 16 },
   sectionLabel: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -793,8 +840,23 @@ const useStyles = themedStyles(({ C, INK }) => ({
     textTransform: 'uppercase',
   },
   sectionCount: { color: INK.quiet, fontSize: 10 },
-  pinnedGrid: { flexDirection: 'row', gap: 12, paddingHorizontal: 7 },
-  pinnedItem: { width: 68, flexShrink: 0, alignItems: 'center', gap: 6, paddingVertical: 4 },
+  pinnedShowcase: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-evenly',
+    paddingHorizontal: 10,
+    gap: 8,
+  },
+  pinnedShowcaseItem: {
+    flex: 1,
+    maxWidth: 112,
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  pinnedShowcaseName: { fontSize: 12.5, fontWeight: '500', color: C.text },
+  pinnedGrid: { flexDirection: 'row', gap: 14, paddingHorizontal: 8 },
+  pinnedItem: { width: 72, flexShrink: 0, alignItems: 'center', gap: 7, paddingVertical: 4 },
   pinnedAvatarRing: {
     padding: 3,
     borderRadius: 99,
@@ -921,24 +983,24 @@ const useStyles = themedStyles(({ C, INK }) => ({
   deptPickerDot: { width: 8, height: 8, borderRadius: 4 },
   deptPickerName: { flex: 1, color: C.text, fontSize: 13.5, fontWeight: '500' },
   deptPickerNameActive: { fontWeight: '700' },
-  recentBody: { paddingHorizontal: 8, paddingTop: 10, paddingBottom: 24 },
+  recentBody: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 28 },
   thread: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 8,
-    borderRadius: 12,
+    gap: 12,
+    paddingVertical: 12.5,
+    paddingHorizontal: 10,
+    borderRadius: 14,
   },
-  threadInCard: { borderRadius: 0, paddingHorizontal: 10 },
+  threadInCard: { borderRadius: 0, paddingHorizontal: 12 },
   threadPressed: { backgroundColor: C.field },
   threadDivider: {
     height: StyleSheet.hairlineWidth,
-    marginLeft: 56,
-    marginRight: 8,
+    marginLeft: 64,
+    marginRight: 10,
     backgroundColor: C.hairline,
   },
-  avatarWrap: { width: 38, height: 38 },
+  avatarWrap: { width: 42, height: 42 },
   unread: {
     position: 'absolute',
     top: -1,
@@ -950,14 +1012,14 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderRadius: 6,
     backgroundColor: C.blue,
   },
-  threadCopy: { flex: 1, gap: 2 },
+  threadCopy: { flex: 1, gap: 3 },
   threadTop: { flexDirection: 'row', alignItems: 'baseline', gap: 7 },
-  threadName: { flex: 1, color: INK.title, fontSize: 13.5, fontWeight: '600', letterSpacing: -0.19 },
+  threadName: { flex: 1, color: INK.title, fontSize: 15, fontWeight: '600', letterSpacing: -0.22 },
   threadNameUnread: { fontWeight: '700', color: C.text },
   threadTag: { color: INK.meta, fontSize: 11.5, fontWeight: '400', letterSpacing: -0.1 },
-  threadTime: { color: INK.meta, fontSize: 10 },
+  threadTime: { color: INK.meta, fontSize: 11 },
   threadTimeUnread: { color: C.blue, fontWeight: '600' },
-  threadPreview: { color: INK.quiet, fontSize: 11.5, lineHeight: 15.5 },
+  threadPreview: { color: INK.quiet, fontSize: 13, lineHeight: 18 },
   threadPreviewUnread: { color: C.text, opacity: 0.82 },
   threadPreviewTyping: { color: C.blue, fontWeight: '500' },
   none: { color: INK.quiet, fontSize: 12, padding: 12 },

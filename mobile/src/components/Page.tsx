@@ -30,13 +30,13 @@ export function Page({
     <View style={[styles.root, { paddingTop: insets.top }]}>
       {!immersive ? <View style={styles.nav}>
         <Pressable
-          style={styles.navIcon}
+          style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
           onPress={() => navigation.goBack()}
           accessibilityLabel={t("返回")}
         >
-          <BackIcon />
+          <BackIcon size={17} />
         </Pressable>
-        <Text style={styles.title}>{title}</Text>
+        <Text numberOfLines={1} style={styles.title}>{title}</Text>
         <View style={styles.right}>{right}</View>
       </View> : null}
       {children}
@@ -47,15 +47,29 @@ export function Page({
 const useStyles = themedStyles(({ C }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   nav: {
-    height: 46,
+    minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 9,
-    borderBottomWidth: 1,
-    borderBottomColor: C.divider,
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  navIcon: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 15 },
-  title: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.17 },
-  right: { width: 40, alignItems: 'flex-end' },
+  navIcon: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 19,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  navPressed: { opacity: 0.72, transform: [{ scale: 0.95 }] },
+  title: { flex: 1, textAlign: 'center', color: C.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.2 },
+  right: { width: 38, alignItems: 'flex-end' },
 }));

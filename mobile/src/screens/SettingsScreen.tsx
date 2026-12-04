@@ -99,11 +99,15 @@ export function SettingsScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.nav}>
-        <Pressable style={styles.navIcon} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
-          <BackIcon />
+        <Pressable
+          style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
+          onPress={() => navigation.goBack()}
+          accessibilityLabel={t("返回")}
+        >
+          <BackIcon size={17} />
         </Pressable>
         <Text style={styles.title}>{t("设置")}</Text>
-        <View style={{ width: 30 }} />
+        <View style={styles.navSpacer} />
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollBody}>
@@ -338,16 +342,31 @@ function Row({
 const useStyles = themedStyles(({ C, INK }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   nav: {
-    height: 46,
+    minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 9,
-    borderBottomWidth: 1,
-    borderBottomColor: C.divider,
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  navIcon: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 15 },
-  title: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.17 },
+  navIcon: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 19,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  navPressed: { opacity: 0.72, transform: [{ scale: 0.95 }] },
+  navSpacer: { width: 38 },
+  title: { color: C.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.2 },
 
   scroll: { flex: 1 },
   scrollBody: { paddingTop: 13, paddingHorizontal: 12, paddingBottom: 20 },

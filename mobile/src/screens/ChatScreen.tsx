@@ -4,6 +4,7 @@ import {
   Image,
   Keyboard,
   KeyboardAvoidingView,
+  LayoutAnimation,
   Modal,
   Platform,
   Pressable,
@@ -269,9 +270,14 @@ export function ChatScreen({ route, navigation }: Props) {
 
   function renderMessage(message: Message, index: number) {
     const prevMessage = index > 0 ? turns[index - 1] : undefined;
+    const nextMessage = index < turns.length - 1 ? turns[index + 1] : undefined;
     const showDivider = Boolean(
       message.createdAt &&
       (!prevMessage?.createdAt || message.createdAt - prevMessage.createdAt >= 15 * 60_000),
+    );
+    const nextShowsDivider = Boolean(
+      nextMessage?.createdAt &&
+      (!message.createdAt || nextMessage.createdAt - message.createdAt >= 15 * 60_000),
     );
     const dividerEl = showDivider && message.createdAt ? (
       <Text style={styles.timeDivider}>{formatMessageDivider(message.createdAt)}</Text>
@@ -303,29 +309,52 @@ export function ChatScreen({ route, navigation }: Props) {
           message.text.includes(`@${candidate.name}`),
         ).slice(0, 3)
       : [];
+    const CLUSTER_GAP_MS = 5 * 60_000;
+    const withinCluster = (earlier?: Message, later?: Message) => {
+      if (!earlier || !later || earlier.notice || later.notice) return false;
+      if (earlier.from !== later.from) return false;
+      if (earlier.createdAt && later.createdAt && later.createdAt - earlier.createdAt >= CLUSTER_GAP_MS) {
+        return false;
+      }
+      return true;
+    };
+    const samePrev = !showDivider && withinCluster(prevMessage, message);
+    const sameNext =
+      !nextShowsDivider &&
+      withinCluster(message, nextMessage) &&
+      !(message.reaction && tapbacks) &&
+      handoffTargets.length === 0;
 
     return (
       <View key={message.id}>
         {dividerEl}
         <View
-          style={[styles.msg, mine ? styles.msgUser : isGroup ? styles.msgGroup : styles.msgBot]}
+          style={[
+            styles.msg,
+            sameNext && styles.msgCompact,
+            mine ? styles.msgUser : isGroup ? styles.msgGroup : styles.msgBot,
+          ]}
         >
           {isGroup && !mine && author ? (
-            <View style={styles.msgAvatar}>
-              <BotAvatar
-                shape={author.shape}
-                color={author.color}
-                provider={author.nativeBinding?.provider}
-                avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle}
-                size={24}
-                animated={liveFaces.has(message.id)}
-                ringColor={C.bg}
-              />
-            </View>
+            samePrev ? (
+              <View style={styles.msgAvatarSpacer} />
+            ) : (
+              <View style={styles.msgAvatar}>
+                <BotAvatar
+                  shape={author.shape}
+                  color={author.color}
+                  provider={author.nativeBinding?.provider}
+                  avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle}
+                  size={24}
+                  animated={liveFaces.has(message.id)}
+                  ringColor={C.bg}
+                />
+              </View>
+            )
           ) : null}
 
           <View style={[styles.bubbleWrap, mine && styles.bubbleWrapUser]}>
-            {isGroup && !mine && author ? <Text style={styles.author}>{author.name}</Text> : null}
+            {isGroup && !mine && author && !samePrev ? <Text style={styles.author}>{author.name}</Text> : null}
 
             <Pressable
               onLongPress={() => setActive(message)}
@@ -333,6 +362,9 @@ export function ChatScreen({ route, navigation }: Props) {
               style={[
                 styles.bubble,
                 mine ? styles.bubbleUser : styles.bubbleBot,
+                mine
+                  ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
+                  : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
                 isGroup && styles.bubbleGroup,
                 failed && styles.bubbleFailed,
                 attachmentIsImage && styles.bubbleImage,
@@ -643,7 +675,12 @@ export function ChatScreen({ route, navigation }: Props) {
             <View style={styles.typingWrap}>
               <Pressable
                 disabled={toolSteps.length === 0}
-                onPress={() => setToolsExpanded(value => !value)}
+                onPress={() => {
+                  if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
+                    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  }
+                  setToolsExpanded(value => !value);
+                }}
                 accessibilityRole="button"
                 accessibilityState={{ expanded: toolsExpanded }}
                 style={({ pressed }) => [styles.typing, pressed && toolSteps.length > 0 && styles.navPressed]}
@@ -905,10 +942,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
   checkpointSecondaryText: { color: C.text, fontSize: 12, fontWeight: '600' },
 
   msg: { width: '100%', marginBottom: 12 },
+  msgCompact: { marginBottom: 4 },
   msgUser: { alignItems: 'flex-end' },
   msgBot: { alignItems: 'flex-start' },
   msgGroup: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
   msgAvatar: { marginTop: 20 },
+  msgAvatarSpacer: { width: 24 },
   notice: { alignItems: 'center', paddingHorizontal: 18, paddingVertical: 5 },
   noticeText: { color: C.text2, fontSize: 12, lineHeight: 18, textAlign: 'center' },
   bubbleWrap: { flexShrink: 1, maxWidth: '92%', alignItems: 'flex-start' },
@@ -935,14 +974,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
   handoffText: { color: C.text, fontSize: 11.5, fontWeight: '600' },
   bubbleBot: {
     borderBottomLeftRadius: 6,
-    backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line,
-    boxShadow: '0px 2px 8px rgba(15,23,42,0.035)',
+    backgroundColor: C.bubble,
   },
+  bubbleBotContTop: { borderTopLeftRadius: 8 },
+  bubbleBotContBottom: { borderBottomLeftRadius: 8 },
   bubbleUser: {
     borderBottomRightRadius: 6,
     backgroundColor: C.text,
-    boxShadow: '0px 2px 8px rgba(15,23,42,0.08)',
   },
+  bubbleUserContTop: { borderTopRightRadius: 8 },
+  bubbleUserContBottom: { borderBottomRightRadius: 8 },
   bubbleGroup: { maxWidth: '100%' },
   bubbleBotText: { color: C.text, fontSize: 16, lineHeight: 23 },
   bubbleUserText: { color: C.bg, fontSize: 16, lineHeight: 23 },
@@ -983,10 +1024,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
     paddingHorizontal: 11,
     paddingVertical: 6.5,
     borderRadius: 16,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.line,
-    boxShadow: '0px 2px 6px rgba(15,23,42,0.03)',
+    backgroundColor: C.bubble,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.hairline,
   },
   typingLabel: { flexShrink: 1, color: INK.quiet, fontSize: 12, fontWeight: '500' },
   toolStepBadge: {

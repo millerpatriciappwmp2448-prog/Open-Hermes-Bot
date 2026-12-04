@@ -650,7 +650,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
 
   foot: { paddingTop: 12, paddingHorizontal: 16, paddingBottom: 10 },
   error: { color: C.red, fontSize: 11, lineHeight: 16, marginBottom: 8 },
-  primary: { height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: C.paper },
+  primary: { height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 999, backgroundColor: C.paper },
   primaryOff: { opacity: 0.4 },
   primaryText: { color: INK.onPaper, fontSize: 14, fontWeight: '600' },
 }));

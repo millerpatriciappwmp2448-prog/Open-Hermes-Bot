@@ -78,7 +78,7 @@ export function Row({
   const { styles } = useStyles();
   return (
     <Pressable
-      style={[styles.row, line && styles.line]}
+      style={({ pressed }) => [styles.row, line && styles.line, pressed && onPress && styles.rowPressed]}
       onPress={onPress}
       disabled={!onPress}
       accessibilityRole={onPress ? 'button' : undefined}
@@ -108,11 +108,12 @@ export function PrimaryButton({
   const { styles, C } = useStyles();
   return (
     <Pressable
-      style={[
+      style={({ pressed }) => [
         styles.button,
         tone === 'danger' && styles.buttonDanger,
         tone === 'quiet' && styles.buttonQuiet,
-        disabled && { opacity: 0.5 },
+        pressed && !disabled && styles.buttonPressed,
+        disabled && { opacity: 0.45 },
       ]}
       onPress={onPress}
       disabled={disabled}
@@ -274,30 +275,42 @@ const useStyles = themedStyles(({ C, INK }) => ({
     letterSpacing: 1.04,
     textTransform: 'uppercase',
   },
-  card: { overflow: 'hidden', borderRadius: 13, backgroundColor: C.cardRaised },
+  card: {
+    overflow: 'hidden',
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
   row: {
-    minHeight: 40,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
-    paddingVertical: 7,
-    paddingHorizontal: 11,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
   },
+  rowPressed: { backgroundColor: C.field },
   line: { borderTopWidth: 1, borderTopColor: C.hairline },
   rowCopy: { flex: 1 },
-  rowName: { color: C.text, fontSize: 12, fontWeight: '500' },
-  rowMeta: { marginTop: 1, color: INK.quiet, fontSize: 9 },
-  rowValue: { color: INK.quiet, fontSize: 11 },
+  rowName: { color: C.text, fontSize: 13, fontWeight: '500' },
+  rowMeta: { marginTop: 1, color: INK.quiet, fontSize: 10 },
+  rowValue: { color: INK.quiet, fontSize: 11.5 },
 
   button: {
-    height: 44,
+    height: 46,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 12,
+    borderRadius: 999,
     backgroundColor: C.paper,
   },
-  buttonDanger: { backgroundColor: C.card },
-  buttonQuiet: { backgroundColor: C.card },
+  buttonPressed: { opacity: 0.86, transform: [{ scale: 0.985 }] },
+  buttonDanger: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line },
+  buttonQuiet: { backgroundColor: C.field },
   buttonText: { color: INK.onPaper, fontSize: 14, fontWeight: '600' },
 
   hint: { marginTop: 7, color: INK.quiet, fontSize: 10, lineHeight: 14 },
@@ -315,16 +328,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
   segmentTextOn: { color: C.text },
 
   field: { marginTop: 10 },
-  fieldLabel: { color: INK.quiet, fontSize: 9, fontWeight: '500', marginBottom: 3 },
+  fieldLabel: { color: INK.quiet, fontSize: 10, fontWeight: '600', marginBottom: 4 },
   fieldValue: {
-    height: 40,
-    paddingHorizontal: 10,
+    height: 42,
+    paddingHorizontal: 12,
     paddingVertical: 0,
     borderWidth: 1,
-    borderColor: C.border,
-    borderRadius: 9,
-    backgroundColor: C.card,
+    borderColor: C.line,
+    borderRadius: 12,
+    backgroundColor: C.field,
     color: C.text,
-    fontSize: 13,
+    fontSize: 13.5,
   },
 }));
