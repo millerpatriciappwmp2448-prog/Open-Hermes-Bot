@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { BotAvatar } from '../components/BotAvatar';
 import { CheckIcon, PlusIcon, SearchIcon, TrashIcon } from '../components/Icons';
@@ -185,8 +188,21 @@ export function ToolsScreen({ route }: Props) {
     setError('');
   }
 
+  function openServerForEdit(server: BridgeMcpServer) {
+    if (server.managed) return;
+    setMcpName(server.name);
+    setTransport(server.transport);
+    setMcpUrl(server.url || '');
+    setMcpCommand(server.command || '');
+    setMcpArgs((server.args || []).join(' '));
+    setMcpDesc(server.description || '');
+    setComposerOpen(true);
+    setError('');
+  }
+
   async function toggleMcp(server: BridgeMcpServer) {
     if (busy || !selectedBotId || server.managed) return;
+    void Haptics.selectionAsync().catch(() => undefined);
     setBusy(true);
     setError('');
     try {
@@ -257,6 +273,7 @@ export function ToolsScreen({ route }: Props) {
 
   return (
     <Page title={t('工具与插件')}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
         {hermesBots.length > 1 ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.botTabs}>
@@ -290,10 +307,25 @@ export function ToolsScreen({ route }: Props) {
             autoCapitalize="none"
             autoCorrect={false}
           />
+          {online ? (
+            <Pressable
+              disabled={loading}
+              accessibilityRole="button"
+              accessibilityLabel={t('刷新')}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => undefined);
+                void refresh();
+              }}
+              style={({ pressed }) => [styles.addCircle, pressed && styles.pressed, loading && { opacity: 0.45 }]}
+            >
+              <Text style={styles.refreshGlyph}>↻</Text>
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('添加 MCP 服务')}
             onPress={() => {
+              void Haptics.selectionAsync().catch(() => undefined);
               setComposerOpen(open => !open);
               setError('');
             }}
@@ -436,7 +468,11 @@ export function ToolsScreen({ route }: Props) {
                         {server.name.slice(0, 1).toUpperCase()}
                       </Text>
                     </View>
-                    <View style={styles.toolCopy}>
+                    <Pressable
+                      disabled={server.managed}
+                      onPress={() => openServerForEdit(server)}
+                      style={({ pressed }) => [styles.toolCopy, !server.managed && pressed && styles.pressed]}
+                    >
                       <View style={styles.toolTitleRow}>
                         <Text numberOfLines={1} style={styles.toolName}>{server.name}</Text>
                         <View style={styles.metaChip}>
@@ -448,7 +484,7 @@ export function ToolsScreen({ route }: Props) {
                       <Text numberOfLines={2} style={styles.toolDesc}>
                         {server.description || server.target || t('MCP 工具服务')}
                       </Text>
-                    </View>
+                    </Pressable>
                     <View style={styles.toolActions}>
                       <Pressable
                         disabled={busy || server.managed}
@@ -568,6 +604,7 @@ export function ToolsScreen({ route }: Props) {
 
         <Hint>{t('新增或切换 MCP 服务后，Hermes 会在该智能体的下一次对话中加载最新工具。')}</Hint>
       </ScrollView>
+      </KeyboardAvoidingView>
     </Page>
   );
 }
@@ -611,6 +648,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'center',
     backgroundColor: C.field,
   },
+  refreshGlyph: { color: C.text, fontSize: 15, fontWeight: '600' },
   filterRow: { gap: 7 },
   filterPill: {
     paddingHorizontal: 11,

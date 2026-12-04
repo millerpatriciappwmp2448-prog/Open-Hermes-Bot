@@ -9,6 +9,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
@@ -135,6 +136,7 @@ export function NewAgentSheet({
     if (!visible) {
       setSelectedModel(null);
       setModel(prefs.defaultModel);
+      setSection('');
       setError('');
     }
   }, [visible, prefs.defaultModel]);
@@ -296,24 +298,33 @@ export function NewAgentSheet({
                     { name: t('代码助手'), shape: 'hexagone' as BloubShape, color: '#3f6fd1', dept: t('开发组') },
                     { name: t('写作编辑'), shape: 'nuage' as BloubShape, color: '#e152b0', dept: t('日常') },
                     { name: t('日程管家'), shape: 'goutte' as BloubShape, color: '#2fbfa0', dept: t('工作') },
-                  ]).map(preset => (
+                  ]).map(preset => {
+                    const activePreset = name.trim() === preset.name && shape === preset.shape && color === preset.color;
+                    return (
                     <Pressable
                       key={preset.name}
                       disabled={busy}
                       accessibilityRole="button"
+                      accessibilityState={{ selected: activePreset }}
                       onPress={() => {
+                        void Haptics.selectionAsync().catch(() => undefined);
                         setName(preset.name);
                         setShape(preset.shape);
                         setColor(preset.color);
                         if (!section.trim()) setSection(preset.dept);
                         setPreviewReaction(n => n + 1);
                       }}
-                      style={({ pressed }) => [styles.presetChip, pressed && { opacity: 0.72 }]}
+                      style={({ pressed }) => [
+                        styles.presetChip,
+                        activePreset && { backgroundColor: `${preset.color}20`, borderColor: preset.color },
+                        pressed && { opacity: 0.72 },
+                      ]}
                     >
                       <View style={[styles.departmentChipDot, { backgroundColor: preset.color }]} />
-                      <Text style={styles.presetChipText}>{preset.name}</Text>
+                      <Text style={[styles.presetChipText, activePreset && { color: C.text, fontWeight: '700' }]}>{preset.name}</Text>
                     </Pressable>
-                  ))}
+                    );
+                  })}
                 </View>
               </View>
             ) : tab === 'group' ? (
@@ -398,7 +409,10 @@ export function NewAgentSheet({
                       <Pressable
                         key={option.id}
                         style={[styles.shapeOption, shape === option.id && styles.shapeActive]}
-                        onPress={() => setShape(option.id)}
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => undefined);
+                          setShape(option.id);
+                        }}
                         accessibilityLabel={t(option.label)}
                       >
                         <Bloub shape={option.id} color={color} size={28} animated={false} />
@@ -413,10 +427,13 @@ export function NewAgentSheet({
                     {COLORS.map((dot) => (
                       <Pressable
                         key={dot}
-                        onPress={() => setColor(dot)}
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => undefined);
+                          setColor(dot);
+                        }}
                         style={[
                           styles.dot,
-                          { backgroundColor: dot },
+                          { backgroundColor: dot, borderColor: dot === '#111315' ? C.strongBorder : C.border },
                           color === dot && styles.dotActive,
                         ]}
                         accessibilityLabel={t("颜色 {0}", {"0": dot})}

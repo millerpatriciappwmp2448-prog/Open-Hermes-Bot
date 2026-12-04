@@ -12,8 +12,11 @@ import {
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -91,9 +94,11 @@ export function ChatScreen({ route, navigation }: Props) {
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [toolSteps, setToolSteps] = useState<{ name: string; status: 'running' | 'done' }[]>([]);
   const [toolsExpanded, setToolsExpanded] = useState(false);
+  const [showScrollDown, setShowScrollDown] = useState(false);
   const [avatarReaction, setAvatarReaction] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const scroll = useRef<ScrollViewInstance>(null);
+  const nearBottomRef = useRef(true);
 
   useEffect(() => {
     const show = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboardVisible(true));
@@ -113,6 +118,8 @@ export function ChatScreen({ route, navigation }: Props) {
   // Opening a conversation reads it: the dot is the app's, not the bot's.
   useEffect(() => {
     markRead(threadId);
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
   }, [markRead, threadId]);
 
   // The agent's own task list for this session, read from Hermes.
@@ -239,8 +246,25 @@ export function ChatScreen({ route, navigation }: Props) {
   }
 
   function delivery(payload: Outgoing) {
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
     send(threadId, payload);
     setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 40);
+  }
+
+  function handleScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const distanceFromBottom = contentSize.height - layoutMeasurement.height - contentOffset.y;
+    nearBottomRef.current = distanceFromBottom < 120;
+    const farUp = distanceFromBottom > 220;
+    if (farUp !== showScrollDown) setShowScrollDown(farUp);
+  }
+
+  function jumpToBottom() {
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
+    void Haptics.selectionAsync().catch(() => undefined);
+    scroll.current?.scrollToEnd({ animated: true });
   }
 
   function renderMessage(message: Message, index: number) {
@@ -485,13 +509,18 @@ export function ChatScreen({ route, navigation }: Props) {
           </View>
         </View>
 
+        <View style={styles.bodyStage}>
         <ScrollView
           ref={scroll}
           style={styles.body}
           contentContainerStyle={styles.bodyContent}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-          onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: !thread.typing })}
+          scrollEventThrottle={100}
+          onScroll={handleScroll}
+          onContentSizeChange={() => {
+            if (nearBottomRef.current) scroll.current?.scrollToEnd({ animated: !thread.typing });
+          }}
         >
           {meta ? (
             <>
@@ -660,6 +689,20 @@ export function ChatScreen({ route, navigation }: Props) {
             </View>
           ) : null}
         </ScrollView>
+        {showScrollDown ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('回到底部')}
+            onPress={jumpToBottom}
+            style={({ pressed }) => [styles.scrollDownBtn, pressed && styles.navPressed]}
+          >
+            <View style={styles.scrollDownArrow}>
+              <ChevronIcon size={13} color={C.text} />
+            </View>
+            {thread.typing ? <View style={styles.scrollDownDot} /> : null}
+          </Pressable>
+        ) : null}
+        </View>
 
         {!isGroup ? <TaskDock todos={thread.todos} running={!!thread.typing} /> : null}
         <Composer thread={thread} bots={bots} onSend={delivery} bottomInset={keyboardVisible ? 0 : insets.bottom} />
@@ -771,7 +814,32 @@ const useStyles = themedStyles(({ C, INK }) => ({
   navRight: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   navPlaceholder: { width: 40, flexShrink: 0 },
 
+  bodyStage: { flex: 1, position: 'relative' },
   body: { flex: 1 },
+  scrollDownBtn: {
+    position: 'absolute',
+    right: 16,
+    bottom: 12,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    boxShadow: '0px 4px 14px rgba(0,0,0,0.12)',
+  },
+  scrollDownArrow: { transform: [{ rotate: '90deg' }] },
+  scrollDownDot: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: C.blue,
+  },
   bodyContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
   event: { marginBottom: 6, color: INK.faint, fontSize: 12, textAlign: 'center' },
   time: { marginBottom: 20, color: INK.meta, fontSize: 12, textAlign: 'center' },

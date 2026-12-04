@@ -36,10 +36,10 @@ test('MarkdownMessage parses headings, lists, blockquotes, tables, fenced code b
   assert.equal(blocks[4].lang, 'ts');
   assert.equal(blocks[4].content, 'const ok = true;');
 
-  const inline = tokenizeInline('Hello **Atlas** check `npm test` and [docs](https://example.com) @Atlas', ['Atlas']);
+  const inline = tokenizeInline('Hello **Atlas** ~~old~~ check `npm test` and [docs](https://example.com) @Atlas', ['Atlas']);
   assert.deepEqual(
     inline.map(tok => tok.kind),
-    ['text', 'bold', 'text', 'code', 'text', 'link', 'text', 'mention'],
+    ['text', 'bold', 'text', 'strike', 'text', 'code', 'text', 'link', 'text', 'mention'],
   );
 
   let tree;

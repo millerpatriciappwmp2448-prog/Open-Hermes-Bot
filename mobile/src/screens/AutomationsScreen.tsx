@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -8,6 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { BotAvatar } from '../components/BotAvatar';
 import { ChevronIcon } from '../components/Icons';
 import { Page } from '../components/Page';
@@ -112,6 +115,7 @@ export function AutomationsScreen() {
     setSavingRelay(true);
     setRelayError('');
     setRelayFeedback('');
+    void Haptics.selectionAsync().catch(() => undefined);
     try {
       const saved = await savePushRelay(relay);
       setRelay(saved);
@@ -153,6 +157,7 @@ export function AutomationsScreen() {
   async function triggerJobAction(item: BotJobItem, action: 'pause' | 'resume' | 'run') {
     const key = `${item.bot.id}:${item.job.id}:${action}`;
     if (actionKey) return;
+    void Haptics.selectionAsync().catch(() => undefined);
     setActionKey(key);
     setJobsError('');
     try {
@@ -174,6 +179,7 @@ export function AutomationsScreen() {
 
   return (
     <Page title={t('自动化与离线推送')}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
         <View style={styles.summaryCard}>
           <View style={styles.summaryCell}>
@@ -279,7 +285,23 @@ export function AutomationsScreen() {
           </View>
         </Card>
 
-        <SectionLabel>{t('全部智能体定时任务')}</SectionLabel>
+        <View style={styles.sectionHeaderRow}>
+          <SectionLabel>{t('全部智能体定时任务')}</SectionLabel>
+          {online ? (
+            <Pressable
+              disabled={loading}
+              accessibilityRole="button"
+              accessibilityLabel={t('刷新')}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => undefined);
+                void refreshAutomations();
+              }}
+              style={({ pressed }) => [styles.refreshPill, pressed && styles.pressed, loading && { opacity: 0.45 }]}
+            >
+              <Text style={styles.refreshPillText}>↻ {t('刷新')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
         {!online ? (
           <View style={styles.emptyCard}>
             <Text style={styles.emptyText}>{t('连接 Hermes 服务器后，这里会汇总所有智能体的定时任务与自动执行记录。')}</Text>
@@ -389,6 +411,7 @@ export function AutomationsScreen() {
           {t('Bark 可在 App Store 免费安装，复制你的专属推送链接粘贴到上方即可实现真正的锁屏离线推送。')}
         </Hint>
       </ScrollView>
+      </KeyboardAvoidingView>
     </Page>
   );
 }
@@ -500,5 +523,20 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: C.hairline,
   },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  refreshPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  refreshPillText: { color: C.text2, fontSize: 11, fontWeight: '600' },
   pressed: { opacity: 0.72 },
 }));

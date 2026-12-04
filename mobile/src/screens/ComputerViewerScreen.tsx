@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Linking,
   Platform,
   Pressable,
@@ -117,6 +118,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   const [cueViewMode, setCueViewMode] = useState<'session' | 'home'>('session');
   const [reloadSignal, setReloadSignal] = useState(0);
   const [backSignal, setBackSignal] = useState(0);
+  const [forwardSignal, setForwardSignal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -298,10 +300,19 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         <View style={styles.subBar}>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={t('后退')}
             onPress={() => setBackSignal(n => n + 1)}
             style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
           >
-            <Text style={styles.subPillText}>‹ {t('后退')}</Text>
+            <Text style={styles.subPillText}>‹</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('前进')}
+            onPress={() => setForwardSignal(n => n + 1)}
+            style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+          >
+            <Text style={styles.subPillText}>›</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -320,10 +331,19 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         <View style={styles.subBar}>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={t('后退')}
             onPress={() => setBackSignal(n => n + 1)}
             style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
           >
-            <Text style={styles.subPillText}>‹ {t('后退')}</Text>
+            <Text style={styles.subPillText}>‹</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('前进')}
+            onPress={() => setForwardSignal(n => n + 1)}
+            style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+          >
+            <Text style={styles.subPillText}>›</Text>
           </Pressable>
           <Text numberOfLines={1} style={styles.subBarHint}>
             {t('已复用该 Muse 账号隔离登录态，可查看云端工作区与运行状态')}
@@ -334,6 +354,21 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
       {error ? (
         <View style={styles.errorBanner}>
           <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text>
+          {(provider === 'cue' || provider === 'muse') && nativeBinding?.accountId ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (provider === 'cue') {
+                  navigation.navigate('CueAgents', { accountId: nativeBinding.accountId });
+                } else {
+                  navigation.navigate('MuseAgents', { accountId: nativeBinding.accountId });
+                }
+              }}
+              style={({ pressed }) => [styles.reauthPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.reauthPillText}>{t('重新验证账号')}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -348,6 +383,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                 sourceUrl={cueUrl}
                 allowedHosts={CUE_VIEWER_HOSTS}
                 backSignal={backSignal}
+                forwardSignal={forwardSignal}
                 reloadSignal={reloadSignal}
                 onLoadEnd={() => setLoading(false)}
                 onError={event => {
@@ -392,6 +428,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                 sourceUrl={museUrl}
                 allowedHosts={MUSE_VIEWER_HOSTS}
                 backSignal={backSignal}
+                forwardSignal={forwardSignal}
                 reloadSignal={reloadSignal}
                 onLoadEnd={() => setLoading(false)}
                 onError={event => {
@@ -446,6 +483,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
           ) : null}
         </View>
       ) : (
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.configBody} keyboardShouldPersistTaps="handled">
           <View style={styles.heroCard}>
             <View style={styles.heroIconWrap}>
@@ -511,6 +549,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
             {t('提示：Cue 与 Muse 智能体直接复用云端沙箱工作区，无需手动填写 noVNC 地址。')}
           </Hint>
         </ScrollView>
+        </KeyboardAvoidingView>
       )}
     </View>
   );
@@ -585,8 +624,19 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: `${C.red}14`,
     borderWidth: 1,
     borderColor: `${C.red}44`,
+    gap: 8,
   },
   errorText: { color: C.red, fontSize: 12, lineHeight: 17 },
+  reauthPill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  reauthPillText: { color: C.text, fontSize: 11.5, fontWeight: '600' },
   stage: { flex: 1, minHeight: 0, position: 'relative' },
   webview: { flex: 1, width: '100%', height: '100%' },
   loadingPill: {

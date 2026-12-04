@@ -1,10 +1,11 @@
 import { t, useTranslation } from "../i18n";
-import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Pressable, Share, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Hint, Row, SheetHeader } from '../components/UI';
-import { CopyIcon, TrashIcon } from '../components/Icons';
+import { CheckIcon, CopyIcon, ExportIcon, TrashIcon } from '../components/Icons';
 import type { Message } from '../data';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
@@ -26,12 +27,16 @@ export function MessageSheet({
   threadId: string;
   message: Message | null;
 }) {
-  const { styles } = useStyles();
+  const { styles, C } = useStyles();
   useTranslation();
   const { react, removeMessage, chatPreferences, threadById } = useStore();
   const botId = threadById(threadId)?.botId ?? '';
   const tapbacks = chatPreferences[botId]?.tapbacks !== false;
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [visible, message?.id]);
 
   if (!message) return null;
 
@@ -49,6 +54,7 @@ export function MessageSheet({
             key={emoji}
             style={[styles.emojiButton, message.reaction?.emoji === emoji && styles.emojiOn]}
             onPress={() => {
+              void Haptics.selectionAsync().catch(() => undefined);
               react(threadId, message.id, emoji);
               onClose();
             }}
@@ -65,15 +71,27 @@ export function MessageSheet({
           chevron={false}
           onPress={async () => {
             await Clipboard.setStringAsync(message.text);
+            void Haptics.selectionAsync().catch(() => undefined);
             setCopied(true);
           }}
-          right={<CopyIcon />}
+          right={copied ? <CheckIcon size={16} color={C.green} /> : <CopyIcon />}
+        />
+        <View style={styles.line} />
+        <Row
+          name={t("分享")}
+          chevron={false}
+          onPress={() => {
+            void Share.share({ message: message.text }).catch(() => undefined);
+            onClose();
+          }}
+          right={<ExportIcon />}
         />
         <View style={styles.line} />
         <Row
           name={t("删除")}
           chevron={false}
           onPress={() => {
+            void Haptics.selectionAsync().catch(() => undefined);
             removeMessage(threadId, message.id);
             onClose();
           }}

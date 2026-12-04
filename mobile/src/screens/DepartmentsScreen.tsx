@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { BotAvatar } from '../components/BotAvatar';
 import { CheckIcon, ChevronIcon, TrashIcon } from '../components/Icons';
 import { Page } from '../components/Page';
@@ -86,6 +87,7 @@ export function DepartmentsScreen() {
     setError('');
     try {
       await saveDepartmentList([...departments, value]);
+      void Haptics.selectionAsync().catch(() => undefined);
       if (rawValue === undefined) setName('');
     } catch {
       setError(t('部门保存失败，请重试。'));
@@ -166,6 +168,7 @@ export function DepartmentsScreen() {
       if (clean && !departments.some(item => sameDepartmentName(item, clean))) {
         await saveDepartmentList([...departments, clean]);
       }
+      void Haptics.selectionAsync().catch(() => undefined);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('部门分配失败，请重试。'));
     } finally {
@@ -197,6 +200,7 @@ export function DepartmentsScreen() {
 
   return (
     <Page title={t('部门管理')}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.body}
@@ -643,6 +647,7 @@ export function DepartmentsScreen() {
           </View>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
     </Page>
   );
 }

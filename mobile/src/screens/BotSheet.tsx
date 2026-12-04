@@ -1,6 +1,7 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
 import { BotAvatar, type BotAvatarStyle } from '../components/BotAvatar';
@@ -318,7 +319,10 @@ export function BotSheet({
                   key={option.id}
                   disabled={busy}
                   style={[styles.shapeOption, shape === option.id && styles.shapeOn]}
-                  onPress={() => setShape(option.id)}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => undefined);
+                    setShape(option.id);
+                  }}
                   accessibilityLabel={t(option.label)}
                 >
                   <Bloub shape={option.id} color={color} size={26} animated={false} />
@@ -332,8 +336,11 @@ export function BotSheet({
                 <Pressable
                   key={dot}
                   disabled={busy}
-                  onPress={() => setColor(dot)}
-                  style={[styles.dot, { backgroundColor: dot }, color === dot && styles.dotOn]}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => undefined);
+                    setColor(dot);
+                  }}
+                  style={[styles.dot, { backgroundColor: dot, borderColor: dot === '#111315' ? C.strongBorder : C.border }, color === dot && styles.dotOn]}
                   accessibilityLabel={t("颜色 {0}", {"0": dot})}
                 />
               ))}

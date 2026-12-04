@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
 import { CheckIcon, CopyIcon } from './Icons';
 import type { Bot } from '../data';
 import { t } from '../i18n';
@@ -20,6 +21,7 @@ type InlineToken =
   | { kind: 'text'; value: string }
   | { kind: 'bold'; value: string }
   | { kind: 'italic'; value: string }
+  | { kind: 'strike'; value: string }
   | { kind: 'code'; value: string }
   | { kind: 'link'; label: string; url: string }
   | { kind: 'mention'; value: string };
@@ -182,6 +184,7 @@ export function tokenizeInline(text: string, mentionNames: readonly string[]): I
     '\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)',
     '\\*\\*([^\\n*]+?)\\*\\*',
     '__([^\\n_]+?)__',
+    '~~([^\\n~]+?)~~',
     '(?<!\\*)\\*([^\\n*]+?)\\*(?!\\*)',
     '(https?:\\/\\/[^\\s<>()]+[^\\s<>().,!?;:\'"])',
   ];
@@ -203,11 +206,13 @@ export function tokenizeInline(text: string, mentionNames: readonly string[]): I
     } else if (match[5] !== undefined) {
       tokens.push({ kind: 'bold', value: match[5] });
     } else if (match[6] !== undefined) {
-      tokens.push({ kind: 'italic', value: match[6] });
+      tokens.push({ kind: 'strike', value: match[6] });
     } else if (match[7] !== undefined) {
-      tokens.push({ kind: 'link', label: match[7], url: match[7] });
+      tokens.push({ kind: 'italic', value: match[7] });
     } else if (match[8] !== undefined) {
-      tokens.push({ kind: 'mention', value: match[8] });
+      tokens.push({ kind: 'link', label: match[8], url: match[8] });
+    } else if (match[9] !== undefined) {
+      tokens.push({ kind: 'mention', value: match[9] });
     }
     cursor = regex.lastIndex;
   }
@@ -220,29 +225,34 @@ export function tokenizeInline(text: string, mentionNames: readonly string[]): I
 function CodeBlock({
   lang,
   content,
-  mine,
 }: {
   lang: string;
   content: string;
-  mine: boolean;
 }) {
   const { styles, C } = useStyles();
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
 
   async function copyCode() {
     try {
       await Clipboard.setStringAsync(content);
+      void Haptics.selectionAsync().catch(() => undefined);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1800);
     } catch {
       // Clipboard unavailable in headless test environments.
     }
   }
 
   return (
-    <View style={[styles.codeBlock, mine && styles.codeBlockMine]}>
-      <View style={[styles.codeHeader, mine && styles.codeHeaderMine]}>
-        <Text style={[styles.codeLang, mine && styles.codeLangMine]}>
+    <View style={styles.codeBlock}>
+      <View style={styles.codeHeader}>
+        <Text style={styles.codeLang}>
           {lang || 'code'}
         </Text>
         <Pressable
@@ -252,17 +262,17 @@ function CodeBlock({
           style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.7 }]}
         >
           {copied ? (
-            <CheckIcon size={12} color={mine ? C.bg : C.green} />
+            <CheckIcon size={12} color={C.green} />
           ) : (
-            <CopyIcon size={12} color={mine ? C.bg : C.text2} />
+            <CopyIcon size={12} color="#d1d5db" />
           )}
-          <Text style={[styles.copyBtnText, mine && styles.copyBtnTextMine, copied && !mine && { color: C.green }]}>
+          <Text style={[styles.copyBtnText, copied && { color: C.green }]}>
             {copied ? t('已复制') : t('复制')}
           </Text>
         </Pressable>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.codeScroll}>
-        <Text selectable style={[styles.codeText, mine && styles.codeTextMine]}>
+        <Text selectable style={styles.codeText}>
           {content}
         </Text>
       </ScrollView>
@@ -285,7 +295,11 @@ export function MarkdownMessage({
   baseStyle: object;
   onPreviewImage?: (url: string, alt?: string) => void;
 }) {
-  const { styles } = useStyles();
+  const { styles, themeName } = useStyles();
+  const userBubbleIsLight = themeName === 'dark';
+  const mineTintBg = userBubbleIsLight ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.18)';
+  const mineSubtleBg = userBubbleIsLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.12)';
+  const mineDividerColor = userBubbleIsLight ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.28)';
   const mentionNames = useMemo(
     () => users.map(bot => bot.name).filter(Boolean).sort((a, b) => b.length - a.length),
     [users],
@@ -312,9 +326,12 @@ export function MarkdownMessage({
           if (token.kind === 'italic') {
             return <Text key={idx} style={styles.italic}>{token.value}</Text>;
           }
+          if (token.kind === 'strike') {
+            return <Text key={idx} style={styles.strike}>{token.value}</Text>;
+          }
           if (token.kind === 'code') {
             return (
-              <Text key={idx} style={[styles.inlineCode, mine && styles.inlineCodeMine]}>
+              <Text key={idx} style={[styles.inlineCode, mine && { backgroundColor: mineTintBg }]}>
                 {` ${token.value} `}
               </Text>
             );
@@ -331,7 +348,7 @@ export function MarkdownMessage({
             );
           }
           return (
-            <Text key={idx} style={[styles.mention, mine && styles.mentionMine]}>
+            <Text key={idx} style={[styles.mention, mine && { backgroundColor: mineTintBg }]}>
               {token.value}
             </Text>
           );
@@ -355,7 +372,7 @@ export function MarkdownMessage({
     <View style={styles.root}>
       {blocks.map((block, index) => {
         if (block.kind === 'code') {
-          return <CodeBlock key={index} lang={block.lang} content={block.content} mine={mine} />;
+          return <CodeBlock key={index} lang={block.lang} content={block.content} />;
         }
         if (block.kind === 'heading') {
           const headingStyle =
@@ -368,7 +385,7 @@ export function MarkdownMessage({
         }
         if (block.kind === 'blockquote') {
           return (
-            <View key={index} style={[styles.quote, mine && styles.quoteMine]}>
+            <View key={index} style={[styles.quote, mine && [styles.quoteMine, { backgroundColor: mineSubtleBg }]]}>
               {renderInline(block.text, styles.quoteText)}
             </View>
           );
@@ -391,7 +408,7 @@ export function MarkdownMessage({
               key={index}
               horizontal
               showsHorizontalScrollIndicator={false}
-              style={[styles.tableWrap, mine && styles.tableWrapMine]}
+              style={[styles.tableWrap, mine && { borderColor: mineDividerColor, backgroundColor: mineSubtleBg }]}
             >
               <View>
                 <View style={[styles.tableRow, styles.tableHeadRow]}>
@@ -437,7 +454,7 @@ export function MarkdownMessage({
           );
         }
         if (block.kind === 'hr') {
-          return <View key={index} style={[styles.hr, mine && styles.hrMine]} />;
+          return <View key={index} style={[styles.hr, mine && { backgroundColor: mineDividerColor }]} />;
         }
         return <View key={index}>{renderInline(block.text)}</View>;
       })}
@@ -451,6 +468,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   root: { gap: 8, maxWidth: '100%' },
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
+  strike: { textDecorationLine: 'line-through', opacity: 0.7 },
   inlineCode: {
     fontFamily: MONO,
     fontSize: 13.5,

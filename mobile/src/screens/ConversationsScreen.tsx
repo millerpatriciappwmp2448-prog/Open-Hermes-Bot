@@ -1,6 +1,7 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 import { BloubGroup } from '../components/Bloub';
@@ -166,6 +167,7 @@ export function ConversationsScreen() {
   }, [recent, bots]);
 
   function toggleSection(name: string) {
+    void Haptics.selectionAsync().catch(() => undefined);
     setCollapsed(prev => {
       const next = { ...prev, [name]: !prev[name] };
       if (!next[name]) delete next[name];
@@ -421,7 +423,7 @@ export function ConversationsScreen() {
                         }}
                       >
                         <Pressable
-                          style={({ pressed }) => [styles.thread, pressed && styles.threadPressed]}
+                          style={({ pressed }) => [styles.thread, styles.threadInCard, pressed && styles.threadPressed]}
                           onPress={() => open(thread)}
                           onLongPress={() => setMenu(thread)}
                           delayLongPress={260}
@@ -497,7 +499,7 @@ export function ConversationsScreen() {
                     }}
                   >
                     <Pressable
-                      style={({ pressed }) => [styles.thread, pressed && styles.threadPressed]}
+                      style={({ pressed }) => [styles.thread, sections.names.length > 0 && styles.threadInCard, pressed && styles.threadPressed]}
                       onPress={() => open(thread)}
                       onLongPress={() => setMenu(thread)}
                       delayLongPress={260}
@@ -928,6 +930,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     paddingHorizontal: 8,
     borderRadius: 12,
   },
+  threadInCard: { borderRadius: 0, paddingHorizontal: 10 },
   threadPressed: { backgroundColor: C.field },
   threadDivider: {
     height: StyleSheet.hairlineWidth,
