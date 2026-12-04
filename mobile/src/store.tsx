@@ -47,6 +47,7 @@ import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEn
 import { withNativeSessionQueue } from './nativeSessionQueue';
 import { buildNativeRelayAgents, createNativeRelayLoop, extractCrossSpaceHermesTarget, formatCrossSpacePromptForNative } from './nativeRelay';
 import { normalizeDepartmentName, readLocalBotSections, registerDepartment, writeLocalBotSection } from './departments';
+import { normalizePushRelayConfig, readLocalPushRelay, writeLocalPushRelay } from './pushRelay';
 
 
 function museReplyText(body: string): string {
@@ -122,6 +123,8 @@ import {
   type BridgeHealth,
   type BridgeModels,
   type BridgeSession,
+  type BridgeToolCatalog,
+  type PushRelayConfig,
   type JobAction,
   type JobInput,
   type HistoryPage,
@@ -223,6 +226,12 @@ type Store = {
   loadJobs: (botId: string) => Promise<Schedule[]>;
   createJob: (botId: string, input: JobInput) => Promise<void>;
   jobAction: (botId: string, jobId: string, action: JobAction) => Promise<void>;
+  loadBotTools: (botId: string) => Promise<BridgeToolCatalog>;
+  saveBotMcpServer: (botId: string, name: string, spec: { enabled?: boolean; url?: string; command?: string; args?: string[]; description?: string }) => Promise<BridgeToolCatalog>;
+  deleteBotMcpServer: (botId: string, name: string) => Promise<BridgeToolCatalog>;
+  loadPushRelay: () => Promise<PushRelayConfig>;
+  savePushRelay: (config: PushRelayConfig) => Promise<PushRelayConfig>;
+  testPushRelay: (config: PushRelayConfig) => Promise<{ ok: boolean; status?: number; error?: string }>;
   /** Sessions written by scheduled runs, newest first. */
   loadRuns: (botId: string) => Promise<BridgeSession[]>;
   loadRunMessages: (botId: string, sessionId: string) => Promise<Message[]>;
@@ -941,8 +950,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!text) return;
       setMessages(current => {
         const rows = current[threadId] || [];
-        const message: Message = { id: failed ? `${assistantId}:error` : assistantId, from: botId, text, failed: failed || undefined };
-        return { ...current, [threadId]: rows.some(row => row.id === message.id)
+        const messageId = failed ? `${assistantId}:error` : assistantId;
+        const existing = rows.find(row => row.id === messageId);
+        const message: Message = {
+          id: messageId,
+          from: botId,
+          text,
+          createdAt: existing?.createdAt ?? Date.now(),
+          failed: failed || undefined,
+        };
+        return { ...current, [threadId]: existing
           ? rows.map(row => row.id === message.id ? message : row) : [...rows, message] };
       });
     };
@@ -953,7 +970,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       delete watchesRef.current[threadId];
       delete turnsRef.current[threadId];
       upsert(text, failed);
-      patch({ typing: false, tool: undefined, preview: (text || answer).replace(/\s+/g, ' ').slice(0, 90), time: t('刚刚') });
+      patch({ typing: false, tool: undefined, toolHistory: undefined, preview: (text || answer).replace(/\s+/g, ' ').slice(0, 90), time: t('刚刚') });
       if (notify) {
         void replyNotifier.complete({ host: bridge.baseUrl, botId, threadId, sessionId: lastSessionId, requestId,
           name: threadsRef.current.find(row => row.id === threadId)?.name || 'Hermes Bot' });
@@ -962,7 +979,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (start) void replySpeaker.complete({ host: bridge.baseUrl, botId, threadId, sessionId: lastSessionId, requestId, text: text || answer });
       }
     };
-    patch({ typing: true, sessionId });
+    patch({ typing: true, toolHistory: undefined, sessionId });
     const watch = watchTurn({
       start: start || (() => bridge.readTurn(botId, sessionId, requestId)),
       read: () => bridge.readTurn(botId, sessionId, requestId, { wait: 8, len: answer.length, tool: lastTool, status: lastStatus }),
@@ -972,15 +989,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const nextText = run.text || '';
         const nextTool = run.tool || '';
         const nextSessionId = run.sessionId || lastSessionId;
+        const nextHistory = Array.isArray(run.toolHistory) ? run.toolHistory : undefined;
         lastStatus = run.status || lastStatus;
         if (nextText !== answer) {
           answer = nextText;
           upsert(answer);
         }
-        if (nextTool !== lastTool || nextSessionId !== lastSessionId) {
+        if (nextTool !== lastTool || nextSessionId !== lastSessionId || nextHistory) {
           lastTool = nextTool;
           lastSessionId = nextSessionId;
-          patch({ tool: nextTool || undefined, sessionId: nextSessionId });
+          patch({ tool: nextTool || undefined, ...(nextHistory ? { toolHistory: nextHistory } : {}), sessionId: nextSessionId });
         }
       },
       done: (text, status) => finish(text || answer, false, status === 'completed'),
@@ -2148,6 +2166,77 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await active.jobAction(botId, jobId, action);
   }, []);
 
+  const loadBotTools = useCallback<Store['loadBotTools']>(async (botId) => {
+    const active = client.current;
+    if (!active) throw new BridgeError(t('请先连接服务器。'));
+    return active.botTools(botId);
+  }, []);
+
+  const saveBotMcpServer = useCallback<Store['saveBotMcpServer']>(async (botId, name, spec) => {
+    const active = client.current;
+    if (!active) throw new BridgeError(t('请先连接服务器。'));
+    return active.saveBotMcpServer(botId, name, spec);
+  }, []);
+
+  const deleteBotMcpServer = useCallback<Store['deleteBotMcpServer']>(async (botId, name) => {
+    const active = client.current;
+    if (!active) throw new BridgeError(t('请先连接服务器。'));
+    return active.deleteBotMcpServer(botId, name);
+  }, []);
+
+  const loadPushRelay = useCallback<Store['loadPushRelay']>(async () => {
+    const active = client.current;
+    if (active && syncedRef.current !== null) {
+      try {
+        const saved = await active.prefs();
+        if (saved.mobilePushRelay && typeof saved.mobilePushRelay === 'object') {
+          const normalized = normalizePushRelayConfig(saved.mobilePushRelay as Partial<PushRelayConfig>);
+          await writeLocalPushRelay(normalized);
+          return normalized;
+        }
+      } catch {
+        // Fall back to local cache when bridge prefs cannot be read.
+      }
+    }
+    return readLocalPushRelay();
+  }, []);
+
+  const savePushRelay = useCallback<Store['savePushRelay']>(async (config) => {
+    const normalized = await writeLocalPushRelay(config);
+    const active = client.current;
+    if (active && syncedRef.current !== null) {
+      const write = modelWrites.current.catch(() => undefined).then(async () => {
+        if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+        const saved = await active.prefs();
+        await active.savePrefs({ ...saved, mobilePushRelay: normalized });
+      });
+      modelWrites.current = write;
+      await write;
+    }
+    return normalized;
+  }, []);
+
+  const testPushRelay = useCallback<Store['testPushRelay']>(async (config) => {
+    const normalized = normalizePushRelayConfig(config);
+    if (!normalized.url) throw new BridgeError(t('请先填写有效的推送地址。'));
+    const active = client.current;
+    if (active && syncedRef.current !== null) {
+      try {
+        return await active.testPushRelay(normalized);
+      } catch (error) {
+        if (!(error instanceof BridgeError) || error.status !== 404) throw error;
+      }
+    }
+    const headers: Record<string, string> = { 'Content-Type': normalized.kind === 'ntfy' ? 'text/plain; charset=utf-8' : 'application/json' };
+    if (normalized.token) headers.Authorization = `Bearer ${normalized.token}`;
+    if (normalized.kind === 'ntfy') headers.Title = 'Hermes Bot';
+    const body = normalized.kind === 'ntfy'
+      ? 'Hermes Bot test notification'
+      : JSON.stringify({ title: 'Hermes Bot', body: t('离线推送通道测试成功，后台任务完成将即时通知你。'), group: normalized.group || 'Hermes Bot' });
+    const response = await fetch(normalized.url, { method: 'POST', headers, body });
+    return { ok: response.ok, status: response.status, ...(response.ok ? {} : { error: `HTTP ${response.status}` }) };
+  }, []);
+
   const loadRuns = useCallback<Store['loadRuns']>(async (botId) => {
     const active = client.current;
     if (!active) throw new BridgeError(t('请先连接服务器。'));
@@ -2564,6 +2653,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         id: `m-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
         from: 'user',
         text: body,
+        createdAt: Date.now(),
         kind: payload.kind ?? 'text',
         attachment: payload.attachment,
         duration: payload.duration,
@@ -3184,6 +3274,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       loadJobs,
       createJob,
       jobAction,
+      loadBotTools,
+      saveBotMcpServer,
+      deleteBotMcpServer,
+      loadPushRelay,
+      savePushRelay,
+      testPushRelay,
       loadRuns,
       loadRunMessages,
       loadNativeHistory,
@@ -3271,6 +3367,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       loadJobs,
       createJob,
       jobAction,
+      loadBotTools,
+      saveBotMcpServer,
+      deleteBotMcpServer,
+      loadPushRelay,
+      savePushRelay,
+      testPushRelay,
       loadRuns,
       loadRunMessages,
     ],

@@ -1,0 +1,504 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
+import { BotAvatar } from '../components/BotAvatar';
+import { ChevronIcon } from '../components/Icons';
+import { Page } from '../components/Page';
+import { Card, Field, Hint, PrimaryButton, SectionLabel } from '../components/UI';
+import type { BridgeSession, PushRelayConfig } from '../api';
+import { DEFAULT_PUSH_RELAY, normalizePushRelayUrl } from '../pushRelay';
+import type { Schedule } from '../schedules';
+import type { Bot } from '../data';
+import { t, useTranslation } from '../i18n';
+import { useAppNavigation } from '../nav';
+import { useStore } from '../store';
+import { themedStyles } from '../theme';
+
+type BotJobItem = { bot: Bot; job: Schedule };
+type BotRunItem = { bot: Bot; run: BridgeSession };
+
+export function AutomationsScreen() {
+  useTranslation();
+  const { styles, C, INK } = useStyles();
+  const navigation = useAppNavigation();
+  const {
+    bots,
+    connection,
+    loadJobs,
+    jobAction,
+    loadRuns,
+    loadPushRelay,
+    savePushRelay,
+    testPushRelay,
+  } = useStore();
+  const hermesBots = useMemo(() => bots.filter(bot => !bot.nativeBinding), [bots]);
+  const online = connection.status === 'connected';
+
+  const [relay, setRelay] = useState<PushRelayConfig>(DEFAULT_PUSH_RELAY);
+  const [savingRelay, setSavingRelay] = useState(false);
+  const [testingRelay, setTestingRelay] = useState(false);
+  const [relayFeedback, setRelayFeedback] = useState('');
+  const [relayError, setRelayError] = useState('');
+
+  const [jobs, setJobs] = useState<BotJobItem[]>([]);
+  const [runs, setRuns] = useState<BotRunItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [actionKey, setActionKey] = useState('');
+  const [jobsError, setJobsError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    void loadPushRelay()
+      .then(saved => { if (active) setRelay(saved); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [loadPushRelay]);
+
+  const refreshAutomations = useCallback(async () => {
+    if (!online || hermesBots.length === 0) {
+      setJobs([]);
+      setRuns([]);
+      return;
+    }
+    setLoading(true);
+    setJobsError('');
+    try {
+      const results = await Promise.all(
+        hermesBots.map(async bot => {
+          const [botJobs, botRuns] = await Promise.all([
+            loadJobs(bot.id).catch(() => [] as Schedule[]),
+            loadRuns(bot.id).catch(() => [] as BridgeSession[]),
+          ]);
+          return {
+            jobs: botJobs.map(job => ({ bot, job })),
+            runs: botRuns.map(run => ({ bot, run })),
+          };
+        }),
+      );
+      setJobs(results.flatMap(item => item.jobs));
+      setRuns(
+        results
+          .flatMap(item => item.runs)
+          .sort((a, b) => (b.run.lastActive || 0) - (a.run.lastActive || 0))
+          .slice(0, 15),
+      );
+    } catch (failure) {
+      setJobsError(failure instanceof Error ? failure.message : t('无法读取定时任务列表。'));
+    } finally {
+      setLoading(false);
+    }
+  }, [hermesBots, loadJobs, loadRuns, online]);
+
+  useEffect(() => {
+    void refreshAutomations();
+  }, [refreshAutomations]);
+
+  const activeJobsCount = jobs.filter(item => item.job.state !== 'paused').length;
+  const pausedJobsCount = jobs.length - activeJobsCount;
+
+  async function handleSaveRelay() {
+    if (savingRelay) return;
+    if (relay.enabled && !normalizePushRelayUrl(relay.url)) {
+      setRelayError(t('请填写有效的 http:// 或 https:// 推送地址。'));
+      return;
+    }
+    setSavingRelay(true);
+    setRelayError('');
+    setRelayFeedback('');
+    try {
+      const saved = await savePushRelay(relay);
+      setRelay(saved);
+      setRelayFeedback(
+        saved.enabled
+          ? t('离线推送已保存并同步，后台完成任务时将自动推送到手机。')
+          : t('推送配置已保存（当前已关闭）。'),
+      );
+    } catch (failure) {
+      setRelayError(failure instanceof Error ? failure.message : t('推送设置保存失败，请重试。'));
+    } finally {
+      setSavingRelay(false);
+    }
+  }
+
+  async function handleTestRelay() {
+    if (testingRelay) return;
+    if (!normalizePushRelayUrl(relay.url)) {
+      setRelayError(t('请先填写有效的推送地址再测试。'));
+      return;
+    }
+    setTestingRelay(true);
+    setRelayError('');
+    setRelayFeedback('');
+    try {
+      const res = await testPushRelay({ ...relay, enabled: true });
+      if (res.ok) {
+        setRelayFeedback(t('测试推送已发送，请查看手机通知栏。'));
+      } else {
+        setRelayError(res.error ? t('推送测试失败：{0}', { '0': res.error }) : t('推送测试失败，请检查地址与网络。'));
+      }
+    } catch (failure) {
+      setRelayError(failure instanceof Error ? failure.message : t('推送测试失败，请检查地址与网络。'));
+    } finally {
+      setTestingRelay(false);
+    }
+  }
+
+  async function triggerJobAction(item: BotJobItem, action: 'pause' | 'resume' | 'run') {
+    const key = `${item.bot.id}:${item.job.id}:${action}`;
+    if (actionKey) return;
+    setActionKey(key);
+    setJobsError('');
+    try {
+      await jobAction(item.bot.id, item.job.id, action);
+      await refreshAutomations();
+    } catch (failure) {
+      setJobsError(failure instanceof Error ? failure.message : t('任务操作失败，请重试。'));
+    } finally {
+      setActionKey('');
+    }
+  }
+
+  const urlPlaceholder =
+    relay.kind === 'bark'
+      ? 'https://api.day.app/YOUR_BARK_KEY/'
+      : relay.kind === 'ntfy'
+        ? 'https://ntfy.sh/your-hermes-topic'
+        : 'https://your-server.example/webhook';
+
+  return (
+    <Page title={t('自动化与离线推送')}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+        <View style={styles.summaryCard}>
+          <View style={styles.summaryCell}>
+            <Text style={styles.summaryValue}>{activeJobsCount}</Text>
+            <Text style={styles.summaryLabel}>{t('运行中任务')}</Text>
+          </View>
+          <View style={styles.summaryDivider} />
+          <View style={styles.summaryCell}>
+            <Text style={styles.summaryValue}>{pausedJobsCount}</Text>
+            <Text style={styles.summaryLabel}>{t('已暂停')}</Text>
+          </View>
+          <View style={styles.summaryDivider} />
+          <View style={styles.summaryCell}>
+            <Text style={[styles.summaryValue, relay.enabled && { color: C.green }]}>
+              {relay.enabled ? t('已开启') : t('未开启')}
+            </Text>
+            <Text style={styles.summaryLabel}>{t('离线推送')}</Text>
+          </View>
+        </View>
+
+        <SectionLabel>{t('离线推送通道（杀后台仍可收到通知）')}</SectionLabel>
+        <Card>
+          <View style={styles.cardBody}>
+            <View style={styles.switchRow}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.rowTitle}>{t('开启后台离线推送')}</Text>
+                <Text style={styles.rowMeta}>
+                  {t('通过 Bark / ntfy / Webhook 在 Hermes 回复或定时任务完成时推送到 iPhone。')}
+                </Text>
+              </View>
+              <Switch
+                value={relay.enabled}
+                onValueChange={enabled => setRelay(prev => ({ ...prev, enabled }))}
+                trackColor={{ false: C.line, true: C.green }}
+              />
+            </View>
+
+            <View style={styles.kindRow}>
+              {([
+                { id: 'bark' as const, label: t('Bark (推荐)') },
+                { id: 'ntfy' as const, label: 'ntfy' },
+                { id: 'webhook' as const, label: 'Webhook' },
+              ]).map(option => {
+                const active = relay.kind === option.id;
+                return (
+                  <Pressable
+                    key={option.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setRelay(prev => ({ ...prev, kind: option.id }))}
+                    style={[styles.kindPill, active && styles.kindPillActive]}
+                  >
+                    <Text style={[styles.kindText, active && styles.kindTextActive]}>{option.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Field
+              label={t('推送地址 URL')}
+              value={relay.url}
+              onChange={url => setRelay(prev => ({ ...prev, url }))}
+              placeholder={urlPlaceholder}
+              editable={!savingRelay && !testingRelay}
+            />
+
+            <Field
+              label={t('鉴权 Token（可选）')}
+              value={relay.token || ''}
+              onChange={token => setRelay(prev => ({ ...prev, token }))}
+              placeholder={t('需要 Bearer Token 时填写')}
+              editable={!savingRelay && !testingRelay}
+            />
+
+            {relayFeedback ? (
+              <View style={styles.okBanner}>
+                <Text style={styles.okText}>{relayFeedback}</Text>
+              </View>
+            ) : null}
+            {relayError ? (
+              <View style={styles.errorBanner}>
+                <Text accessibilityRole="alert" style={styles.errorText}>{relayError}</Text>
+              </View>
+            ) : null}
+
+            <View style={styles.btnRow}>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton
+                  label={savingRelay ? t('正在保存…') : t('保存推送设置')}
+                  disabled={savingRelay || testingRelay}
+                  onPress={() => void handleSaveRelay()}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton
+                  tone="quiet"
+                  label={testingRelay ? t('发送中…') : t('发送测试推送')}
+                  disabled={savingRelay || testingRelay || !relay.url.trim()}
+                  onPress={() => void handleTestRelay()}
+                />
+              </View>
+            </View>
+          </View>
+        </Card>
+
+        <SectionLabel>{t('全部智能体定时任务')}</SectionLabel>
+        {!online ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyText}>{t('连接 Hermes 服务器后，这里会汇总所有智能体的定时任务与自动执行记录。')}</Text>
+          </View>
+        ) : loading ? (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator size="small" color={C.blue} />
+            <Text style={styles.loadingText}>{t('正在汇总定时任务…')}</Text>
+          </View>
+        ) : jobs.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyText}>{t('暂无定时任务。你可以在任意智能体详情页创建定时巡检或每日摘要任务。')}</Text>
+          </View>
+        ) : (
+          <View style={styles.listGap}>
+            {jobs.map(item => {
+              const paused = item.job.state === 'paused';
+              return (
+                <Card key={`${item.bot.id}:${item.job.id}`}>
+                  <View style={styles.jobCard}>
+                    <View style={styles.jobHeader}>
+                      <BotAvatar
+                        shape={item.bot.shape}
+                        color={item.bot.color}
+                        size={30}
+                        animated={false}
+                        ringColor={C.card}
+                      />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text numberOfLines={1} style={styles.rowTitle}>{item.job.name}</Text>
+                        <Text numberOfLines={1} style={styles.rowMeta}>
+                          {item.bot.name} · {item.job.when || item.job.expression || item.job.nextRun || t('定时执行')}
+                        </Text>
+                      </View>
+                      <View style={[styles.statePill, !paused && styles.statePillOn]}>
+                        <Text style={[styles.statePillText, !paused && styles.statePillTextOn]}>
+                          {paused ? t('已暂停') : t('运行中')}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.jobActions}>
+                      <Pressable
+                        disabled={Boolean(actionKey)}
+                        accessibilityRole="button"
+                        onPress={() => void triggerJobAction(item, 'run')}
+                        style={({ pressed }) => [styles.jobBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.jobBtnText}>{t('立即运行')}</Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={Boolean(actionKey)}
+                        accessibilityRole="button"
+                        onPress={() => void triggerJobAction(item, paused ? 'resume' : 'pause')}
+                        style={({ pressed }) => [styles.jobBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.jobBtnText}>{paused ? t('恢复') : t('暂停')}</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </Card>
+              );
+            })}
+          </View>
+        )}
+
+        {jobsError ? (
+          <View style={styles.errorBanner}>
+            <Text accessibilityRole="alert" style={styles.errorText}>{jobsError}</Text>
+          </View>
+        ) : null}
+
+        {online && runs.length > 0 ? (
+          <>
+            <SectionLabel>{t('近期自动运行记录')}</SectionLabel>
+            <Card>
+              {runs.map((item, idx) => (
+                <Pressable
+                  key={`${item.bot.id}:${item.run.id}`}
+                  onPress={() =>
+                    navigation.navigate('SessionTranscript', {
+                      botId: item.bot.id,
+                      sessionId: item.run.id,
+                      title: item.run.title || item.bot.name,
+                    })
+                  }
+                  style={({ pressed }) => [
+                    styles.runRow,
+                    idx > 0 && styles.runRowDivider,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <BotAvatar shape={item.bot.shape} color={item.bot.color} size={26} animated={false} ringColor={C.card} />
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <Text numberOfLines={1} style={styles.rowTitle}>{item.run.title || item.bot.name}</Text>
+                    <Text numberOfLines={1} style={styles.rowMeta}>
+                      {item.bot.name} · {t('{0} 条消息', { '0': item.run.messageCount })}
+                    </Text>
+                  </View>
+                  <ChevronIcon size={13} color={INK.quiet} />
+                </Pressable>
+              ))}
+            </Card>
+          </>
+        ) : null}
+
+        <Hint>
+          {t('Bark 可在 App Store 免费安装，复制你的专属推送链接粘贴到上方即可实现真正的锁屏离线推送。')}
+        </Hint>
+      </ScrollView>
+    </Page>
+  );
+}
+
+const useStyles = themedStyles(({ C, INK }) => ({
+  body: { padding: 16, paddingBottom: 36, gap: 10 },
+  summaryCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+  },
+  summaryCell: { flex: 1, alignItems: 'center', gap: 2 },
+  summaryValue: { color: C.text, fontSize: 16.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  summaryLabel: { color: INK.quiet, fontSize: 11, fontWeight: '500' },
+  summaryDivider: { width: StyleSheet.hairlineWidth, height: 26, backgroundColor: C.hairline },
+
+  cardBody: { padding: 12, gap: 10 },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  rowTitle: { color: C.text, fontSize: 13.5, fontWeight: '600' },
+  rowMeta: { color: INK.quiet, fontSize: 11.5, lineHeight: 16 },
+  kindRow: { flexDirection: 'row', gap: 7 },
+  kindPill: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+    alignItems: 'center',
+  },
+  kindPillActive: { backgroundColor: `${C.blue}18`, borderColor: C.blue },
+  kindText: { color: INK.quiet, fontSize: 11.5, fontWeight: '600' },
+  kindTextActive: { color: C.blue },
+  btnRow: { flexDirection: 'row', gap: 8 },
+
+  okBanner: {
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    backgroundColor: `${C.green}16`,
+    borderWidth: 1,
+    borderColor: `${C.green}44`,
+  },
+  okText: { color: C.green, fontSize: 12, lineHeight: 17 },
+  errorBanner: {
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    backgroundColor: `${C.red}14`,
+    borderWidth: 1,
+    borderColor: `${C.red}44`,
+  },
+  errorText: { color: C.red, fontSize: 12, lineHeight: 17 },
+
+  emptyCard: {
+    borderRadius: 14,
+    padding: 14,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  emptyText: { color: INK.quiet, fontSize: 12, lineHeight: 18 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
+  loadingText: { color: INK.quiet, fontSize: 12 },
+
+  listGap: { gap: 9 },
+  jobCard: { padding: 12, gap: 10 },
+  jobHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  statePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 99,
+    backgroundColor: C.field,
+  },
+  statePillOn: { backgroundColor: `${C.green}18` },
+  statePillText: { color: INK.quiet, fontSize: 11, fontWeight: '600' },
+  statePillTextOn: { color: C.green },
+  jobActions: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: C.hairline,
+  },
+  jobBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 9,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+    alignItems: 'center',
+  },
+  jobBtnText: { color: C.text, fontSize: 12, fontWeight: '600' },
+
+  runRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  runRowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: C.hairline,
+  },
+  pressed: { opacity: 0.72 },
+}));

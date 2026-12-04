@@ -1,0 +1,603 @@
+import { useMemo, useState } from 'react';
+import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { CheckIcon, CopyIcon } from './Icons';
+import type { Bot } from '../data';
+import { t } from '../i18n';
+import { themedStyles } from '../theme';
+
+export type MarkdownBlock =
+  | { kind: 'code'; lang: string; content: string }
+  | { kind: 'heading'; level: 1 | 2 | 3; text: string }
+  | { kind: 'blockquote'; text: string }
+  | { kind: 'list'; ordered: boolean; items: { marker: string; text: string }[] }
+  | { kind: 'table'; headers: string[]; rows: string[][] }
+  | { kind: 'image'; alt: string; url: string }
+  | { kind: 'hr' }
+  | { kind: 'paragraph'; text: string };
+
+type InlineToken =
+  | { kind: 'text'; value: string }
+  | { kind: 'bold'; value: string }
+  | { kind: 'italic'; value: string }
+  | { kind: 'code'; value: string }
+  | { kind: 'link'; label: string; url: string }
+  | { kind: 'mention'; value: string };
+
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map(cell => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length >= 2 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
+
+export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
+  const text = (rawText || '').replace(/\r\n/g, '\n');
+  if (!text.trim()) return [];
+  const lines = text.split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block
+    const fenceMatch = trimmed.match(/^```([a-zA-Z0-9_+#.-]*)\s*$/);
+    if (fenceMatch) {
+      const lang = fenceMatch[1] || '';
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length && lines[i].trim().startsWith('```')) i += 1;
+      blocks.push({ kind: 'code', lang, content: codeLines.join('\n') });
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push({ kind: 'hr' });
+      i += 1;
+      continue;
+    }
+
+    // Standalone image: ![alt](https://...)
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (imgMatch) {
+      blocks.push({ kind: 'image', alt: imgMatch[1], url: imgMatch[2] });
+      i += 1;
+      continue;
+    }
+
+    // Heading
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push({
+        kind: 'heading',
+        level: Math.min(3, headingMatch[1].length) as 1 | 2 | 3,
+        text: headingMatch[2].trim(),
+      });
+      i += 1;
+      continue;
+    }
+
+    // Markdown table
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const headers = splitTableRow(line);
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        rows.push(splitTableRow(lines[i]));
+        i += 1;
+      }
+      blocks.push({ kind: 'table', headers, rows });
+      continue;
+    }
+
+    // Blockquote
+    if (/^>\s?/.test(trimmed)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i += 1;
+      }
+      blocks.push({ kind: 'blockquote', text: quoteLines.join('\n') });
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items: { marker: string; text: string }[] = [];
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push({ marker: '•', text: lines[i].trim().replace(/^[-*•]\s+/, '') });
+        i += 1;
+      }
+      blocks.push({ kind: 'list', ordered: false, items });
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items: { marker: string; text: string }[] = [];
+      while (i < lines.length) {
+        const m = lines[i].trim().match(/^(\d+[.)])\s+(.+)$/);
+        if (!m) break;
+        items.push({ marker: m[1], text: m[2] });
+        i += 1;
+      }
+      blocks.push({ kind: 'list', ordered: true, items });
+      continue;
+    }
+
+    // Paragraph (coalesce contiguous plain lines)
+    const paraLines: string[] = [line];
+    i += 1;
+    while (i < lines.length) {
+      const next = lines[i];
+      const nextTrim = next.trim();
+      if (
+        !nextTrim ||
+        /^```/.test(nextTrim) ||
+        /^#{1,3}\s+/.test(nextTrim) ||
+        /^>\s?/.test(nextTrim) ||
+        /^[-*•]\s+/.test(nextTrim) ||
+        /^\d+[.)]\s+/.test(nextTrim) ||
+        /^(-{3,}|\*{3,}|_{3,})$/.test(nextTrim) ||
+        /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/.test(nextTrim) ||
+        (next.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
+      ) {
+        break;
+      }
+      paraLines.push(next);
+      i += 1;
+    }
+    blocks.push({ kind: 'paragraph', text: paraLines.join('\n') });
+  }
+
+  return blocks;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function tokenizeInline(text: string, mentionNames: readonly string[]): InlineToken[] {
+  const mentionPart = mentionNames.length
+    ? `@(?:${mentionNames.map(escapeRegExp).join('|')})`
+    : null;
+  const parts = [
+    '`([^`\\n]+)`',
+    '\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)',
+    '\\*\\*([^\\n*]+?)\\*\\*',
+    '__([^\\n_]+?)__',
+    '(?<!\\*)\\*([^\\n*]+?)\\*(?!\\*)',
+    '(https?:\\/\\/[^\\s<>()]+[^\\s<>().,!?;:\'"])',
+  ];
+  if (mentionPart) parts.push(`(${mentionPart})`);
+  const regex = new RegExp(parts.join('|'), 'g');
+  const tokens: InlineToken[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > cursor) {
+      tokens.push({ kind: 'text', value: text.slice(cursor, match.index) });
+    }
+    if (match[1] !== undefined) {
+      tokens.push({ kind: 'code', value: match[1] });
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      tokens.push({ kind: 'link', label: match[2], url: match[3] });
+    } else if (match[4] !== undefined) {
+      tokens.push({ kind: 'bold', value: match[4] });
+    } else if (match[5] !== undefined) {
+      tokens.push({ kind: 'bold', value: match[5] });
+    } else if (match[6] !== undefined) {
+      tokens.push({ kind: 'italic', value: match[6] });
+    } else if (match[7] !== undefined) {
+      tokens.push({ kind: 'link', label: match[7], url: match[7] });
+    } else if (match[8] !== undefined) {
+      tokens.push({ kind: 'mention', value: match[8] });
+    }
+    cursor = regex.lastIndex;
+  }
+  if (cursor < text.length) {
+    tokens.push({ kind: 'text', value: text.slice(cursor) });
+  }
+  return tokens;
+}
+
+function CodeBlock({
+  lang,
+  content,
+  mine,
+}: {
+  lang: string;
+  content: string;
+  mine: boolean;
+}) {
+  const { styles, C } = useStyles();
+  const [copied, setCopied] = useState(false);
+
+  async function copyCode() {
+    try {
+      await Clipboard.setStringAsync(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable in headless test environments.
+    }
+  }
+
+  return (
+    <View style={[styles.codeBlock, mine && styles.codeBlockMine]}>
+      <View style={[styles.codeHeader, mine && styles.codeHeaderMine]}>
+        <Text style={[styles.codeLang, mine && styles.codeLangMine]}>
+          {lang || 'code'}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={copied ? t('已复制代码') : t('复制代码')}
+          onPress={() => void copyCode()}
+          style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.7 }]}
+        >
+          {copied ? (
+            <CheckIcon size={12} color={mine ? C.bg : C.green} />
+          ) : (
+            <CopyIcon size={12} color={mine ? C.bg : C.text2} />
+          )}
+          <Text style={[styles.copyBtnText, mine && styles.copyBtnTextMine, copied && !mine && { color: C.green }]}>
+            {copied ? t('已复制') : t('复制')}
+          </Text>
+        </Pressable>
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.codeScroll}>
+        <Text selectable style={[styles.codeText, mine && styles.codeTextMine]}>
+          {content}
+        </Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+export function MarkdownMessage({
+  text,
+  users,
+  mine = false,
+  failed = false,
+  baseStyle,
+  onPreviewImage,
+}: {
+  text: string;
+  users: Bot[];
+  mine?: boolean;
+  failed?: boolean;
+  baseStyle: object;
+  onPreviewImage?: (url: string, alt?: string) => void;
+}) {
+  const { styles } = useStyles();
+  const mentionNames = useMemo(
+    () => users.map(bot => bot.name).filter(Boolean).sort((a, b) => b.length - a.length),
+    [users],
+  );
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+
+  function openUrl(url: string) {
+    if (!/^https?:\/\//i.test(url)) return;
+    void Linking?.openURL?.(url)?.catch?.(() => undefined);
+  }
+
+  function renderInline(value: string, extraStyle?: object) {
+    const tokens = tokenizeInline(value, mentionNames);
+    if (tokens.length === 1 && tokens[0].kind === 'text') {
+      return <Text style={[baseStyle, extraStyle]}>{tokens[0].value}</Text>;
+    }
+    return (
+      <Text style={[baseStyle, extraStyle]}>
+        {tokens.map((token, idx) => {
+          if (token.kind === 'text') return token.value;
+          if (token.kind === 'bold') {
+            return <Text key={idx} style={styles.bold}>{token.value}</Text>;
+          }
+          if (token.kind === 'italic') {
+            return <Text key={idx} style={styles.italic}>{token.value}</Text>;
+          }
+          if (token.kind === 'code') {
+            return (
+              <Text key={idx} style={[styles.inlineCode, mine && styles.inlineCodeMine]}>
+                {` ${token.value} `}
+              </Text>
+            );
+          }
+          if (token.kind === 'link') {
+            return (
+              <Text
+                key={idx}
+                style={[styles.link, mine && styles.linkMine]}
+                onPress={() => openUrl(token.url)}
+              >
+                {token.label}
+              </Text>
+            );
+          }
+          return (
+            <Text key={idx} style={[styles.mention, mine && styles.mentionMine]}>
+              {token.value}
+            </Text>
+          );
+        })}
+      </Text>
+    );
+  }
+
+  if (failed || blocks.length === 0) {
+    return renderInline(text);
+  }
+
+  // Single plain paragraph with no special formatting stays lightweight.
+  if (blocks.length === 1 && blocks[0].kind === 'paragraph') {
+    return renderInline(blocks[0].text);
+  }
+
+  const NativeImage = Image;
+
+  return (
+    <View style={styles.root}>
+      {blocks.map((block, index) => {
+        if (block.kind === 'code') {
+          return <CodeBlock key={index} lang={block.lang} content={block.content} mine={mine} />;
+        }
+        if (block.kind === 'heading') {
+          const headingStyle =
+            block.level === 1
+              ? styles.h1
+              : block.level === 2
+                ? styles.h2
+                : styles.h3;
+          return <View key={index}>{renderInline(block.text, headingStyle)}</View>;
+        }
+        if (block.kind === 'blockquote') {
+          return (
+            <View key={index} style={[styles.quote, mine && styles.quoteMine]}>
+              {renderInline(block.text, styles.quoteText)}
+            </View>
+          );
+        }
+        if (block.kind === 'list') {
+          return (
+            <View key={index} style={styles.list}>
+              {block.items.map((item, itemIdx) => (
+                <View key={itemIdx} style={styles.listRow}>
+                  <Text style={[baseStyle, styles.listMarker]}>{item.marker}</Text>
+                  <View style={styles.listCopy}>{renderInline(item.text)}</View>
+                </View>
+              ))}
+            </View>
+          );
+        }
+        if (block.kind === 'table') {
+          return (
+            <ScrollView
+              key={index}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={[styles.tableWrap, mine && styles.tableWrapMine]}
+            >
+              <View>
+                <View style={[styles.tableRow, styles.tableHeadRow]}>
+                  {block.headers.map((header, hIdx) => (
+                    <View key={hIdx} style={styles.tableCell}>
+                      {renderInline(header, styles.tableHeadText)}
+                    </View>
+                  ))}
+                </View>
+                {block.rows.map((row, rIdx) => (
+                  <View key={rIdx} style={[styles.tableRow, styles.tableBodyRow]}>
+                    {block.headers.map((_, cIdx) => (
+                      <View key={cIdx} style={styles.tableCell}>
+                        {renderInline(row[cIdx] ?? '', styles.tableCellText)}
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          );
+        }
+        if (block.kind === 'image') {
+          return (
+            <Pressable
+              key={index}
+              accessibilityRole="button"
+              accessibilityLabel={block.alt || t('预览图片')}
+              onPress={() => onPreviewImage?.(block.url, block.alt)}
+              style={styles.inlineImageWrap}
+            >
+              {NativeImage ? (
+                <NativeImage
+                  source={{ uri: block.url }}
+                  style={styles.inlineImage}
+                  resizeMode="cover"
+                />
+              ) : (
+                <Text style={baseStyle}>{block.alt || block.url}</Text>
+              )}
+              {block.alt ? <Text style={[styles.imageCaption, mine && styles.imageCaptionMine]}>{block.alt}</Text> : null}
+            </Pressable>
+          );
+        }
+        if (block.kind === 'hr') {
+          return <View key={index} style={[styles.hr, mine && styles.hrMine]} />;
+        }
+        return <View key={index}>{renderInline(block.text)}</View>;
+      })}
+    </View>
+  );
+}
+
+const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
+
+const useStyles = themedStyles(({ C, INK }) => ({
+  root: { gap: 8, maxWidth: '100%' },
+  bold: { fontWeight: '700' },
+  italic: { fontStyle: 'italic' },
+  inlineCode: {
+    fontFamily: MONO,
+    fontSize: 13.5,
+    backgroundColor: C.field,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  inlineCodeMine: {
+    backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  link: {
+    color: C.blue,
+    textDecorationLine: 'underline',
+  },
+  linkMine: {
+    color: C.bg,
+    textDecorationLine: 'underline',
+  },
+  mention: {
+    backgroundColor: C.mention,
+    borderRadius: 4,
+    fontWeight: '600',
+  },
+  mentionMine: {
+    backgroundColor: 'rgba(255,255,255,0.22)',
+  },
+
+  h1: { fontSize: 18, fontWeight: '700', lineHeight: 24, letterSpacing: -0.2 },
+  h2: { fontSize: 16.5, fontWeight: '700', lineHeight: 22.5, letterSpacing: -0.15 },
+  h3: { fontSize: 15.5, fontWeight: '600', lineHeight: 21.5 },
+
+  quote: {
+    borderLeftWidth: 3,
+    borderLeftColor: C.blue,
+    paddingLeft: 10,
+    paddingVertical: 3,
+    backgroundColor: C.field,
+    borderRadius: 6,
+  },
+  quoteMine: {
+    borderLeftColor: C.bg,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  quoteText: { opacity: 0.9 },
+
+  list: { gap: 4 },
+  listRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
+  listMarker: { minWidth: 16, fontWeight: '600', opacity: 0.72 },
+  listCopy: { flex: 1 },
+
+  codeBlock: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#141821',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  codeBlockMine: {
+    backgroundColor: 'rgba(0,0,0,0.28)',
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  codeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.09)',
+  },
+  codeHeaderMine: {
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  codeLang: {
+    color: '#9ca3af',
+    fontSize: 11,
+    fontFamily: MONO,
+    fontWeight: '600',
+    textTransform: 'lowercase',
+  },
+  codeLangMine: { color: C.bg, opacity: 0.8 },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  copyBtnText: { color: '#d1d5db', fontSize: 11, fontWeight: '600' },
+  copyBtnTextMine: { color: C.bg },
+  codeScroll: { padding: 11 },
+  codeText: {
+    color: '#f3f4f6',
+    fontFamily: MONO,
+    fontSize: 12.5,
+    lineHeight: 18.5,
+  },
+  codeTextMine: { color: C.bg },
+
+  tableWrap: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.bg,
+  },
+  tableWrapMine: {
+    borderColor: 'rgba(255,255,255,0.24)',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  tableRow: { flexDirection: 'row' },
+  tableHeadRow: {
+    backgroundColor: C.field,
+    borderBottomWidth: 1,
+    borderBottomColor: C.line,
+  },
+  tableBodyRow: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: C.hairline,
+  },
+  tableCell: {
+    minWidth: 86,
+    maxWidth: 180,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+  tableHeadText: { fontSize: 12.5, fontWeight: '700', lineHeight: 17 },
+  tableCellText: { fontSize: 12.5, lineHeight: 17 },
+
+  inlineImageWrap: { gap: 4 },
+  inlineImage: {
+    width: 220,
+    height: 156,
+    borderRadius: 12,
+    backgroundColor: C.field,
+  },
+  imageCaption: { color: INK.quiet, fontSize: 11 },
+  imageCaptionMine: { color: C.bg, opacity: 0.8 },
+
+  hr: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: C.hairline,
+    marginVertical: 2,
+  },
+  hrMine: {
+    backgroundColor: 'rgba(255,255,255,0.28)',
+  },
+}));

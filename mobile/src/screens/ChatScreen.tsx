@@ -1,11 +1,15 @@
-import { t, useTranslation } from '../i18n';
+import { localeTag, t, useTranslation } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import {
+  Image,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
+  Share,
+  StyleSheet,
   Text,
   View,
   type ScrollViewInstance,
@@ -16,52 +20,50 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
-import { BackIcon, FileIcon, MicIcon, MoreIcon, PhotoIcon } from '../components/Icons';
+import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon } from '../components/Icons';
 import { Composer, type Outgoing } from '../components/Composer';
+import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
 import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { BotSheet } from './BotSheet';
 import { GroupDetailsSheet } from './GroupDetailsSheet';
 import { MessageSheet } from './MessageSheet';
-import { CHAT_EVENTS, type Bot, type Message } from '../data';
+import { CHAT_EVENTS, type Attachment, type Bot, type Message } from '../data';
 import { useStore } from '../store';
 import type { RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function isNativeAuthFailure(text?: string): boolean {
   if (!text) return false;
   return /401|403|sign in|unauthorized|session not found|no cue website session|no active muse|credential|cookie|过期|重新登录|重新授权|未登录/i.test(text);
 }
 
-/** The @ that names a bot of the round, in the bubble's own colour. */
-function MessageText({ text, users, style }: { text: string; users: Bot[]; style: object }) {
-  const { styles } = useStyles();
-  const names = users.map((bot) => bot.name).sort((a, b) => b.length - a.length);
-  if (names.length === 0 || !text.includes('@')) {
-    return <Text style={style}>{text}</Text>;
+function isImageAttachment(attachment?: Attachment): boolean {
+  if (!attachment) return false;
+  if (attachment.mimeType?.toLowerCase().startsWith('image/')) return true;
+  return /\.(png|jpe?g|gif|webp|heic|heif|bmp)$/i.test(attachment.name || '');
+}
+
+function formatMessageDivider(epochMs: number): string {
+  const date = new Date(epochMs);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const time = `${hh}:${mm}`;
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const dayDiff = Math.round((startOfToday - startOfDate) / 86_400_000);
+  if (dayDiff === 0) return `${t('今天')} ${time}`;
+  if (dayDiff === 1) return `${t('昨天')} ${time}`;
+  try {
+    return `${date.toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' })} ${time}`;
+  } catch {
+    return `${date.getMonth() + 1}/${date.getDate()} ${time}`;
   }
-  const pattern = new RegExp(`(@(?:${names.map(escapeRegExp).join('|')}))`, 'g');
-  const parts = text.split(pattern);
-  return (
-    <Text style={style}>
-      {parts.map((part, index) =>
-        part.startsWith('@') && names.includes(part.slice(1)) ? (
-          <Text key={index} style={styles.mention}>
-            {part}
-          </Text>
-        ) : (
-          part
-        ),
-      )}
-    </Text>
-  );
 }
 
 export function ChatScreen({ route, navigation }: Props) {
@@ -71,6 +73,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const {
     messages,
     bots,
+    threads,
     botById,
     chatPreferences,
     send,
@@ -85,6 +88,9 @@ export function ChatScreen({ route, navigation }: Props) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [botOpen, setBotOpen] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
+  const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
+  const [toolSteps, setToolSteps] = useState<{ name: string; status: 'running' | 'done' }[]>([]);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
   const [avatarReaction, setAvatarReaction] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const scroll = useRef<ScrollViewInstance>(null);
@@ -120,6 +126,29 @@ export function ChatScreen({ route, navigation }: Props) {
       void loadNativeHistory(threadId).catch(() => undefined);
     }
   }, [botById, loadNativeHistory, thread?.botId, thread?.kind, threadId]);
+
+  useEffect(() => {
+    if (!thread?.typing) {
+      setToolSteps([]);
+      setToolsExpanded(false);
+      return;
+    }
+    if (thread.toolHistory && thread.toolHistory.length > 0) {
+      setToolSteps(thread.toolHistory);
+      return;
+    }
+    const activeTool = (thread.tool || '').trim();
+    if (!activeTool) {
+      setToolSteps(prev => prev.map(step => (step.status === 'running' ? { ...step, status: 'done' } : step)));
+      return;
+    }
+    setToolSteps(prev => {
+      const last = prev[prev.length - 1];
+      if (last && last.name === activeTool && last.status === 'running') return prev;
+      const marked = prev.map(step => (step.status === 'running' ? { ...step, status: 'done' as const } : step));
+      return [...marked, { name: activeTool, status: 'running' as const }];
+    });
+  }, [thread?.typing, thread?.tool, thread?.toolHistory]);
 
   if (!thread) {
     return (
@@ -214,90 +243,179 @@ export function ChatScreen({ route, navigation }: Props) {
     setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 40);
   }
 
-  function renderMessage(message: Message) {
-    if (message.notice) return <View key={message.id} testID="group-notice" style={styles.notice}>
-      <Text style={[styles.noticeText, message.failed && { color: C.red }]}>
-        {message.noticeKind === 'silent' ? t('{0} 未发言', { 0: botById(message.from)?.name || t('智能体') }) : message.text}
-      </Text>
+  function renderMessage(message: Message, index: number) {
+    const prevMessage = index > 0 ? turns[index - 1] : undefined;
+    const showDivider = Boolean(
+      message.createdAt &&
+      (!prevMessage?.createdAt || message.createdAt - prevMessage.createdAt >= 15 * 60_000),
+    );
+    const dividerEl = showDivider && message.createdAt ? (
+      <Text style={styles.timeDivider}>{formatMessageDivider(message.createdAt)}</Text>
+    ) : null;
+
+    if (message.notice) return <View key={message.id}>
+      {dividerEl}
+      <View testID="group-notice" style={styles.notice}>
+        <Text style={[styles.noticeText, message.failed && { color: C.red }]}>
+          {message.noticeKind === 'silent' ? t('{0} 未发言', { 0: botById(message.from)?.name || t('智能体') }) : message.text}
+        </Text>
+      </View>
     </View>;
     const mine = message.from === 'user';
     const author = mine ? null : groupMembers.find(member => member.id === message.from) || botById(message.from);
     const failed = !mine && message.failed;
     const ink = mine ? styles.bubbleUserText : failed ? styles.bubbleFailedText : styles.bubbleBotText;
+    const NativeImage = Image;
+    const attachmentIsImage = Boolean(
+      message.kind === 'attachment' &&
+      message.attachment?.uri &&
+      isImageAttachment(message.attachment) &&
+      NativeImage,
+    );
+    const handoffTargets = !mine && !failed && !isGroup && message.text.includes('@')
+      ? bots.filter(candidate =>
+          candidate.id !== thread?.botId &&
+          candidate.name &&
+          message.text.includes(`@${candidate.name}`),
+        ).slice(0, 3)
+      : [];
 
     return (
-      <View
-        key={message.id}
-        style={[styles.msg, mine ? styles.msgUser : isGroup ? styles.msgGroup : styles.msgBot]}
-      >
-        {isGroup && !mine && author ? (
-          <View style={styles.msgAvatar}>
-            <BotAvatar
-              shape={author.shape}
-              color={author.color}
-              provider={author.nativeBinding?.provider}
-              avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle}
-              size={24}
-              animated={liveFaces.has(message.id)}
-              ringColor={C.bg}
-            />
-          </View>
-        ) : null}
+      <View key={message.id}>
+        {dividerEl}
+        <View
+          style={[styles.msg, mine ? styles.msgUser : isGroup ? styles.msgGroup : styles.msgBot]}
+        >
+          {isGroup && !mine && author ? (
+            <View style={styles.msgAvatar}>
+              <BotAvatar
+                shape={author.shape}
+                color={author.color}
+                provider={author.nativeBinding?.provider}
+                avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle}
+                size={24}
+                animated={liveFaces.has(message.id)}
+                ringColor={C.bg}
+              />
+            </View>
+          ) : null}
 
-        <View style={[styles.bubbleWrap, mine && styles.bubbleWrapUser]}>
-          {isGroup && !mine && author ? <Text style={styles.author}>{author.name}</Text> : null}
+          <View style={[styles.bubbleWrap, mine && styles.bubbleWrapUser]}>
+            {isGroup && !mine && author ? <Text style={styles.author}>{author.name}</Text> : null}
 
-          <Pressable
-            onLongPress={() => setActive(message)}
-            delayLongPress={260}
-            style={[
-              styles.bubble,
-              mine ? styles.bubbleUser : styles.bubbleBot,
-              isGroup && styles.bubbleGroup,
-              failed && styles.bubbleFailed,
-            ]}
-            accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
-          >
-            {failed ? <Text style={styles.failedLabel}>{t("回复失败")}</Text> : null}
-            {message.kind === 'attachment' && message.attachment ? (
-              <View style={styles.attachment}>
-                {message.attachment.name.endsWith('.HEIC') || message.attachment.name.endsWith('.jpg') ? (
-                  <PhotoIcon color={mine ? C.bg : C.text} />
+            <Pressable
+              onLongPress={() => setActive(message)}
+              delayLongPress={260}
+              style={[
+                styles.bubble,
+                mine ? styles.bubbleUser : styles.bubbleBot,
+                isGroup && styles.bubbleGroup,
+                failed && styles.bubbleFailed,
+                attachmentIsImage && styles.bubbleImage,
+              ]}
+              accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
+            >
+              {failed ? <Text style={styles.failedLabel}>{t("回复失败")}</Text> : null}
+              {message.kind === 'attachment' && message.attachment ? (
+                attachmentIsImage && NativeImage ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('预览图片')}
+                    onPress={() => setPreviewImage({ url: message.attachment!.uri!, title: message.attachment!.name })}
+                    style={styles.attachImageWrap}
+                  >
+                    <NativeImage
+                      source={{ uri: message.attachment.uri }}
+                      style={styles.attachImage}
+                      resizeMode="cover"
+                    />
+                    <View style={styles.attachImageFoot}>
+                      <Text style={[styles.attachImageName, mine && { color: C.bg }]} numberOfLines={1}>
+                        {message.attachment.name}
+                      </Text>
+                      <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
+                        {message.attachment.size}
+                      </Text>
+                    </View>
+                  </Pressable>
                 ) : (
-                  <FileIcon color={mine ? C.bg : C.text} />
-                )}
-                <View style={styles.attachmentCopy}>
-                  <Text style={ink} numberOfLines={1}>
-                    {message.attachment.name}
-                  </Text>
-                  <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
-                    {message.attachment.size}
+                  <View style={styles.attachment}>
+                    {isImageAttachment(message.attachment) ? (
+                      <PhotoIcon color={mine ? C.bg : C.text} />
+                    ) : (
+                      <FileIcon color={mine ? C.bg : C.text} />
+                    )}
+                    <View style={styles.attachmentCopy}>
+                      <Text style={ink} numberOfLines={1}>
+                        {message.attachment.name}
+                      </Text>
+                      <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
+                        {message.attachment.size}
+                      </Text>
+                    </View>
+                  </View>
+                )
+              ) : message.kind === 'voice' ? (
+                <View style={styles.voice}>
+                  <MicIcon size={14} color={mine ? C.bg : C.text} />
+                  <Text style={ink}>{t("语音消息")}</Text>
+                  <Text style={[styles.voiceTime, mine ? styles.onPaperQuiet : null]}>
+                    {message.duration ?? '0:07'}
                   </Text>
                 </View>
-              </View>
-            ) : message.kind === 'voice' ? (
-              <View style={styles.voice}>
-                <MicIcon size={14} color={mine ? C.bg : C.text} />
-                <Text style={ink}>{t("语音消息")}</Text>
-                <Text style={[styles.voiceTime, mine ? styles.onPaperQuiet : null]}>
-                  {message.duration ?? '0:07'}
-                </Text>
-              </View>
-            ) : (
-              <MessageText text={message.text} users={groupMembers} style={ink} />
-            )}
-          </Pressable>
-
-          {message.reaction && tapbacks ? (
-            <Pressable
-              style={styles.tapback}
-              onPress={() => setActive(message)}
-              accessibilityLabel={t("更改表情回应")}
-            >
-              <Text style={styles.tapbackEmoji}>{message.reaction.emoji}</Text>
-              <Text style={styles.tapbackCount}>{message.reaction.count}</Text>
+              ) : (
+                <MarkdownMessage
+                  text={message.text}
+                  users={isGroup ? groupMembers : bots}
+                  mine={mine}
+                  failed={Boolean(failed)}
+                  baseStyle={ink}
+                  onPreviewImage={(url, alt) => setPreviewImage({ url, title: alt || t('图片预览') })}
+                />
+              )}
             </Pressable>
-          ) : null}
+
+            {handoffTargets.length > 0 ? (
+              <View style={styles.handoffRow}>
+                {handoffTargets.map(target => {
+                  const targetThread = (threads || []).find(entry => entry.kind === 'bot' && entry.botId === target.id);
+                  if (!targetThread) return null;
+                  return (
+                    <Pressable
+                      key={target.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('打开 {0}', { '0': target.name })}
+                      onPress={() => navigation.navigate('Chat', { threadId: targetThread.id })}
+                      style={({ pressed }) => [styles.handoffPill, pressed && styles.navPressed]}
+                    >
+                      <BotAvatar
+                        shape={target.shape}
+                        color={target.color}
+                        provider={target.nativeBinding?.provider}
+                        avatarStyle={target.avatarStyle || target.nativeBinding?.avatarStyle}
+                        size={16}
+                        animated={false}
+                        ringColor={C.cardRaised}
+                      />
+                      <Text style={styles.handoffText}>{t('查看 {0}', { '0': target.name })}</Text>
+                      <ChevronIcon size={10} color={C.text2} />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {message.reaction && tapbacks ? (
+              <Pressable
+                style={styles.tapback}
+                onPress={() => setActive(message)}
+                accessibilityLabel={t("更改表情回应")}
+              >
+                <Text style={styles.tapbackEmoji}>{message.reaction.emoji}</Text>
+                <Text style={styles.tapbackCount}>{message.reaction.count}</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
       </View>
     );
@@ -345,13 +463,26 @@ export function ChatScreen({ route, navigation }: Props) {
             </Pressable>
           </View>
 
-          <Pressable
-            style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
-            onPress={() => (isGroup ? setDetailsOpen(true) : navigation.navigate('ChatSettings', { threadId: thread.id }))}
-            accessibilityLabel={isGroup ? t("群组详情") : t("会话详情")}
-          >
-            <MoreIcon size={18} color={C.text} />
-          </Pressable>
+          <View style={styles.navRight}>
+            {!isGroup ? (
+              <Pressable
+                testID="chat-computer-viewer"
+                style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
+                onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+                accessibilityRole="button"
+                accessibilityLabel={t('远程电脑画面')}
+              >
+                <MonitorIcon size={17} color={C.text} />
+              </Pressable>
+            ) : null}
+            <Pressable
+              style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
+              onPress={() => (isGroup ? setDetailsOpen(true) : navigation.navigate('ChatSettings', { threadId: thread.id }))}
+              accessibilityLabel={isGroup ? t("群组详情") : t("会话详情")}
+            >
+              <MoreIcon size={18} color={C.text} />
+            </Pressable>
+          </View>
         </View>
 
         <ScrollView
@@ -428,7 +559,7 @@ export function ChatScreen({ route, navigation }: Props) {
             </View>
           ) : null}
 
-          {turns.map(renderMessage)}
+          {turns.map((turn, idx) => renderMessage(turn, idx))}
 
           {showAuthCheckpoint && nativeBinding ? (
             <View testID="native-auth-checkpoint" style={styles.checkpointCard}>
@@ -480,23 +611,52 @@ export function ChatScreen({ route, navigation }: Props) {
           ) : null}
 
           {meta?.typing || thread.typing ? (
-            <View style={styles.typing}>
-              <BotAvatar
-                shape={bot?.shape ?? 'capsule'}
-                color={bot?.color ?? '#4f9d8f'}
-                provider={nativeBinding?.provider}
-                avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
-                size={18}
-                animated
-                active
-                ringColor={C.bg}
-              />
-              <Text style={styles.typingLabel} numberOfLines={1}>
-                {thread.tool
-                  ? toolLabel(thread.tool)
-                  : `${thread.name} ${t("正在思考")}`}
-              </Text>
-              <TypingDots />
+            <View style={styles.typingWrap}>
+              <Pressable
+                disabled={toolSteps.length === 0}
+                onPress={() => setToolsExpanded(value => !value)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: toolsExpanded }}
+                style={({ pressed }) => [styles.typing, pressed && toolSteps.length > 0 && styles.navPressed]}
+              >
+                <BotAvatar
+                  shape={bot?.shape ?? 'capsule'}
+                  color={bot?.color ?? '#4f9d8f'}
+                  provider={nativeBinding?.provider}
+                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                  size={18}
+                  animated
+                  active
+                  ringColor={C.bg}
+                />
+                <Text style={styles.typingLabel} numberOfLines={1}>
+                  {thread.tool
+                    ? toolLabel(thread.tool)
+                    : `${thread.name} ${t("正在思考")}`}
+                </Text>
+                {toolSteps.length > 0 ? (
+                  <View style={styles.toolStepBadge}>
+                    <Text style={styles.toolStepBadgeText}>{toolSteps.length}</Text>
+                  </View>
+                ) : null}
+                <TypingDots />
+              </Pressable>
+              {toolsExpanded && toolSteps.length > 0 ? (
+                <View style={styles.toolTimeline}>
+                  {toolSteps.map((step, idx) => (
+                    <View key={`${step.name}-${idx}`} style={styles.toolTimelineRow}>
+                      {step.status === 'done' ? (
+                        <CheckIcon size={11} color={C.green} />
+                      ) : (
+                        <View style={styles.toolTimelineActiveDot} />
+                      )}
+                      <Text numberOfLines={1} style={styles.toolTimelineText}>
+                        {toolLabel(step.name)}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
             </View>
           ) : null}
         </ScrollView>
@@ -531,6 +691,49 @@ export function ChatScreen({ route, navigation }: Props) {
         threadId={thread.id}
         message={active}
       />
+
+      <Modal
+        visible={previewImage !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewImage(null)}
+      >
+        <View style={[styles.lightboxRoot, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 14 }]}>
+          <View style={styles.lightboxBar}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('关闭')}
+              onPress={() => setPreviewImage(null)}
+              style={styles.lightboxBtn}
+            >
+              <CloseIcon size={15} color="#ffffff" />
+            </Pressable>
+            <Text numberOfLines={1} style={styles.lightboxTitle}>
+              {previewImage?.title || t('图片预览')}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('分享')}
+              onPress={() => {
+                if (!previewImage?.url) return;
+                void Share.share({ url: previewImage.url, message: previewImage.url }).catch(() => undefined);
+              }}
+              style={styles.lightboxBtn}
+            >
+              <ExportIcon size={15} color="#ffffff" />
+            </Pressable>
+          </View>
+          <View style={styles.lightboxStage}>
+            {previewImage && Image ? (
+              <Image
+                source={{ uri: previewImage.url }}
+                style={styles.lightboxImage}
+                resizeMode="contain"
+              />
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -565,12 +768,21 @@ const useStyles = themedStyles(({ C, INK }) => ({
   headerBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, flexShrink: 0 },
   headerBadgeText: { fontSize: 9.5, fontWeight: '700' },
   navCenter: { flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center' },
+  navRight: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   navPlaceholder: { width: 40, flexShrink: 0 },
 
   body: { flex: 1 },
   bodyContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
   event: { marginBottom: 6, color: INK.faint, fontSize: 12, textAlign: 'center' },
   time: { marginBottom: 20, color: INK.meta, fontSize: 12, textAlign: 'center' },
+  timeDivider: {
+    marginTop: 6,
+    marginBottom: 14,
+    color: INK.meta,
+    fontSize: 11.5,
+    fontWeight: '500',
+    textAlign: 'center',
+  },
   emptyHero: { alignItems: 'center', paddingTop: 28, paddingBottom: 12, paddingHorizontal: 14, gap: 8 },
   emptyHeroStage: {
     width: 90,
@@ -635,6 +847,24 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bubbleWrapUser: { alignItems: 'flex-end', maxWidth: '82%' },
 
   bubble: { maxWidth: '100%', paddingVertical: 11.5, paddingHorizontal: 14, borderRadius: 20 },
+  bubbleImage: { paddingVertical: 6, paddingHorizontal: 6 },
+  attachImageWrap: { gap: 5 },
+  attachImage: { width: 210, height: 150, borderRadius: 15, backgroundColor: C.field },
+  attachImageFoot: { paddingHorizontal: 6, paddingBottom: 3, gap: 1 },
+  attachImageName: { color: C.text, fontSize: 12, fontWeight: '500' },
+  handoffRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  handoffPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  handoffText: { color: C.text, fontSize: 11.5, fontWeight: '600' },
   bubbleBot: {
     borderBottomLeftRadius: 6,
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line,
@@ -676,12 +906,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
   tapbackEmoji: { fontSize: 11 },
   tapbackCount: { color: INK.quiet, fontSize: 10 },
 
+  typingWrap: { alignSelf: 'flex-start', maxWidth: '88%', marginBottom: 8, gap: 6 },
   typing: {
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    marginBottom: 8,
     paddingHorizontal: 11,
     paddingVertical: 6.5,
     borderRadius: 16,
@@ -691,6 +921,41 @@ const useStyles = themedStyles(({ C, INK }) => ({
     boxShadow: '0px 2px 6px rgba(15,23,42,0.03)',
   },
   typingLabel: { flexShrink: 1, color: INK.quiet, fontSize: 12, fontWeight: '500' },
+  toolStepBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.field,
+  },
+  toolStepBadgeText: { color: INK.quiet, fontSize: 10, fontWeight: '700' },
+  toolTimeline: {
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    backgroundColor: C.cardRaised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+    gap: 5,
+  },
+  toolTimelineRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  toolTimelineActiveDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: C.blue, marginHorizontal: 2 },
+  toolTimelineText: { flex: 1, color: C.text2, fontSize: 11.5 },
+  lightboxRoot: { flex: 1, backgroundColor: 'rgba(6,8,12,0.95)', paddingHorizontal: 16 },
+  lightboxBar: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
+  lightboxBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+  },
+  lightboxTitle: { flex: 1, color: '#ffffff', fontSize: 14, fontWeight: '600', textAlign: 'center' },
+  lightboxStage: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  lightboxImage: { width: '100%', height: '100%' },
 }), false);
 /** Friendly label for the tool a bot is running, without raw MCP names. */
 function toolLabel(tool: string): string {

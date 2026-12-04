@@ -1,6 +1,6 @@
 /** Transport lifetime is independent of a Hermes run's lifetime. */
 export type RunSnapshot = {
-  status: string; text?: string; tool?: string; error?: string; sessionId?: string; longPoll?: boolean;
+  status: string; text?: string; tool?: string; toolHistory?: { name: string; status: 'running' | 'done' }[]; error?: string; sessionId?: string; longPoll?: boolean;
 };
 export type TurnWatch = { pause(): void; resume(): void; detach(): void; stop(): void };
 

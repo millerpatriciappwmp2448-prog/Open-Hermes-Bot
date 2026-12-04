@@ -6,6 +6,7 @@ import json
 import threading
 import time
 
+from . import push
 from .devices import _write_private
 from .hermes import HermesError
 
@@ -43,6 +44,7 @@ def _extract_final_text(event: dict) -> str:
 
 class Turns:
     def __init__(self, config, hermes):
+        self.config = config
         self.path = config.state_dir / "mobile-turns.json"
         self.hermes = hermes
         self.lock = threading.RLock()
@@ -146,12 +148,25 @@ class Turns:
                             live["text"] = final[-2_000_000:]
                             changed = True
                     elif name == "tool.started":
-                        live["tool"] = str(event.get("tool") or event.get("tool_name") or "")
+                        tool_name = str(event.get("tool") or event.get("tool_name") or "")
+                        live["tool"] = tool_name
+                        if tool_name:
+                            history = [
+                                {**step, "status": "done"} if step.get("status") == "running" else step
+                                for step in live.get("toolHistory", [])
+                            ]
+                            history.append({"name": tool_name, "status": "running"})
+                            live["toolHistory"] = history[-20:]
                         if row.get("status") == "queued":
                             row["status"] = "running"
                         changed = True
                     elif name == "tool.completed":
                         live["tool"] = ""
+                        if live.get("toolHistory"):
+                            live["toolHistory"] = [
+                                {**step, "status": "done"} if step.get("status") == "running" else step
+                                for step in live["toolHistory"]
+                            ]
                         changed = True
                     elif name in ("run.started", "run.running"):
                         if row.get("status") == "queued":
@@ -162,21 +177,29 @@ class Turns:
                         if final:
                             live["text"] = final[-2_000_000:]
                         live["tool"] = ""
+                        if live.get("toolHistory"):
+                            live["toolHistory"] = [{**step, "status": "done"} for step in live["toolHistory"]]
                         if row.get("status") != "completed":
                             row["status"] = "completed"
                             self._save()
+                        self._notify_terminal(row, live)
                         changed = True
                     elif name in ("run.failed", "error"):
                         err = str(event.get("error") or event.get("message") or "")
                         if err:
                             live["error"] = err
                         live["tool"] = ""
+                        if live.get("toolHistory"):
+                            live["toolHistory"] = [{**step, "status": "done"} for step in live["toolHistory"]]
                         if row.get("status") != "failed":
                             row["status"] = "failed"
                             self._save()
+                        self._notify_terminal(row, live)
                         changed = True
                     elif name == "run.cancelled":
                         live["tool"] = ""
+                        if live.get("toolHistory"):
+                            live["toolHistory"] = [{**step, "status": "done"} for step in live["toolHistory"]]
                         if row.get("status") != "cancelled":
                             row["status"] = "cancelled"
                             self._save()
@@ -221,9 +244,9 @@ class Turns:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    # Cap individual wait slices at 2s so a silent stream still verifies
-                    # authoritative status promptly.
-                    self.cond.wait(timeout=min(remaining, 2.0))
+                    # Cap individual wait slices at 4s so an active stream avoids redundant
+                    # host status polls while waking immediately on any delta/tool event.
+                    self.cond.wait(timeout=min(remaining, 4.0))
                     now = time.monotonic()
                     last_activity = live.get("last_event_at") or live.get("stream_started") or 0.0
                     if (
@@ -231,7 +254,7 @@ class Turns:
                         and (after_len is None or len(live.get("text", "")) == after_len)
                         and (after_tool is None or live.get("tool", "") == after_tool)
                         and (after_status is None or row.get("status", "") == after_status)
-                        and now - last_activity >= 2.0
+                        and now - last_activity >= 4.0
                     ):
                         break
             live = self.live.setdefault(key, {})
@@ -270,6 +293,7 @@ class Turns:
             if row["status"] not in TERMINAL:
                 self._subscribe(key)
             else:
+                self._notify_terminal(row, live)
                 self.cond.notify_all()
             result = self._public(row, live)
             result["sessionId"] = str(status.get("session_id") or session)
@@ -277,10 +301,26 @@ class Turns:
                 result["longPoll"] = True
             return result
 
+    def _notify_terminal(self, row, live):
+        if live.get("push_sent") or row.get("status") not in ("completed", "failed"):
+            return
+        live["push_sent"] = True
+        push.notify_turn_completed(
+            self.config,
+            str(row.get("bot") or "Hermes"),
+            str(row.get("sessionId") or ""),
+            str(row.get("status") or "completed"),
+            str(live.get("text") or ""),
+            str(live.get("error") or ""),
+        )
+
     @staticmethod
     def _public(row, live):
         return {key: row.get(key) for key in ("bot", "sessionId", "requestId", "id", "status")} | {
-            "text": live.get("text", ""), "tool": live.get("tool", ""), "error": live.get("error", ""),
+            "text": live.get("text", ""),
+            "tool": live.get("tool", ""),
+            "toolHistory": live.get("toolHistory", []),
+            "error": live.get("error", ""),
         }
 
     def active(self):

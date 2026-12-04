@@ -56,6 +56,8 @@ export type Message = {
   /** A voice note carries how long it ran. */
   duration?: string;
   reaction?: Reaction;
+  /** Epoch ms when the message was created, used for chat time dividers. */
+  createdAt?: number;
   /** The turn failed; the text is the reason, drawn as a notice. */
   failed?: boolean;
   /** A group protocol notice, shown outside a speaker's bubble. */
@@ -85,6 +87,8 @@ export type Thread = {
   typing?: boolean;
   /** The tool Hermes is running for the current turn, when it says so. */
   tool?: string;
+  /** Ordered tool steps observed during the active turn. */
+  toolHistory?: { name: string; status: 'running' | 'done' }[];
   /** The agent's task list in this session, as Hermes keeps it. */
   todos?: TodoItem[];
   /** The Hermes session behind this thread, once there is one. */
@@ -340,16 +344,20 @@ export const MODELS: ModelGroup[] = [
   { group: 'xAI', models: [{ mark: 'X', name: 'Grok 4.1', meta: '256k' }] },
 ];
 
-/** The eight dots of the create sheet, in the order the mockup draws them. */
+/** The palette dots of the create/edit sheet (Grok Bot-inspired 12 colors). */
 export const COLORS = [
-  '#4f9d8f',
+  '#111315',
+  '#8c5a3c',
+  '#ef4444',
+  '#f97316',
+  '#e09248',
+  '#3ecf8e',
   '#2fbfa0',
+  '#4f9d8f',
   '#3f6fd1',
   '#5b5bda',
   '#7a5bc2',
   '#e152b0',
-  '#e09248',
-  '#3ecf8e',
 ];
 
 export const SHAPES: { id: BloubShape; label: string }[] = [

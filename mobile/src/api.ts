@@ -81,7 +81,44 @@ export type BridgeDevice = {
 export type BridgeRun = {
   bot: string; sessionId: string; requestId: string; id: string;
   status: string; text: string; tool: string; error: string;
+  toolHistory?: { name: string; status: 'running' | 'done' }[];
   longPoll?: boolean;
+};
+
+export type BridgeMcpServer = {
+  name: string;
+  enabled: boolean;
+  transport: 'http' | 'stdio';
+  target: string;
+  url?: string;
+  command?: string;
+  args?: string[];
+  managed?: boolean;
+  toolCount?: number | null;
+  description?: string;
+};
+
+export type BridgeSkill = {
+  id: string;
+  name: string;
+  description: string;
+  scope: 'global' | 'profile';
+};
+
+export type BridgeToolCatalog = {
+  bot: string;
+  profile: string;
+  mcpServers: BridgeMcpServer[];
+  skills: BridgeSkill[];
+  toolsets: string[];
+};
+
+export type PushRelayConfig = {
+  enabled: boolean;
+  kind: 'bark' | 'ntfy' | 'webhook';
+  url: string;
+  token?: string;
+  group?: string;
 };
 
 export type BridgeGroup = {
@@ -535,6 +572,32 @@ export function createBridgeClient(rawBase: string, token: string) {
           body: JSON.stringify({ auto: true, onlyIfAuto }),
         }, 180000)
       ).bot,
+
+    botTools: (botId: string): Promise<BridgeToolCatalog> =>
+      request<BridgeToolCatalog>(`/v1/bots/${bot(botId)}/tools`),
+
+    saveBotMcpServer: (
+      botId: string,
+      name: string,
+      spec: { enabled?: boolean; url?: string; command?: string; args?: string[]; description?: string },
+    ): Promise<BridgeToolCatalog> =>
+      request<BridgeToolCatalog>(`/v1/bots/${bot(botId)}/tools/mcp/${encodeURIComponent(name)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(spec),
+      }),
+
+    deleteBotMcpServer: (botId: string, name: string): Promise<BridgeToolCatalog> =>
+      request<BridgeToolCatalog>(`/v1/bots/${bot(botId)}/tools/mcp/${encodeURIComponent(name)}`, {
+        method: 'DELETE',
+      }),
+
+    testPushRelay: (relay: PushRelayConfig, title?: string, body?: string): Promise<{ ok: boolean; status?: number; error?: string }> =>
+      request<{ ok: boolean; status?: number; error?: string }>('/v1/push/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ relay, ...(title ? { title } : {}), ...(body ? { body } : {}) }),
+      }, 15000),
 
     /** The raw `{ jobs }` answer; `readSchedules` reads it defensively. */
     jobs: (botId: string): Promise<unknown> => request<unknown>(`/v1/jobs?bot=${bot(botId)}`),

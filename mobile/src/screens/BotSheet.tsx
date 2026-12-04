@@ -321,7 +321,7 @@ export function BotSheet({
                   onPress={() => setShape(option.id)}
                   accessibilityLabel={t(option.label)}
                 >
-                  <Bloub shape={option.id} color="#9a9aa2" size={22} />
+                  <Bloub shape={option.id} color={color} size={26} animated={false} />
                 </Pressable>
               ))}
             </View>
@@ -385,10 +385,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     shadowOffset: { width: 0, height: 4 },
   },
   facePedestalPressed: { transform: [{ scale: 0.94 }], opacity: 0.88 },
-  shapeGrid: { flexDirection: 'row', gap: 5 },
+  shapeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   shapeOption: {
-    flex: 1,
-    aspectRatio: 1,
+    width: '23%',
+    height: 46,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 11,
@@ -404,8 +404,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
     shadowRadius: 4,
     shadowOffset: { width: 0, height: 1 },
   },
-  colorGrid: { flexDirection: 'row', gap: 9, paddingHorizontal: 2, paddingVertical: 2 },
-  dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: C.border },
+  colorGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingHorizontal: 2, paddingVertical: 2 },
+  dot: { width: 25, height: 25, borderRadius: 12.5, borderWidth: 1, borderColor: C.border },
   dotOn: { borderWidth: 2.5, borderColor: C.paper, transform: [{ scale: 1.14 }] },
   buttons: { marginTop: 16 },
   error: { color: C.red, fontSize: 11, lineHeight: 16, marginBottom: 8 },

@@ -20,6 +20,9 @@ export type RootStackParamList = {
   Updates: undefined;
   Appearance: undefined;
   Departments: undefined;
+  Tools: { botId?: string } | undefined;
+  Automations: undefined;
+  ComputerViewer: { threadId: string };
   Chat: { threadId: string };
   ChatSettings: { threadId: string };
   ChatModel: { threadId: string };

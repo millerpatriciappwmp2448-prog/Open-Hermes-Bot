@@ -210,6 +210,37 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
               </View>
             ) : null}
 
+            {thread.kind === 'bot' ? (
+              <View style={styles.section}>
+                <Text style={styles.label}>{t('工作区与能力')}</Text>
+                <View style={styles.card}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('远程电脑画面')}
+                    onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+                    style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.rowText, styles.flex]}>{t('远程电脑画面')}</Text>
+                    <ChevronIcon size={11} color={C.text2} />
+                  </Pressable>
+                  {!nativeBot ? (
+                    <>
+                      <View style={styles.divider} />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('工具与插件')}
+                        onPress={() => navigation.navigate('Tools', { botId: thread.botId })}
+                        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                      >
+                        <Text style={[styles.rowText, styles.flex]}>{t('工具与插件')}</Text>
+                        <ChevronIcon size={11} color={C.text2} />
+                      </Pressable>
+                    </>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+
             <View style={styles.section}>
               <Text style={styles.label}>{t('语音')}</Text>
               <View style={[styles.card, styles.row]}>

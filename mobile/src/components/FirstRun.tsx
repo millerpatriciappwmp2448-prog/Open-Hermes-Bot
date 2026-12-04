@@ -26,6 +26,20 @@ export function FirstRunBody({
   useTranslation();
   return (
     <View testID="grok-firstrun" style={styles.body}>
+      <View pointerEvents="none" style={styles.orbitBackdrop}>
+        <View style={[styles.floatingFace, styles.floatTopLeft]}>
+          <Bloub shape="cercle" color="#10b981" size={44} animated />
+        </View>
+        <View style={[styles.floatingFace, styles.floatTopRight]}>
+          <Bloub shape="hexagone" color="#f59e0b" size={48} animated />
+        </View>
+        <View style={[styles.floatingFace, styles.floatBottomLeft]}>
+          <Bloub shape="galet" color="#ef4444" size={40} animated />
+        </View>
+        <View style={[styles.floatingFace, styles.floatBottomRight]}>
+          <Bloub shape="nuage" color="#3b82f6" size={46} animated />
+        </View>
+      </View>
       <Bloub shape="cercle" color="#8b5cf6" size={82} animated />
       <Text style={styles.title}>{t("你的随身 AI 团队")}</Text>
       <Text style={styles.copy}>
@@ -80,7 +94,21 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'center',
     paddingHorizontal: 22,
     paddingBottom: 30,
+    position: 'relative',
+    overflow: 'hidden',
   },
+  orbitBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  floatingFace: { position: 'absolute', opacity: 0.92 },
+  floatTopLeft: { top: 26, left: 22 },
+  floatTopRight: { top: 54, right: 20 },
+  floatBottomLeft: { bottom: 34, left: 18 },
+  floatBottomRight: { bottom: 44, right: 22 },
   title: { marginTop: 15, color: C.text, fontSize: 21, fontWeight: '700', letterSpacing: -0.5 },
   copy: {
     maxWidth: 270,

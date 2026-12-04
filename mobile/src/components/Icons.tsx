@@ -245,3 +245,43 @@ export function ExportIcon({ size = 16, color: customColor }: IconProps) {
     </Svg>
   );
 }
+
+
+export function MonitorIcon({ size = 17, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Rect x="3.2" y="4.2" width="17.6" height="12.2" rx="2.4" />
+      <Path d="M8.5 20h7M12 16.4V20" />
+    </Svg>
+  );
+}
+
+export function ToolsIcon({ size = 17, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.7)}>
+      <Path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+      <Circle cx="12" cy="12" r="3.4" />
+    </Svg>
+  );
+}
+
+export function BellIcon({ size = 17, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.7)}>
+      <Path d="M18 9.5a6 6 0 1 0-12 0c0 5-2.2 6.8-2.2 6.8h16.4S18 14.5 18 9.5Z" />
+      <Path d="M10 19.5a2 2 0 0 0 4 0" />
+    </Svg>
+  );
+}
+
+export function StarIcon({ size = 10, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" fill={customColor ?? C.paper}>
+      <Path d="M12 2.4l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.3l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.4Z" />
+    </Svg>
+  );
+}

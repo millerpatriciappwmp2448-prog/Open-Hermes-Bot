@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, media, prefs, profiles, sections, todos
+from . import __version__, media, prefs, profiles, push, sections, todos, tools_catalog
 from .config import Config
 from .devices import Devices, Pairing
 from .hermes import Hermes, HermesError
@@ -108,6 +108,10 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("DELETE", re.compile(r"^/v1/bots/(?P<bot>[^/]+)$"), "_bot_delete", False),
     ("PUT", re.compile(r"^/v1/bots/(?P<bot>[^/]+)/permissions$"), "_bot_permissions", False),
     ("POST", re.compile(r"^/v1/bots/(?P<bot>[^/]+)/tag$"), "_bot_tag", False),
+    ("GET", re.compile(r"^/v1/bots/(?P<bot>[^/]+)/tools$"), "_bot_tools_read", False),
+    ("PUT", re.compile(r"^/v1/bots/(?P<bot>[^/]+)/tools/mcp/(?P<name>[A-Za-z0-9_-]{1,48})$"), "_bot_tool_mcp_upsert", False),
+    ("DELETE", re.compile(r"^/v1/bots/(?P<bot>[^/]+)/tools/mcp/(?P<name>[A-Za-z0-9_-]{1,48})$"), "_bot_tool_mcp_delete", False),
+    ("POST", re.compile(r"^/v1/push/test$"), "_push_test", False),
     ("POST", re.compile(r"^/v1/agents/tool$"), "_agent_tool", False),
     ("PUT", re.compile(r"^/v1/native-relay/agents$"), "_native_relay_register", False),
     ("GET", re.compile(r"^/v1/native-relay/poll$"), "_native_relay_poll", False),
@@ -627,6 +631,35 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise ApiError(400, "bad_tag", "Send a tag, or auto: true.")
         return self._json(200, {"bot": profiles.get_bot(self.config, bot["id"])})
+
+    def _bot_tools_read(self, match, query) -> int:
+        return self._json(200, tools_catalog.read_bot_tools(self.config, param(match, "bot")))
+
+    def _bot_tool_mcp_upsert(self, match, query) -> int:
+        body = self._json_body()
+        return self._json(
+            200,
+            tools_catalog.upsert_mcp_server(self.config, param(match, "bot"), param(match, "name"), body),
+        )
+
+    def _bot_tool_mcp_delete(self, match, query) -> int:
+        return self._json(
+            200,
+            tools_catalog.delete_mcp_server(self.config, param(match, "bot"), param(match, "name")),
+        )
+
+    def _push_test(self, match, query) -> int:
+        body = self._json_body()
+        relay = body.get("relay") if isinstance(body.get("relay"), dict) else prefs.read(self.config).get("mobilePushRelay")
+        if not isinstance(relay, dict):
+            raise ApiError(400, "bad_push", "Configure a push relay URL first.")
+        result = push.send_push(
+            relay,
+            str(body.get("title") or "Hermes Bot"),
+            str(body.get("body") or "离线推送通道测试成功，后台任务完成将即时通知你。"),
+            {"status": "test"},
+        )
+        return self._json(200 if result.get("ok") else 502, result)
 
     @property
     def linked(self):

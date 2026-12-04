@@ -268,29 +268,79 @@ export function NewAgentSheet({
                 })}
               </View>
             </View> : null}
-            {tab !== 'native' ? <View style={styles.preview}>
-              <Pressable
-                onPress={() => setPreviewReaction((n) => n + 1)}
-                accessibilityRole="button"
-                accessibilityLabel={name.trim() || t("智能体")}
-                hitSlop={8}
-              >
-                <Bloub shape={shape} color={color} size={56} reactionKey={previewReaction} />
-              </Pressable>
-              <View style={styles.nameField}>
-                <Text style={styles.fieldLabel}>{tab === 'group' ? t("群组名称") : t("智能体名称")}</Text>
+            {tab === 'bot' ? (
+              <View style={styles.botHero}>
+                <Pressable
+                  onPress={() => setPreviewReaction((n) => n + 1)}
+                  accessibilityRole="button"
+                  accessibilityLabel={name.trim() || t("智能体")}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.botHeroStage, pressed && { transform: [{ scale: 0.94 }], opacity: 0.88 }]}
+                >
+                  <Bloub shape={shape} color={color} size={74} animated reactionKey={previewReaction} />
+                </Pressable>
                 <TextInput keyboardAppearance={scheme}
                   value={name}
                   editable={!busy}
                   onChangeText={setName}
-                  style={styles.fieldValue}
+                  style={styles.heroNameInput}
                   placeholder={t("名称")}
                   placeholderTextColor={INK.quiet}
                   autoCorrect={false}
                   returnKeyType="done"
                 />
+                <View style={styles.presetRow}>
+                  {([
+                    { name: t('总助'), shape: 'cercle' as BloubShape, color: '#111315', dept: t('工作') },
+                    { name: t('研究助理'), shape: 'galet' as BloubShape, color: '#f97316', dept: t('研究组') },
+                    { name: t('代码助手'), shape: 'hexagone' as BloubShape, color: '#3f6fd1', dept: t('开发组') },
+                    { name: t('写作编辑'), shape: 'nuage' as BloubShape, color: '#e152b0', dept: t('日常') },
+                    { name: t('日程管家'), shape: 'goutte' as BloubShape, color: '#2fbfa0', dept: t('工作') },
+                  ]).map(preset => (
+                    <Pressable
+                      key={preset.name}
+                      disabled={busy}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setName(preset.name);
+                        setShape(preset.shape);
+                        setColor(preset.color);
+                        if (!section.trim()) setSection(preset.dept);
+                        setPreviewReaction(n => n + 1);
+                      }}
+                      style={({ pressed }) => [styles.presetChip, pressed && { opacity: 0.72 }]}
+                    >
+                      <View style={[styles.departmentChipDot, { backgroundColor: preset.color }]} />
+                      <Text style={styles.presetChipText}>{preset.name}</Text>
+                    </Pressable>
+                  ))}
+                </View>
               </View>
-            </View> : null}
+            ) : tab === 'group' ? (
+              <View style={styles.preview}>
+                <Pressable
+                  onPress={() => setPreviewReaction((n) => n + 1)}
+                  accessibilityRole="button"
+                  accessibilityLabel={name.trim() || t("智能体")}
+                  hitSlop={8}
+                >
+                  <Bloub shape={shape} color={color} size={56} reactionKey={previewReaction} />
+                </Pressable>
+                <View style={styles.nameField}>
+                  <Text style={styles.fieldLabel}>{t("群组名称")}</Text>
+                  <TextInput keyboardAppearance={scheme}
+                    value={name}
+                    editable={!busy}
+                    onChangeText={setName}
+                    style={styles.fieldValue}
+                    placeholder={t("名称")}
+                    placeholderTextColor={INK.quiet}
+                    autoCorrect={false}
+                    returnKeyType="done"
+                  />
+                </View>
+              </View>
+            ) : null}
 
             {tab === 'bot' ? <View style={styles.section}>
               <Text style={styles.label}>{t('部门 / 分组')}</Text>
@@ -351,7 +401,7 @@ export function NewAgentSheet({
                         onPress={() => setShape(option.id)}
                         accessibilityLabel={t(option.label)}
                       >
-                        <Bloub shape={option.id} color="#9a9aa2" size={22} />
+                        <Bloub shape={option.id} color={color} size={28} animated={false} />
                       </Pressable>
                     ))}
                   </View>
@@ -506,12 +556,49 @@ const useStyles = themedStyles(({ C, INK }) => ({
   departmentChipText: { color: C.text2, fontSize: 11.5, fontWeight: '500' },
   rowUnavailable: { opacity: 0.55 },
   label: { marginBottom: 7, color: INK.quiet, fontSize: 9, fontWeight: '600', letterSpacing: 0.9, textTransform: 'uppercase' },
-  shapeGrid: { flexDirection: 'row', gap: 4 },
-  shapeOption: { flex: 1, aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: C.card },
-  shapeActive: { backgroundColor: C.field2, borderWidth: 1, borderColor: C.strongBorder },
-  colorGrid: { flexDirection: 'row', gap: 8 },
-  dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: C.border },
-  dotActive: { borderWidth: 2, borderColor: C.paper },
+  botHero: { alignItems: 'center', gap: 10, paddingTop: 4, paddingBottom: 4 },
+  botHeroStage: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  heroNameInput: {
+    width: '100%',
+    height: 44,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.line,
+    color: C.text,
+    fontSize: 16,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
+  presetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  presetChipText: { color: C.text2, fontSize: 11.5, fontWeight: '500' },
+  shapeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  shapeOption: { width: '23%', height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: C.card, borderWidth: 1, borderColor: 'transparent' },
+  shapeActive: { backgroundColor: C.field2, borderWidth: 1.5, borderColor: C.strongBorder },
+  colorGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingVertical: 2 },
+  dot: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: C.border },
+  dotActive: { borderWidth: 2.5, borderColor: C.paper, transform: [{ scale: 1.12 }] },
 
   card: { overflow: 'hidden', borderRadius: 13, backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line },
   platformGrid: { flexDirection: 'row', gap: 9 },

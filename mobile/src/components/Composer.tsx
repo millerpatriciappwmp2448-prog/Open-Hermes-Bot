@@ -4,6 +4,7 @@ import { Alert, AppState, Keyboard, Linking, Platform, Pressable, Text, TextInpu
 import { useIsFocused } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import * as SecureStore from 'expo-secure-store';
 import type { Attachment, Bot, MessageKind, Thread } from '../data';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
@@ -61,6 +62,12 @@ export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
   const { stop } = useStore();
   const [draft, setDraft] = useState('');
   const [dictation, setDictation] = useState<DictationState>(IDLE_DICTATION);
+  const [dictationSeconds, setDictationSeconds] = useState(0);
+  const autoSendVoiceRef = useRef(false);
+  const draftRef = useRef('');
+  draftRef.current = draft;
+  const onSendRef = useRef(onSend);
+  onSendRef.current = onSend;
   const [attaching, setAttaching] = useState(false);
   const [pickerBusy, setPickerBusy] = useState(false);
   // iOS sizes a multiline field to its text by itself; the web preview does not.
@@ -78,8 +85,20 @@ export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
 
   useEffect(() => {
     mounted.current = true;
+    void SecureStore.getItemAsync('hermes.mobile.voice-auto-send')
+      .then(raw => { autoSendVoiceRef.current = raw === '1'; })
+      .catch(() => undefined);
     return () => { mounted.current = false; pendingPicker.current = null; };
-  }, []);
+  }, [focused]);
+
+  useEffect(() => {
+    if (dictation.phase === 'idle') {
+      setDictationSeconds(0);
+      return;
+    }
+    const timer = setInterval(() => setDictationSeconds(sec => sec + 1), 1000);
+    return () => clearInterval(timer);
+  }, [dictation.phase]);
 
   useEffect(() => {
     const dictator = createDictation({
@@ -90,6 +109,10 @@ export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
       },
       onText: (text) => {
         if (!mounted.current) return;
+        if (autoSendVoiceRef.current && !draftRef.current.trim() && text.trim() && !typing.current) {
+          onSendRef.current({ text: text.trim() });
+          return;
+        }
         setDraft((current) => {
           if (!current) return text;
           const separator = localeTag().startsWith('zh') || /\s$/.test(current) ? '' : ' ';
@@ -272,6 +295,9 @@ export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
             numberOfLines={2}
           >
             {dictation.transcript || t("正在聆听")}
+          </Text>
+          <Text style={styles.recordTimer}>
+            {`${Math.floor(dictationSeconds / 60)}:${String(dictationSeconds % 60).padStart(2, '0')}`}
           </Text>
           <View style={styles.waveform}>
             {LEVELS.map((height, index) => (
@@ -493,6 +519,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   sendButton: { backgroundColor: C.paper },
   transcript: { flex: 1, minWidth: 0, color: C.recordingInk, fontSize: 15, lineHeight: 20 },
   transcriptHint: { opacity: 0.7 },
+  recordTimer: { color: C.recordingInk, fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
   waveform: {
     flexDirection: 'row',
     alignItems: 'center',

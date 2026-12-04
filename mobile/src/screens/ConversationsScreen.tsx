@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
-import { CheckIcon, ChevronIcon, PlusIcon, SearchIcon, SettingsIcon } from '../components/Icons';
+import { CheckIcon, ChevronIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon } from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
 import { Sheet } from '../components/Sheet';
@@ -332,7 +332,10 @@ export function ConversationsScreen() {
       {pinned.length > 0 ? (
         <View style={styles.pinned}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pinnedGrid}>
-            {pinned.map((thread) => (
+            {pinned.map((thread) => {
+              const pinnedBot = thread.kind === 'bot' ? botById(thread.botId) : undefined;
+              const isPrimaryBot = Boolean(pinnedBot?.primary || pinnedBot?.nativeBinding?.isPrimary);
+              return (
               <Pressable
                 key={thread.id}
                 style={({ pressed }) => [styles.pinnedItem, pressed && styles.pressed]}
@@ -343,12 +346,18 @@ export function ConversationsScreen() {
                 <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
                   {faceOf(thread, 54)}
                   {thread.unread ? <View style={styles.pinnedUnread} /> : null}
+                  {isPrimaryBot ? (
+                    <View style={styles.pinnedStarBadge}>
+                      <StarIcon size={9} color="#ffffff" />
+                    </View>
+                  ) : null}
                 </View>
                 <Text style={[styles.pinnedName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
                   {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
                 </Text>
               </Pressable>
-            ))}
+              );
+            })}
           </ScrollView>
         </View>
       ) : null}
@@ -804,6 +813,19 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderColor: C.sidebar,
     borderRadius: 5,
     backgroundColor: C.blue,
+  },
+  pinnedStarBadge: {
+    position: 'absolute',
+    bottom: 1,
+    right: 1,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: C.sidebar,
+    backgroundColor: '#f59e0b',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pressed: { opacity: 0.6 },
   pinnedName: { color: INK.quiet, fontSize: 10.5, fontWeight: '500', textAlign: 'center' },
