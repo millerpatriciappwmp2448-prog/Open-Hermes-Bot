@@ -295,7 +295,8 @@ assert.match(cue, /assumesHTTP3Capable = false/, 'Cue disables QUIC HTTP/3 for r
 assert.match(cue, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Cue supports iOS 17 per-app ProxyConfiguration');
 assert.match(muse, /assumesHTTP3Capable = false/, 'Muse disables QUIC HTTP/3 for rule-mode proxy reliability');
 assert.match(muse, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Muse supports iOS 17 per-app ProxyConfiguration');
-assert.match(accountsScreen, /testID="native-proxy-card"[\s\S]*?规则分流与独立网络代理/, 'Account Management provides collapsible rule-mode split rules and in-app proxy controls');
+assert.match(accountsScreen, /testID="native-proxy-card"[\s\S]*?独立网络代理/, 'Account Management keeps collapsible in-app proxy controls');
+assert.doesNotMatch(accountsScreen, /复制 Quantumult X|复制 Clash \/ Stash 规则|一键复制规则模式分流/, 'Account Management hides split-rule copy buttons');
 assert.match(accountsScreen, /testID=\{`cue-account-bots-\$\{account\.accountId\}`\}/, 'Account Management displays every Cue Agent/Bot under its Cue account');
 assert.doesNotMatch(conversationsScreen, /PlatformIconTile/, 'Home screen keeps its original Bloub conversation list instead of Account Management cards');
 assert.match(storeSrc, /Pre-warm Cue Socket\.IO connection[\s\S]*?Pre-warm Muse subscription/, 'Chat history loader pre-warms native Cue and Muse connections');

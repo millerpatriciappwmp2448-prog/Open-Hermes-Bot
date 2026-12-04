@@ -1116,5 +1116,10 @@ export const english: Readonly<Record<string, string>> = {
   "{0} 已连接，会话同步提示：{1}": "{0} connected; session notice: {1}",
   "Muse 云端环境可能需要先在网页版完成安全确认，仍可先创建 Bot，发首条消息时会自动重试连接。": "Muse cloud VM may need security verification on the web first. You can still create this bot and it will retry when you send your first message.",
   "暂未读取到历史会话，Bot 创建后将在发送第一条消息时自动初始化会话。": "No existing conversation found yet. After creating the bot, a conversation will initialize automatically on your first message.",
-  "账号下 Bot（{0}/{1}）": "Account bots ({0}/{1})"
+  "账号下 Bot（{0}/{1}）": "Account bots ({0}/{1})",
+  "独立网络代理": "In-App Proxy",
+  "仅作用于 Cue 与 Muse，可选填写本地代理端口": "Used only by Cue & Muse; optional local proxy port",
+  "填写本机代理端口后，仅让 Cue 与 Muse 走独立代理通道，不影响系统其他应用。": "Enter a local proxy port to route only Cue & Muse traffic without affecting other apps.",
+  "清除搜索": "Clear search",
+  "关闭提示": "Dismiss notice"
 };

@@ -310,13 +310,13 @@ export function ChatScreen({ route, navigation }: Props) {
     >
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.nav} testID="chat-header">
-          <Pressable style={styles.navIcon} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
+          <Pressable style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
             <BackIcon size={17} color={C.text} />
           </Pressable>
 
           <View style={styles.navCenter}>
             <Pressable
-              style={styles.chatId}
+              style={({ pressed }) => [styles.chatId, pressed && styles.navPressed]}
               onPress={() => (isGroup ? setDetailsOpen(true) : setBotOpen(true))}
               accessibilityRole="button"
               accessibilityLabel={t("打开 {0}", {"0": thread.name})}
@@ -346,7 +346,7 @@ export function ChatScreen({ route, navigation }: Props) {
           </View>
 
           <Pressable
-            style={styles.navIcon}
+            style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
             onPress={() => (isGroup ? setDetailsOpen(true) : navigation.navigate('ChatSettings', { threadId: thread.id }))}
             accessibilityLabel={isGroup ? t("群组详情") : t("会话详情")}
           >
@@ -384,6 +384,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   accessibilityRole="button"
                   accessibilityLabel={thread.name}
                   hitSlop={8}
+                  style={({ pressed }) => [styles.emptyHeroStage, pressed && styles.emptyHeroStagePressed]}
                 >
                   <BotAvatar
                     shape={bot?.shape}
@@ -394,7 +395,7 @@ export function ChatScreen({ route, navigation }: Props) {
                     animated
                     active={thread.typing}
                     reactionKey={avatarReaction}
-                    ringColor={C.bg}
+                    ringColor={C.cardRaised}
                   />
                 </Pressable>
               )}
@@ -417,9 +418,10 @@ export function ChatScreen({ route, navigation }: Props) {
                     key={promptText}
                     accessibilityRole="button"
                     onPress={() => delivery({ text: promptText })}
-                    style={({ pressed }) => [styles.starterChip, pressed && { opacity: 0.65 }]}
+                    style={({ pressed }) => [styles.starterChip, pressed && { opacity: 0.68, transform: [{ scale: 0.99 }] }]}
                   >
                     <Text style={styles.starterChipText}>{promptText}</Text>
+                    <Text style={styles.starterChipArrow}>›</Text>
                   </Pressable>
                 ))}
               </View>
@@ -551,6 +553,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
     boxShadow: '0px 3px 12px rgba(0,0,0,0.04)',
   },
+  navPressed: { opacity: 0.72, transform: [{ scale: 0.96 }] },
   chatId: {
     flexShrink: 1, minWidth: 0, maxWidth: '100%', minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 7,
     paddingHorizontal: 11, paddingVertical: 6, borderRadius: 22,
@@ -569,19 +572,37 @@ const useStyles = themedStyles(({ C, INK }) => ({
   event: { marginBottom: 6, color: INK.faint, fontSize: 12, textAlign: 'center' },
   time: { marginBottom: 20, color: INK.meta, fontSize: 12, textAlign: 'center' },
   emptyHero: { alignItems: 'center', paddingTop: 28, paddingBottom: 12, paddingHorizontal: 14, gap: 8 },
-  emptyTitle: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3, marginTop: 4 },
-  emptySub: { color: INK.quiet, fontSize: 12.5, fontWeight: '500', marginTop: -2 },
-  empty: { color: INK.quiet, fontSize: 12.5, lineHeight: 18.5, textAlign: 'center', maxWidth: 270 },
-  starterList: { width: '100%', gap: 7, marginTop: 12 },
-  starterChip: {
-    paddingHorizontal: 13,
-    paddingVertical: 10,
-    borderRadius: 13,
+  emptyHeroStage: {
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
+    boxShadow: '0px 6px 18px rgba(15,23,42,0.06)',
   },
-  starterChipText: { color: C.text, fontSize: 13, fontWeight: '500' },
+  emptyHeroStagePressed: { transform: [{ scale: 0.94 }], opacity: 0.88 },
+  emptyTitle: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3, marginTop: 4 },
+  emptySub: { color: INK.quiet, fontSize: 12.5, fontWeight: '500', marginTop: -2 },
+  empty: { color: INK.quiet, fontSize: 12.5, lineHeight: 18.5, textAlign: 'center', maxWidth: 270 },
+  starterList: { width: '100%', gap: 8, marginTop: 12 },
+  starterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    boxShadow: '0px 2px 8px rgba(15,23,42,0.03)',
+  },
+  starterChipText: { flex: 1, color: C.text, fontSize: 13, fontWeight: '500' },
+  starterChipArrow: { color: INK.quiet, fontSize: 16, fontWeight: '500' },
   checkpointCard: {
     marginTop: 4,
     marginBottom: 12,
@@ -613,12 +634,17 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bubbleWrap: { flexShrink: 1, maxWidth: '92%', alignItems: 'flex-start' },
   bubbleWrapUser: { alignItems: 'flex-end', maxWidth: '82%' },
 
-  bubble: { maxWidth: '100%', paddingVertical: 12, paddingHorizontal: 14, borderRadius: 19 },
+  bubble: { maxWidth: '100%', paddingVertical: 11.5, paddingHorizontal: 14, borderRadius: 20 },
   bubbleBot: {
+    borderBottomLeftRadius: 6,
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line,
-    boxShadow: '0px 2px 5px rgba(0,0,0,0.025)',
+    boxShadow: '0px 2px 8px rgba(15,23,42,0.035)',
   },
-  bubbleUser: { backgroundColor: C.text },
+  bubbleUser: {
+    borderBottomRightRadius: 6,
+    backgroundColor: C.text,
+    boxShadow: '0px 2px 8px rgba(15,23,42,0.08)',
+  },
   bubbleGroup: { maxWidth: '100%' },
   bubbleBotText: { color: C.text, fontSize: 16, lineHeight: 23 },
   bubbleUserText: { color: C.bg, fontSize: 16, lineHeight: 23 },
@@ -650,8 +676,21 @@ const useStyles = themedStyles(({ C, INK }) => ({
   tapbackEmoji: { fontSize: 11 },
   tapbackCount: { color: INK.quiet, fontSize: 10 },
 
-  typing: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 7 },
-  typingLabel: { flexShrink: 1, color: INK.quiet, fontSize: 12 },
+  typing: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginBottom: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    boxShadow: '0px 2px 6px rgba(15,23,42,0.03)',
+  },
+  typingLabel: { flexShrink: 1, color: INK.quiet, fontSize: 12, fontWeight: '500' },
 }), false);
 /** Friendly label for the tool a bot is running, without raw MCP names. */
 function toolLabel(tool: string): string {

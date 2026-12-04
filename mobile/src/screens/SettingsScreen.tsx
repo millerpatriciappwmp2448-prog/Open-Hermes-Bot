@@ -90,7 +90,7 @@ export function SettingsScreen() {
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollBody}>
         <Pressable style={({ pressed }) => [styles.connection, pressed && styles.pressed]} onPress={() => navigation.navigate('Connection')}>
-          <Bloub shape="cercle" color="#8b5cf6" size={32} />
+          <Bloub shape="cercle" color="#8b5cf6" size={34} />
           <View style={styles.connectionCopy}>
             <Text style={styles.connectionName}>{prefs.host || t('你的 Hermes 服务器')}</Text>
             <Text style={styles.connectionMeta}>
@@ -103,14 +103,14 @@ export function SettingsScreen() {
                     : t("未连接 · 当前为演示模式")}
             </Text>
           </View>
-          <View style={styles.connectionState}>
+          <View style={[styles.connectionState, connection.status === 'connected' && styles.connectionStateOnline]}>
             <View
               style={[
                 styles.stateDot,
                 connection.status !== 'connected' && styles.stateDotOff,
               ]}
             />
-            <Text style={styles.stateText}>{t("桥接服务")}</Text>
+            <Text style={[styles.stateText, connection.status === 'connected' && styles.stateTextOnline]}>{t("桥接服务")}</Text>
           </View>
           <ChevronIcon />
         </Pressable>
@@ -131,14 +131,14 @@ export function SettingsScreen() {
                 : t('Cue · Muse · Codex 账号与智能体')}
             </Text>
           </View>
-          <View style={styles.connectionState}>
+          <View style={[styles.connectionState, nativeBotCount > 0 && styles.connectionStateOnline]}>
             <View
               style={[
                 styles.stateDot,
                 nativeBotCount === 0 && styles.stateDotOff,
               ]}
             />
-            <Text style={styles.stateText}>
+            <Text style={[styles.stateText, nativeBotCount > 0 && styles.stateTextOnline]}>
               {connection.status === 'connected' && relayReadyCount > 0
                 ? t('跨空间就绪')
                 : nativeBotCount > 0
@@ -186,7 +186,7 @@ export function SettingsScreen() {
         <View style={styles.group}>
           <Pressable
             ref={languageTriggerRef}
-            style={styles.row}
+            style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
             accessibilityRole="button"
             accessibilityLabel={t('界面语言')}
             accessibilityValue={{ text: selectedLanguage.label }}
@@ -303,7 +303,7 @@ function Row({
   const { styles } = useStyles();
   return (
     <Pressable
-      style={[styles.row, line && styles.line]}
+      style={({ pressed }) => [styles.row, line && styles.line, pressed && onPress && styles.rowPressed]}
       onPress={onPress}
       disabled={!onPress}
       accessibilityRole={onPress ? 'button' : undefined}
@@ -351,29 +351,46 @@ const useStyles = themedStyles(({ C, INK }) => ({
   connectionCopy: { flex: 1, gap: 2 },
   connectionName: { color: C.text, fontSize: 14, fontWeight: '600', letterSpacing: -0.14 },
   connectionMeta: { color: INK.quiet, fontSize: 10 },
-  connectionState: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  connectionState: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.field,
+  },
+  connectionStateOnline: {
+    backgroundColor: '#10b98118',
+  },
   stateDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#10b981' },
   stateDotOff: { backgroundColor: INK.label, opacity: 0.55 },
-  stateText: { color: INK.quiet, fontSize: 9 },
+  stateText: { color: INK.quiet, fontSize: 9.5, fontWeight: '600' },
+  stateTextOnline: { color: '#059669' },
 
   groupLabel: {
-    paddingTop: 10,
-    paddingHorizontal: 5,
-    paddingBottom: 3,
+    paddingTop: 12,
+    paddingHorizontal: 6,
+    paddingBottom: 4,
     color: INK.label,
-    fontSize: 8,
+    fontSize: 8.5,
     fontWeight: '600',
     letterSpacing: 1.04,
     textTransform: 'uppercase',
   },
   group: {
     overflow: 'hidden',
-    borderRadius: 14,
+    borderRadius: 16,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
-  row: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 11 },
+  row: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 13 },
+  rowPressed: { backgroundColor: C.field },
   line: { borderTopWidth: 1, borderTopColor: C.hairline },
   rowName: { color: C.text, fontSize: 12, fontWeight: '500' },
   rowValue: { marginLeft: 'auto', color: INK.quiet, fontSize: 11 },

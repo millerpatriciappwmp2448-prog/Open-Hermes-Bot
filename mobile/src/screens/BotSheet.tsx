@@ -143,6 +143,7 @@ export function BotSheet({
             accessibilityRole="button"
             accessibilityLabel={name.trim() || bot.name}
             hitSlop={8}
+            style={({ pressed }) => [styles.facePedestal, pressed && styles.facePedestalPressed]}
           >
             <BotAvatar
               shape={shape}
@@ -152,7 +153,7 @@ export function BotSheet({
               size={72}
               animated
               reactionKey={previewReaction}
-              ringColor={C.sheet}
+              ringColor={C.cardRaised}
             />
           </Pressable>
         </View>
@@ -319,19 +320,43 @@ const useStyles = themedStyles(({ C, INK }) => ({
   scroll: { flexShrink: 1 },
   body: { paddingTop: 6, paddingHorizontal: 12, paddingBottom: 18 },
   face: { alignItems: 'center', paddingVertical: 10 },
-  shapeGrid: { flexDirection: 'row', gap: 4 },
+  facePedestal: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  facePedestalPressed: { transform: [{ scale: 0.94 }], opacity: 0.88 },
+  shapeGrid: { flexDirection: 'row', gap: 5 },
   shapeOption: {
     flex: 1,
     aspectRatio: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 9,
+    borderRadius: 11,
     backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: 'transparent',
   },
-  shapeOn: { backgroundColor: C.field2, borderWidth: 1, borderColor: C.strongBorder },
-  colorGrid: { flexDirection: 'row', gap: 8, paddingHorizontal: 2 },
+  shapeOn: {
+    backgroundColor: C.field2,
+    borderColor: C.strongBorder,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+  },
+  colorGrid: { flexDirection: 'row', gap: 9, paddingHorizontal: 2, paddingVertical: 2 },
   dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: C.border },
-  dotOn: { borderWidth: 2, borderColor: C.paper },
+  dotOn: { borderWidth: 2.5, borderColor: C.paper, transform: [{ scale: 1.14 }] },
   buttons: { marginTop: 16 },
   error: { color: C.red, fontSize: 11, lineHeight: 16, marginBottom: 8 },
   gap: { height: 8 },

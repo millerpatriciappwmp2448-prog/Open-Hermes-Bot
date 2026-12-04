@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import * as Clipboard from 'expo-clipboard';
 import { Page } from '../components/Page';
 import { Card, Hint, PrimaryButton, SectionLabel } from '../components/UI';
 import { Bloub } from '../components/Bloub';
@@ -32,7 +31,6 @@ import {
 import {
   DEFAULT_NATIVE_PROXY_CONFIG,
   formatNativeProxyAddress,
-  formatRuleProxySnippet,
   parseNativeProxyInput,
   readNativeProxyConfig,
   saveNativeProxyConfig,
@@ -509,13 +507,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       setProxySaving(false);
     }
   }, [proxyInput, proxySaving, proxyScheme]);
-
-  const copySplitRules = useCallback(async (format: 'clash' | 'surge' | 'qx', label: string) => {
-    const snippet = formatRuleProxySnippet(format);
-    await Clipboard.setStringAsync(snippet);
-    setProxyError('');
-    setProxyFeedback(t('已复制 {0} 分流规则，粘贴到代理工具规则模式即可免开全局。', { '0': label }));
-  }, []);
 
   const grouped = (provider: NativeProvider) => accounts.filter(account => account.provider === provider);
   const cueRows = grouped('cue');
@@ -1287,8 +1278,17 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
         </View>
 
         {accountStatusMessage ? (
-          <View style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12, backgroundColor: '#f59e0b16', borderWidth: 1, borderColor: '#f59e0b38' }}>
-            <Text accessibilityRole="alert" style={{ color: '#d97706', fontSize: 12, lineHeight: 17 }}>{accountStatusMessage}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12, backgroundColor: '#f59e0b16', borderWidth: 1, borderColor: '#f59e0b38' }}>
+            <Text accessibilityRole="alert" style={{ flex: 1, color: '#d97706', fontSize: 12, lineHeight: 17 }}>{accountStatusMessage}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('关闭提示')}
+              hitSlop={8}
+              onPress={() => setAccountStatusMessage('')}
+              style={({ pressed }) => ({ paddingHorizontal: 5, paddingVertical: 2, opacity: pressed ? 0.6 : 1 })}
+            >
+              <Text style={{ color: '#d97706', fontSize: 14, fontWeight: '600' }}>×</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -1419,12 +1419,12 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: proxyConfig.enabled ? '#2563eb' : '#10b981' }} />
             <View style={{ flex: 1, gap: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={{ color: C.text, fontSize: 13.5, fontWeight: '600' }}>
-                {t('规则分流与独立网络代理')}
+                {t('独立网络代理')}
               </Text>
               <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
                 {proxyConfig.enabled
                   ? t('仅本应用代理已启用 · {0}', { '0': formatNativeProxyAddress(proxyConfig) })
-                  : t('免开全局代理 · 已优化规则模式，可点此复制分流或填本地端口')}
+                  : t('仅作用于 Cue 与 Muse，可选填写本地代理端口')}
               </Text>
             </View>
             <View style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: proxyConfig.enabled ? bluePillBg : subtlePillBg }}>
@@ -1437,40 +1437,10 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
           {proxyExpanded ? (
             <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, padding: 13, gap: 10 }}>
               <Text style={{ color: C.text2, fontSize: 12, lineHeight: 17 }}>
-                {t('无需再开系统全局代理：可直接复制下方域名分流规则到规则模式，或填写本机代理端口，仅让 Cue 与 Muse 走独立代理通道。')}
+                {t('填写本机代理端口后，仅让 Cue 与 Muse 走独立代理通道，不影响系统其他应用。')}
               </Text>
 
-              <View style={{ gap: 6 }}>
-                <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('方式一：一键复制规则模式分流（推荐）')}</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => void copySplitRules('clash', 'Clash / Stash')}
-                    style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
-                  >
-                    <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('复制 Clash / Stash 规则')}</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => void copySplitRules('surge', 'Shadowrocket / Surge')}
-                    style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
-                  >
-                    <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>{t('复制 Shadowrocket / Surge')}</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => void copySplitRules('qx', 'Quantumult X')}
-                    style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
-                  >
-                    <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>{t('复制 Quantumult X')}</Text>
-                  </Pressable>
-                </View>
-              </View>
-
-              <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line }} />
-
               <View style={{ gap: 8 }}>
-                <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('方式二：应用内独立代理（仅作用于 Cue / Muse）')}</Text>
                 <View style={{ flexDirection: 'row', gap: 6 }}>
                   {(['http', 'socks5'] as const).map(item => {
                     const selected = proxyScheme === item;
