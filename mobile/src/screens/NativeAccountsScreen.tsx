@@ -43,6 +43,7 @@ import { useAppNavigation } from '../nav';
 import { useTheme } from '../theme';
 import { mergeCodexSidebar, orderCodexSidebar } from '../codexSupervisor';
 import type { CodexSidebar, CodexSupervisorStatus } from '../codexSupervisor';
+import { departmentAccent, readDepartments, sameDepartmentName } from '../departments';
 
 type AccountRow = Awaited<ReturnType<typeof readNativeAccountDirectory>>[number];
 type AccountFilter = 'all' | 'cue' | 'muse' | 'codex';
@@ -82,6 +83,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const [confirmSignOutKey, setConfirmSignOutKey] = useState<string | null>(null);
   const [accountStatusMessage, setAccountStatusMessage] = useState('');
   const [draft, setDraft] = useState<BotDraft | null>(null);
+  const [departmentOptions, setDepartmentOptions] = useState<string[]>([]);
   const [savingDraft, setSavingDraft] = useState(false);
   const [draftError, setDraftError] = useState('');
   const [draftErrorAccountKey, setDraftErrorAccountKey] = useState('');
@@ -198,6 +200,15 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       codexStatusPending.current = null;
     };
   }, [codexScope]);
+
+  useEffect(() => {
+    if (!draft) return;
+    let active = true;
+    void readDepartments(bots)
+      .then(list => { if (active) setDepartmentOptions(list); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [bots, draft?.provider, draft?.accountId, draft?.agentId]);
 
   useEffect(() => {
     void refreshCodexChats();
@@ -604,6 +615,48 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             fontSize: 13.5,
           }}
         />
+        {departmentOptions.length > 0 ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {currentDraft.section.trim() ? (
+              <Pressable
+                disabled={savingDraft}
+                accessibilityRole="button"
+                accessibilityLabel={t('未分配部门')}
+                onPress={() => setDraft(current => current ? { ...current, section: '' } : current)}
+                style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 99, backgroundColor: subtlePillBg, borderWidth: 1, borderColor: C.line }}
+              >
+                <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('未分配部门')}</Text>
+              </Pressable>
+            ) : null}
+            {departmentOptions.map(dept => {
+              const active = sameDepartmentName(currentDraft.section, dept);
+              const accent = departmentAccent(dept);
+              return (
+                <Pressable
+                  key={dept}
+                  disabled={savingDraft}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setDraft(current => current ? { ...current, section: active ? '' : dept } : current)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                    paddingHorizontal: 9,
+                    paddingVertical: 5,
+                    borderRadius: 99,
+                    backgroundColor: active ? `${accent}20` : subtlePillBg,
+                    borderWidth: 1,
+                    borderColor: active ? accent : C.line,
+                  }}
+                >
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: accent }} />
+                  <Text style={{ color: active ? accent : C.text2, fontSize: 11.5, fontWeight: active ? '700' : '500' }}>{dept}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <Pressable
             testID="bot-avatar-style-brand"

@@ -26,6 +26,7 @@ import { Card, Hint, PrimaryButton, SectionLabel } from '../components/UI';
 import { t, useTranslation } from '../i18n';
 import { useTheme } from '../theme';
 import { useStore } from '../store';
+import { normalizeDepartmentName, registerDepartment } from '../departments';
 
 const CUE_ACCOUNT_KEY = 'hermes.cue.account.v1';
 const CUE_ACCOUNTS_KEY = 'hermes.cue.accounts';
@@ -648,13 +649,17 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       accountSaveQueue.current = accountSaveQueue.current.then(() => SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(next))).catch(() => setError(t('设置未保存，请重试。')));
       const agent = next.agents.find(row => row.id === agentId);
       if (agent) {
+        const cleanSection = normalizeDepartmentName(agent.section) || undefined;
         accountSaveQueue.current = accountSaveQueue.current.then(() => updateNativeAgentPresentation('cue', current.accountId, agentId, {
           name: agent.displayName || agent.name,
-          section: agent.section,
+          section: cleanSection,
           avatarColor: agent.avatarColor,
           avatarShape: agent.avatarShape,
           avatarStyle: agent.avatarStyle,
-        })).then(() => reloadNativeBindings()).catch(() => setError(t('设置未保存，请重试。')));
+        })).then(async () => {
+          if (cleanSection) await registerDepartment(cleanSection);
+          await reloadNativeBindings();
+        }).catch(() => setError(t('设置未保存，请重试。')));
       }
       return next;
     });
@@ -789,7 +794,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
             </View>
             {editing ? <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: C.line }}>
               <TextInput value={agent.displayName ?? agent.name} onChangeText={value => updateAgent(agent.id, { displayName: value })} placeholder={t('智能体名称')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
-              <TextInput value={agent.section || ''} onChangeText={value => updateAgent(agent.id, { section: value.trim() || undefined })} placeholder={t('部门 / 分组')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
+              <TextInput value={agent.section || ''} onChangeText={value => updateAgent(agent.id, { section: value || undefined })} placeholder={t('部门 / 分组')} placeholderTextColor={C.text2} style={{ padding: 9, color: C.text, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, borderRadius: 10 }} />
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Pressable accessibilityRole="button" onPress={() => updateAgent(agent.id, { avatarStyle: 'brand' })} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, borderRadius: 10, backgroundColor: avatarStyle === 'brand' ? bluePillBg : C.bg, borderWidth: 1, borderColor: avatarStyle === 'brand' ? bluePillInk : C.line }}>
                   <PlatformIconTile kind="cue" size={20} ringColor={C.bg} />

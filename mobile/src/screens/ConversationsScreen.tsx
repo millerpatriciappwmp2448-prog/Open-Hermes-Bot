@@ -1,16 +1,23 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
-import { PlusIcon, SearchIcon, SettingsIcon } from '../components/Icons';
+import { CheckIcon, ChevronIcon, PlusIcon, SearchIcon, SettingsIcon } from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
 import { Sheet } from '../components/Sheet';
 import { ConfirmBlock, Row, SheetHeader } from '../components/UI';
+import {
+  departmentAccent,
+  normalizeDepartmentName,
+  readCollapsedSections,
+  readDepartments,
+  sameDepartmentName,
+  writeCollapsedSections,
+} from '../departments';
 import { NewAgentSheet } from './NewAgentSheet';
 import type { Thread } from '../data';
 import { useStore } from '../store';
@@ -19,7 +26,6 @@ import { themedStyles } from '../theme';
 
 type SectionState = Record<string, boolean>; // section name -> collapsed
 type WorkspaceFilter = 'all' | 'hermes' | 'cue' | 'muse' | 'group';
-const COLLAPSED_SECTIONS_KEY = 'hermes.mobile.collapsed-sections';
 
 /**
  * What a person opens the app on: the bots they keep close, and the
@@ -30,37 +36,47 @@ export function ConversationsScreen() {
   const { styles, C, INK, scheme } = useStyles();
   useTranslation();
   const insets = useSafeAreaInsets();
+  const focused = useIsFocused();
   const navigation = useAppNavigation();
-  const { bots, threads, botById, togglePin, markRead, markUnread, removeThread } =
+  const { bots, threads, botById, togglePin, markRead, markUnread, removeThread, updateBot } =
     useStore();
   const [query, setQuery] = useState('');
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter>('all');
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [creating, setCreating] = useState(false);
   const [menu, setMenu] = useState<Thread | null>(null);
+  const [pickingDepartment, setPickingDepartment] = useState(false);
+  const [departmentChoices, setDepartmentChoices] = useState<string[]>([]);
+  const [assigningDepartment, setAssigningDepartment] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Thread | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [collapsed, setCollapsed] = useState<SectionState>({});
 
   useEffect(() => {
+    if (!focused) return;
     let active = true;
-    void SecureStore.getItemAsync(COLLAPSED_SECTIONS_KEY).then(raw => {
-      if (!active || !raw) return;
-      try {
-        const value = JSON.parse(raw) as unknown;
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-        setCollapsed(Object.fromEntries(Object.entries(value).filter(([, collapsed]) => collapsed === true)));
-      } catch {
-        // A corrupted preference should not affect the conversation list.
-      }
-    }).catch(() => undefined);
+    void readCollapsedSections().then(saved => {
+      if (active) setCollapsed(saved);
+    });
     return () => { active = false; };
-  }, []);
+  }, [focused]);
+
+  useEffect(() => {
+    if (!menu || menu.kind !== 'bot') return;
+    let active = true;
+    void readDepartments(bots)
+      .then(list => { if (active) setDepartmentChoices(list); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [menu, bots]);
 
   function closeMenu() {
-    if (deleting) return;
-    setMenu(null); setConfirmDelete(null); setDeleteError('');
+    if (deleting || assigningDepartment) return;
+    setMenu(null);
+    setPickingDepartment(false);
+    setConfirmDelete(null);
+    setDeleteError('');
   }
 
   const needle = query.trim().toLowerCase();
@@ -124,30 +140,52 @@ export function ConversationsScreen() {
     [needle, visibleThreads],
   );
 
+  const sectionOf = (thread: Thread): string =>
+    normalizeDepartmentName(thread.section || (thread.kind === 'bot' ? botById(thread.botId)?.section : ''));
+
   // Group recent threads by section
   const sections = useMemo(() => {
     const grouped: Record<string, Thread[]> = {};
     const unsectioned: Thread[] = [];
 
     for (const thread of recent) {
-      if (thread.section) {
-        if (!grouped[thread.section]) grouped[thread.section] = [];
-        grouped[thread.section].push(thread);
+      const sectionName = sectionOf(thread);
+      if (sectionName) {
+        if (!grouped[sectionName]) grouped[sectionName] = [];
+        grouped[sectionName].push(thread);
       } else {
         unsectioned.push(thread);
       }
     }
 
-    return { grouped, unsectioned, names: Object.keys(grouped).sort() };
-  }, [recent]);
+    return {
+      grouped,
+      unsectioned,
+      names: Object.keys(grouped).sort((left, right) => left.localeCompare(right)),
+    };
+  }, [recent, bots]);
 
   function toggleSection(name: string) {
     setCollapsed(prev => {
       const next = { ...prev, [name]: !prev[name] };
       if (!next[name]) delete next[name];
-      void SecureStore.setItemAsync(COLLAPSED_SECTIONS_KEY, JSON.stringify(next)).catch(() => undefined);
+      void writeCollapsedSections(next);
       return next;
     });
+  }
+
+  async function assignMenuDepartment(section: string) {
+    if (!menu || menu.kind !== 'bot' || assigningDepartment) return;
+    setAssigningDepartment(true);
+    try {
+      await updateBot(menu.botId, { section });
+      setPickingDepartment(false);
+      setMenu(null);
+    } catch (error) {
+      Alert.alert(error instanceof Error ? error.message : t('部门分配失败，请重试。'));
+    } finally {
+      setAssigningDepartment(false);
+    }
   }
 
   function faceOf(thread: Thread, size = 38) {
@@ -316,133 +354,179 @@ export function ConversationsScreen() {
       ) : null}
 
       <ScrollView style={styles.recent} contentContainerStyle={styles.recentBody}>
-        {sections.names.map((sectionName) => (
-          <View key={sectionName} style={styles.section}>
-            <Pressable
-              style={({ pressed }) => [styles.sectionHeader, pressed && styles.sectionHeaderPressed]}
-              onPress={() => toggleSection(sectionName)}
-            >
-              <Text style={styles.sectionChevron}>{collapsed[sectionName] ? '›' : '⌄'}</Text>
-              <Text style={styles.sectionName}>{sectionName}</Text>
-              <Text style={styles.sectionCount}>{sections.grouped[sectionName].length}</Text>
-            </Pressable>
-            {!collapsed[sectionName] && sections.grouped[sectionName].map((thread, idx) => (
-              <View key={thread.id}>
-                {idx > 0 ? <View style={styles.threadDivider} /> : null}
-                <SwipeRow
-                  left={{
-                    label: thread.pinned ? t("取消置顶") : t("置顶"),
-                    glyph: '⌖',
-                    onPress: () => void changePin(thread.id),
-                  }}
-                  right={{
-                    label: thread.unread ? t("已读") : t("未读"),
-                    glyph: thread.unread ? '✓' : '●',
-                    onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
-                  }}
-                >
-                  <Pressable
-                    style={({ pressed }) => [styles.thread, pressed && styles.threadPressed]}
-                    onPress={() => open(thread)}
-                    onLongPress={() => setMenu(thread)}
-                    delayLongPress={260}
-                  >
-                    <View style={styles.avatarWrap}>
-                      {faceOf(thread)}
-                      {thread.unread ? <View style={styles.unread} /> : null}
-                    </View>
-                    <View style={styles.threadCopy}>
-                      <View style={styles.threadTop}>
-                        <View style={styles.threadTitleGroup}>
-                          <Text numberOfLines={1} style={styles.threadTitleText}>
-                            <Text style={[styles.threadName, thread.unread && styles.threadNameUnread]}>{thread.name}</Text>
-                            {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
-                          </Text>
-                          {(() => {
-                            const badge = threadBadge(thread);
-                            return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
-                          })()}
+        {sections.names.map((sectionName) => {
+          const items = sections.grouped[sectionName];
+          const isCollapsed = !needle && Boolean(collapsed[sectionName]);
+          const accent = departmentAccent(sectionName);
+          const hasActivity = items.some(item => item.unread || item.typing);
+          return (
+            <View key={sectionName} style={styles.section}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: !isCollapsed }}
+                accessibilityLabel={sectionName}
+                style={({ pressed }) => [styles.sectionHeader, pressed && styles.sectionHeaderPressed]}
+                onPress={() => toggleSection(sectionName)}
+              >
+                <View style={[styles.sectionChevronWrap, !isCollapsed && styles.sectionChevronOpen]}>
+                  <ChevronIcon size={11} color={INK.quiet} />
+                </View>
+                <View style={[styles.sectionDotHalo, { backgroundColor: `${accent}24` }]}>
+                  <View style={[styles.sectionDot, { backgroundColor: accent }]} />
+                </View>
+                <Text numberOfLines={1} style={styles.sectionDeptName}>{sectionName}</Text>
+                {isCollapsed ? (
+                  <View style={styles.sectionCollapsedRight}>
+                    {hasActivity ? <View style={styles.sectionActivityDot} /> : null}
+                    <View style={styles.sectionMiniAvatars}>
+                      {items.slice(0, 3).map((item, idx) => (
+                        <View
+                          key={item.id}
+                          style={[styles.sectionMiniAvatar, idx > 0 && styles.sectionMiniAvatarOverlap]}
+                        >
+                          {faceOf(item, 18)}
                         </View>
-                        <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{thread.time}</Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.threadPreview,
-                          thread.unread && styles.threadPreviewUnread,
-                          thread.typing && styles.threadPreviewTyping,
-                        ]}
-                        numberOfLines={2}
-                      >
-                        {thread.preview}
-                      </Text>
+                      ))}
                     </View>
-                  </Pressable>
-                </SwipeRow>
-              </View>
-            ))}
-          </View>
-        ))}
+                  </View>
+                ) : null}
+                <View style={[styles.sectionCountPill, { backgroundColor: `${accent}1c` }]}>
+                  <Text style={[styles.sectionCountPillText, { color: accent }]}>{items.length}</Text>
+                </View>
+              </Pressable>
+              {!isCollapsed && (
+                <View style={styles.sectionCard}>
+                  {items.map((thread, idx) => (
+                    <View key={thread.id}>
+                      {idx > 0 ? <View style={styles.threadDivider} /> : null}
+                      <SwipeRow
+                        left={{
+                          label: thread.pinned ? t("取消置顶") : t("置顶"),
+                          glyph: '⌖',
+                          onPress: () => void changePin(thread.id),
+                        }}
+                        right={{
+                          label: thread.unread ? t("已读") : t("未读"),
+                          glyph: thread.unread ? '✓' : '●',
+                          onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
+                        }}
+                      >
+                        <Pressable
+                          style={({ pressed }) => [styles.thread, pressed && styles.threadPressed]}
+                          onPress={() => open(thread)}
+                          onLongPress={() => setMenu(thread)}
+                          delayLongPress={260}
+                        >
+                          <View style={styles.avatarWrap}>
+                            {faceOf(thread)}
+                            {thread.unread ? <View style={styles.unread} /> : null}
+                          </View>
+                          <View style={styles.threadCopy}>
+                            <View style={styles.threadTop}>
+                              <View style={styles.threadTitleGroup}>
+                                <Text numberOfLines={1} style={styles.threadTitleText}>
+                                  <Text style={[styles.threadName, thread.unread && styles.threadNameUnread]}>{thread.name}</Text>
+                                  {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
+                                </Text>
+                                {(() => {
+                                  const badge = threadBadge(thread);
+                                  return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
+                                })()}
+                              </View>
+                              <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{thread.time}</Text>
+                            </View>
+                            <Text
+                              style={[
+                                styles.threadPreview,
+                                thread.unread && styles.threadPreviewUnread,
+                                thread.typing && styles.threadPreviewTyping,
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {thread.preview}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      </SwipeRow>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+          );
+        })}
 
         {sections.unsectioned.length > 0 && (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionName}>{t("最近")}</Text>
-              <Text style={styles.sectionCount}>{sections.unsectioned.length}</Text>
-            </View>
-            {sections.unsectioned.map((thread, idx) => (
-              <View key={thread.id}>
-                {idx > 0 ? <View style={styles.threadDivider} /> : null}
-                <SwipeRow
-                  left={{
-                    label: thread.pinned ? t("取消置顶") : t("置顶"),
-                    glyph: '⌖',
-                    onPress: () => void changePin(thread.id),
-                  }}
-                  right={{
-                    label: thread.unread ? t("已读") : t("未读"),
-                    glyph: thread.unread ? '✓' : '●',
-                    onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
-                  }}
-                >
-                  <Pressable
-                    style={({ pressed }) => [styles.thread, pressed && styles.threadPressed]}
-                    onPress={() => open(thread)}
-                    onLongPress={() => setMenu(thread)}
-                    delayLongPress={260}
-                  >
-                    <View style={styles.avatarWrap}>
-                      {faceOf(thread)}
-                      {thread.unread ? <View style={styles.unread} /> : null}
-                    </View>
-                    <View style={styles.threadCopy}>
-                      <View style={styles.threadTop}>
-                        <View style={styles.threadTitleGroup}>
-                          <Text numberOfLines={1} style={styles.threadTitleText}>
-                            <Text style={[styles.threadName, thread.unread && styles.threadNameUnread]}>{thread.name}</Text>
-                            {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
-                          </Text>
-                          {(() => {
-                            const badge = threadBadge(thread);
-                            return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
-                          })()}
-                        </View>
-                        <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{thread.time}</Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.threadPreview,
-                          thread.unread && styles.threadPreviewUnread,
-                          thread.typing && styles.threadPreviewTyping,
-                        ]}
-                        numberOfLines={2}
-                      >
-                        {thread.preview}
-                      </Text>
-                    </View>
-                  </Pressable>
-                </SwipeRow>
+              {sections.names.length > 0 ? (
+                <View style={styles.sectionDotHaloMuted}>
+                  <View style={styles.sectionDotMuted} />
+                </View>
+              ) : null}
+              <Text style={[styles.sectionName, sections.names.length > 0 && styles.sectionDeptName]}>
+                {t("最近")}
+              </Text>
+              <View style={styles.sectionCountPill}>
+                <Text style={styles.sectionCountPillText}>{sections.unsectioned.length}</Text>
               </View>
-            ))}
+            </View>
+            <View style={sections.names.length > 0 ? styles.sectionCard : undefined}>
+              {sections.unsectioned.map((thread, idx) => (
+                <View key={thread.id}>
+                  {idx > 0 ? <View style={styles.threadDivider} /> : null}
+                  <SwipeRow
+                    left={{
+                      label: thread.pinned ? t("取消置顶") : t("置顶"),
+                      glyph: '⌖',
+                      onPress: () => void changePin(thread.id),
+                    }}
+                    right={{
+                      label: thread.unread ? t("已读") : t("未读"),
+                      glyph: thread.unread ? '✓' : '●',
+                      onPress: () => (thread.unread ? markRead(thread.id) : markUnread(thread.id)),
+                    }}
+                  >
+                    <Pressable
+                      style={({ pressed }) => [styles.thread, pressed && styles.threadPressed]}
+                      onPress={() => open(thread)}
+                      onLongPress={() => setMenu(thread)}
+                      delayLongPress={260}
+                    >
+                      <View style={styles.avatarWrap}>
+                        {faceOf(thread)}
+                        {thread.unread ? <View style={styles.unread} /> : null}
+                      </View>
+                      <View style={styles.threadCopy}>
+                        <View style={styles.threadTop}>
+                          <View style={styles.threadTitleGroup}>
+                            <Text numberOfLines={1} style={styles.threadTitleText}>
+                              <Text style={[styles.threadName, thread.unread && styles.threadNameUnread]}>{thread.name}</Text>
+                              {thread.tag ? <Text style={styles.threadTag}> {thread.tag}</Text> : null}
+                            </Text>
+                            {(() => {
+                              const badge = threadBadge(thread);
+                              return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
+                            })()}
+                          </View>
+                          <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{thread.time}</Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.threadPreview,
+                            thread.unread && styles.threadPreviewUnread,
+                            thread.typing && styles.threadPreviewTyping,
+                          ]}
+                          numberOfLines={2}
+                        >
+                          {thread.preview}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  </SwipeRow>
+                </View>
+              ))}
+            </View>
           </View>
         )}
 
@@ -489,12 +573,63 @@ export function ConversationsScreen() {
                 .finally(() => setDeleting(false));
             }}
           />
+        ) : menu && pickingDepartment && menu.kind === 'bot' ? (
+          <>
+            <SheetHeader
+              title={t('调整部门')}
+              sub={menu.name}
+              onClose={() => setPickingDepartment(false)}
+            />
+            <View style={styles.menuBody}>
+              <View style={styles.menuCard}>
+                {[{ id: '', label: t('未分配部门') }, ...departmentChoices.map(name => ({ id: name, label: name }))].map((choice, idx) => {
+                  const currentSection = sectionOf(menu);
+                  const selected = choice.id ? sameDepartmentName(currentSection, choice.id) : !currentSection;
+                  const accent = choice.id ? departmentAccent(choice.id) : '';
+                  return (
+                    <View key={choice.id || 'unassigned'}>
+                      {idx > 0 ? <View style={styles.menuLine} /> : null}
+                      <Pressable
+                        disabled={assigningDepartment || selected}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        onPress={() => void assignMenuDepartment(choice.id)}
+                        style={({ pressed }) => [styles.deptPickerRow, pressed && !selected && styles.threadPressed]}
+                      >
+                        <View
+                          style={[
+                            styles.deptPickerDot,
+                            choice.id
+                              ? { backgroundColor: accent }
+                              : { backgroundColor: INK.quiet, opacity: 0.45 },
+                          ]}
+                        />
+                        <Text style={[styles.deptPickerName, selected && styles.deptPickerNameActive]}>
+                          {choice.label}
+                        </Text>
+                        {selected ? <CheckIcon size={15} color={choice.id ? accent : C.text} /> : null}
+                      </Pressable>
+                    </View>
+                  );
+                })}
+                <View style={styles.menuLine} />
+                <Row
+                  name={t('管理部门…')}
+                  onPress={() => {
+                    setPickingDepartment(false);
+                    setMenu(null);
+                    navigation.navigate('Departments');
+                  }}
+                />
+              </View>
+            </View>
+          </>
         ) : menu ? (
           <>
             <SheetHeader
               title={menu.name}
               sub={menu.kind === 'group' ? menu.subtitle : t("一个智能体，一个会话")}
-              onClose={() => setMenu(null)}
+              onClose={closeMenu}
             />
             <View style={styles.menuBody}>
               <View style={styles.menuCard}>
@@ -515,6 +650,16 @@ export function ConversationsScreen() {
                     setMenu(null);
                   }}
                 />
+                {menu.kind === 'bot' ? (
+                  <>
+                    <View style={styles.menuLine} />
+                    <Row
+                      name={t('调整部门')}
+                      value={sectionOf(menu) || t('未分配部门')}
+                      onPress={() => setPickingDepartment(true)}
+                    />
+                  </>
+                ) : null}
                 <View style={styles.menuLine} />
                 <Row
                   name={t("打开")}
@@ -665,24 +810,94 @@ const useStyles = themedStyles(({ C, INK }) => ({
   pinnedNameActive: { color: C.text, fontWeight: '600' },
 
   recent: { flex: 1 },
-  section: { marginBottom: 8 },
+  section: { marginBottom: 10 },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 6,
-    paddingVertical: 8,
-    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    gap: 7,
+    borderRadius: 10,
   },
-  sectionHeaderPressed: { opacity: 0.6 },
-  sectionChevron: { color: INK.quiet, fontSize: 14, fontWeight: '600', width: 16 },
+  sectionHeaderPressed: { opacity: 0.65, backgroundColor: C.field },
+  sectionChevronWrap: {
+    width: 14,
+    height: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionChevronOpen: { transform: [{ rotate: '90deg' }] },
+  sectionDotHalo: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionDot: { width: 7, height: 7, borderRadius: 3.5 },
+  sectionDotHaloMuted: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.field,
+  },
+  sectionDotMuted: { width: 6, height: 6, borderRadius: 3, backgroundColor: INK.quiet, opacity: 0.55 },
   sectionName: {
     flex: 1,
     color: INK.quiet,
     fontSize: 12,
     fontWeight: '600',
-    letterSpacing: 0.5,
+    letterSpacing: 0.3,
   },
-  recentBody: { paddingHorizontal: 7, paddingTop: 10 },
+  sectionDeptName: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+    letterSpacing: -0.1,
+  },
+  sectionCollapsedRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sectionActivityDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: C.blue },
+  sectionMiniAvatars: { flexDirection: 'row', alignItems: 'center' },
+  sectionMiniAvatar: { borderRadius: 99 },
+  sectionMiniAvatarOverlap: { marginLeft: -5 },
+  sectionCountPill: {
+    minWidth: 22,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 99,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.field,
+  },
+  sectionCountPillText: {
+    color: INK.quiet,
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  sectionCard: {
+    marginTop: 2,
+    borderRadius: 14,
+    backgroundColor: C.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+    overflow: 'hidden',
+  },
+  deptPickerRow: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  deptPickerDot: { width: 8, height: 8, borderRadius: 4 },
+  deptPickerName: { flex: 1, color: C.text, fontSize: 13.5, fontWeight: '500' },
+  deptPickerNameActive: { fontWeight: '700' },
+  recentBody: { paddingHorizontal: 8, paddingTop: 10, paddingBottom: 24 },
   thread: {
     flexDirection: 'row',
     alignItems: 'center',

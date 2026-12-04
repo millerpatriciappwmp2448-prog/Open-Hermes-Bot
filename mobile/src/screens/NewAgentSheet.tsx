@@ -22,6 +22,7 @@ import { useStore } from '../store';
 import { useAppNavigation, type RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
 import { hasNativeSession, nativeQuotaLabel, readNativeGroupCandidates, readNativePickerAgents, type NativeBinding } from '../nativeAgents';
+import { departmentAccent, readDepartments, sameDepartmentName } from '../departments';
 
 /**
  * The create sheet. A bot keeps its own memory, its own session, and the
@@ -57,6 +58,7 @@ export function NewAgentSheet({
   const [members, setMembers] = useState<string[]>([]);
   const [nativeAgents, setNativeAgents] = useState<NativeBinding[]>([]);
   const [nativeGroupBots, setNativeGroupBots] = useState<NativeBinding[]>([]);
+  const [departmentOptions, setDepartmentOptions] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [previewReaction, setPreviewReaction] = useState(0);
@@ -89,8 +91,9 @@ export function NewAgentSheet({
     let current = true;
     void readNativePickerAgents().then(rows => { if (current) setNativeAgents(rows); }).catch(() => { if (current) setNativeAgents([]); });
     void readNativeGroupCandidates().then(rows => { if (current) setNativeGroupBots(rows); }).catch(() => { if (current) setNativeGroupBots([]); });
+    void readDepartments(bots).then(rows => { if (current) setDepartmentOptions(rows); }).catch(() => { if (current) setDepartmentOptions([]); });
     return () => { current = false; };
-  }, [visible, screenFocused]);
+  }, [bots, visible, screenFocused]);
 
   useEffect(() => {
     if (!waitingForNativeLoginReturn.current) return;
@@ -301,6 +304,33 @@ export function NewAgentSheet({
                 autoCorrect={false}
                 returnKeyType="done"
               />
+              {departmentOptions.length > 0 ? (
+                <View style={styles.departmentChips}>
+                  {departmentOptions.map(dept => {
+                    const active = sameDepartmentName(section, dept);
+                    const accent = departmentAccent(dept);
+                    return (
+                      <Pressable
+                        key={dept}
+                        disabled={busy}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => setSection(active ? '' : dept)}
+                        style={({ pressed }) => [
+                          styles.departmentChip,
+                          active && { backgroundColor: `${accent}20`, borderColor: accent },
+                          pressed && { opacity: 0.72 },
+                        ]}
+                      >
+                        <View style={[styles.departmentChipDot, { backgroundColor: accent }]} />
+                        <Text style={[styles.departmentChipText, active && { color: accent, fontWeight: '700' }]}>
+                          {dept}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View> : null}
             <Text style={styles.hint}>
               {tab === 'bot'
@@ -460,8 +490,20 @@ const useStyles = themedStyles(({ C, INK }) => ({
   hint: { marginTop: 7, color: INK.quiet, fontSize: 10, lineHeight: 14 },
 
   section: { marginTop: 14 },
-  sectionSuggestion: { alignSelf: 'flex-start', marginTop: 6, paddingVertical: 5, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.field },
-  sectionSuggestionText: { color: INK.quiet, fontSize: 11 },
+  departmentChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  departmentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  departmentChipDot: { width: 6, height: 6, borderRadius: 3 },
+  departmentChipText: { color: C.text2, fontSize: 11.5, fontWeight: '500' },
   rowUnavailable: { opacity: 0.55 },
   label: { marginBottom: 7, color: INK.quiet, fontSize: 9, fontWeight: '600', letterSpacing: 0.9, textTransform: 'uppercase' },
   shapeGrid: { flexDirection: 'row', gap: 4 },

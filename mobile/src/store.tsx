@@ -46,6 +46,7 @@ import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSna
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { withNativeSessionQueue } from './nativeSessionQueue';
 import { buildNativeRelayAgents, createNativeRelayLoop, extractCrossSpaceHermesTarget, formatCrossSpacePromptForNative } from './nativeRelay';
+import { normalizeDepartmentName, readLocalBotSections, registerDepartment, writeLocalBotSection } from './departments';
 
 
 function museReplyText(body: string): string {
@@ -595,17 +596,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void readNativeProxyConfig().then(applyNativeProxyConfig).catch(() => undefined);
     void autoEnsureBindingsForConnectedAccounts()
       .catch(() => undefined)
-      .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot()]))
-      .then(([rows, snapshot]) => {
+      .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot(), readLocalBotSections()]))
+      .then(([rows, snapshot, localSections]) => {
       const canonicalRows = canonicalNativeBindings(rows);
       const groups = canonicalizeNativeGroupBindings(snapshot.threads.map(clearInterruptedGroupTurns), rows);
+      const applyLocalSections = syncedRef.current === null && Object.keys(localSections).length > 0;
       setBots(current => {
-        const existing = new Set(current.map(bot => bot.id));
+        const hydrated = applyLocalSections
+          ? current.map(bot => (!bot.nativeBinding && localSections[bot.id] && !bot.section ? { ...bot, section: localSections[bot.id] } : bot))
+          : current;
+        const existing = new Set(hydrated.map(bot => bot.id));
         const additions = canonicalRows.filter(binding => !existing.has(binding.id)).map(nativeBindingToBot);
-        return additions.length ? [...current, ...additions] : current;
+        return additions.length ? [...hydrated, ...additions] : hydrated;
       });
       setThreads(current => {
-        const existing = new Set([...current, ...groups].map(thread => thread.id));
+        const hydrated = applyLocalSections
+          ? current.map(thread => (thread.kind === 'bot' && localSections[thread.botId] && !thread.section ? { ...thread, section: localSections[thread.botId] } : thread))
+          : current;
+        const existing = new Set([...hydrated, ...groups].map(thread => thread.id));
         const additions = canonicalRows.filter(binding => !existing.has(`bot:${binding.id}`)).map(binding => ({
           id: `bot:${binding.id}`,
           kind: 'bot' as const,
@@ -617,9 +625,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           threadModel: '',
           sessionId: binding.sessionId,
         }));
-        const currentIds = new Set(current.map(thread => thread.id));
+        const currentIds = new Set(hydrated.map(thread => thread.id));
         const restoredGroups = groups.filter(group => !currentIds.has(group.id));
-        const next = [...additions, ...restoredGroups, ...current];
+        const next = [...additions, ...restoredGroups, ...hydrated];
         threadsRef.current = next;
         return next;
       });
@@ -1096,7 +1104,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     );
 
     const departmentAssignments = savedPrefs.mobileBotSections as Record<string, string> | undefined;
-    const nextBots = loaded.map((entry) => ({ ...toBot(entry.raw), section: departmentAssignments?.[entry.raw.id] || undefined }));
+    const sectionForServerBot = (botId: string): string | undefined => {
+      const clean = normalizeDepartmentName(departmentAssignments?.[botId]);
+      return clean || undefined;
+    };
+    const nextBots = loaded.map((entry) => ({ ...toBot(entry.raw), section: sectionForServerBot(entry.raw.id) }));
     const nextThreads: Thread[] = loaded.map((entry) => {
       const threadId = `bot:${entry.raw.id}`;
       const rows = entry.rows;
@@ -1118,7 +1130,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         threadModel: entry.pick?.model || entry.options?.current || '',
         sessionId: entry.latest?.id,
         pinned: (savedPrefs.mobilePinnedBots as Record<string, boolean> | undefined)?.[entry.raw.id] === true,
-        section: departmentAssignments?.[entry.raw.id] || undefined,
+        section: sectionForServerBot(entry.raw.id),
         todos,
         unread: false,
       };
@@ -1818,9 +1830,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const addBot = useCallback<Store['addBot']>(
     async ({ name, shape, color, model, section, selectedModel, nativeBinding }) => {
       const label = name.trim() || t("新智能体");
+      const cleanSection = normalizeDepartmentName(section);
       if (nativeBinding) {
-        const createdBinding = await persistNativeBinding({ ...nativeBinding, name: label, section: section?.trim() || nativeBinding.section, avatarColor: color, avatarShape: shape, avatarStyle: nativeBinding.avatarStyle });
+        const resolvedNativeSection = cleanSection || normalizeDepartmentName(nativeBinding.section) || undefined;
+        const createdBinding = await persistNativeBinding({ ...nativeBinding, name: label, section: resolvedNativeSection, avatarColor: color, avatarShape: shape, avatarStyle: nativeBinding.avatarStyle });
         if (!createdBinding.sessionId) throw new BridgeError(t('该账号尚无可用的原生会话。请先刷新账号会话后再创建 Bot。'));
+        if (resolvedNativeSection) void registerDepartment(resolvedNativeSection);
         await reloadNativeBindings();
         const id = createdBinding.id;
         const bot: Bot = {
@@ -1855,10 +1870,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         name: label,
         shape,
         color,
-        section: section?.trim() || undefined,
+        section: cleanSection || undefined,
         role: online ? 'Hermes' : t("新建"),
         session: Math.random().toString(16).slice(2, 6),
       };
+      if (cleanSection) {
+        void registerDepartment(cleanSection);
+        if (!online) void writeLocalBotSection(id, cleanSection);
+      }
       setBots((current) => [...current, bot]);
       const threadId = online
         ? `bot:${id}`
@@ -1910,13 +1929,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               setModelPicks(nextPicks);
             }
             setBots((current) =>
-              current.map((entry) => (entry.id === id ? { ...toBot(created), name: label, section: section?.trim() || undefined } : entry)),
+              current.map((entry) => (entry.id === id ? { ...toBot(created), name: label, section: cleanSection || undefined } : entry)),
             );
-            if (section?.trim()) {
+            if (cleanSection) {
               try {
-                const saved = await active.prefs();
-                const assignments = { ...((saved.mobileBotSections as Record<string, string> | undefined) || {}), [created.id]: section.trim().slice(0, 40) };
-                await active.savePrefs({ ...saved, mobileBotSections: assignments });
+                const write = modelWrites.current.catch(() => undefined).then(async () => {
+                  const saved = await active.prefs();
+                  const assignments = { ...((saved.mobileBotSections as Record<string, string> | undefined) || {}), [created.id]: cleanSection };
+                  await active.savePrefs({ ...saved, mobileBotSections: assignments });
+                });
+                modelWrites.current = write;
+                await write;
+                void writeLocalBotSection(created.id, cleanSection);
               } catch {
                 setConnection((state) => ({ ...state, error: t('智能体已创建，但部门设置未保存。请稍后在智能体设置中重试。') }));
               }
@@ -1960,48 +1984,65 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const updateBot = useCallback<Store['updateBot']>(
     async (id, patch) => {
+      const hasSection = patch.section !== undefined;
+      const cleanSection = hasSection ? normalizeDepartmentName(patch.section) : '';
+      const resolvedSection = cleanSection || undefined;
       const nativeBinding = botsRef.current.find(bot => bot.id === id)?.nativeBinding;
       if (nativeBinding) {
         const nextBinding = await updateNativeBotPresentation(id, {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
-          ...(patch.section !== undefined ? { section: patch.section.trim() || undefined } : {}),
+          ...(hasSection ? { section: resolvedSection } : {}),
           ...(patch.color !== undefined ? { avatarColor: patch.color } : {}),
           ...(patch.shape !== undefined ? { avatarShape: patch.shape } : {}),
           ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
         });
         if (!nextBinding) throw new BridgeError(t('找不到已绑定的账号。'));
+        if (cleanSection) void registerDepartment(cleanSection);
+        const syncedSection = normalizeDepartmentName(nextBinding.section) || undefined;
         setBots(current => current.map(bot => bot.id === id ? {
-          ...bot, ...patch, avatarStyle: nextBinding.avatarStyle, section: nextBinding.section, nativeBinding: nextBinding,
+          ...bot, ...patch, avatarStyle: nextBinding.avatarStyle, section: syncedSection, nativeBinding: nextBinding,
         } : bot));
         setThreads(current => current.map(thread => thread.kind === 'bot' && thread.botId === id ? {
           ...thread,
           ...(patch.name !== undefined ? { name: patch.name } : {}),
-          ...(patch.section !== undefined ? { section: nextBinding.section } : {}),
+          ...(hasSection ? { section: syncedSection } : {}),
         } : thread.kind === 'group' ? withUpdatedGroupMemberBinding(thread, nextBinding) : thread));
         return;
       }
       const active = client.current;
       const serverBot = threadsRef.current.some(thread => thread.botId === id && thread.id.startsWith('bot:'));
+      const bridgePatch = {
+        ...(patch.name ? { title: patch.name } : {}),
+        ...(patch.color ? { color: patch.color } : {}),
+        ...(patch.shape ? { shape: patch.shape } : {}),
+        ...(patch.tag !== undefined ? { tag: patch.tag } : {}),
+      };
+      const hasBridgeFields = Object.keys(bridgePatch).length > 0;
       if (serverBot || active || savedRef.current) {
         if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
-        await active.updateBot(id, {
-          ...(patch.name ? { title: patch.name } : {}),
-          ...(patch.color ? { color: patch.color } : {}),
-          ...(patch.shape ? { shape: patch.shape } : {}),
-          ...(patch.tag !== undefined ? { tag: patch.tag } : {}),
-        });
-        if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+        if (hasBridgeFields) {
+          await active.updateBot(id, bridgePatch);
+          if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+        }
       }
-      if (patch.section !== undefined && active) {
-        const saved = await active.prefs();
-        const assignments = { ...((saved.mobileBotSections as Record<string, string> | undefined) || {}) };
-        const section = (patch.section || '').trim().slice(0, 40);
-        if (section) assignments[id] = section;
-        else delete assignments[id];
-        await active.savePrefs({ ...saved, mobileBotSections: assignments });
-        if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+      if (hasSection) {
+        if (active) {
+          const write = modelWrites.current.catch(() => undefined).then(async () => {
+            if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+            const saved = await active.prefs();
+            const assignments = { ...((saved.mobileBotSections as Record<string, string> | undefined) || {}) };
+            if (cleanSection) assignments[id] = cleanSection;
+            else delete assignments[id];
+            await active.savePrefs({ ...saved, mobileBotSections: assignments });
+            if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+          });
+          modelWrites.current = write;
+          await write;
+        }
+        await writeLocalBotSection(id, cleanSection);
+        if (cleanSection) void registerDepartment(cleanSection);
       }
-      setBots((current) => current.map((bot) => (bot.id === id ? { ...bot, ...patch } : bot)));
+      setBots((current) => current.map((bot) => (bot.id === id ? { ...bot, ...patch, ...(hasSection ? { section: resolvedSection } : {}) } : bot)));
       if (patch.name) {
         setThreads((current) =>
           current.map((thread) =>
@@ -2014,9 +2055,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           thread.kind === 'bot' && thread.botId === id ? { ...thread, tag: patch.tag } : thread,
         ));
       }
-      if (patch.section !== undefined) {
+      if (hasSection) {
         setThreads(current => current.map(thread => thread.kind === 'bot' && thread.botId === id
-          ? { ...thread, section: (patch.section || '').trim() || undefined } : thread));
+          ? { ...thread, section: resolvedSection } : thread));
       }
     },
     [],

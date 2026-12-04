@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useIsFocused } from '@react-navigation/native';
 import { t, useTranslation, type LanguagePreference } from "../i18n";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -12,6 +13,7 @@ import { useStore } from '../store';
 import { useAppNavigation } from '../nav';
 import { themedStyles } from '../theme';
 import { readLastError } from '../components/CrashGuard';
+import { readDepartments } from '../departments';
 
 /**
  * Where the host, the conversation and the app are set. Every row opens the
@@ -31,9 +33,11 @@ export function SettingsScreen() {
   const languageTriggerRef = useRef<any>(null);
   const [languagePopup, setLanguagePopup] = useState<{ left: number; top: number } | null>(null);
   const navigation = useAppNavigation();
+  const focused = useIsFocused();
   const { bots = [], toggles, toggle, prefs, connection } = useStore();
   const nativeBotCount = bots.filter(bot => Boolean(bot.nativeBinding)).length;
   const relayReadyCount = bots.filter(bot => bot.nativeBinding && bot.nativeBinding.crossSpace !== false).length;
+  const [departmentCount, setDepartmentCount] = useState(0);
   const [lastError, setLastError] = useState('');
   const [errorOpen, setErrorOpen] = useState(false);
 
@@ -42,6 +46,15 @@ export function SettingsScreen() {
     void readLastError().then((text) => { if (mounted) setLastError(text); });
     return () => { mounted = false; };
   }, []);
+
+  useEffect(() => {
+    if (!focused) return;
+    let mounted = true;
+    void readDepartments(bots)
+      .then(list => { if (mounted) setDepartmentCount(list.length); })
+      .catch(() => undefined);
+    return () => { mounted = false; };
+  }, [bots, focused]);
 
   useEffect(() => {
     if (!languageOpen) {
@@ -154,7 +167,7 @@ export function SettingsScreen() {
           <Row name={t('服务器会话')} value="" onPress={() => navigation.navigate('SessionHistory')} />
           <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
           <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
-          <Row name={t('部门管理')} value={t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
+          <Row name={t('部门管理')} value={departmentCount > 0 ? t('{0} 个部门', { '0': departmentCount }) : t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
           <Row
             name={t("连接")}
             line

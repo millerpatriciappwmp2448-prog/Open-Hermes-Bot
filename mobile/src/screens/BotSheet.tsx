@@ -12,6 +12,7 @@ import { useStore } from '../store';
 import { useAppNavigation } from '../nav';
 import { themedStyles } from '../theme';
 import { nativeQuotaLabel, nativeQuotaRemainingPercent } from '../nativeAgents';
+import { departmentAccent, readDepartments, sameDepartmentName } from '../departments';
 
 /**
  * One bot, as the host keeps it: a name, a shape, a colour — and the two
@@ -33,7 +34,7 @@ export function BotSheet({
   const { styles, C } = useStyles();
   useTranslation();
   const navigation = useAppNavigation();
-  const { botById, threads, updateBot, removeBot, setNativeBotTarget, createNativeBotSession, refreshNativeBotTargets, listNativeBotTargets } = useStore();
+  const { bots, botById, threads, updateBot, removeBot, setNativeBotTarget, createNativeBotSession, refreshNativeBotTargets, listNativeBotTargets } = useStore();
   const bot = botId ? botById(botId) : undefined;
   const [name, setName] = useState(bot?.name ?? '');
   const [tag, setTag] = useState(bot?.tag ?? '');
@@ -49,6 +50,7 @@ export function BotSheet({
   const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>([]);
   const [targetBusy, setTargetBusy] = useState(false);
   const [previewReaction, setPreviewReaction] = useState(0);
+  const [departmentOptions, setDepartmentOptions] = useState<string[]>([]);
   const busy = saving || deleting;
 
   // A different bot is a different face: the sheet is reused, the fields are not.
@@ -65,6 +67,15 @@ export function BotSheet({
     setDeleteError('');
     setSaveError('');
   }, [bot?.id, visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void readDepartments(bots)
+      .then(list => { if (active) setDepartmentOptions(list); })
+      .catch(() => { if (active) setDepartmentOptions([]); });
+    return () => { active = false; };
+  }, [bots, visible]);
 
   useEffect(() => {
     if (!bot?.nativeBinding || !visible) { setTargets([]); return; }
@@ -161,6 +172,45 @@ export function BotSheet({
         <Field label={t("名称")} value={name} onChange={setName} placeholder={t("智能体名称")} editable={!busy} />
         <Field label={t("角色标签")} value={tag} onChange={setTag} placeholder={t("例如：研究助理")} editable={!busy} />
         <Field label={t("部门 / 分组")} value={section} onChange={setSection} placeholder={t("留空表示最近")} editable={!busy} />
+        {departmentOptions.length > 0 ? (
+          <View style={styles.departmentChips}>
+            {section.trim() ? (
+              <Pressable
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel={t('未分配部门')}
+                onPress={() => setSection('')}
+                style={({ pressed }) => [styles.departmentChip, pressed && { opacity: 0.72 }]}
+              >
+                <Text style={styles.departmentChipText}>{t('未分配部门')}</Text>
+              </Pressable>
+            ) : null}
+            {departmentOptions.map(dept => {
+              const active = sameDepartmentName(section, dept);
+              const accent = departmentAccent(dept);
+              return (
+                <Pressable
+                  key={dept}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={dept}
+                  onPress={() => setSection(active ? '' : dept)}
+                  style={({ pressed }) => [
+                    styles.departmentChip,
+                    active && { backgroundColor: `${accent}20`, borderColor: accent },
+                    pressed && { opacity: 0.72 },
+                  ]}
+                >
+                  <View style={[styles.departmentChipDot, { backgroundColor: accent }]} />
+                  <Text style={[styles.departmentChipText, active && { color: accent, fontWeight: '700' }]}>
+                    {dept}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
         {nativeBinding ? <View style={styles.nativeCard}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <PlatformIconTile kind={nativeBinding.provider} size={42} status="online" ringColor={C.cardRaised} />
@@ -377,4 +427,18 @@ const useStyles = themedStyles(({ C, INK }) => ({
   avatarStyleOn: { backgroundColor: '#2563eb14', borderColor: '#2563eb' },
   avatarStyleText: { color: INK.quiet, fontSize: 12, fontWeight: '500' },
   avatarStyleTextOn: { color: '#2563eb', fontWeight: '700' },
+  departmentChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  departmentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  departmentChipDot: { width: 6, height: 6, borderRadius: 3 },
+  departmentChipText: { color: C.text2, fontSize: 11.5, fontWeight: '500' },
 }));
