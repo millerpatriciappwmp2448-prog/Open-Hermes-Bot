@@ -60,6 +60,7 @@ const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
 
   const sway = useRef(new Animated.Value(0)).current;
   const pop = useRef(new Animated.Value(0)).current;
+  const spin = useRef(new Animated.Value(0)).current;
   const haloSpin = useRef(new Animated.Value(0)).current;
   const prevActive = useRef(active);
   const prevReaction = useRef(reactionKey);
@@ -70,7 +71,7 @@ const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
   const [museShimmer, setMuseShimmer] = useState(0);
   const [celebrating, setCelebrating] = useState(false);
 
-  const triggerBounce = (nextMood?: CueMood) => {
+  const triggerBounce = (nextMood?: CueMood, withSpin = false) => {
     if (!moving) return;
     if (provider === 'cue' && nextMood) setCueMood(nextMood);
     setCelebrating(true);
@@ -78,22 +79,42 @@ const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
     const easeOut = typeof Easing.out === 'function' && typeof Easing.quad === 'function'
       ? Easing.out(Easing.quad)
       : undefined;
-    Animated.sequence([
+    const easeInOut = typeof Easing.inOut === 'function' && typeof Easing.sin === 'function'
+      ? Easing.inOut(Easing.sin)
+      : undefined;
+    const hopAnim = Animated.sequence([
       Animated.timing(pop, {
         toValue: 1,
-        duration: 180,
+        duration: withSpin ? 260 : 180,
         ...(easeOut ? { easing: easeOut } : {}),
         useNativeDriver: Platform.OS !== 'web',
         isInteraction: false,
       }),
       Animated.timing(pop, {
         toValue: 0,
-        duration: 280,
+        duration: withSpin ? 360 : 280,
         ...(easeOut ? { easing: easeOut } : {}),
         useNativeDriver: Platform.OS !== 'web',
         isInteraction: false,
       }),
-    ]).start();
+    ]);
+    if (withSpin) {
+      spin.setValue(0);
+      Animated.parallel([
+        hopAnim,
+        Animated.timing(spin, {
+          toValue: 1,
+          duration: 820,
+          ...(easeInOut ? { easing: easeInOut } : {}),
+          useNativeDriver: Platform.OS !== 'web',
+          isInteraction: false,
+        }),
+      ]).start(({ finished }) => {
+        if (finished) spin.setValue(0);
+      });
+    } else {
+      hopAnim.start();
+    }
   };
 
   useEffect(() => {
@@ -104,19 +125,42 @@ const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
 
   useEffect(() => {
     if (prevActive.current && !active && moving) {
-      triggerBounce('happy');
+      triggerBounce('happy', true);
     }
     prevActive.current = active;
   }, [active, moving]);
 
   useEffect(() => {
     if (reactionKey > prevReaction.current && moving) {
-      const mood = CUE_REACTIONS[reactionStep.current % CUE_REACTIONS.length] ?? 'happy';
+      const stepIdx = reactionStep.current;
+      const mood = CUE_REACTIONS[stepIdx % CUE_REACTIONS.length] ?? 'happy';
       reactionStep.current += 1;
-      triggerBounce(mood);
+      triggerBounce(mood, stepIdx % 2 === 0);
     }
     prevReaction.current = reactionKey;
   }, [reactionKey, moving]);
+
+  useEffect(() => {
+    if (!moving || active) {
+      spin.setValue(0);
+      return;
+    }
+    let cancelled = false;
+    let spinTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSpin = (waitMs: number) => {
+      spinTimer = setTimeout(() => {
+        if (cancelled) return;
+        triggerBounce(provider === 'cue' ? 'happy' : undefined, true);
+        scheduleSpin(provider === 'cue' ? 8800 : 9800);
+      }, waitMs);
+    };
+    scheduleSpin(provider === 'cue' ? 5400 : 6600);
+    return () => {
+      cancelled = true;
+      if (spinTimer) clearTimeout(spinTimer);
+      spin.setValue(0);
+    };
+  }, [active, moving, provider, spin]);
 
   useEffect(() => {
     sway.setValue(0);
@@ -304,6 +348,12 @@ const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
                       translateY: pop.interpolate({
                         inputRange: [0, 1],
                         outputRange: [0, -size * 0.085],
+                      }),
+                    },
+                    {
+                      rotate: spin.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0deg', '360deg'],
                       }),
                     },
                     {

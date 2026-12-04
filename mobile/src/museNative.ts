@@ -115,13 +115,12 @@ export function isMuseLazySessionId(sessionId?: string | null): boolean {
 
 export async function listMuseAccountSessions(accountId: string): Promise<ReturnType<typeof museSessions>> {
   const candidates: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { path: '/api/session/list', method: 'GET', body: null },
+    { path: '/session/list', method: 'GET', body: null },
+    { path: '/api/session/list', method: 'POST', body: '{}' },
     { path: '/sessions/list', method: 'GET', body: null },
     { path: '/sessions/list', method: 'POST', body: '{}' },
     { path: '/api/sessions/list', method: 'GET', body: null },
-    { path: '/api/sessions/list', method: 'POST', body: '{}' },
-    { path: '/api/session/list', method: 'GET', body: null },
-    { path: '/api/session/list', method: 'POST', body: '{}' },
-    { path: '/session/list', method: 'GET', body: null },
     { path: '/session/list', method: 'POST', body: '{}' },
     { path: '/sessions', method: 'GET', body: null },
     { path: '/api/sessions', method: 'GET', body: null },
@@ -156,10 +155,10 @@ export async function createMuseAccountSession(
   gatewayRequest: MuseModule['gatewayRequest'],
 ): Promise<string> {
   const candidates = [
-    { path: '/session/start', body: { method: '/api/session/start' } },
-    { path: '/session/start', body: {} },
     { path: '/api/session/start', body: { method: '/api/session/start' } },
     { path: '/api/session/start', body: {} },
+    { path: '/session/start', body: { method: '/api/session/start' } },
+    { path: '/session/start', body: {} },
     { path: '/sessions/start', body: {} },
     { path: '/api/sessions/start', body: {} },
     { path: '/api/session/create', body: {} },

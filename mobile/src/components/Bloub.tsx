@@ -243,6 +243,8 @@ type ActKind =
   | 'doubleWink'
   | 'squint'
   | 'laugh'
+  | 'bounce'
+  | 'wiggle'
   | 'curious'
   | 'peek'
   | 'nod'
@@ -253,13 +255,18 @@ type ActKind =
   | 'scan'
   | 'aha'
   | 'celebrate'
-  | 'tour';
+  | 'spin360'
+  | 'dizzy'
+  | 'tour'
+  | 'tourReverse';
 type Act = { kind: ActKind; at: number; until: number; side: 0 | 1; stage: number };
 const ACT_SECONDS: Record<ActKind, number> = {
   wink: 0.68,
   doubleWink: 1.28,
   squint: 1.15,
   laugh: 1.35,
+  bounce: 1.38,
+  wiggle: 1.35,
   curious: 1.65,
   peek: 1.55,
   nod: 1.25,
@@ -270,9 +277,19 @@ const ACT_SECONDS: Record<ActKind, number> = {
   scan: 1.5,
   aha: 1.1,
   celebrate: 1.3,
-  tour: 1.5,
+  spin360: 1.18,
+  dizzy: 1.85,
+  tour: 1.45,
+  tourReverse: 1.45,
 };
 const IDLE_ACTS: readonly ActKind[] = [
+  'spin360',
+  'spin360',
+  'tour',
+  'tourReverse',
+  'bounce',
+  'wiggle',
+  'dizzy',
   'wink',
   'doubleWink',
   'squint',
@@ -283,10 +300,21 @@ const IDLE_ACTS: readonly ActKind[] = [
   'surprised',
   'shy',
   'sleepy',
-  'tour',
 ];
 const ACTIVE_ACTS: readonly ActKind[] = ['ponder', 'scan', 'curious', 'aha', 'wink'];
-const REACTION_ACTS: readonly ActKind[] = ['laugh', 'doubleWink', 'surprised', 'nod', 'curious', 'tour'];
+const REACTION_ACTS: readonly ActKind[] = [
+  'spin360',
+  'bounce',
+  'tour',
+  'doubleWink',
+  'wiggle',
+  'laugh',
+  'tourReverse',
+  'dizzy',
+  'surprised',
+  'nod',
+  'curious',
+];
 type FaceFrame = BotFrame & { bodyTransform: string };
 
 /**
@@ -346,8 +374,8 @@ class FaceDriver {
     this.goal = this.rest;
     this.snapLook(t);
     this.lookAt = t - LOOK_SECONDS;
-    this.nextLookAt = t + this.span(0.7, 2.0);
-    this.nextActAt = t + this.span(1.6, 3.8);
+    this.nextLookAt = t + this.span(0.7, 1.8);
+    this.nextActAt = t + this.span(1.2, 2.8);
   }
 
   private span(lo: number, hi: number) {
@@ -432,9 +460,13 @@ class FaceDriver {
   }
 
   private beginAct(kind: ActKind, t: number) {
-    // A spin starts from a settled look on round faces, so the eyes never jump.
-    if (kind === 'tour' && (this.shape !== 'cercle' || t - this.lookAt < 1.1)) {
-      kind = this.rand() < 0.5 ? 'doubleWink' : 'laugh';
+    // Never run full-body 360 spins while thinking so active tilt stays gentle.
+    if (this.active && kind === 'spin360') {
+      kind = 'aha';
+    }
+    // A spherical eye orbit starts cleanly once a gaze transition settles.
+    if ((kind === 'tour' || kind === 'tourReverse' || kind === 'dizzy') && t - this.lookAt < 0.7) {
+      kind = this.active ? 'ponder' : 'spin360';
     }
     const side: 0 | 1 = this.rand() < 0.5 ? 0 : 1;
     this.act = { kind, at: t, until: t + ACT_SECONDS[kind], side, stage: 0 };
@@ -452,9 +484,23 @@ class FaceDriver {
         break;
       case 'laugh':
       case 'celebrate':
+      case 'bounce':
         this.wear(this.tools.laugh, t);
         this.steerLook({ yaw: this.span(18, 26), pitch: this.span(18, 24) }, t, 0.35);
         this.away = false;
+        break;
+      case 'wiggle':
+        this.wear(this.tools.proud, t);
+        this.steerLook({ yaw: side === 0 ? this.span(-10, 0) : this.span(26, 34), pitch: this.span(16, 22) }, t, 0.32);
+        this.away = true;
+        break;
+      case 'spin360':
+        this.wear(this.tools.wide, t);
+        this.steerLook({ yaw: this.span(18, 26), pitch: this.span(18, 24) }, t, 0.25);
+        this.away = false;
+        break;
+      case 'dizzy':
+        this.wear(this.tools.wide, t);
         break;
       case 'curious':
         this.wear(this.tools.curious[side], t);
@@ -510,6 +556,7 @@ class FaceDriver {
         this.away = true;
         break;
       case 'tour':
+      case 'tourReverse':
         break;
     }
   }
@@ -518,7 +565,7 @@ class FaceDriver {
     const pool = this.active ? ACTIVE_ACTS : IDLE_ACTS;
     const candidates = pool.filter((kind) => {
       if (kind === this.lastAct) return false;
-      if (kind === 'tour' && (this.shape !== 'cercle' || t - this.lookAt < 1.1)) return false;
+      if ((kind === 'tour' || kind === 'tourReverse' || kind === 'dizzy') && t - this.lookAt < 0.7) return false;
       return true;
     });
     const list = candidates.length > 0 ? candidates : pool;
@@ -530,7 +577,7 @@ class FaceDriver {
     const act = this.act;
     if (!act) return;
     this.act = null;
-    if (act.kind === 'tour') {
+    if (act.kind === 'tour' || act.kind === 'tourReverse') {
       this.snapLook(t);
     } else {
       this.wear(this.active ? this.tools.attentive : this.tools.neutral, t);
@@ -543,15 +590,17 @@ class FaceDriver {
         act.kind === 'shy' ||
         act.kind === 'ponder' ||
         act.kind === 'scan' ||
-        act.kind === 'aha'
+        act.kind === 'aha' ||
+        act.kind === 'wiggle' ||
+        act.kind === 'dizzy'
       ) {
         const home = this.active ? this.busy : this.rest;
         this.away = false;
         this.steerLook(home, t, 0.55);
       }
     }
-    this.nextActAt = t + (this.active ? this.span(2.2, 4.2) : this.span(2.6, 5.2));
-    this.nextLookAt = Math.max(this.nextLookAt, t + 0.55);
+    this.nextActAt = t + (this.active ? this.span(2.2, 4.2) : this.span(2.2, 4.4));
+    this.nextLookAt = Math.max(this.nextLookAt, t + 0.5);
   }
 
   private update(t: number) {
@@ -566,6 +615,40 @@ class FaceDriver {
         case 'tour':
           // 360 deg is the same angle as 0, so the spin starts and ends in place.
           this.snapLook(t, 360 * (1 - easeInOutCubic(p)));
+          break;
+        case 'tourReverse':
+          // Counter-clockwise 360 deg spherical eye orbit.
+          this.snapLook(t, -360 * (1 - easeInOutCubic(p)));
+          break;
+        case 'spin360':
+          if (act.stage === 0 && p >= 0.7) {
+            act.stage = 1;
+            this.wear(this.tools.laugh, t);
+          }
+          break;
+        case 'dizzy':
+          if (p < 0.58) {
+            const spinProgress = p / 0.58;
+            const dir = act.side === 0 ? 1 : -1;
+            this.snapLook(t, dir * 360 * (1 - easeInOutCubic(spinProgress)));
+          } else if (act.stage === 0) {
+            act.stage = 1;
+            this.snapLook(t, 0);
+            this.wear(this.tools.curious[act.side], t);
+          } else if (act.stage === 1 && p >= 0.8) {
+            act.stage = 2;
+            this.wear(this.tools.squint, t);
+          }
+          break;
+        case 'wiggle':
+          if (act.stage === 0 && p >= 0.45) {
+            act.stage = 1;
+            this.wear(this.tools.wink[act.side], t);
+            this.steerLook({ yaw: act.side === 0 ? this.span(26, 34) : this.span(-10, 0), pitch: this.span(16, 22) }, t, 0.34);
+          } else if (act.stage === 1 && p >= 0.78) {
+            act.stage = 2;
+            this.wear(this.tools.squint, t);
+          }
           break;
         case 'doubleWink':
           if (act.stage === 0 && p >= 0.36) {
@@ -707,11 +790,28 @@ class FaceDriver {
     let shiftX = 0;
 
     const act = this.act;
+    let isFullSpin = false;
     if (act) {
       const p = Math.min(1, Math.max(0, (t - act.at) / (act.until - act.at)));
       const env = Math.sin(p * Math.PI);
-      if (act.kind === 'laugh' || act.kind === 'celebrate') {
+      if (act.kind === 'spin360' && !this.active) {
+        isFullSpin = true;
+        const dir = act.side === 0 ? 1 : -1;
+        rotation += dir * 360 * easeInOutCubic(p);
+        lift -= 7.5 * env;
+      } else if (act.kind === 'laugh' || act.kind === 'celebrate') {
         lift -= 6.5 * Math.abs(Math.sin(p * Math.PI * 2)) * env;
+      } else if (act.kind === 'bounce') {
+        lift -= 6.8 * Math.abs(Math.sin(p * Math.PI * 3)) * env;
+      } else if (act.kind === 'wiggle') {
+        shiftX += 4.2 * Math.sin(p * Math.PI * 4) * env;
+        rotation += 1.5 * Math.sin(p * Math.PI * 4) * env;
+      } else if (act.kind === 'dizzy') {
+        if (p >= 0.55) {
+          const wobbleP = (p - 0.55) / 0.45;
+          shiftX += 3.0 * Math.sin(wobbleP * Math.PI * 3) * Math.sin(wobbleP * Math.PI);
+          rotation += 1.4 * Math.sin(wobbleP * Math.PI * 3) * Math.sin(wobbleP * Math.PI);
+        }
       } else if (act.kind === 'nod') {
         lift += 4.2 * Math.sin(p * Math.PI * 4) * env;
       } else if (act.kind === 'surprised' || act.kind === 'aha') {
@@ -736,8 +836,10 @@ class FaceDriver {
       }
     }
 
-    // Keep head tilt gently bounded across every shape and act combination.
-    rotation = Math.max(-4.0, Math.min(4.0, rotation));
+    // Keep head tilt gently bounded across every non-spin act and throughout thinking mode.
+    if (!isFullSpin) {
+      rotation = Math.max(-4.0, Math.min(4.0, rotation));
+    }
     const bodyTransform = `translate(${shiftX.toFixed(3)} ${lift.toFixed(3)}) rotate(${rotation.toFixed(3)})`;
     const base: FaceFrame = { ...this.engine.sample(t), bodyTransform };
     const level = this.rings ? this.ringLevel(now) : 0;

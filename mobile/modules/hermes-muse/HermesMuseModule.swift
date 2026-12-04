@@ -853,7 +853,12 @@ public final class HermesMuseModule: Module {
     gatewayTickets.removeValue(forKey: accountId)
     ticketLock.unlock()
   }
-  private func fetchGatewayTicket(accountId: String) async throws -> MuseGatewayTicket {
+  private static func jsonString(_ object: [String: Any]) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: object),
+          let text = String(data: data, encoding: .utf8) else { return "{}" }
+    return text
+  }
+  private func fetchGatewayTicket(accountId: String, forceRefresh: Bool = false) async throws -> MuseGatewayTicket {
     var leaseError: Error?
     var vmName = ""
     var gatewayUrl = ""
@@ -879,6 +884,9 @@ public final class HermesMuseModule: Module {
       return ""
     }
 
+    // Mirror official Muse control plane: proactively wake the VM before leasing so a sleeping VM does not reject the Noise WebSocket upgrade with HTTP 502/503 (-1011).
+    await wakeVm(accountId: accountId, vmId: nil, retryCount: 0)
+
     for attempt in 0..<4 {
       if Task.isCancelled { throw CancellationError() }
       var sawWakingVm = false
@@ -902,10 +910,10 @@ public final class HermesMuseModule: Module {
           let status = firstString(nested, keys: ["status", "state", "vmState", "vm_state"]).lowercased()
           let candidateName = firstString(nested, keys: ["vmName", "vm_name", "name"])
           var candidateGateway = firstString(nested, keys: ["gatewayUrl", "gateway_url", "vmAddress", "vm_address", "vmHostname", "vm_hostname", "hostname", "url", "endpoint"])
-          let candidateId = firstString(nested, keys: ["vmId", "vm_id", "id"])
-            .isEmpty ? (Self.vmId(candidateGateway) ?? candidateName) : firstString(nested, keys: ["vmId", "vm_id", "id"])
+          let explicitId = firstString(nested, keys: ["vmId", "vm_id", "id"])
+          let candidateId = explicitId.isEmpty ? (Self.vmId(candidateGateway) ?? candidateName) : explicitId
           if candidateGateway.isEmpty, !candidateId.isEmpty {
-            candidateGateway = "https://\(candidateId).metaaivm.com"
+            candidateGateway = "wss://\(candidateId).metaaivm.com"
           }
           if !candidateName.isEmpty { vmName = candidateName }
           else if vmName.isEmpty && !candidateId.isEmpty { vmName = candidateId }
@@ -930,7 +938,7 @@ public final class HermesMuseModule: Module {
         break
       }
       if !vmId.isEmpty {
-        _ = try? await http(accountId: accountId, path: "/api/hatch/vm/wake", method: "POST", body: "{\"vm_id\":\"\(vmId)\",\"vmId\":\"\(vmId)\",\"retry_count\":\(attempt)}")
+        await wakeVm(accountId: accountId, vmId: vmId, retryCount: attempt + 1)
       } else if !sawWakingVm && attempt >= 1 {
         break
       }
@@ -941,7 +949,9 @@ public final class HermesMuseModule: Module {
     guard ready, !gatewayUrl.isEmpty, !vmId.isEmpty else {
       throw leaseError ?? error("Muse VM is unavailable", 503)
     }
-    let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: "{\"vmAddress\":\"\(gatewayUrl)\",\"vmName\":\"\(vmName)\",\"vmId\":\"\(vmId)\"}")
+    var tokenPayload: [String: Any] = ["vmAddress": gatewayUrl, "vmName": vmName]
+    if forceRefresh { tokenPayload["force_refresh"] = true }
+    let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(tokenPayload))
     let tokenStatus = token["status"] as? Int ?? 0
     guard tokenStatus >= 200, tokenStatus < 300 else { throw error("Muse gateway token request failed (HTTP \(tokenStatus))", tokenStatus > 0 ? tokenStatus : 502) }
     let tokenRoot = try json(token["body"] as? String ?? "{}")
@@ -949,7 +959,7 @@ public final class HermesMuseModule: Module {
     let auth = firstString(tokenDicts, keys: ["token", "accessToken", "access_token", "gatewayToken", "gateway_token"])
     guard !auth.isEmpty else { throw error("Muse gateway token unavailable", 502) }
     var notary = firstString(tokenDicts, keys: ["notary_token", "notaryToken"])
-    if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: "{\"vmName\":\"\(vmName)\",\"vmId\":\"\(vmId)\"}") {
+    if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: Self.jsonString(["vmName": vmName])) {
       if (fallback["status"] as? Int ?? 0) >= 200 && (fallback["status"] as? Int ?? 0) < 300 {
         let fallbackObj = (try? json(fallback["body"] as? String ?? "{}")) ?? [:]
         notary = firstString([fallbackObj["data"] as? [String: Any], fallbackObj].compactMap { $0 }, keys: ["notary_token", "notaryToken"])
@@ -960,41 +970,56 @@ public final class HermesMuseModule: Module {
     storeGatewayTicket(ticket, for: accountId)
     return ticket
   }
+  private func wakeVm(accountId: String, vmId: String?, retryCount: Int) async {
+    var payload: [String: Any] = ["retry_count": retryCount]
+    if let vmId, !vmId.isEmpty {
+      payload["vm_id"] = vmId
+      payload["vmId"] = vmId
+    }
+    _ = try? await http(accountId: accountId, path: "/api/hatch/vm/wake", method: "POST", body: Self.jsonString(payload))
+  }
   private func gateway(accountId: String, path: String, method: String, body: String?, requestId: String?) async throws -> [String: Any] {
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
-    let cached = cachedGatewayTicket(for: accountId)
-    let firstTicket: MuseGatewayTicket
-    if let cached {
-      firstTicket = cached
-    } else {
-      firstTicket = try await fetchGatewayTicket(accountId: accountId)
-    }
     let execute: (MuseGatewayTicket) async throws -> (status: Int, body: String) = { ticket in
-      try await MuseNoiseGateway(url: gatewaySocketUrl, vmId: ticket.vmId, authToken: ticket.authToken, notaryToken: ticket.notaryToken).request(path: path, method: method, body: body ?? "{}") { line in
+      try await MuseNoiseGateway(url: gatewaySocketUrl, vmId: ticket.vmId, authToken: ticket.authToken, notaryToken: ticket.notaryToken, userAgent: Self.museUserAgent).request(path: path, method: method, body: body ?? "{}") { line in
         guard let requestId else { return }
         self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": requestId, "line": line])
       }
     }
-    do {
-      let result = try await execute(firstTicket)
-      if cached != nil && (result.status == 401 || result.status == 403) {
-        clearGatewayTicket(for: accountId)
-        let refreshed = try await fetchGatewayTicket(accountId: accountId)
-        let retry = try await execute(refreshed)
-        return ["status": retry.status, "body": retry.body]
+    var lastError: Error?
+    for attempt in 0..<3 {
+      if Task.isCancelled { throw CancellationError() }
+      let ticket: MuseGatewayTicket
+      if attempt == 0, let cached = cachedGatewayTicket(for: accountId) {
+        ticket = cached
+      } else {
+        if attempt > 0 { clearGatewayTicket(for: accountId) }
+        ticket = try await fetchGatewayTicket(accountId: accountId, forceRefresh: attempt > 0)
       }
-      return ["status": result.status, "body": result.body]
-    } catch {
-      if cached != nil && !Task.isCancelled {
+      do {
+        let result = try await execute(ticket)
+        if attempt < 2 && (result.status == 401 || result.status == 403) {
+          clearGatewayTicket(for: accountId)
+          continue
+        }
+        return ["status": result.status, "body": result.body]
+      } catch {
+        lastError = error
+        let nsError = error as NSError
+        // Do not retry explicit CVM owner verification failures or task cancellations.
+        if Task.isCancelled || nsError.code == 412 { throw error }
         clearGatewayTicket(for: accountId)
-        let refreshed = try await fetchGatewayTicket(accountId: accountId)
-        let retry = try await execute(refreshed)
-        return ["status": retry.status, "body": retry.body]
+        if attempt < 2 {
+          await wakeVm(accountId: accountId, vmId: ticket.vmId, retryCount: attempt + 1)
+          try? await Task.sleep(nanoseconds: 1_500_000_000)
+          continue
+        }
+        throw error
       }
-      throw error
     }
+    throw lastError ?? error("Muse gateway request failed", 503)
   }
   private func json(_ value: String) throws -> [String: Any] { guard let data = value.data(using: .utf8), let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw error("Muse returned invalid JSON", 502) }; return object }
   private static func vmId(_ url: String) -> String? {
@@ -1002,7 +1027,8 @@ public final class HermesMuseModule: Module {
     guard !trimmed.isEmpty else { return nil }
     let host = URL(string: trimmed)?.host ?? (trimmed.contains("://") ? nil : trimmed.split(separator: "/").first.map(String.init))
     let first = host?.split(separator: ".").first.map(String.init)
-    return (first?.isEmpty == false) ? first : nil
+    guard let first, !first.isEmpty, first.lowercased() != "hatch" else { return nil }
+    return first
   }
   private func accountStoreKey(_ accountId: String) -> String { "hermes.muse.account-store.\(accountId)" }
   private func verifyAccountIdentity(accountId: String, storeId: String) async -> MuseAccountIdentityCheck {
@@ -1225,19 +1251,44 @@ public final class HermesMuseModule: Module {
 }
 
 private final class MuseNoiseGateway {
+  private static let queryValueAllowed: CharacterSet = {
+    var set = CharacterSet.alphanumerics
+    set.insert(charactersIn: "-._~")
+    return set
+  }()
   private let url: URL
   private let vmId: String
   private let authToken: String
   private let notaryToken: String
-  init(url: URL, vmId: String, authToken: String, notaryToken: String) { self.url = url; self.vmId = vmId; self.authToken = authToken; self.notaryToken = notaryToken }
+  private let userAgent: String
+  init(url: URL, vmId: String, authToken: String, notaryToken: String, userAgent: String) {
+    self.url = url
+    self.vmId = vmId
+    self.authToken = authToken
+    self.notaryToken = notaryToken
+    self.userAgent = userAgent
+  }
+  private static func encodeQueryValue(_ value: String) -> String {
+    value.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? value
+  }
   func request(path: String, method: String, body: String, onLine: @escaping (String) -> Void) async throws -> (status: Int, body: String) {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw NSError(domain: "HermesMuse", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid Muse gateway path"]) }
-    var items = [URLQueryItem(name: "vm_id", value: vmId), URLQueryItem(name: "auth_token", value: authToken), URLQueryItem(name: "app_id", value: "hatch-web"), URLQueryItem(name: "request_id", value: UUID().uuidString)]
-    if !notaryToken.isEmpty { items.insert(URLQueryItem(name: "notary_token", value: notaryToken), at: 2) }
+    var queryPairs = [
+      "vm_id=\(Self.encodeQueryValue(vmId))",
+      "auth_token=\(Self.encodeQueryValue(authToken))",
+    ]
+    if !notaryToken.isEmpty {
+      queryPairs.append("notary_token=\(Self.encodeQueryValue(notaryToken))")
+    }
+    queryPairs.append("app_id=hatch-web")
+    queryPairs.append("request_id=\(Self.encodeQueryValue(UUID().uuidString))")
     guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw MuseError(message: "Muse gateway URL is invalid") }
-    components.queryItems = items
+    components.percentEncodedQuery = queryPairs.joined(separator: "&")
     guard let requestUrl = components.url else { throw MuseError(message: "Muse gateway request URL is invalid") }
-    var request = URLRequest(url: requestUrl); request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
+    var request = URLRequest(url: requestUrl)
+    request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
+    request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+    request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
     if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
@@ -1256,8 +1307,24 @@ private final class MuseNoiseGateway {
         session.invalidateAndCancel()
         return result
       } catch {
+        let httpStatus = (socket.response as? HTTPURLResponse)?.statusCode ?? 0
         socket.cancel(with: .goingAway, reason: nil)
         session.invalidateAndCancel()
+        let nsError = error as NSError
+        if httpStatus > 0 && nsError.domain == NSURLErrorDomain {
+          throw NSError(
+            domain: "HermesMuse",
+            code: httpStatus,
+            userInfo: [NSLocalizedDescriptionKey: "Muse 网关握手被拒绝（HTTP \(httpStatus)）"]
+          )
+        }
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorBadServerResponse {
+          throw NSError(
+            domain: "HermesMuse",
+            code: 502,
+            userInfo: [NSLocalizedDescriptionKey: "Muse 网关握手异常（-1011，云端环境可能仍在唤醒或被拦截）"]
+          )
+        }
         throw error
       }
     } onCancel: {
@@ -1269,6 +1336,14 @@ private final class MuseNoiseGateway {
 
 private struct MuseNoiseHandshake {
   let socket: URLSessionWebSocketTask
+  private static func isOwnerRvChallenge(_ payload: Data) -> Bool {
+    let fields = MuseProto.fields(payload)
+    guard let att = fields[1], !att.isEmpty,
+          let stateData = fields[2],
+          let nonce = fields[3], nonce.count == 32 else { return false }
+    let state = MuseProto.integer(stateData)
+    return state == 1 || state == 2
+  }
   func run() async throws -> (send: MuseCipher, recv: MuseCipher) {
     var state = MuseNoiseState()
     let ephemeral = Curve25519.KeyAgreement.PrivateKey(); state.e = ephemeral
@@ -1277,7 +1352,13 @@ private struct MuseNoiseHandshake {
     try await socket.send(.data(msg1))
     guard case .data(let data2) = try await socket.receive() else { throw MuseError(message: "Muse handshake returned text") }
     let payload2 = try state.readMessage2(data2)
-    if payload2.count >= 3 && payload2[0] == 0x0a { /* attestation payload, accepted for standard hatch VM */ }
+    if Self.isOwnerRvChallenge(payload2) {
+      throw NSError(
+        domain: "HermesMuse",
+        code: 412,
+        userInfo: [NSLocalizedDescriptionKey: "Muse CVM verification required (owner_rv). Open Muse web in Account Management once to complete verification."]
+      )
+    }
     let msg3 = try state.writeMessage3(Data())
     try await socket.send(.data(msg3))
     let pair = state.split(); return (pair.0, pair.1)
@@ -1395,9 +1476,16 @@ private final class MuseNoiseTransport {
       }
       let envelope = MuseProto.fields(wrapped)
       guard let responsePayload = envelope[1] else { continue }
-      let serviceResponse = MuseProto.fields(responsePayload)
-      guard let serviceFrameData = serviceResponse[1] else { continue }
-      let serviceFrame = MuseProto.fields(serviceFrameData)
+      // Canonical Muse ServiceResponse puts ServiceFrame directly in field 1 (matching transport.ts).
+      // Keep a safe fallback for legacy double-wrapped frames where fields 3/4/5 live one level deeper.
+      var serviceFrame = MuseProto.fields(responsePayload)
+      if serviceFrame[3] == nil && serviceFrame[4] == nil && serviceFrame[5] == nil,
+         let nestedFrameData = serviceFrame[1], nestedFrameData.count > 2 {
+        let nestedFrame = MuseProto.fields(nestedFrameData)
+        if nestedFrame[3] != nil || nestedFrame[4] != nil || nestedFrame[5] != nil {
+          serviceFrame = nestedFrame
+        }
+      }
       guard MuseProto.integer(serviceFrame[1] ?? Data()) == expectedStream else { continue }
       if let responseData = serviceFrame[3] {
         let responseFields = MuseProto.fields(responseData)

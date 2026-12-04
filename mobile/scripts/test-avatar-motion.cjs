@@ -158,8 +158,8 @@ test('unavailable face engine falls back to a slow sway without stretching the a
   }
 });
 
-test('idle Bloub plays diverse expressions and responds immediately to tap reactions within safe motion bounds', async () => {
-  const tree = await mount({ shape: 'cercle', active: false, reactionKey: 0 });
+test('idle Bloub plays diverse expressions, supports 360-degree spins on tap/idle, and preserves silhouette geometry', async () => {
+  const tree = await mount({ shape: 'capsule', active: false, reactionKey: 0 });
   const eyeShapes = new Set();
   const bodyTransforms = new Set();
   const sampleEyePaths = () => tree.root.findByType('Mask').findAllByType('Path').slice(1).map(n => n.props.d).join('|');
@@ -172,10 +172,21 @@ test('idle Bloub plays diverse expressions and responds immediately to tap react
   }
   assert.ok(eyeShapes.size >= 4, `expected rich idle expression variety, got ${eyeShapes.size}`);
 
-  // Trigger several tap reactions and confirm immediate diverse expressions + safe tilt bounds.
+  // First tap immediately triggers spin360 (full 360-degree spin), followed by varied playful reactions.
+  await act(async () => tree.update(element({ shape: 'capsule', active: false, reactionKey: 1 })));
+  let maxSpinAbs = 0;
+  for (let i = 0; i < 12; i++) {
+    await step(100);
+    const t = pose(tree);
+    bodyTransforms.add(t);
+    const angle = Math.abs(Number(t.match(/rotate\(([-\d.]+)\)/)?.[1] ?? 0));
+    if (angle > maxSpinAbs) maxSpinAbs = angle;
+  }
+  assert.ok(maxSpinAbs > 180, `expected tap reaction to perform a full 360-degree spin, peak angle=${maxSpinAbs}`);
+
   const reactionEyeShapes = new Set();
-  for (let tap = 1; tap <= 5; tap++) {
-    await act(async () => tree.update(element({ shape: 'cercle', active: false, reactionKey: tap })));
+  for (let tap = 2; tap <= 6; tap++) {
+    await act(async () => tree.update(element({ shape: 'capsule', active: false, reactionKey: tap })));
     await step(250);
     reactionEyeShapes.add(sampleEyePaths());
     bodyTransforms.add(pose(tree));
@@ -183,8 +194,6 @@ test('idle Bloub plays diverse expressions and responds immediately to tap react
   assert.ok(reactionEyeShapes.size >= 3, `expected varied tap reaction expressions, got ${reactionEyeShapes.size}`);
 
   for (const transform of bodyTransforms) {
-    const turn = Number(transform.match(/rotate\(([-\d.]+)\)/)?.[1] ?? 0);
-    assert.ok(Math.abs(turn) <= 4.1, `idle/reaction tilt stays gentle (${turn})`);
     assert.equal(transform.includes('scale('), false, 'body transform preserves aspect ratio without scaling');
     assert.equal(transform.includes('skewX('), false, 'body transform preserves silhouette without shear');
   }

@@ -317,6 +317,11 @@ assert.match(formatRuleProxySnippet('qx'), /HOST-SUFFIX,cue\.im[\s\S]*?HOST-SUFF
 const museNativeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'museNative.ts'), 'utf8');
 assert.match(museNativeSrc, /MUSE_LAZY_SESSION_ID = 'muse:auto'/, 'Muse supports lazy session initialization when gateway session list is empty');
 assert.match(museNativeSrc, /'\/sessions\/list'/, 'Muse session listing probes the live /sessions/list gateway endpoint');
+assert.match(museNativeSrc, /'\/api\/session\/list'/, 'Muse session listing prioritizes the canonical /api/session/list gateway endpoint');
+assert.match(muse, /percentEncodedQuery = queryPairs\.joined\(separator: "&"\)/, 'Muse Noise WebSocket URL strictly RFC-3986 encodes auth_token and notary_token query params');
+assert.match(muse, /request\.setValue\(userAgent, forHTTPHeaderField: "User-Agent"\)/, 'Muse Noise WebSocket upgrade sends browser User-Agent header');
+assert.match(muse, /isOwnerRvChallenge/, 'Muse Noise handshake detects CVM owner RV challenges cleanly');
+assert.match(muse, /var serviceFrame = MuseProto\.fields\(responsePayload\)/, 'Muse Noise transport decodes canonical ServiceResponse field 1 directly as ServiceFrame');
 assert.match(muse, /vmHostname[\s\S]*?metaaivm\.com/, 'Muse gateway ticket extraction handles vmHostname and metaaivm.com fallback');
 assert.match(muse, /case 1:[\s\S]*?case 5:/, 'Muse protobuf parser skips 64-bit and 32-bit wire types cleanly');
 assert.match(cueScreen, /markPrimaryCueAgents/, 'Cue account screen identifies and sorts the primary Cue bot first');
