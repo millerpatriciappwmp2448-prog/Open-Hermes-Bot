@@ -12,11 +12,41 @@ from .hermes import HermesError
 TERMINAL = {"completed", "failed", "cancelled", "interrupted", "unknown"}
 
 
+def _extract_delta(event: dict) -> str:
+    delta = event.get("delta")
+    if isinstance(delta, str) and delta:
+        return delta
+    if isinstance(delta, dict):
+        for field in ("text", "content", "delta"):
+            val = delta.get(field)
+            if isinstance(val, str) and val:
+                return val
+    for field in ("text", "content"):
+        val = event.get(field)
+        if isinstance(val, str) and val:
+            return val
+    return ""
+
+
+def _extract_final_text(event: dict) -> str:
+    for field in ("output", "text", "content"):
+        val = event.get(field)
+        if isinstance(val, str) and val:
+            return val
+    msg = event.get("message")
+    if isinstance(msg, dict):
+        val = msg.get("content")
+        if isinstance(val, str) and val:
+            return val
+    return ""
+
+
 class Turns:
     def __init__(self, config, hermes):
         self.path = config.state_dir / "mobile-turns.json"
         self.hermes = hermes
         self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
         self.readers = set()
         self.live = {}
         try:
@@ -72,13 +102,25 @@ class Turns:
         if key in self.readers or row.get("status") in TERMINAL or not row.get("id"):
             return
         self.readers.add(key)
+        live = self.live.setdefault(key, {"text": ""})
+        live["stream_active"] = True
+        live["stream_started"] = time.monotonic()
         threading.Thread(target=self._read, args=(key,), daemon=True).start()
 
     def _read(self, key):
         try:
-            row = self.rows[key]
-            for event in self.hermes.run_events(row["bot"], row["id"]):
+            with self.lock:
+                row = self.rows.get(key)
+                if not row:
+                    return
+                bot, rid = row["bot"], row["id"]
+            for event in self.hermes.run_events(bot, rid):
+                if not isinstance(event, dict):
+                    continue
                 with self.lock:
+                    row = self.rows.get(key)
+                    if not row:
+                        return
                     live = self.live.setdefault(key, {"text": ""})
                     # Replay is possible after a reader reconnect. Only consume
                     # unseen sequence numbers, never append the same delta twice.
@@ -87,27 +129,132 @@ class Turns:
                         if seq <= live.get("seq", -1):
                             continue
                         live["seq"] = seq
-                    name = event.get("event")
-                    if name in ("message.delta", "assistant.delta"):
-                        live["text"] = (live.get("text", "") + str(event.get("delta") or ""))[-2_000_000:]
+                    now = time.monotonic()
+                    live["last_event_at"] = now
+                    name = str(event.get("event") or event.get("type") or "").strip()
+                    changed = False
+                    if name in ("message.delta", "assistant.delta", "delta", "text.delta", "response.output_text.delta"):
+                        piece = _extract_delta(event)
+                        if piece:
+                            live["text"] = (live.get("text", "") + piece)[-2_000_000:]
+                            if row.get("status") == "queued":
+                                row["status"] = "running"
+                            changed = True
+                    elif name in ("assistant.completed", "message.completed"):
+                        final = _extract_final_text(event)
+                        if final and (not live.get("text") or len(final) >= len(live.get("text", ""))):
+                            live["text"] = final[-2_000_000:]
+                            changed = True
                     elif name == "tool.started":
                         live["tool"] = str(event.get("tool") or event.get("tool_name") or "")
+                        if row.get("status") == "queued":
+                            row["status"] = "running"
+                        changed = True
                     elif name == "tool.completed":
                         live["tool"] = ""
+                        changed = True
+                    elif name in ("run.started", "run.running"):
+                        if row.get("status") == "queued":
+                            row["status"] = "running"
+                            changed = True
+                    elif name in ("run.completed", "completed"):
+                        final = _extract_final_text(event)
+                        if final:
+                            live["text"] = final[-2_000_000:]
+                        live["tool"] = ""
+                        if row.get("status") != "completed":
+                            row["status"] = "completed"
+                            self._save()
+                        changed = True
+                    elif name in ("run.failed", "error"):
+                        err = str(event.get("error") or event.get("message") or "")
+                        if err:
+                            live["error"] = err
+                        live["tool"] = ""
+                        if row.get("status") != "failed":
+                            row["status"] = "failed"
+                            self._save()
+                        changed = True
+                    elif name == "run.cancelled":
+                        live["tool"] = ""
+                        if row.get("status") != "cancelled":
+                            row["status"] = "cancelled"
+                            self._save()
+                        changed = True
+                    if changed:
+                        self.cond.notify_all()
         except Exception:
             # Transport failure is not a run failure. GET status remains authoritative.
             pass
         finally:
             with self.lock:
                 self.readers.discard(key)
+                live = self.live.get(key)
+                if live is not None:
+                    live["stream_active"] = False
+                self.cond.notify_all()
 
-    def get(self, bot, session, request):
+    def get(self, bot, session, request, wait=0.0, after_len=None, after_tool=None, after_status=None):
         key = self.key(bot, session, request)
+        wait_sec = max(0.0, min(float(wait or 0.0), 10.0))
         with self.lock:
             row = self.rows.get(key)
             if not row or not row.get("id"):
                 raise HermesError(404, "no_run", "No accepted run with this request ID.")
             rid = row["id"]
+            if row.get("status") not in TERMINAL:
+                self._subscribe(key)
+            if wait_sec > 0.0 and row.get("status") not in TERMINAL:
+                deadline = time.monotonic() + wait_sec
+                while True:
+                    live = self.live.setdefault(key, {"text": ""})
+                    if row.get("status") in TERMINAL:
+                        break
+                    if after_len is not None and len(live.get("text", "")) != after_len:
+                        break
+                    if after_tool is not None and live.get("tool", "") != after_tool:
+                        break
+                    if after_status is not None and row.get("status", "") != after_status:
+                        break
+                    if not live.get("stream_active"):
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    # Cap individual wait slices at 2s so a silent stream still verifies
+                    # authoritative status promptly.
+                    self.cond.wait(timeout=min(remaining, 2.0))
+                    now = time.monotonic()
+                    last_activity = live.get("last_event_at") or live.get("stream_started") or 0.0
+                    if (
+                        row.get("status") not in TERMINAL
+                        and (after_len is None or len(live.get("text", "")) == after_len)
+                        and (after_tool is None or live.get("tool", "") == after_tool)
+                        and (after_status is None or row.get("status", "") == after_status)
+                        and now - last_activity >= 2.0
+                    ):
+                        break
+            live = self.live.setdefault(key, {})
+            if row.get("status") in TERMINAL and (
+                live.get("text") or live.get("error") or row.get("status") in ("cancelled", "unknown")
+            ):
+                result = self._public(row, live)
+                result["sessionId"] = str(row.get("sessionId") or session)
+                if wait_sec > 0.0:
+                    result["longPoll"] = True
+                return result
+            now = time.monotonic()
+            last_activity = live.get("last_event_at") or live.get("stream_started") or 0.0
+            if (
+                wait_sec > 0.0
+                and row.get("status") not in TERMINAL
+                and live.get("stream_active")
+                and (now - last_activity) < 2.0
+            ):
+                result = self._public(row, live)
+                result["sessionId"] = str(row.get("sessionId") or session)
+                result["longPoll"] = True
+                return result
         status = self.hermes.run_status(bot, rid)
         with self.lock:
             next_status = str(status.get("status") or "running")
@@ -122,8 +269,12 @@ class Turns:
                 live["error"] = str(status["error"])
             if row["status"] not in TERMINAL:
                 self._subscribe(key)
+            else:
+                self.cond.notify_all()
             result = self._public(row, live)
             result["sessionId"] = str(status.get("session_id") or session)
+            if wait_sec > 0.0:
+                result["longPoll"] = True
             return result
 
     @staticmethod
@@ -164,4 +315,6 @@ class Turns:
         if not rid:
             raise HermesError(404, "no_run", "No accepted run with this request ID.")
         self.hermes.stop_run(bot, rid)
+        with self.lock:
+            self.cond.notify_all()
         return self.get(bot, session, request)

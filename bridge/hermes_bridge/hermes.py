@@ -78,11 +78,24 @@ class Hermes:
         self.host = parsed.hostname or "127.0.0.1"
         self.port = parsed.port or (443 if self.scheme == "https" else 80)
         self.prefix = parsed.path.rstrip("/")
+        self._key_cache: dict[str, tuple[int, int, str]] = {}
 
     # ------------------------------------------------------------- the keys
 
     def key_for(self, profile: str) -> str:
-        return read_env_value(self.config.profile_env(profile), "API_SERVER_KEY")
+        path = self.config.profile_env(profile)
+        try:
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._key_cache.pop(profile, None)
+            return ""
+        cached = self._key_cache.get(profile)
+        if cached is not None and cached[0] == stamp[0] and cached[1] == stamp[1]:
+            return cached[2]
+        value = read_env_value(path, "API_SERVER_KEY")
+        self._key_cache[profile] = (stamp[0], stamp[1], value)
+        return value
 
     def has_key(self, profile: str) -> bool:
         return bool(self.key_for(profile))

@@ -740,19 +740,29 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     const barColor = provider === 'cue' ? '#2563eb' : '#1d4ed8';
     return (
       <View key={provider} style={{ gap: 8 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 }}>
-          <Text style={{ color: C.text2, fontSize: 13, fontWeight: '600' }}>
-            {provider === 'cue' ? 'Cue (Manus)' : 'Meta Muse'}
-          </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={{ gap: 7, paddingHorizontal: 2 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <BrandGlyph kind={provider} size={17} />
+              <Text style={{ color: C.text, fontSize: 14, fontWeight: '700', letterSpacing: -0.15 }}>
+                {provider === 'cue' ? 'Cue (Manus)' : 'Meta Muse'}
+              </Text>
+              <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: subtlePillBg }}>
+                <Text style={{ color: C.text2, fontSize: 11, fontWeight: '600' }}>
+                  {t('{0} 个账号', { '0': String(rows.length) })}
+                </Text>
+              </View>
+            </View>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t(rows.length ? '添加 {0} 账号' : '登录 {0} 账号', { '0': label })}
               onPress={() => openProvider(provider, undefined, undefined, true, 'web')}
-              style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
+              style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 5.5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
             >
               <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>+ {t('网页登录')}</Text>
             </Pressable>
+          </View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {provider === 'cue' ? (
               <Pressable
                 accessibilityRole="button"
@@ -767,7 +777,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               accessibilityRole="button"
               accessibilityLabel={t('导入会话凭据')}
               onPress={() => openProvider(provider, undefined, undefined, true, 'import')}
-              style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+              style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
             >
               <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
             </Pressable>
@@ -809,7 +819,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const baseTitle = !genericName
               ? account.displayName
               : (provider === 'cue' ? 'Cue (Manus)' : 'Meta Muse');
-            const titleText = quotaPercent != null ? `${baseTitle}  (${quotaPercent})` : baseTitle;
             const rowDraft = draft && draft.provider === provider && draft.accountId === account.accountId ? draft : null;
             const rowError = !rowDraft && draftError && draftErrorAccountKey === rowKey ? draftError : '';
             const cueAgentRows = provider === 'cue' ? (() => {
@@ -859,11 +868,14 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             })() : [];
             const boundCueCount = cueAgentRows.filter(item => item.binding && hasNativeSession(item.binding)).length;
             const unboundCueCount = cueAgentRows.filter(item => !item.binding || !hasNativeSession(item.binding)).length;
+            const museBotShape = primaryBot?.shape || binding?.avatarShape || 'cercle';
+            const museBotColor = primaryBot?.color || binding?.avatarColor || '#1d4ed8';
+            const museBotAvatarStyle: BotAvatarStyle = primaryBot?.avatarStyle || binding?.avatarStyle || 'bloub';
 
             return (
               <View key={rowKey}>
-                {index > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginLeft: 74 }} /> : null}
-                <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 10 }}>
+                {index > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginHorizontal: 14 }} /> : null}
+                <View style={{ padding: 14, gap: 11 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                     <Pressable
                       testID={`native-account-${provider}-${account.accountId}`}
@@ -873,15 +885,22 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                       onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
                       style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, opacity: busyRow ? 0.55 : pressed ? 0.72 : 1, minWidth: 0 })}
                     >
-                      <PlatformIconTile kind={provider} size={48} status={connected ? 'online' : 'warning'} ringColor={surface} />
+                      <PlatformIconTile kind={provider} size={46} status={connected ? 'online' : 'warning'} ringColor={surface} />
                       <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                          <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 16, flexShrink: 1, letterSpacing: -0.2 }}>
-                            {titleText}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15.5, flexShrink: 1, letterSpacing: -0.2 }}>
+                            {baseTitle}
                           </Text>
                           <PlatformTagPill kind={provider} label={label} />
+                          {quotaPercent != null ? (
+                            <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: quotaPercent < 15 ? redSoftBg : subtlePillBg }}>
+                              <Text style={{ color: quotaPercent < 15 ? C.red : C.text2, fontSize: 10.5, fontWeight: '600' }}>
+                                {quotaPercent}%
+                              </Text>
+                            </View>
+                          ) : null}
                         </View>
-                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 13 }}>
+                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 12.5 }}>
                           {t('手机独立直连')} · <Text style={{ color: accountEmail ? C.text : C.text2, fontWeight: accountEmail ? '500' : '400' }}>{accountEmail || domain}</Text>
                         </Text>
                         <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
@@ -896,13 +915,11 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                                 ? ` · ${t('首条消息自动建会话')}`
                                 : ` · 0 ${t('个原生会话')}`}
                           {quota ? ` · ${quota}` : ''}
-                          {provider === 'cue' && boundCueCount > 1
-                            ? ` · ${t('已建 {0} 个 Bot', { '0': String(boundCueCount) })}`
-                            : binding ? ` · ${binding.name}` : ` · ${t('尚未创建 Bot')}`}
+                          {!binding ? ` · ${t('尚未创建 Bot')}` : ''}
                         </Text>
                         {quotaPercent != null ? (
-                          <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3.5, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden', marginTop: 3 }}>
-                            <View style={{ height: 3.5, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
+                          <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden', marginTop: 2 }}>
+                            <View style={{ height: 3, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
                           </View>
                         ) : null}
                       </View>
@@ -941,7 +958,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                     <View
                       testID={`cue-account-bots-${account.accountId}`}
                       style={{
-                        marginLeft: 60,
                         borderRadius: 14,
                         backgroundColor: subtlePillBg,
                         borderWidth: 1,
@@ -949,37 +965,55 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         overflow: 'hidden',
                       }}
                     >
+                      {cueAgentRows.length > 1 || unboundCueCount > 0 ? (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 11, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line }}>
+                          <Text style={{ color: C.text2, fontSize: 11, fontWeight: '600' }}>
+                            {t('账号下 Bot（{0}/{1}）', { '0': String(boundCueCount), '1': String(cueAgentRows.length) })}
+                          </Text>
+                          {unboundCueCount > 0 ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t('一键添加全部 Cue Bot')}
+                              disabled={busyRow}
+                              onPress={() => void bindAllCueAgents(account)}
+                              style={({ pressed }) => ({ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                            >
+                              <Text style={{ color: bluePillInk, fontSize: 10.5, fontWeight: '600' }}>{t('添加全部 Bot')}</Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
                       {cueAgentRows.map((item, agentIndex) => {
                         const itemId = item.bot?.id || item.binding?.id;
                         const itemBound = Boolean(item.binding && itemId && hasNativeSession(item.binding));
                         return (
                           <View key={item.id}>
-                            {agentIndex > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginLeft: 44 }} /> : null}
-                            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 8, gap: 9 }}>
+                            {agentIndex > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginLeft: 52 }} /> : null}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 11, paddingVertical: 9, gap: 10 }}>
                               <BotAvatar
                                 shape={item.shape}
                                 color={item.color}
                                 provider="cue"
                                 avatarStyle={item.avatarStyle}
-                                size={28}
+                                size={32}
                                 ringColor={subtlePillBg}
                               />
-                              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                                  <Text numberOfLines={1} style={{ color: C.text, fontSize: 13, fontWeight: '600', flexShrink: 1 }}>
+                                  <Text numberOfLines={1} style={{ color: C.text, fontSize: 13.5, fontWeight: '600', flexShrink: 1 }}>
                                     {item.name}
                                   </Text>
                                   {item.isPrimary ? (
-                                    <View testID={`cue-primary-badge-${item.id}`} style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: bluePillBg }}>
+                                    <View testID={`cue-primary-badge-${item.id}`} style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: bluePillBg }}>
                                       <Text style={{ color: bluePillInk, fontSize: 10, fontWeight: '700' }}>{t('主 Bot')}</Text>
                                     </View>
                                   ) : cueAgentRows.length > 1 ? (
-                                    <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line }}>
+                                    <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line }}>
                                       <Text style={{ color: C.text2, fontSize: 10, fontWeight: '500' }}>{t('副 Bot')}</Text>
                                     </View>
                                   ) : null}
                                 </View>
-                                <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11 }}>
+                                <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
                                   {itemBound
                                     ? (item.binding?.section || t('已添加到对话列表'))
                                     : t('未添加到对话')}
@@ -987,23 +1021,23 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                                 </Text>
                               </View>
                               {itemBound && itemId ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                   <Pressable
                                     accessibilityRole="button"
                                     accessibilityLabel={t('编辑 {0}', { '0': item.name })}
                                     disabled={savingDraft}
                                     onPress={() => void openBot('cue', account, item.id)}
-                                    style={({ pressed }) => ({ paddingHorizontal: 8, paddingVertical: 4.5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                                    style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
                                   >
-                                    <Text style={{ color: C.text2, fontSize: 11, fontWeight: '500' }}>{t('编辑')}</Text>
+                                    <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('编辑')}</Text>
                                   </Pressable>
                                   <Pressable
                                     accessibilityRole="button"
                                     accessibilityLabel={t('打开 {0}', { '0': item.name })}
                                     onPress={() => navigation.navigate('Chat', { threadId: `bot:${itemId}` })}
-                                    style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 4.5, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                                    style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
                                   >
-                                    <Text style={{ color: bluePillInk, fontSize: 11, fontWeight: '600' }}>{t('对话')}</Text>
+                                    <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('对话')}</Text>
                                   </Pressable>
                                 </View>
                               ) : (
@@ -1012,9 +1046,9 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                                   accessibilityLabel={t('添加 {0} 到对话', { '0': item.name })}
                                   disabled={busyRow || savingDraft}
                                   onPress={() => void openBot('cue', account, item.id)}
-                                  style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 4.5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
+                                  style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
                                 >
-                                  <Text style={{ color: activePillInk, fontSize: 11, fontWeight: '600' }}>{t('绑定 Bot')}</Text>
+                                  <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('绑定 Bot')}</Text>
                                 </Pressable>
                               )}
                             </View>
@@ -1024,7 +1058,64 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                     </View>
                   ) : null}
 
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingLeft: 60 }}>
+                  {provider === 'muse' && binding && bindingId ? (
+                    <View
+                      testID={`muse-account-bot-${account.accountId}`}
+                      style={{
+                        borderRadius: 14,
+                        backgroundColor: subtlePillBg,
+                        borderWidth: 1,
+                        borderColor: C.line,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        paddingHorizontal: 11,
+                        paddingVertical: 9,
+                        gap: 10,
+                      }}
+                    >
+                      <BotAvatar
+                        shape={museBotShape}
+                        color={museBotColor}
+                        provider="muse"
+                        avatarStyle={museBotAvatarStyle}
+                        size={32}
+                        ringColor={subtlePillBg}
+                      />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text numberOfLines={1} style={{ color: C.text, fontSize: 13.5, fontWeight: '600' }}>
+                          {primaryBot?.name || binding.name}
+                        </Text>
+                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
+                          {isMuseLazySessionId(binding.sessionId)
+                            ? t('首条消息自动建会话')
+                            : (binding.section || t('已添加到对话列表'))}
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t(canOpenBot ? '编辑 Bot 名称与头像' : '重新绑定 Bot 会话')}
+                          disabled={savingDraft || (!canCreateBot && canOpenBot)}
+                          onPress={() => void openBot(provider, account)}
+                          style={({ pressed }) => ({ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                        >
+                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('编辑 Bot')}</Text>
+                        </Pressable>
+                        {canOpenBot ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('打开 {0}', { '0': primaryBot?.name || binding.name })}
+                            onPress={() => navigation.navigate('Chat', { threadId: `bot:${bindingId}` })}
+                            style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                          >
+                            <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('对话')}</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ) : null}
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 9, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line }}>
                     {connected ? (
                       <>
                         <Pressable
@@ -1032,50 +1123,28 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           accessibilityLabel={t('同步 {0}', { '0': account.displayName || label })}
                           disabled={busyRow}
                           onPress={() => void syncOneAccount(provider, account)}
-                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
+                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 6.5, borderRadius: 10, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                         >
-                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>
+                          <Text numberOfLines={1} style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>
                             {syncingAccountKey === rowKey ? t('正在同步…') : t('立即同步')}
                           </Text>
                         </Pressable>
-                        {provider === 'cue' && unboundCueCount > 0 ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('一键添加全部 Cue Bot')}
-                            disabled={busyRow}
-                            onPress={() => void bindAllCueAgents(account)}
-                            style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: bluePillBg }}
-                          >
-                            <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('添加全部 Bot')}</Text>
-                          </Pressable>
-                        ) : null}
-                        {binding && provider === 'muse' ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t(canOpenBot ? '编辑 Bot 名称与头像' : '重新绑定 Bot 会话')}
-                            disabled={savingDraft || (!canCreateBot && canOpenBot)}
-                            onPress={() => void openBot(provider, account)}
-                            style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
-                          >
-                            <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('编辑 Bot')}</Text>
-                          </Pressable>
-                        ) : null}
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={t('授权 / 管理账号')}
                           onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
-                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
+                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 6.5, borderRadius: 10, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                         >
-                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('授权 / 管理账号')}</Text>
+                          <Text numberOfLines={1} style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>{t('授权 / 管理账号')}</Text>
                         </Pressable>
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={confirmingSignOut ? t('确认退出授权') : t('退出授权')}
                           disabled={busyRow}
                           onPress={() => void signOutOneAccount(provider, account)}
-                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: confirmingSignOut ? `${C.red}1f` : subtlePillBg }}
+                          style={({ pressed }) => ({ paddingHorizontal: 11, alignItems: 'center', paddingVertical: 6.5, borderRadius: 10, backgroundColor: confirmingSignOut ? `${C.red}1f` : subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                         >
-                          <Text style={{ color: confirmingSignOut ? C.red : C.text2, fontSize: 11.5, fontWeight: confirmingSignOut ? '600' : '500' }}>
+                          <Text numberOfLines={1} style={{ color: confirmingSignOut ? C.red : C.text2, fontSize: 11.5, fontWeight: confirmingSignOut ? '600' : '500' }}>
                             {confirmingSignOut ? t('再次点击确认退出') : t('退出授权')}
                           </Text>
                         </Pressable>
@@ -1086,17 +1155,17 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           accessibilityRole="button"
                           accessibilityLabel={t('重新登录')}
                           onPress={() => openProvider(provider, account.accountId, undefined, false, 'web')}
-                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: '#f59e0b22' }}
+                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 10, backgroundColor: '#f59e0b22', opacity: pressed ? 0.72 : 1 })}
                         >
-                          <Text style={{ color: '#d97706', fontSize: 11.5, fontWeight: '600' }}>{t('重新登录')}</Text>
+                          <Text style={{ color: '#d97706', fontSize: 12, fontWeight: '600' }}>{t('重新登录')}</Text>
                         </Pressable>
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={t('导入凭据重新授权')}
                           onPress={() => openProvider(provider, account.accountId, undefined, false, 'import')}
-                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: subtlePillBg }}
+                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 10, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                         >
-                          <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
+                          <Text style={{ color: C.text2, fontSize: 12, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
                         </Pressable>
                       </>
                     )}
@@ -1116,7 +1185,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             <Pressable
               accessibilityRole="button"
               onPress={() => openProvider(provider, undefined, undefined, true, 'web')}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 }}
+              style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14, opacity: pressed ? 0.72 : 1 })}
             >
               <PlatformIconTile kind={provider} size={46} ringColor={surface} />
               <View style={{ flex: 1, gap: 3 }}>
@@ -1124,7 +1193,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                   <Text style={{ color: C.text, fontSize: 15, fontWeight: '600' }}>{t('尚未绑定账号')}</Text>
                   <PlatformTagPill kind={provider} label={label} />
                 </View>
-                <Text style={{ color: C.text2, fontSize: 12 }}>
+                <Text style={{ color: C.text2, fontSize: 12, lineHeight: 17 }}>
                   {provider === 'cue'
                     ? t('支持内置隔离浏览器登录、系统 Safari 登录，或粘贴会话 Cookie / Token 导入。')
                     : t('支持内置隔离浏览器登录，或粘贴含 hatch_sess 的会话 Cookie 导入。')}
@@ -1184,29 +1253,143 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
           testID="botark-account-summary"
           style={{
             flexDirection: 'row',
-            borderRadius: 16,
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            paddingHorizontal: 13,
+            paddingVertical: 9,
+            borderRadius: 14,
             backgroundColor: surface,
             borderWidth: 1,
             borderColor: C.line,
-            paddingVertical: 11,
             ...cardShadow,
           }}
         >
-          <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>
-            <Text style={{ color: emeraldInk, fontSize: 18, fontWeight: '700' }}>{connectedAccountCount}</Text>
-            <Text style={{ color: C.text2, fontSize: 11 }}>{t('已连接账号')}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+            <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: connectedAccountCount > 0 ? '#10b981' : C.text2 }} />
+            <Text numberOfLines={1} style={{ color: C.text, fontSize: 12.5, fontWeight: '600' }}>
+              {`${connectedAccountCount} ${t('已连接账号')} · ${boundNativeCount} ${t('原生 Bot')}`}
+            </Text>
           </View>
-          <View style={{ width: StyleSheet.hairlineWidth, backgroundColor: C.line }} />
-          <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>
-            <Text style={{ color: C.text, fontSize: 18, fontWeight: '700' }}>{boundNativeCount}</Text>
-            <Text style={{ color: C.text2, fontSize: 11 }}>{t('原生 Bot')}</Text>
-          </View>
-          <View style={{ width: StyleSheet.hairlineWidth, backgroundColor: C.line }} />
-          <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>
-            <Text style={{ color: C.text, fontSize: 18, fontWeight: '700' }}>{codexProjects.length}</Text>
-            <Text style={{ color: C.text2, fontSize: 11 }}>{t('Codex 项目组')}</Text>
-          </View>
+          {connection.status === 'connected' && relayReadyCount > 0 ? (
+            <View testID="native-relay-ready-pill" style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: emeraldBg }}>
+              <Text style={{ color: emeraldInk, fontSize: 11, fontWeight: '600' }}>
+                {t('跨空间就绪')} · {relayReadyCount}
+              </Text>
+            </View>
+          ) : codexProjects.length > 0 ? (
+            <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: subtlePillBg }}>
+              <Text style={{ color: C.text2, fontSize: 11, fontWeight: '500' }}>
+                {t('{0} 个项目组', { '0': String(codexProjects.length) })}
+              </Text>
+            </View>
+          ) : null}
         </View>
+
+        {accountStatusMessage ? (
+          <View style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12, backgroundColor: '#f59e0b16', borderWidth: 1, borderColor: '#f59e0b38' }}>
+            <Text accessibilityRole="alert" style={{ color: '#d97706', fontSize: 12, lineHeight: 17 }}>{accountStatusMessage}</Text>
+          </View>
+        ) : null}
+
+        {loading && accounts.length === 0 ? (
+          <View style={{ alignItems: 'center', padding: 16 }}>
+            <ActivityIndicator color={bluePillInk} />
+            <Text style={{ color: C.text2, marginTop: 8 }}>{t('正在读取已绑定账号…')}</Text>
+          </View>
+        ) : null}
+
+        <Text style={{ color: C.text2, fontSize: 12.5, fontWeight: '600', paddingHorizontal: 4, marginBottom: -6 }}>
+          {t('个人智能体')}
+        </Text>
+
+        {filter === 'all' || filter === 'cue' ? renderProvider('cue', 'Cue', 'cue.im') : null}
+        {filter === 'all' || filter === 'muse' ? renderProvider('muse', 'Muse', 'muse.ai') : null}
+
+        {filter === 'all' || filter === 'codex' ? (
+          <View style={{ gap: 8 }}>
+            <SectionLabel>{t('Codex 工作区 · Magpie')}</SectionLabel>
+            <View style={{ borderRadius: 20, backgroundColor: surface, borderWidth: 1, borderColor: C.line, overflow: 'hidden', ...cardShadow }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 }}>
+                <PlatformIconTile kind="codex" size={46} status={connection.status === 'connected' ? 'online' : 'offline'} ringColor={surface} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                    <Text style={{ color: C.text, fontWeight: '700', fontSize: 15.5 }}>{codexBot?.name || t('Codex 监督员')}</Text>
+                    <PlatformTagPill kind="codex" label="Codex" />
+                  </View>
+                  <Text style={{ color: C.text2, fontSize: 12.5 }}>
+                    {`${connection.status === 'connected' ? codexState : t('未连接 Hermes')} · ${t('{0} 个项目组', { '0': String(codexProjects.length) })}`}
+                  </Text>
+                </View>
+                {codexBot ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('打开 Codex Bot')}
+                    onPress={() => {
+                      if (liveCodexScope.current === codexScope && codexScope.active) navigation.navigate('Chat', { threadId: `bot:${codexBot.id}` });
+                    }}
+                    style={{ paddingHorizontal: 11, paddingVertical: 6.5, borderRadius: 999, backgroundColor: emeraldBg }}
+                  >
+                    <Text style={{ color: emeraldInk, fontSize: 12, fontWeight: '600' }}>{t('打开 Bot')}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              {codexStatusError ? <Text accessibilityRole="alert" style={{ color: C.text2, fontSize: 12, paddingHorizontal: 14, paddingBottom: 8 }}>{codexStatusError}</Text> : null}
+              {codexError ? <Text accessibilityRole="alert" style={{ color: C.text2, fontSize: 12, paddingHorizontal: 14, paddingBottom: 8 }}>{codexError}</Text> : null}
+              {codexProjects.map(project => {
+                const expanded = openCodexProjects[project.id] ?? false;
+                return (
+                  <View key={project.id} style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, paddingHorizontal: 14, paddingVertical: 10, gap: 6 }}>
+                    <Pressable
+                      testID={`codex-account-project:${project.id}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded }}
+                      onPress={() => setOpenCodexProjects(current => ({ ...current, [project.id]: !expanded }))}
+                      style={{ minHeight: 36, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+                    >
+                      <Text style={{ color: C.text, fontSize: 13, fontWeight: '600' }}>{`${project.kind === 'project' ? project.name : t(project.name)} · ${project.chats.length}`}</Text>
+                      <Text style={{ color: C.text2, fontSize: 13 }}>{expanded ? '⌄' : '›'}</Text>
+                    </Pressable>
+                    {expanded ? project.chats.map(chat => (
+                      <Pressable
+                        key={chat.id}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('打开 Codex 会话：{0}', { '0': chat.title || chat.id })}
+                        onPress={() => {
+                          if (liveCodexScope.current === codexScope && codexScope.active) navigation.navigate('CodexSupervisor', { threadId: chat.id, connectionUrl: codexScope.url });
+                        }}
+                        style={{ paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, backgroundColor: subtlePillBg }}
+                      >
+                        <Text numberOfLines={1} style={{ color: C.text, fontSize: 12.5 }}>{chat.title || chat.id}</Text>
+                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5 }}>{chat.status?.type === 'active' ? t('正在运行') : t('已有会话')}{chat.summary ? ` · ${chat.summary}` : ''}</Text>
+                      </Pressable>
+                    )) : null}
+                  </View>
+                );
+              })}
+              {codexLoading && !codexSidebar ? <View style={{ alignItems: 'center', padding: 12 }}><ActivityIndicator color={emeraldInk} /><Text style={{ color: C.text2, marginTop: 6 }}>{t('正在读取 Codex 项目和会话…')}</Text></View> : null}
+              {!codexLoading && !codexError && codexSidebar && codexSidebar.threads.length === 0 ? <Text style={{ color: C.text2, fontSize: 12, paddingHorizontal: 14, paddingBottom: 12 }}>{t('电脑上暂无可用的 Codex 会话。')}</Text> : null}
+              {codexSidebar?.nextCursor ? <PrimaryButton label={t(codexLoading ? '读取中' : '加载更多 Codex 会话')} tone="quiet" disabled={codexLoading || !codexScope.active} onPress={() => void refreshCodexChats(codexSidebar.nextCursor || undefined)} /> : null}
+              <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingBottom: 12, paddingTop: 2 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={codexLoading || !codexScope.active}
+                  onPress={() => { void refreshCodexChats(); void refreshCodexStatus(); }}
+                  style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg, opacity: codexLoading || !codexScope.active ? 0.5 : 1 }}
+                >
+                  <Text style={{ color: C.text2, fontSize: 12, fontWeight: '500' }}>{t(codexLoading ? '读取中' : '刷新 Codex 项目与会话')}</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => navigation.navigate('CodexSupervisor')}
+                  style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg }}
+                >
+                  <Text style={{ color: C.text2, fontSize: 12, fontWeight: '500' }}>{t('打开 Codex 工作区')}</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        ) : null}
 
         <View
           testID="native-proxy-card"
@@ -1379,116 +1562,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             </View>
           ) : null}
         </View>
-
-        {connection.status === 'connected' && relayReadyCount > 0 ? (
-          <View testID="native-relay-ready-pill" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 14, backgroundColor: emeraldBg }}>
-            <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#10b981' }} />
-            <Text style={{ color: emeraldInk, fontSize: 12, fontWeight: '600', flex: 1 }}>
-              {t('跨空间桥接已就绪 · {0} 个原生智能体在线可与 Hermes 互通', { '0': String(relayReadyCount) })}
-            </Text>
-          </View>
-        ) : null}
-
-        {accountStatusMessage ? <Text accessibilityRole="alert" style={{ color: '#d97706', fontSize: 12, paddingHorizontal: 4 }}>{accountStatusMessage}</Text> : null}
-
-        {loading && accounts.length === 0 ? (
-          <View style={{ alignItems: 'center', padding: 16 }}>
-            <ActivityIndicator color={bluePillInk} />
-            <Text style={{ color: C.text2, marginTop: 8 }}>{t('正在读取已绑定账号…')}</Text>
-          </View>
-        ) : null}
-
-        <Text style={{ color: C.text2, fontSize: 13, fontWeight: '600', paddingHorizontal: 4, marginBottom: -6 }}>
-          {t('个人智能体')}
-        </Text>
-
-        {filter === 'all' || filter === 'cue' ? renderProvider('cue', 'Cue', 'cue.im') : null}
-        {filter === 'all' || filter === 'muse' ? renderProvider('muse', 'Muse', 'muse.ai') : null}
-
-        {filter === 'all' || filter === 'codex' ? (
-          <View style={{ gap: 8 }}>
-            <SectionLabel>{t('Codex 工作区 · Magpie')}</SectionLabel>
-            <View style={{ borderRadius: 20, backgroundColor: surface, borderWidth: 1, borderColor: C.line, overflow: 'hidden', ...cardShadow }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 }}>
-                <PlatformIconTile kind="codex" size={46} status={connection.status === 'connected' ? 'online' : 'offline'} ringColor={surface} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                    <Text style={{ color: C.text, fontWeight: '700', fontSize: 15.5 }}>{codexBot?.name || t('Codex 监督员')}</Text>
-                    <PlatformTagPill kind="codex" label="Codex" />
-                  </View>
-                  <Text style={{ color: C.text2, fontSize: 12.5 }}>
-                    {`${connection.status === 'connected' ? codexState : t('未连接 Hermes')} · ${t('{0} 个项目组', { '0': String(codexProjects.length) })}`}
-                  </Text>
-                </View>
-                {codexBot ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t('打开 Codex Bot')}
-                    onPress={() => {
-                      if (liveCodexScope.current === codexScope && codexScope.active) navigation.navigate('Chat', { threadId: `bot:${codexBot.id}` });
-                    }}
-                    style={{ paddingHorizontal: 11, paddingVertical: 6.5, borderRadius: 999, backgroundColor: emeraldBg }}
-                  >
-                    <Text style={{ color: emeraldInk, fontSize: 12, fontWeight: '600' }}>{t('打开 Bot')}</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-              {codexStatusError ? <Text accessibilityRole="alert" style={{ color: C.text2, fontSize: 12, paddingHorizontal: 14, paddingBottom: 8 }}>{codexStatusError}</Text> : null}
-              {codexError ? <Text accessibilityRole="alert" style={{ color: C.text2, fontSize: 12, paddingHorizontal: 14, paddingBottom: 8 }}>{codexError}</Text> : null}
-              {codexProjects.map(project => {
-                const expanded = openCodexProjects[project.id] ?? false;
-                return (
-                  <View key={project.id} style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, paddingHorizontal: 14, paddingVertical: 10, gap: 6 }}>
-                    <Pressable
-                      testID={`codex-account-project:${project.id}`}
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded }}
-                      onPress={() => setOpenCodexProjects(current => ({ ...current, [project.id]: !expanded }))}
-                      style={{ minHeight: 36, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
-                    >
-                      <Text style={{ color: C.text, fontSize: 13, fontWeight: '600' }}>{`${project.kind === 'project' ? project.name : t(project.name)} · ${project.chats.length}`}</Text>
-                      <Text style={{ color: C.text2, fontSize: 13 }}>{expanded ? '⌄' : '›'}</Text>
-                    </Pressable>
-                    {expanded ? project.chats.map(chat => (
-                      <Pressable
-                        key={chat.id}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('打开 Codex 会话：{0}', { '0': chat.title || chat.id })}
-                        onPress={() => {
-                          if (liveCodexScope.current === codexScope && codexScope.active) navigation.navigate('CodexSupervisor', { threadId: chat.id, connectionUrl: codexScope.url });
-                        }}
-                        style={{ paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, backgroundColor: subtlePillBg }}
-                      >
-                        <Text numberOfLines={1} style={{ color: C.text, fontSize: 12.5 }}>{chat.title || chat.id}</Text>
-                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5 }}>{chat.status?.type === 'active' ? t('正在运行') : t('已有会话')}{chat.summary ? ` · ${chat.summary}` : ''}</Text>
-                      </Pressable>
-                    )) : null}
-                  </View>
-                );
-              })}
-              {codexLoading && !codexSidebar ? <View style={{ alignItems: 'center', padding: 12 }}><ActivityIndicator color={emeraldInk} /><Text style={{ color: C.text2, marginTop: 6 }}>{t('正在读取 Codex 项目和会话…')}</Text></View> : null}
-              {!codexLoading && !codexError && codexSidebar && codexSidebar.threads.length === 0 ? <Text style={{ color: C.text2, fontSize: 12, paddingHorizontal: 14, paddingBottom: 12 }}>{t('电脑上暂无可用的 Codex 会话。')}</Text> : null}
-              {codexSidebar?.nextCursor ? <PrimaryButton label={t(codexLoading ? '读取中' : '加载更多 Codex 会话')} tone="quiet" disabled={codexLoading || !codexScope.active} onPress={() => void refreshCodexChats(codexSidebar.nextCursor || undefined)} /> : null}
-              <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingBottom: 12, paddingTop: 2 }}>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={codexLoading || !codexScope.active}
-                  onPress={() => { void refreshCodexChats(); void refreshCodexStatus(); }}
-                  style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg, opacity: codexLoading || !codexScope.active ? 0.5 : 1 }}
-                >
-                  <Text style={{ color: C.text2, fontSize: 12, fontWeight: '500' }}>{t(codexLoading ? '读取中' : '刷新 Codex 项目与会话')}</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => navigation.navigate('CodexSupervisor')}
-                  style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: subtlePillBg }}
-                >
-                  <Text style={{ color: C.text2, fontSize: 12, fontWeight: '500' }}>{t('打开 Codex 工作区')}</Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        ) : null}
 
         {draft && !draftVisibleInProvider ? <Card><View style={{ padding: 10 }}>{renderDraftEditor(draft)}</View></Card> : null}
         {draftError && !draft && !draftErrorAccountKey ? <Hint>{draftError}</Hint> : null}

@@ -364,16 +364,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, status: int, payload: dict) -> int:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        client_conn = (self.headers.get("Connection") or "").lower()
+        keep_alive = (
+            self.request_version >= "HTTP/1.1"
+            and status < 400
+            and "close" not in client_conn
+        )
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self._cors()
-        self.send_header("Connection", "close")
+        if keep_alive:
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Keep-Alive", "timeout=15, max=100")
+            try:
+                self.connection.settimeout(15.0)
+            except OSError:
+                pass
+            self.close_connection = False
+        else:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(raw)
         self.wfile.flush()
-        self.close_connection = True
         self._status = status
         return status
 
@@ -1083,7 +1098,37 @@ class Handler(BaseHTTPRequestHandler):
     def _get_turn(self, match, query):
         bot = param(match, "bot")
         profiles.get_bot(self.config, bot)
-        return self._json(200, {"run": self.bridge.turns.get(bot, param(match, "session"), param(match, "request"))})
+        wait_sec = 0.0
+        after_len = None
+        after_tool = None
+        after_status = None
+        raw_wait = (query.get("wait") or [""])[0]
+        if raw_wait:
+            try:
+                wait_sec = max(0.0, min(float(raw_wait), 10.0))
+            except ValueError:
+                wait_sec = 0.0
+        raw_len = (query.get("len") or [""])[0]
+        if raw_len:
+            try:
+                after_len = max(0, int(raw_len))
+            except ValueError:
+                after_len = None
+        if "tool" in query:
+            after_tool = (query.get("tool") or [""])[0]
+        if "status" in query:
+            after_status = (query.get("status") or [""])[0]
+        return self._json(200, {
+            "run": self.bridge.turns.get(
+                bot,
+                param(match, "session"),
+                param(match, "request"),
+                wait=wait_sec,
+                after_len=after_len,
+                after_tool=after_tool,
+                after_status=after_status,
+            )
+        })
 
     def _active_turns(self, match, query):
         # Member runs belong to their group, never to the bot's private chat.

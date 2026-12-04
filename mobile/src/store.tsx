@@ -430,6 +430,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const messagesRef = useRef<Record<string, Message[]>>(messages);
   const botsRef = useRef<Bot[]>(bots);
   const modelRefreshedAtRef = useRef<Record<string, number>>({});
+  const pendingBotCreatesRef = useRef<Record<string, Promise<{ botId: string; sessionId?: string } | undefined>>>({});
   const nativePendingRef = useRef<Record<string, { threadId: string; botId: string; prompt: string; sent?: boolean; echoed: boolean; assistantId: string; text: string; resolve?: (text: string) => void; reject?: (error: Error) => void }>>({});
   const musePendingRef = useRef<Record<string, {
     threadId: string;
@@ -921,6 +922,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (watchesRef.current[threadId]) return;
     const assistantId = `run:${requestId}`;
     let answer = '';
+    let lastTool = '';
+    let lastStatus = '';
+    let lastSessionId = sessionId;
     const patch = (value: Partial<Thread>) => {
       revisionsRef.current[threadId] = (revisionsRef.current[threadId] || 0) + 1;
       setThreads(current => current.map(thread => thread.id === threadId ? { ...thread, ...value } : thread));
@@ -943,23 +947,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       upsert(text, failed);
       patch({ typing: false, tool: undefined, preview: (text || answer).replace(/\s+/g, ' ').slice(0, 90), time: t('刚刚') });
       if (notify) {
-        void replyNotifier.complete({ host: bridge.baseUrl, botId, threadId, sessionId, requestId,
+        void replyNotifier.complete({ host: bridge.baseUrl, botId, threadId, sessionId: lastSessionId, requestId,
           name: threadsRef.current.find(row => row.id === threadId)?.name || 'Hermes Bot' });
         // Only turns sent during this store's lifetime are eligible for automatic
         // reading. Restoring old runs/history must never unexpectedly start audio.
-        if (start) void replySpeaker.complete({ host: bridge.baseUrl, botId, threadId, sessionId, requestId, text: text || answer });
+        if (start) void replySpeaker.complete({ host: bridge.baseUrl, botId, threadId, sessionId: lastSessionId, requestId, text: text || answer });
       }
     };
     patch({ typing: true, sessionId });
     const watch = watchTurn({
       start: start || (() => bridge.readTurn(botId, sessionId, requestId)),
-      read: () => bridge.readTurn(botId, sessionId, requestId),
+      read: () => bridge.readTurn(botId, sessionId, requestId, { wait: 8, len: answer.length, tool: lastTool, status: lastStatus }),
       stop: () => bridge.stopTurn(botId, sessionId, requestId),
     }, {
       snapshot: run => {
-        answer = run.text || '';
-        upsert(answer);
-        patch({ tool: run.tool || undefined, sessionId: run.sessionId || sessionId });
+        const nextText = run.text || '';
+        const nextTool = run.tool || '';
+        const nextSessionId = run.sessionId || lastSessionId;
+        lastStatus = run.status || lastStatus;
+        if (nextText !== answer) {
+          answer = nextText;
+          upsert(answer);
+        }
+        if (nextTool !== lastTool || nextSessionId !== lastSessionId) {
+          lastTool = nextTool;
+          lastSessionId = nextSessionId;
+          patch({ tool: nextTool || undefined, sessionId: nextSessionId });
+        }
       },
       done: (text, status) => finish(text || answer, false, status === 'completed'),
       error: error => finish(error instanceof Error ? error.message
@@ -1868,7 +1882,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       if (online && client.current) {
         const active = client.current;
-        void active
+        const createPromise = active
           .createBot({
             name: profile,
             title: label,
@@ -1877,10 +1891,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ...(selectedModel ? { model: selectedModel } : {}),
           })
           .then(async (created) => {
-            if (client.current !== active) return;
+            if (client.current !== active) return undefined;
             profilesRef.current[created.id] = created.profile || 'default';
-            const options = await active.models(created.id).catch(() => undefined);
-            if (client.current !== active) return;
+            // Pre-warm both models and the initial conversation session in parallel so
+            // the first user message dispatches immediately without waiting on createSession.
+            const [options, initialSession] = await Promise.all([
+              active.models(created.id).catch(() => undefined),
+              active.createSession(created.id, label).catch(() => undefined),
+            ]);
+            if (client.current !== active) return undefined;
             if (options) {
               optionsRef.current = { ...optionsRef.current, [created.id]: options };
               setModelOptions(optionsRef.current);
@@ -1908,6 +1927,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   ? {
                       ...entry,
                       botId: created.id,
+                      sessionId: entry.sessionId || initialSession?.id,
                       preview: t("暂无会话"),
                       time: '',
                       threadModel: selectedModel?.model || options?.current || '',
@@ -1915,6 +1935,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   : entry,
               ),
             );
+            return { botId: created.id, sessionId: initialSession?.id };
           })
           .catch((error: unknown) => {
             const message =
@@ -1923,7 +1944,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             setBots((current) => current.filter((entry) => entry.id !== id));
             setThreads((current) => current.filter((entry) => entry.id !== threadId));
             setConnection((state) => ({ ...state, error: t("无法创建智能体：{0}", { "0": message }) }));
+            return undefined;
+          })
+          .finally(() => {
+            if (pendingBotCreatesRef.current[id] === createPromise) {
+              delete pendingBotCreatesRef.current[id];
+            }
           });
+        pendingBotCreatesRef.current[id] = createPromise;
       }
       return threadId;
     },
@@ -2997,24 +3025,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             settle(t("连接已改变，请重新发送。"), true);
             return;
           }
+          let resolvedBotId = botId;
           let sessionId = thread.sessionId;
+          const pendingCreate = pendingBotCreatesRef.current[botId];
+          if (pendingCreate) {
+            const created = await pendingCreate;
+            if (settled) return;
+            if (created?.botId) resolvedBotId = created.botId;
+            if (!sessionId && created?.sessionId) sessionId = created.sessionId;
+          }
           if (!sessionId) {
-            const created = await active.createSession(botId, thread.name);
+            const created = await active.createSession(resolvedBotId, thread.name);
             if (settled) return;
             sessionId = created.id;
             patchThread(threadId, { sessionId });
           }
           // Dispatch immediately without blocking on /v1/models discovery; refresh
-          // server defaults asynchronously in the background when stale.
-          if (!picksRef.current[botId]) {
+          // server defaults asynchronously only when no options are cached yet.
+          if (!picksRef.current[resolvedBotId] && !optionsRef.current[resolvedBotId]) {
             const now = Date.now();
-            if (now - (modelRefreshedAtRef.current[botId] || 0) > 60_000) {
-              modelRefreshedAtRef.current[botId] = now;
-              void active.models(botId).then(options => {
+            if (now - (modelRefreshedAtRef.current[resolvedBotId] || 0) > 60_000) {
+              modelRefreshedAtRef.current[resolvedBotId] = now;
+              void active.models(resolvedBotId).then(options => {
                 if (client.current !== active) return;
-                optionsRef.current = { ...optionsRef.current, [botId]: options };
+                optionsRef.current = { ...optionsRef.current, [resolvedBotId]: options };
                 setModelOptions(optionsRef.current);
-                patchThread(threadId, { threadModel: picksRef.current[botId]?.model || options.current });
+                patchThread(threadId, { threadModel: picksRef.current[resolvedBotId]?.model || options.current });
               }).catch(() => undefined);
             }
           }
@@ -3024,9 +3060,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return;
           }
           const requestId = userMessage.id;
-          const input = { bot: botId, session: sessionId, requestId, message: outgoing,
-            ...modelForTurn(picksRef.current[botId], optionsRef.current[botId]) };
-          observeRun(active, threadId, botId, sessionId, requestId, () => active.startTurn(input));
+          const input = { bot: resolvedBotId, session: sessionId, requestId, message: outgoing,
+            ...modelForTurn(picksRef.current[resolvedBotId], optionsRef.current[resolvedBotId]) };
+          observeRun(active, threadId, resolvedBotId, sessionId, requestId, () => active.startTurn(input));
 
         } catch (error) {
           settle(

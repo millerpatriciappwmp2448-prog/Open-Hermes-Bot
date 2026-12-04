@@ -1,6 +1,6 @@
 /** Transport lifetime is independent of a Hermes run's lifetime. */
 export type RunSnapshot = {
-  status: string; text?: string; tool?: string; error?: string; sessionId?: string;
+  status: string; text?: string; tool?: string; error?: string; sessionId?: string; longPoll?: boolean;
 };
 export type TurnWatch = { pause(): void; resume(): void; detach(): void; stop(): void };
 
@@ -10,7 +10,7 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
   clock = { later: (fn: () => void, ms: number) => setTimeout(fn, ms), cancel: (id: ReturnType<typeof setTimeout>) => clearTimeout(id) },
 ): TurnWatch {
   let accepted = false, ended = false, paused = false, busy = false, wake = false, failures = 0;
-  let lastText = '', lastTool = '', idlePolls = 0;
+  let lastText = '', lastTool = '', idlePolls = 0, lastChanged = false, lastLongPoll = false, lastElapsed = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopRequested = false, stopAcknowledged = false;
   const clear = () => { if (timer !== undefined) clock.cancel(timer); timer = undefined; };
@@ -18,12 +18,15 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
     if (ended) return;
     const nextText = run.text || '';
     const nextTool = run.tool || '';
+    lastLongPoll = run.longPoll === true;
     if (nextText !== lastText || nextTool !== lastTool) {
       lastText = nextText;
       lastTool = nextTool;
       idlePolls = 0;
+      lastChanged = true;
     } else {
       idlePolls++;
+      lastChanged = false;
     }
     handlers.snapshot(run);
     if (run.status === 'completed') { ended = true; handlers.done(run.text || '', 'completed'); }
@@ -36,8 +39,10 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
     if (ended || paused) return;
     if (busy) { wake = true; return; }
     busy = true;
+    const startedAt = Date.now();
     try {
       const run = await (accepted ? transport.read() : transport.start());
+      lastElapsed = Date.now() - startedAt;
       accepted = true;
       failures = 0;
       if (ended) return;
@@ -60,7 +65,8 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
     } finally {
       busy = false;
       if (!ended && !paused) {
-        const pollDelay = idlePolls <= 1 ? 250 : idlePolls === 2 ? 350 : idlePolls === 3 ? 500 : 750;
+        const immediateLongPoll = lastLongPoll && (lastChanged || lastElapsed >= 50);
+        const pollDelay = immediateLongPoll ? 0 : (idlePolls <= 1 ? 250 : idlePolls === 2 ? 350 : idlePolls === 3 ? 500 : 750);
         const delay = wake ? 0 : failures ? Math.min(15000, 1000 * 2 ** Math.min(failures, 4)) : pollDelay;
         wake = false;
         timer = clock.later(() => { void tick(); }, delay);

@@ -157,3 +157,30 @@ test('watchTurn polls quickly during streaming, backs off gently when idle, and 
   assert.deepEqual(delays, [250, 350, 500, 750, 250]);
   handle.detach();
 });
+
+test('watchTurn chains long-poll responses immediately at 0ms delay when deltas stream', async () => {
+  const delays = [];
+  const timers = new Map(); let next = 0;
+  let step = 0;
+  const responses = [
+    { status: 'running', text: '', longPoll: true },
+    { status: 'running', text: 'Hel', longPoll: true },
+    { status: 'running', text: 'Hello', longPoll: true },
+    { status: 'completed', text: 'Hello!', longPoll: true },
+  ];
+  const handle = watchTurn({
+    start: async () => responses[step++],
+    read: async () => responses[step++],
+    stop: async () => {},
+  }, { snapshot() {}, done() {}, error() { assert.fail(); } }, {
+    later(fn, ms) { delays.push(ms); timers.set(++next, fn); return next; },
+    cancel(id) { timers.delete(id); },
+  });
+  await new Promise(setImmediate);
+  for (let i = 0; i < 3; i++) {
+    const [id, fn] = timers.entries().next().value;
+    timers.delete(id); fn(); await new Promise(setImmediate);
+  }
+  assert.deepEqual(delays, [250, 0, 0]);
+  handle.detach();
+});

@@ -81,6 +81,7 @@ export type BridgeDevice = {
 export type BridgeRun = {
   bot: string; sessionId: string; requestId: string; id: string;
   status: string; text: string; tool: string; error: string;
+  longPoll?: boolean;
 };
 
 export type BridgeGroup = {
@@ -597,8 +598,23 @@ export function createBridgeClient(rawBase: string, token: string) {
         body: JSON.stringify({ message: input.message, model: input.model, provider: input.provider }),
       })).run,
 
-    readTurn: async (botId: string, sessionId: string, requestId: string): Promise<BridgeRun> =>
-      (await request<{ run: BridgeRun }>(`/v1/sessions/${bot(botId)}/${session(sessionId)}/turns/${encodeURIComponent(requestId)}`)).run,
+    readTurn: async (
+      botId: string,
+      sessionId: string,
+      requestId: string,
+      cursor?: { wait?: number; len?: number; tool?: string; status?: string },
+    ): Promise<BridgeRun> => {
+      const waitSec = cursor?.wait && cursor.wait > 0 ? Math.min(10, cursor.wait) : 0;
+      const query = waitSec > 0
+        ? `?wait=${encodeURIComponent(String(waitSec))}&len=${encodeURIComponent(String(cursor?.len ?? 0))}&tool=${encodeURIComponent(cursor?.tool ?? '')}&status=${encodeURIComponent(cursor?.status ?? '')}`
+        : '';
+      const timeout = waitSec > 0 ? Math.max(20000, (waitSec + 12) * 1000) : 30000;
+      return (await request<{ run: BridgeRun }>(
+        `/v1/sessions/${bot(botId)}/${session(sessionId)}/turns/${encodeURIComponent(requestId)}${query}`,
+        {},
+        timeout,
+      )).run;
+    },
 
     stopTurn: async (botId: string, sessionId: string, requestId: string): Promise<BridgeRun> =>
       (await request<{ run: BridgeRun }>(`/v1/sessions/${bot(botId)}/${session(sessionId)}/turns/${encodeURIComponent(requestId)}/stop`, {

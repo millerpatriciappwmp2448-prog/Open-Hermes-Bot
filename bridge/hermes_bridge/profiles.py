@@ -261,71 +261,80 @@ def _write_meta(config: Config, profile: str, fields: dict) -> dict:
     return read_meta(config, profile)
 
 
+def _build_primary_bot(config: Config) -> dict:
+    primary = read_meta(config, PRIMARY)
+    color, shape = face_for(PRIMARY)
+    return {
+        "id": PRIMARY,
+        "profile": PRIMARY,
+        "name": primary["title"] or "Hermes",
+        "title": primary["title"],
+        "tag": primary["tag"],
+        "tagAuto": primary["tag_auto"],
+        "description": primary["description"],
+        "role": read_role(config, PRIMARY),
+        "color": primary["color"] or color,
+        "shape": primary["shape"] or shape,
+        "primary": True,
+        "hasKey": bool(_env_key(config, PRIMARY)),
+        "permissions": primary["permissions"],
+        "createdBy": "",
+    }
+
+
+def _build_profile_bot(config: Config, name: str) -> dict | None:
+    root = config.profiles_dir
+    child = root / name
+    if not child.is_dir() or name.startswith(".") or not NAME_RE.match(name):
+        return None
+    if (root / ".deleted" / name).exists():
+        return None
+    meta = read_meta(config, name)
+    if meta["internal"]:
+        return None
+    color, shape = face_for(name)
+    return {
+        "id": name,
+        "profile": name,
+        "name": meta["title"] or name.replace("-", " ").title(),
+        "title": meta["title"],
+        "tag": meta["tag"],
+        "tagAuto": meta["tag_auto"],
+        "description": meta["description"],
+        "role": read_role(config, name),
+        "color": meta["color"] or color,
+        "shape": meta["shape"] or shape,
+        "primary": False,
+        "hasKey": bool(_env_key(config, name)),
+        "capabilities": meta["capabilities"],
+        "permissions": meta["permissions"],
+        "createdBy": meta["created_by"],
+    }
+
+
 def list_bots(config: Config) -> list[dict]:
     """Every bot on this machine: the primary first, then the profiles."""
 
-    primary = read_meta(config, PRIMARY)
-    color, shape = face_for(PRIMARY)
-    bots = [
-        {
-            "id": PRIMARY,
-            "profile": PRIMARY,
-            "name": primary["title"] or "Hermes",
-            "title": primary["title"],
-            "tag": primary["tag"],
-            "tagAuto": primary["tag_auto"],
-            "description": primary["description"],
-            "role": read_role(config, PRIMARY),
-            "color": primary["color"] or color,
-            "shape": primary["shape"] or shape,
-            "primary": True,
-            "hasKey": bool(_env_key(config, PRIMARY)),
-            "permissions": primary["permissions"],
-            "createdBy": "",
-        }
-    ]
-
+    bots = [_build_primary_bot(config)]
     root = config.profiles_dir
     try:
         children = sorted(root.iterdir()) if root.is_dir() else []
     except OSError:
         children = []
     for child in children:
-        name = child.name
-        if not child.is_dir() or name.startswith(".") or not NAME_RE.match(name):
-            continue
-        if (root / ".deleted" / name).exists():
-            continue
-        meta = read_meta(config, name)
-        if meta["internal"]:
-            continue
-        color, shape = face_for(name)
-        bots.append(
-            {
-                "id": name,
-                "profile": name,
-                "name": meta["title"] or name.replace("-", " ").title(),
-                "title": meta["title"],
-                "tag": meta["tag"],
-                "tagAuto": meta["tag_auto"],
-                "description": meta["description"],
-                "role": read_role(config, name),
-                "color": meta["color"] or color,
-                "shape": meta["shape"] or shape,
-                "primary": False,
-                "hasKey": bool(_env_key(config, name)),
-                "capabilities": meta["capabilities"],
-                "permissions": meta["permissions"],
-                "createdBy": meta["created_by"],
-            }
-        )
+        built = _build_profile_bot(config, child.name)
+        if built is not None:
+            bots.append(built)
     return bots
 
 
 def get_bot(config: Config, bot_id: str) -> dict:
-    for bot in list_bots(config):
-        if bot["id"] == bot_id:
-            return bot
+    if bot_id == PRIMARY:
+        return _build_primary_bot(config)
+    if bot_id and not bot_id.startswith(".") and NAME_RE.match(bot_id):
+        built = _build_profile_bot(config, bot_id)
+        if built is not None:
+            return built
     raise BotError(404, "no_bot", f"No bot called {bot_id}")
 
 
