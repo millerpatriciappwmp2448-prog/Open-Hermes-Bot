@@ -25,12 +25,12 @@ const CUE_IDLE_SEQUENCE: readonly { mood: CueMood; ms: number }[] = [
 ];
 
 const CUE_ACTIVE_SEQUENCE: readonly { mood: CueMood; ms: number }[] = [
-  { mood: 'lookUp', ms: 950 },
-  { mood: 'wide', ms: 800 },
-  { mood: 'lookLeft', ms: 850 },
-  { mood: 'blink', ms: 160 },
-  { mood: 'lookRight', ms: 850 },
-  { mood: 'flipWink', ms: 750 },
+  { mood: 'lookUp', ms: 1350 },
+  { mood: 'wide', ms: 1150 },
+  { mood: 'lookLeft', ms: 1300 },
+  { mood: 'blink', ms: 180 },
+  { mood: 'lookRight', ms: 1300 },
+  { mood: 'flipWink', ms: 1050 },
 ];
 
 const CUE_REACTIONS: readonly CueMood[] = ['happy', 'flipWink', 'wide', 'lookUp'];
@@ -104,7 +104,7 @@ const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
         hopAnim,
         Animated.timing(spin, {
           toValue: 1,
-          duration: 820,
+          duration: 980,
           ...(easeInOut ? { easing: easeInOut } : {}),
           useNativeDriver: Platform.OS !== 'web',
           isInteraction: false,

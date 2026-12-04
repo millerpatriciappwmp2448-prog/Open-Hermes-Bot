@@ -223,8 +223,8 @@ function randomFrom(seed: number) {
 const REWIND_AT = 840;
 /** Half the engine's own canvas: rings reach about 1.45 R from the centre. */
 const HALF_VIEW = 158;
-/** Seconds a glance takes; the engine eases it out, fast first, then settles. */
-const LOOK_SECONDS = 1.1;
+/** Seconds a glance takes; the engine eases it out (quintic), so >=1.3 s stays silky. */
+const LOOK_SECONDS = 1.35;
 /** Fraction of the engine's ring speed used while the agent works. */
 const RUN_RING_PACE = 0.16;
 /** Seconds the working rings take to fade in or out. */
@@ -261,26 +261,26 @@ type ActKind =
   | 'tourReverse';
 type Act = { kind: ActKind; at: number; until: number; side: 0 | 1; stage: number };
 const ACT_SECONDS: Record<ActKind, number> = {
-  wink: 0.68,
-  doubleWink: 1.28,
-  squint: 1.15,
-  laugh: 1.35,
-  bounce: 1.38,
-  wiggle: 1.35,
-  curious: 1.65,
-  peek: 1.55,
-  nod: 1.25,
-  surprised: 1.05,
-  sleepy: 1.85,
-  shy: 1.45,
-  ponder: 1.55,
-  scan: 1.5,
-  aha: 1.1,
-  celebrate: 1.3,
-  spin360: 1.18,
-  dizzy: 1.85,
-  tour: 1.45,
-  tourReverse: 1.45,
+  wink: 0.78,
+  doubleWink: 1.45,
+  squint: 1.35,
+  laugh: 1.5,
+  bounce: 1.55,
+  wiggle: 2.2,
+  curious: 2.1,
+  peek: 2.6,
+  nod: 1.75,
+  surprised: 1.35,
+  sleepy: 2.3,
+  shy: 2.0,
+  ponder: 2.4,
+  scan: 2.4,
+  aha: 1.35,
+  celebrate: 1.45,
+  spin360: 1.45,
+  dizzy: 2.6,
+  tour: 1.85,
+  tourReverse: 1.85,
 };
 const IDLE_ACTS: readonly ActKind[] = [
   'spin360',
@@ -374,8 +374,8 @@ class FaceDriver {
     this.goal = this.rest;
     this.snapLook(t);
     this.lookAt = t - LOOK_SECONDS;
-    this.nextLookAt = t + this.span(0.7, 1.8);
-    this.nextActAt = t + this.span(1.2, 2.8);
+    this.nextLookAt = t + this.span(1.0, 2.2);
+    this.nextActAt = t + this.span(1.6, 3.2);
   }
 
   private span(lo: number, hi: number) {
@@ -398,7 +398,10 @@ class FaceDriver {
 
   private steerLook(gaze: Gaze, t: number, duration: number) {
     this.goal = gaze;
-    this.engine.setLook(this.look(gaze), t, duration);
+    // BotEngine eases look transitions with easeOutQuint (~83% travel in the
+    // first 30% of duration), so keeping horizontal pans >= 0.75 s prevents
+    // jerky eye snapping.
+    this.engine.setLook(this.look(gaze), t, Math.max(0.75, duration));
     this.lookAt = t;
   }
 
@@ -432,29 +435,29 @@ class FaceDriver {
     if (this.away) {
       this.goal = this.active ? this.busy : this.rest;
       this.away = false;
-      hold = this.span(1.2, 2.6);
+      hold = this.span(1.8, 3.4);
     } else if (this.active) {
       const pick = this.turn % 4;
       this.turn = (this.turn + 1) % 6;
-      if (pick === 0) this.goal = { yaw: this.span(-10, 0), pitch: this.span(26, 33) };
-      else if (pick === 1) this.goal = { yaw: this.span(18, 28), pitch: this.span(28, 34) };
-      else if (pick === 2) this.goal = { yaw: this.span(-16, -6), pitch: this.span(16, 24) };
-      else this.goal = { yaw: this.span(4, 14), pitch: this.span(30, 35) };
+      if (pick === 0) this.goal = { yaw: this.span(-6, 4), pitch: this.span(26, 33) };
+      else if (pick === 1) this.goal = { yaw: this.span(16, 24), pitch: this.span(28, 34) };
+      else if (pick === 2) this.goal = { yaw: this.span(-10, -2), pitch: this.span(18, 25) };
+      else this.goal = { yaw: this.span(6, 16), pitch: this.span(30, 35) };
       this.away = true;
-      hold = this.span(0.9, 2.0);
+      hold = this.span(1.3, 2.6);
     } else {
       const pick = this.turn;
       this.turn = (this.turn + 1) % 6;
-      if (pick === 0) this.goal = { yaw: this.span(-20, -8), pitch: this.span(12, 20) };
-      else if (pick === 1) this.goal = { yaw: this.span(20, 28), pitch: this.span(0, 8) };
-      else if (pick === 2) this.goal = { yaw: this.span(8, 18), pitch: this.span(28, 34) };
-      else if (pick === 3) this.goal = { yaw: this.span(34, 42), pitch: this.span(14, 22) };
-      else if (pick === 4) this.goal = { yaw: this.span(-14, -4), pitch: this.span(24, 30) };
-      else this.goal = { yaw: this.span(-12, -2), pitch: this.span(2, 10) };
+      if (pick === 0) this.goal = { yaw: this.span(-12, -4), pitch: this.span(12, 20) };
+      else if (pick === 1) this.goal = { yaw: this.span(18, 26), pitch: this.span(2, 9) };
+      else if (pick === 2) this.goal = { yaw: this.span(10, 18), pitch: this.span(27, 33) };
+      else if (pick === 3) this.goal = { yaw: this.span(26, 33), pitch: this.span(14, 22) };
+      else if (pick === 4) this.goal = { yaw: this.span(-8, 2), pitch: this.span(24, 30) };
+      else this.goal = { yaw: this.span(-6, 4), pitch: this.span(4, 11) };
       this.away = true;
-      hold = this.span(1.0, 2.4);
+      hold = this.span(1.6, 3.0);
     }
-    this.engine.setLook(this.look(this.goal), t, this.span(LOOK_SECONDS - 0.15, LOOK_SECONDS + 0.05));
+    this.engine.setLook(this.look(this.goal), t, this.span(LOOK_SECONDS, LOOK_SECONDS + 0.25));
     this.lookAt = t;
     this.nextLookAt = t + LOOK_SECONDS + hold;
   }
@@ -465,7 +468,7 @@ class FaceDriver {
       kind = 'aha';
     }
     // A spherical eye orbit starts cleanly once a gaze transition settles.
-    if ((kind === 'tour' || kind === 'tourReverse' || kind === 'dizzy') && t - this.lookAt < 0.7) {
+    if ((kind === 'tour' || kind === 'tourReverse' || kind === 'dizzy') && t - this.lookAt < 0.9) {
       kind = this.active ? 'ponder' : 'spin360';
     }
     const side: 0 | 1 = this.rand() < 0.5 ? 0 : 1;
@@ -486,17 +489,16 @@ class FaceDriver {
       case 'celebrate':
       case 'bounce':
         this.wear(this.tools.laugh, t);
-        this.steerLook({ yaw: this.span(18, 26), pitch: this.span(18, 24) }, t, 0.35);
+        this.steerLook({ yaw: this.span(18, 25), pitch: this.span(18, 24) }, t, 0.85);
         this.away = false;
         break;
       case 'wiggle':
         this.wear(this.tools.proud, t);
-        this.steerLook({ yaw: side === 0 ? this.span(-10, 0) : this.span(26, 34), pitch: this.span(16, 22) }, t, 0.32);
+        this.steerLook({ yaw: side === 0 ? this.span(2, 10) : this.span(22, 29), pitch: this.span(16, 22) }, t, 1.0);
         this.away = true;
         break;
       case 'spin360':
         this.wear(this.tools.wide, t);
-        this.steerLook({ yaw: this.span(18, 26), pitch: this.span(18, 24) }, t, 0.25);
         this.away = false;
         break;
       case 'dizzy':
@@ -505,54 +507,54 @@ class FaceDriver {
       case 'curious':
         this.wear(this.tools.curious[side], t);
         this.steerLook(
-          { yaw: side === 0 ? this.span(-22, -10) : this.span(30, 40), pitch: this.span(18, 26) },
+          { yaw: side === 0 ? this.span(-12, -4) : this.span(26, 33), pitch: this.span(18, 25) },
           t,
-          0.45,
+          1.05,
         );
         this.away = true;
         break;
       case 'peek':
         this.wear(this.tools.wide, t);
-        this.steerLook({ yaw: this.span(-22, -12), pitch: this.span(14, 22) }, t, 0.36);
+        this.steerLook({ yaw: this.span(-12, -4), pitch: this.span(15, 21) }, t, 1.05);
         this.away = true;
         break;
       case 'nod':
         this.wear(this.tools.proud, t);
-        this.steerLook({ yaw: this.rest.yaw, pitch: this.span(2, 8) }, t, 0.24);
+        this.steerLook({ yaw: this.rest.yaw, pitch: this.span(4, 9) }, t, 0.75);
         this.away = true;
         break;
       case 'surprised':
         this.wear(this.tools.wide, t);
-        this.steerLook({ yaw: this.span(12, 22), pitch: this.span(26, 34) }, t, 0.28);
+        this.steerLook({ yaw: this.span(14, 22), pitch: this.span(25, 32) }, t, 0.85);
         this.away = true;
         break;
       case 'sleepy':
         this.wear(this.tools.sleepy, t);
-        this.steerLook({ yaw: this.span(10, 20), pitch: this.span(0, 6) }, t, 0.55);
+        this.steerLook({ yaw: this.span(12, 20), pitch: this.span(2, 7) }, t, 1.05);
         this.away = true;
         break;
       case 'shy':
         this.wear(this.tools.shy, t);
         this.steerLook(
-          { yaw: side === 0 ? this.span(-24, -14) : this.span(30, 38), pitch: this.span(2, 8) },
+          { yaw: side === 0 ? this.span(-12, -4) : this.span(25, 31), pitch: this.span(4, 9) },
           t,
-          0.45,
+          1.05,
         );
         this.away = true;
         break;
       case 'ponder':
         this.wear(this.tools.ponder, t);
-        this.steerLook({ yaw: this.span(-14, -4), pitch: this.span(26, 33) }, t, 0.45);
+        this.steerLook({ yaw: this.span(-6, 2), pitch: this.span(26, 32) }, t, 1.05);
         this.away = true;
         break;
       case 'scan':
         this.wear(this.tools.attentive, t);
-        this.steerLook({ yaw: this.span(-18, -10), pitch: this.span(20, 28) }, t, 0.35);
+        this.steerLook({ yaw: this.span(-8, 0), pitch: this.span(20, 27) }, t, 1.0);
         this.away = true;
         break;
       case 'aha':
         this.wear(this.tools.wide, t);
-        this.steerLook({ yaw: this.span(10, 20), pitch: this.span(30, 36) }, t, 0.28);
+        this.steerLook({ yaw: this.span(12, 20), pitch: this.span(29, 34) }, t, 0.85);
         this.away = true;
         break;
       case 'tour':
@@ -565,7 +567,7 @@ class FaceDriver {
     const pool = this.active ? ACTIVE_ACTS : IDLE_ACTS;
     const candidates = pool.filter((kind) => {
       if (kind === this.lastAct) return false;
-      if ((kind === 'tour' || kind === 'tourReverse' || kind === 'dizzy') && t - this.lookAt < 0.7) return false;
+      if ((kind === 'tour' || kind === 'tourReverse' || kind === 'dizzy') && t - this.lookAt < 0.9) return false;
       return true;
     });
     const list = candidates.length > 0 ? candidates : pool;
@@ -596,11 +598,11 @@ class FaceDriver {
       ) {
         const home = this.active ? this.busy : this.rest;
         this.away = false;
-        this.steerLook(home, t, 0.55);
+        this.steerLook(home, t, 1.05);
       }
     }
-    this.nextActAt = t + (this.active ? this.span(2.2, 4.2) : this.span(2.2, 4.4));
-    this.nextLookAt = Math.max(this.nextLookAt, t + 0.5);
+    this.nextActAt = t + (this.active ? this.span(2.8, 5.0) : this.span(3.0, 5.6));
+    this.nextLookAt = Math.max(this.nextLookAt, t + 0.9);
   }
 
   private update(t: number) {
@@ -621,31 +623,31 @@ class FaceDriver {
           this.snapLook(t, -360 * (1 - easeInOutCubic(p)));
           break;
         case 'spin360':
-          if (act.stage === 0 && p >= 0.7) {
+          if (act.stage === 0 && p >= 0.72) {
             act.stage = 1;
             this.wear(this.tools.laugh, t);
           }
           break;
         case 'dizzy':
-          if (p < 0.58) {
-            const spinProgress = p / 0.58;
+          if (p < 0.64) {
+            const spinProgress = p / 0.64;
             const dir = act.side === 0 ? 1 : -1;
             this.snapLook(t, dir * 360 * (1 - easeInOutCubic(spinProgress)));
           } else if (act.stage === 0) {
             act.stage = 1;
             this.snapLook(t, 0);
             this.wear(this.tools.curious[act.side], t);
-          } else if (act.stage === 1 && p >= 0.8) {
+          } else if (act.stage === 1 && p >= 0.84) {
             act.stage = 2;
             this.wear(this.tools.squint, t);
           }
           break;
         case 'wiggle':
-          if (act.stage === 0 && p >= 0.45) {
+          if (act.stage === 0 && p >= 0.48) {
             act.stage = 1;
             this.wear(this.tools.wink[act.side], t);
-            this.steerLook({ yaw: act.side === 0 ? this.span(26, 34) : this.span(-10, 0), pitch: this.span(16, 22) }, t, 0.34);
-          } else if (act.stage === 1 && p >= 0.78) {
+            this.steerLook({ yaw: act.side === 0 ? this.span(22, 29) : this.span(2, 10), pitch: this.span(16, 22) }, t, 1.05);
+          } else if (act.stage === 1 && p >= 0.82) {
             act.stage = 2;
             this.wear(this.tools.squint, t);
           }
@@ -660,29 +662,29 @@ class FaceDriver {
           }
           break;
         case 'peek':
-          if (act.stage === 0 && p >= 0.36) {
+          if (act.stage === 0 && p >= 0.44) {
             act.stage = 1;
-            this.steerLook({ yaw: this.span(30, 40), pitch: this.span(14, 22) }, t, 0.36);
-          } else if (act.stage === 1 && p >= 0.72) {
+            this.steerLook({ yaw: this.span(24, 32), pitch: this.span(15, 21) }, t, 1.15);
+          } else if (act.stage === 1 && p >= 0.78) {
             act.stage = 2;
             this.wear(this.tools.squint, t);
-            this.steerLook(this.rest, t, 0.35);
+            this.steerLook(this.rest, t, 1.0);
           }
           break;
         case 'nod':
-          if (act.stage === 0 && p >= 0.28) {
+          if (act.stage === 0 && p >= 0.3) {
             act.stage = 1;
-            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(22, 28) }, t, 0.24);
-          } else if (act.stage === 1 && p >= 0.54) {
+            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(21, 26) }, t, 0.75);
+          } else if (act.stage === 1 && p >= 0.58) {
             act.stage = 2;
-            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(3, 9) }, t, 0.24);
-          } else if (act.stage === 2 && p >= 0.78) {
+            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(5, 10) }, t, 0.75);
+          } else if (act.stage === 2 && p >= 0.82) {
             act.stage = 3;
-            this.steerLook(this.rest, t, 0.28);
+            this.steerLook(this.rest, t, 0.8);
           }
           break;
         case 'surprised':
-          if (act.stage === 0 && p >= 0.55) {
+          if (act.stage === 0 && p >= 0.58) {
             act.stage = 1;
             this.wear(this.tools.attentive, t);
           }
@@ -691,33 +693,33 @@ class FaceDriver {
           if (act.stage === 0 && p >= 0.68) {
             act.stage = 1;
             this.wear(this.tools.attentive, t);
-            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(20, 26) }, t, 0.35);
+            this.steerLook({ yaw: this.rest.yaw, pitch: this.span(19, 25) }, t, 0.95);
           }
           break;
         case 'shy':
           if (act.stage === 0 && p >= 0.58) {
             act.stage = 1;
             this.wear(this.tools.squint, t);
-            this.steerLook(this.rest, t, 0.4);
+            this.steerLook(this.rest, t, 1.0);
           }
           break;
         case 'ponder':
-          if (act.stage === 0 && p >= 0.5) {
+          if (act.stage === 0 && p >= 0.52) {
             act.stage = 1;
-            this.steerLook({ yaw: this.span(18, 28), pitch: this.span(28, 34) }, t, 0.48);
+            this.steerLook({ yaw: this.span(16, 24), pitch: this.span(28, 33) }, t, 1.1);
           }
           break;
         case 'scan':
-          if (act.stage === 0 && p >= 0.38) {
+          if (act.stage === 0 && p >= 0.42) {
             act.stage = 1;
-            this.steerLook({ yaw: this.span(24, 34), pitch: this.span(22, 30) }, t, 0.42);
-          } else if (act.stage === 1 && p >= 0.72) {
+            this.steerLook({ yaw: this.span(20, 28), pitch: this.span(22, 29) }, t, 1.15);
+          } else if (act.stage === 1 && p >= 0.78) {
             act.stage = 2;
-            this.steerLook(this.busy, t, 0.36);
+            this.steerLook(this.busy, t, 1.0);
           }
           break;
         case 'aha':
-          if (act.stage === 0 && p >= 0.55) {
+          if (act.stage === 0 && p >= 0.58) {
             act.stage = 1;
             this.wear(this.tools.proud, t);
           }
@@ -804,35 +806,35 @@ class FaceDriver {
       } else if (act.kind === 'bounce') {
         lift -= 6.8 * Math.abs(Math.sin(p * Math.PI * 3)) * env;
       } else if (act.kind === 'wiggle') {
-        shiftX += 4.2 * Math.sin(p * Math.PI * 4) * env;
-        rotation += 1.5 * Math.sin(p * Math.PI * 4) * env;
+        shiftX += 3.0 * Math.sin(p * Math.PI * 2) * env;
+        rotation += 1.3 * Math.sin(p * Math.PI * 2) * env;
       } else if (act.kind === 'dizzy') {
-        if (p >= 0.55) {
-          const wobbleP = (p - 0.55) / 0.45;
-          shiftX += 3.0 * Math.sin(wobbleP * Math.PI * 3) * Math.sin(wobbleP * Math.PI);
-          rotation += 1.4 * Math.sin(wobbleP * Math.PI * 3) * Math.sin(wobbleP * Math.PI);
+        if (p >= 0.62) {
+          const wobbleP = (p - 0.62) / 0.38;
+          shiftX += 2.4 * Math.sin(wobbleP * Math.PI * 2) * Math.sin(wobbleP * Math.PI);
+          rotation += 1.1 * Math.sin(wobbleP * Math.PI * 2) * Math.sin(wobbleP * Math.PI);
         }
       } else if (act.kind === 'nod') {
-        lift += 4.2 * Math.sin(p * Math.PI * 4) * env;
+        lift += 3.6 * Math.sin(p * Math.PI * 4) * env;
       } else if (act.kind === 'surprised' || act.kind === 'aha') {
-        lift -= 6.0 * Math.sin(Math.min(1, p * 2.2) * Math.PI);
+        lift -= 5.2 * Math.sin(Math.min(1, p * 2.0) * Math.PI);
       } else if (act.kind === 'curious') {
         const dir = act.side === 0 ? -1 : 1;
-        shiftX += dir * 3.4 * env;
-        rotation += dir * 1.2 * env;
+        shiftX += dir * 2.6 * env;
+        rotation += dir * 1.1 * env;
       } else if (act.kind === 'peek') {
-        shiftX += -3.6 * Math.sin(p * Math.PI * 2) * env;
-        rotation += -0.9 * Math.sin(p * Math.PI * 2) * env;
+        shiftX += -2.5 * Math.sin(p * Math.PI * 2) * env;
+        rotation += -0.8 * Math.sin(p * Math.PI * 2) * env;
       } else if (act.kind === 'sleepy') {
-        lift += 3.5 * Math.sin(Math.min(1, p * 1.4) * Math.PI);
+        lift += 3.2 * Math.sin(Math.min(1, p * 1.4) * Math.PI);
       } else if (act.kind === 'shy') {
-        shiftX += (act.side === 0 ? -2.4 : 2.4) * env;
-        lift += 2.2 * env;
+        shiftX += (act.side === 0 ? -2.0 : 2.0) * env;
+        lift += 2.0 * env;
       } else if (act.kind === 'wink' || act.kind === 'doubleWink') {
         const beats = act.kind === 'doubleWink' ? 2 : 1;
-        rotation += (act.side === 0 ? -1.0 : 1.0) * Math.sin(p * Math.PI * beats) * env;
+        rotation += (act.side === 0 ? -0.9 : 0.9) * Math.sin(p * Math.PI * beats) * env;
       } else if (act.kind === 'ponder' || act.kind === 'scan') {
-        shiftX += 2.6 * Math.sin(p * Math.PI * 2) * env;
+        shiftX += 2.0 * Math.sin(p * Math.PI * 2) * env;
       }
     }
 
