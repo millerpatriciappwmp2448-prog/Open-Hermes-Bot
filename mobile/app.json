@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.hermesbot.mobile",
-      "buildNumber": "53",
+      "buildNumber": "54",
       "deploymentTarget": "17.0",
       "infoPlist": {
         "CFBundleDevelopmentRegion": "en",
@@ -24,7 +24,8 @@
             "CFBundleTypeRole": "Editor",
             "CFBundleURLName": "com.hermesbot.mobile.cue-oauth",
             "CFBundleURLSchemes": [
-              "cuedev"
+              "cuedev",
+              "hermesbot"
             ]
           }
         ],
