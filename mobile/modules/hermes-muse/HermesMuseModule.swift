@@ -39,7 +39,7 @@ private enum MuseProxySettings {
     guard !host.isEmpty, port >= 1, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return [] }
     let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
     let scheme = (defaults.string(forKey: schemeKey) ?? "http").lowercased()
-    var proxy = scheme == "socks5" ? ProxyConfiguration(socksv5Proxy: endpoint) : ProxyConfiguration(httpCONNECTProxy: endpoint)
+    let proxy = scheme == "socks5" ? ProxyConfiguration(socksv5Proxy: endpoint) : ProxyConfiguration(httpCONNECTProxy: endpoint)
     let username = defaults.string(forKey: usernameKey) ?? ""
     let password = defaults.string(forKey: passwordKey) ?? ""
     if !username.isEmpty {
@@ -546,8 +546,9 @@ public final class HermesMuseModule: Module {
     AsyncFunction("startChatSubscription") { (accountId: String, subscriptionId: String) async throws -> Void in
       guard !accountId.isEmpty, !subscriptionId.isEmpty else { throw self.error("Missing Muse subscription identity", 400) }
       let gw = await self.gatewayPool.gateway(for: accountId)
-      if self.subscriptionTasks[subscriptionId] != nil && (await gw.hasActiveSubscription(id: subscriptionId)) {
-        return
+      if self.subscriptionTasks[subscriptionId] != nil {
+        let active = await gw.hasActiveSubscription(id: subscriptionId)
+        if active { return }
       }
       self.subscriptionTasks.removeValue(forKey: subscriptionId)?.cancel()
       let generation = (self.subscriptionGenerations[subscriptionId] ?? 0) + 1
@@ -831,15 +832,25 @@ public final class HermesMuseModule: Module {
     return nil
   }
 
+  private func getCachedQuotaActionId() -> String? {
+    ticketLock.lock()
+    defer { ticketLock.unlock() }
+    return cachedQuotaActionId
+  }
+
+  private func setCachedQuotaActionId(_ actionId: String) {
+    ticketLock.lock()
+    cachedQuotaActionId = actionId
+    ticketLock.unlock()
+  }
+
   private func quotaAction(accountId: String) async throws -> [String: Any] {
     let cookie: String
     guard let saved = await accountCookieHeader(accountId: accountId, host: "muse.ai", path: "/settings"), !saved.isEmpty else { throw error("Saved Muse account session not found. Sign in again.", 401) }
     cookie = saved
     guard let base = URL(string: "https://muse.ai") else { throw error("Muse service URL is invalid", 500) }
     // Fast path: try the cached or known Next-Action hash first (~0.4s) before scanning HTML/JS bundles.
-    ticketLock.lock()
-    let knownId = cachedQuotaActionId ?? "409b972cbb33d3e372f4ca9d3c8332677217064f62"
-    ticketLock.unlock()
+    let knownId = getCachedQuotaActionId() ?? "409b972cbb33d3e372f4ca9d3c8332677217064f62"
     if let fast = try? await invokeQuotaAction(actionId: knownId, cookie: cookie, base: base, timeout: 10) {
       return fast
     }
@@ -908,9 +919,7 @@ public final class HermesMuseModule: Module {
     }
     let resolvedId = directActionId ?? actionId ?? knownId
     if let res = try await invokeQuotaAction(actionId: resolvedId, cookie: cookie, base: base, timeout: 12) {
-      ticketLock.lock()
-      cachedQuotaActionId = resolvedId
-      ticketLock.unlock()
+      setCachedQuotaActionId(resolvedId)
       return res
     }
     throw error("Muse quota Server Action is unavailable on this page", 404)
@@ -2132,7 +2141,7 @@ private struct MuseNoiseState {
     return try decrypt(data.subdata(in: 80..<data.count))
   }
   mutating func writeMessage3(_ payload: Data) throws -> Data {
-    guard phase == 2, let e, let re else { throw MuseError(message: "Muse handshake phase error") }
+    guard phase == 2, e != nil, let re else { throw MuseError(message: "Muse handshake phase error") }
     let s = Curve25519.KeyAgreement.PrivateKey(); let c1 = try encrypt(s.publicKey.rawRepresentation)
     mixKey(MuseCrypto.secret(try s.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: re))))
     phase = 3; return c1 + (try encrypt(payload))
