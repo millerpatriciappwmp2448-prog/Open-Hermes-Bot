@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import secrets
+import socket
 import threading
 import time
 import traceback
@@ -446,6 +447,10 @@ class Handler(BaseHTTPRequestHandler):
     # --------------------------------------------------------------- sse
 
     def _sse_start(self) -> None:
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-transform")

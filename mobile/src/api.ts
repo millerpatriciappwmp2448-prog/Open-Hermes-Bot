@@ -706,10 +706,30 @@ export function createBridgeClient(rawBase: string, token: string) {
       let seen = 0;
       let buffer = '';
       let closed = false;
+      let stallTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const clearStall = () => {
+        if (stallTimer !== undefined) {
+          clearTimeout(stallTimer);
+          stallTimer = undefined;
+        }
+      };
+
+      const armStall = () => {
+        clearStall();
+        if (closed) return;
+        // Bridge sends `: keepalive` every 8s; 22s of total silence indicates a dead mobile socket.
+        stallTimer = setTimeout(() => {
+          if (closed) return;
+          finish(() => handlers.closed());
+          try { xhr.abort(); } catch {}
+        }, 22000);
+      };
 
       const finish = (callback?: () => void) => {
         if (closed) return;
         closed = true;
+        clearStall();
         callback?.();
       };
 
@@ -735,6 +755,7 @@ export function createBridgeClient(rawBase: string, token: string) {
 
       const pump = (flush = false) => {
         if (closed) return;
+        armStall();
         const text = xhr.responseText ?? '';
         if (text.length > seen) {
           buffer = (buffer + text.slice(seen)).replace(/\r\n/g, '\n');
@@ -782,9 +803,11 @@ export function createBridgeClient(rawBase: string, token: string) {
         }
         finish(() => handlers.closed());
       };
+      armStall();
       xhr.send();
       return () => {
         closed = true;
+        clearStall();
         try { xhr.abort(); } catch {}
       };
     },

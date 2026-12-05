@@ -14,7 +14,8 @@ import { insertNativeGroupMention, nativeGroupMentionDraft } from '../nativeGrou
 import { ArrowUpIcon, CameraIcon, CheckIcon, CloseIcon, FileIcon, MicIcon, PhotoIcon, PlusIcon, StopIcon } from './Icons';
 import { Sheet } from './Sheet';
 import { BotAvatar } from './BotAvatar';
-import { Row, SheetHeader } from './UI';
+import { SheetHeader } from './UI';
+import * as Haptics from 'expo-haptics';
 
 /** The draft grows with its lines up to about five, then scrolls inside. */
 const INPUT_MIN = 36;
@@ -446,31 +447,55 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
           title={t("添加附件")}
           onClose={() => setAttaching(false)}
         />
-        <View style={styles.attachBody}>
-          <Row
-            name={t("照片")}
-            meta={t("从相册选择")}
-            chevron={false}
-            onPress={() => queuePicker('photo')}
-            right={<PhotoIcon />}
-          />
-          <View style={styles.attachLine}>
-            <Row
-              name={t("文件")}
-              meta={t("从文件中选择")}
-              chevron={false}
-              onPress={() => queuePicker('file')}
-              right={<FileIcon />}
-            />
-          </View>
-          <View style={styles.attachLine}>
-            <Row
-              name={t("相机")}
-              meta={t("拍摄照片")}
-              chevron={false}
-              onPress={() => queuePicker('camera')}
-              right={<CameraIcon />}
-            />
+        <View style={styles.attachBody} testID="composer-attach-grid">
+          <View style={styles.attachGrid}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("照片")}
+              style={({ pressed }) => [styles.attachTile, pressed && styles.attachTilePressed]}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                queuePicker('photo');
+              }}
+            >
+              <View style={[styles.attachIconBadge, { backgroundColor: 'rgba(59, 130, 246, 0.12)' }]}>
+                <PhotoIcon size={20} color="#3b82f6" />
+              </View>
+              <Text style={styles.attachTileTitle}>{t("照片")}</Text>
+              <Text style={styles.attachTileSub} numberOfLines={1}>{t("从相册选择")}</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("相机")}
+              style={({ pressed }) => [styles.attachTile, pressed && styles.attachTilePressed]}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                queuePicker('camera');
+              }}
+            >
+              <View style={[styles.attachIconBadge, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
+                <CameraIcon size={20} color="#10b981" />
+              </View>
+              <Text style={styles.attachTileTitle}>{t("相机")}</Text>
+              <Text style={styles.attachTileSub} numberOfLines={1}>{t("拍摄照片")}</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("文件")}
+              style={({ pressed }) => [styles.attachTile, pressed && styles.attachTilePressed]}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                queuePicker('file');
+              }}
+            >
+              <View style={[styles.attachIconBadge, { backgroundColor: 'rgba(245, 158, 11, 0.12)' }]}>
+                <FileIcon size={20} color="#f59e0b" />
+              </View>
+              <Text style={styles.attachTileTitle}>{t("文件")}</Text>
+              <Text style={styles.attachTileSub} numberOfLines={1}>{t("从文件中选择")}</Text>
+            </Pressable>
           </View>
         </View>
       </Sheet>
@@ -569,8 +594,31 @@ const useStyles = themedStyles(({ C, INK }) => ({
     textTransform: 'uppercase',
   },
 
-  attachBody: { marginTop: 12, paddingHorizontal: 12 },
-  attachLine: { borderTopWidth: 1, borderTopColor: C.hairline },
+  attachBody: { marginTop: 14, paddingHorizontal: 16, paddingBottom: 8 },
+  attachGrid: { flexDirection: 'row', gap: 10 },
+  attachTile: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 16,
+    paddingHorizontal: 8,
+    borderRadius: 18,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    gap: 5,
+  },
+  attachTilePressed: { opacity: 0.72, transform: [{ scale: 0.97 }] },
+  attachIconBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  attachTileTitle: { fontSize: 14, fontWeight: '600', color: C.text },
+  attachTileSub: { fontSize: 11, color: INK.quiet },
 
   recorder: {
     flexDirection: 'row',

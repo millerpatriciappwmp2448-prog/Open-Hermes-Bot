@@ -556,10 +556,10 @@ public final class HermesMuseModule: Module {
 
       let subscribeBody = "{\"capabilities\":[\"hotel_results\",\"chat_cancel\",\"delta_stream\",\"custom_reactions\",\"custom_reactions_facebook_thumbs_up_v1\"]}"
       let readyGate = MuseAsyncGate()
+      let subState = MuseSubscriptionState()
 
       let task = Task { [weak self] in
         guard let self else { await readyGate.fail(MuseError(message: "Muse module released")); return }
-        var retry = 0
         while !Task.isCancelled {
           do {
             try await self.runPersistentSubscription(
@@ -567,16 +567,21 @@ public final class HermesMuseModule: Module {
               subscriptionId: subscriptionId,
               body: subscribeBody,
               onSubscribed: {
-                Task { await readyGate.succeed() }
+                Task {
+                  await subState.markSubscribed()
+                  await readyGate.succeed()
+                }
               }
             )
-            retry = 0
+            await subState.resetRetries()
             if Task.isCancelled { break }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try? await Task.sleep(nanoseconds: 400_000_000)
           } catch {
             if Task.isCancelled { break }
             let nsError = error as NSError
-            if retry == 0 {
+            let hadSubscribed = await subState.didSubscribe()
+            let retry = await subState.incrementRetries()
+            if retry == 1 && !hadSubscribed {
               await readyGate.fail(error)
             }
             if nsError.code == 401 || nsError.code == 403 || nsError.code == 412 {
@@ -585,12 +590,18 @@ public final class HermesMuseModule: Module {
               self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": subscriptionId, "line": line])
               break
             }
-            retry += 1
-            let seconds = min(20, max(1, 1 << min(retry, 4)))
-            let payload = try? JSONSerialization.data(withJSONObject: ["type": "subscription.error", "error": error.localizedDescription])
-            let line = payload.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"type\":\"subscription.error\"}"
-            self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": subscriptionId, "line": line])
-            try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+            let isPlannedReset = error.localizedDescription.contains("(retry)")
+              || error.localizedDescription.contains("(force-refresh)")
+              || error.localizedDescription.contains("(idle-stale)")
+            if !isPlannedReset {
+              let payload = try? JSONSerialization.data(withJSONObject: ["type": "subscription.error", "error": error.localizedDescription])
+              let line = payload.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"type\":\"subscription.error\"}"
+              self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": subscriptionId, "line": line])
+            }
+            let delayNs: UInt64 = (retry == 1 && (hadSubscribed || isPlannedReset))
+              ? 300_000_000
+              : UInt64(min(20, max(1, 1 << min(retry, 4)))) * 1_000_000_000
+            try? await Task.sleep(nanoseconds: delayNs)
           }
         }
         await readyGate.fail(CancellationError())
@@ -1373,6 +1384,21 @@ private actor MuseTimeoutFlag {
   func didTimeOut() -> Bool { timedOut }
 }
 
+private actor MuseSubscriptionState {
+  private var subscribedOnce = false
+  private var retries = 0
+  func markSubscribed() {
+    subscribedOnce = true
+    retries = 0
+  }
+  func resetRetries() { retries = 0 }
+  func didSubscribe() -> Bool { subscribedOnce }
+  func incrementRetries() -> Int {
+    retries += 1
+    return retries
+  }
+}
+
 private actor MuseAsyncGate {
   private var settled: Result<Void, Error>?
   private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
@@ -1488,6 +1514,7 @@ private actor MusePersistentGateway {
   private var heartbeatTask: Task<Void, Never>?
   private var connectTask: Task<Void, Error>?
   private var sendChain: Task<Void, Never>?
+  private var lastActivityAt: Date = Date()
   private var generation: Int = 0
 
   private static func encodeQueryValue(_ value: String) -> String {
@@ -1496,7 +1523,8 @@ private actor MusePersistentGateway {
 
   func hasActiveSubscription(id: String) -> Bool {
     guard let streamId = subscriptionStreams[id] else { return false }
-    return socket != nil && streams[streamId] != nil
+    guard socket != nil, streams[streamId] != nil else { return false }
+    return Date().timeIntervalSince(lastActivityAt) <= 75
   }
 
   func cancelSubscription(id: String) {
@@ -1552,7 +1580,10 @@ private actor MusePersistentGateway {
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws {
     if !forceRefresh, socket != nil, sendCipher != nil, recvCipher != nil {
-      return
+      if Date().timeIntervalSince(lastActivityAt) <= 75 {
+        return
+      }
+      disconnect(reason: "idle-stale")
     }
     if forceRefresh {
       disconnect(reason: "force-refresh")
@@ -1621,6 +1652,7 @@ private actor MusePersistentGateway {
       self.recvCipher = pair.recv
       self.activeVmId = ticket.vmId
       self.nextStreamId = 1
+      self.lastActivityAt = Date()
       self.sendChain?.cancel()
       self.sendChain = nil
       self.assemblies.removeAll()
@@ -1658,6 +1690,7 @@ private actor MusePersistentGateway {
       do {
         let message = try await socket.receive()
         guard generation == connectionGeneration else { return }
+        self.lastActivityAt = Date()
         guard case .data(let data) = message else { continue }
         try handleInboundEncrypted(data)
       } catch {

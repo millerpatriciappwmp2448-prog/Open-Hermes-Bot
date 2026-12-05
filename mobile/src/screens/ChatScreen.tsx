@@ -368,7 +368,7 @@ export function ChatScreen({ route, navigation }: Props) {
                 setActive(message);
               }}
               delayLongPress={260}
-              style={[
+              style={({ pressed }) => [
                 styles.bubble,
                 mine ? styles.bubbleUser : styles.bubbleBot,
                 mine
@@ -377,6 +377,7 @@ export function ChatScreen({ route, navigation }: Props) {
                 isGroup && styles.bubbleGroup,
                 failed && styles.bubbleFailed,
                 attachmentIsImage && styles.bubbleImage,
+                pressed && styles.bubblePressed,
               ]}
               accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
             >
@@ -472,8 +473,11 @@ export function ChatScreen({ route, navigation }: Props) {
 
             {message.reaction && tapbacks ? (
               <Pressable
-                style={styles.tapback}
-                onPress={() => setActive(message)}
+                style={({ pressed }) => [styles.tapback, pressed && styles.navPressed]}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  setActive(message);
+                }}
                 accessibilityLabel={t("更改表情回应")}
               >
                 <Text style={styles.tapbackEmoji}>{message.reaction.emoji}</Text>
@@ -1044,6 +1048,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bubbleWrapUser: { alignItems: 'flex-end', maxWidth: '82%' },
 
   bubble: { maxWidth: '100%', paddingVertical: 11.5, paddingHorizontal: 14, borderRadius: 20 },
+  bubblePressed: { opacity: 0.84 },
   bubbleImage: { paddingVertical: 6, paddingHorizontal: 6 },
   attachImageWrap: { gap: 5 },
   attachImage: { width: 210, height: 150, borderRadius: 15, backgroundColor: C.field },

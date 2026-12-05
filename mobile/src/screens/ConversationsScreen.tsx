@@ -7,6 +7,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { Bloub, BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
 import {
+  BackIcon,
   ChatsIcon,
   CheckIcon,
   ChevronIcon,
@@ -24,7 +25,7 @@ import {
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
 import { Sheet } from '../components/Sheet';
-import { ConfirmBlock, Row, SheetHeader } from '../components/UI';
+import { ConfirmBlock } from '../components/UI';
 import {
   departmentAccent,
   normalizeDepartmentName,
@@ -651,56 +652,78 @@ export function ConversationsScreen() {
             }}
           />
         ) : menu && pickingDepartment && menu.kind === 'bot' ? (
-          <>
-            <SheetHeader
-              title={t('调整部门')}
-              sub={menu.name}
-              onClose={() => setPickingDepartment(false)}
-            />
-            <View style={styles.menuBody}>
-              <View style={styles.menuCard}>
-                {[{ id: '', label: t('未分配部门') }, ...departmentChoices.map(name => ({ id: name, label: name }))].map((choice, idx) => {
-                  const currentSection = sectionOf(menu);
-                  const selected = choice.id ? sameDepartmentName(currentSection, choice.id) : !currentSection;
-                  const accent = choice.id ? departmentAccent(choice.id) : '';
-                  return (
-                    <View key={choice.id || 'unassigned'}>
-                      {idx > 0 ? <View style={styles.menuLine} /> : null}
-                      <Pressable
-                        disabled={assigningDepartment || selected}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected }}
-                        onPress={() => void assignMenuDepartment(choice.id)}
-                        style={({ pressed }) => [styles.deptPickerRow, pressed && !selected && styles.threadPressed]}
-                      >
-                        <View
-                          style={[
-                            styles.deptPickerDot,
-                            choice.id
-                              ? { backgroundColor: accent }
-                              : { backgroundColor: INK.quiet, opacity: 0.45 },
-                          ]}
-                        />
-                        <Text style={[styles.deptPickerName, selected && styles.deptPickerNameActive]}>
-                          {choice.label}
-                        </Text>
-                        {selected ? <CheckIcon size={15} color={choice.id ? accent : C.text} /> : null}
-                      </Pressable>
-                    </View>
-                  );
-                })}
-                <View style={styles.menuLine} />
-                <Row
-                  name={t('管理部门…')}
-                  onPress={() => {
-                    setPickingDepartment(false);
-                    setMenu(null);
-                    navigation.navigate('Departments');
-                  }}
-                />
+          <View style={styles.menuSheetWrap} testID="home-bot-dept-picker">
+            <View style={styles.deptSheetHeader}>
+              <Pressable
+                style={({ pressed }) => [styles.menuCloseBtn, pressed && styles.pressed]}
+                onPress={() => setPickingDepartment(false)}
+                accessibilityRole="button"
+                accessibilityLabel={t('返回')}
+              >
+                <BackIcon size={15} color={C.text} />
+              </Pressable>
+              <View style={styles.deptSheetCopy}>
+                <Text style={styles.deptSheetTitle}>{t('调整部门')}</Text>
+                <Text style={styles.menuIdentitySub} numberOfLines={1}>{menu.name}</Text>
               </View>
+              <Pressable
+                style={({ pressed }) => [styles.menuCloseBtn, pressed && styles.pressed]}
+                onPress={closeMenu}
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+              >
+                <CloseIcon size={12} color={INK.quiet} />
+              </Pressable>
             </View>
-          </>
+            <View style={styles.menuActionCard}>
+              {[{ id: '', label: t('未分配部门') }, ...departmentChoices.map(name => ({ id: name, label: name }))].map((choice, idx) => {
+                const currentSection = sectionOf(menu);
+                const selected = choice.id ? sameDepartmentName(currentSection, choice.id) : !currentSection;
+                const accent = choice.id ? departmentAccent(choice.id) : '';
+                return (
+                  <View key={choice.id || 'unassigned'}>
+                    {idx > 0 ? <View style={styles.menuLine} /> : null}
+                    <Pressable
+                      disabled={assigningDepartment || selected}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => void assignMenuDepartment(choice.id)}
+                      style={({ pressed }) => [styles.deptPickerRow, pressed && !selected && styles.threadPressed]}
+                    >
+                      <View
+                        style={[
+                          styles.deptPickerDot,
+                          choice.id
+                            ? { backgroundColor: accent }
+                            : { backgroundColor: INK.quiet, opacity: 0.45 },
+                        ]}
+                      />
+                      <Text style={[styles.deptPickerName, selected && styles.deptPickerNameActive]}>
+                        {choice.label}
+                      </Text>
+                      {selected ? <CheckIcon size={15} color={choice.id ? accent : C.text} /> : null}
+                    </Pressable>
+                  </View>
+                );
+              })}
+              <View style={styles.menuLine} />
+              <Pressable
+                style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
+                onPress={() => {
+                  setPickingDepartment(false);
+                  setMenu(null);
+                  navigation.navigate('Departments');
+                }}
+                accessibilityRole="button"
+              >
+                <View style={styles.menuIconBadge}>
+                  <FolderIcon size={15} color={C.text} />
+                </View>
+                <Text style={styles.menuActionLabel}>{t('管理部门…')}</Text>
+                <ChevronIcon size={13} color={INK.meta} />
+              </Pressable>
+            </View>
+          </View>
         ) : menu ? (
           <View style={styles.menuSheetWrap} testID="home-bot-context-menu">
             {/* Identity Header */}
@@ -1246,6 +1269,14 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  deptSheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingBottom: 14,
+  },
+  deptSheetCopy: { flex: 1, minWidth: 0, gap: 1 },
+  deptSheetTitle: { fontSize: 16.5, fontWeight: '700', color: C.text, letterSpacing: -0.2 },
   quickActionBar: {
     flexDirection: 'row',
     gap: 10,
