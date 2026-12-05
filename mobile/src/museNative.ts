@@ -113,17 +113,24 @@ export function isMuseLazySessionId(sessionId?: string | null): boolean {
   return !sessionId || sessionId === MUSE_LAZY_SESSION_ID;
 }
 
+/** Stable per-account client device identifier sent with Muse /chat/stream requests. */
+export function museNodeId(accountId: string): string {
+  const clean = String(accountId || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'default';
+  return `hermes-ios-${clean}`;
+}
+
+function extractRequiredMethodPath(body: string): string | null {
+  const match = /`method`\s+must\s+be\s+`(\/[A-Za-z0-9_./-]+)`/i.exec(body || '');
+  const candidate = match?.[1]?.trim();
+  if (!candidate || candidate.includes('..') || candidate.startsWith('//')) return null;
+  return candidate;
+}
+
 export async function listMuseAccountSessions(accountId: string): Promise<ReturnType<typeof museSessions>> {
   const candidates: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
     { path: '/api/session/list', method: 'GET', body: null },
     { path: '/session/list', method: 'GET', body: null },
-    { path: '/api/session/list', method: 'POST', body: '{}' },
     { path: '/sessions/list', method: 'GET', body: null },
-    { path: '/sessions/list', method: 'POST', body: '{}' },
-    { path: '/api/sessions/list', method: 'GET', body: null },
-    { path: '/session/list', method: 'POST', body: '{}' },
-    { path: '/sessions', method: 'GET', body: null },
-    { path: '/api/sessions', method: 'GET', body: null },
   ];
   let lastStatus = 0;
   let lastSnippet = '';
@@ -154,20 +161,19 @@ export async function createMuseAccountSession(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'],
 ): Promise<string> {
-  const candidates = [
-    { path: '/api/session/start', body: { method: '/api/session/start' } },
+  const queue: Array<{ path: string; body: Record<string, unknown> }> = [
     { path: '/api/session/start', body: {} },
-    { path: '/session/start', body: { method: '/api/session/start' } },
+    { path: '/api/session/start', body: { method: '/api/session/start' } },
     { path: '/session/start', body: {} },
-    { path: '/sessions/start', body: {} },
-    { path: '/api/sessions/start', body: {} },
-    { path: '/api/session/create', body: {} },
-    { path: '/sessions', body: {} },
-    { path: '/api/sessions', body: {} },
   ];
+  const seen = new Set<string>();
   let lastStatus = 0;
   let lastSnippet = '';
-  for (const candidate of candidates) {
+  for (let idx = 0; idx < queue.length && idx < 4; idx++) {
+    const candidate = queue[idx];
+    const sig = `${candidate.path}:${JSON.stringify(candidate.body)}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
     const response = await gatewayRequest(accountId, candidate.path, 'POST', JSON.stringify(candidate.body));
     lastStatus = response.status;
     lastSnippet = (response.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -177,7 +183,12 @@ export async function createMuseAccountSession(
       if (sessionId && sessionId !== accountId) return sessionId;
       continue;
     }
-    if (![400, 404, 405, 501].includes(response.status)) break;
+    if (response.status === 400) {
+      const required = extractRequiredMethodPath(response.body || '');
+      if (required) queue.splice(idx + 1, 0, { path: required, body: { method: required } });
+      continue;
+    }
+    if (![404, 405, 501].includes(response.status)) break;
   }
   throw new Error(`Muse 创建会话失败（HTTP ${lastStatus || '未知'}${lastSnippet ? `：${lastSnippet}` : ''}）。`);
 }

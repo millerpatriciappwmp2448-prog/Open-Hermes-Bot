@@ -137,6 +137,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("GET", re.compile(r"^/v1/active-turns$"), "_active_turns", False),
     ("PUT", re.compile(r"^/v1/sessions/(?P<bot>[^/]+)/(?P<session>[^/]+)/turns/(?P<request>[A-Za-z0-9_-]{1,100})$"), "_start_turn", False),
     ("GET", re.compile(r"^/v1/sessions/(?P<bot>[^/]+)/(?P<session>[^/]+)/turns/(?P<request>[A-Za-z0-9_-]{1,100})$"), "_get_turn", False),
+    ("GET", re.compile(r"^/v1/sessions/(?P<bot>[^/]+)/(?P<session>[^/]+)/turns/(?P<request>[A-Za-z0-9_-]{1,100})/stream$"), "_stream_turn", False),
     ("POST", re.compile(r"^/v1/sessions/(?P<bot>[^/]+)/(?P<session>[^/]+)/turns/(?P<request>[A-Za-z0-9_-]{1,100})/stop$"), "_stop_turn", False),
     ("GET", re.compile(r"^/v1/monitor$"), "_monitor", False),
     ("GET", re.compile(r"^/v1/codex/(?P<operation>status|threads)$"), "_codex_read", False),
@@ -1172,6 +1173,31 @@ class Handler(BaseHTTPRequestHandler):
         bot = param(match, "bot")
         profiles.get_bot(self.config, bot)
         return self._json(200, {"run": self.bridge.turns.stop(bot, param(match, "session"), param(match, "request"))})
+
+    def _stream_turn(self, match, query) -> int:
+        bot = param(match, "bot")
+        profiles.get_bot(self.config, bot)
+        session = param(match, "session")
+        request = param(match, "request")
+        stream = self.bridge.turns.stream(bot, session, request)
+        first = next(stream, None)
+        if first is None:
+            raise ApiError(404, "no_run", "No accepted run with this request ID.")
+        self._sse_start()
+        try:
+            kind, payload = first
+            if kind == "snapshot":
+                self._sse("snapshot", {"run": payload})
+            elif kind == "keepalive":
+                self._write_sse(": keepalive\n\n")
+            for kind, payload in stream:
+                if kind == "snapshot":
+                    self._sse("snapshot", {"run": payload})
+                elif kind == "keepalive":
+                    self._write_sse(": keepalive\n\n")
+        finally:
+            stream.close()
+        return 200
 
     def _pin(self, match, query):
         bot = param(match, "bot")

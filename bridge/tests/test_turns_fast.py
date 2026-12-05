@@ -102,6 +102,34 @@ class FastTurnsTest(unittest.TestCase):
         self.assertEqual(cur["status"], "completed")
         self.assertEqual(cur["text"], "Hello world!")
 
+    def test_sse_stream_pushes_realtime_snapshots_and_completes(self):
+        fake = FakeStreamingHermes()
+        turns = Turns(self.config, fake)
+        started = turns.start("alpha", "s1", "req-sse-1", "stream me")
+        self.assertEqual(started["id"], "run-fast-1")
+
+        def emit():
+            time.sleep(0.03)
+            fake.events.put({"seq": 1, "event": "assistant.delta", "delta": "Fast "})
+            time.sleep(0.03)
+            fake.events.put({"seq": 2, "event": "tool.started", "tool": "web_search"})
+            time.sleep(0.03)
+            fake.events.put({"seq": 3, "type": "text.delta", "text": "SSE!"})
+            time.sleep(0.03)
+            fake.events.put({"seq": 4, "event": "run.completed", "output": "Fast SSE!"})
+            fake.events.put(None)
+
+        threading.Thread(target=emit, daemon=True).start()
+
+        frames = list(turns.stream("alpha", "s1", "req-sse-1"))
+        self.assertGreaterEqual(len(frames), 3, "SSE stream should emit progressive snapshots")
+        self.assertTrue(any(data.get("tool") == "web_search" for _, data in frames))
+        last_event, last_data = frames[-1]
+        self.assertEqual(last_event, "snapshot")
+        self.assertEqual(last_data["status"], "completed")
+        self.assertEqual(last_data["text"], "Fast SSE!")
+        self.assertEqual(fake.status_calls, 0)
+
     def test_o1_get_bot_and_env_key_cache(self):
         bot = profiles.get_bot(self.config, "alpha")
         self.assertEqual(bot["name"], "Alpha")

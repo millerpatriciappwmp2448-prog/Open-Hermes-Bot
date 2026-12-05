@@ -41,7 +41,7 @@ import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canon
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, museNative, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, museNative, museNodeId, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { withNativeSessionQueue } from './nativeSessionQueue';
@@ -456,6 +456,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     doneIds?: Set<string>;
     lastEventSequence?: number;
     lastActivity?: string;
+    lastDeltaAt?: number;
     earlyEvents?: { accountId?: string; requestId: string; line: string }[];
     resolve?: (text: string) => void;
     reject?: (error: Error) => void;
@@ -785,6 +786,58 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return subscriptionId;
   }, []);
 
+  const scheduleMuseHistoryBackfill = useCallback((
+    requestId: string,
+    accountId: string,
+    sessionId: string,
+    targetUserMessageId: string,
+    delayMs = 4000,
+  ) => {
+    const current = musePendingRef.current[requestId];
+    if (!current || !targetUserMessageId || isMuseLazySessionId(sessionId)) return;
+    if (current.fallbackTimer) clearTimeout(current.fallbackTimer);
+    current.fallbackTimer = setTimeout(() => {
+      const activePending = musePendingRef.current[requestId];
+      if (!activePending) return;
+      const now = Date.now();
+      const silentFor = activePending.lastDeltaAt ? now - activePending.lastDeltaAt : Number.POSITIVE_INFINITY;
+      // While live deltas are actively streaming, defer history polling.
+      if (silentFor < 5000) {
+        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3500);
+        return;
+      }
+      // If partial live text already arrived, wait for 12s of silence before assuming the stream dropped.
+      if (activePending.text.trim() && silentFor < 12000) {
+        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3500);
+        return;
+      }
+      void museNative.gatewayRequest(
+        accountId,
+        '/chat/history?session_id=' + encodeURIComponent(sessionId) + '&limit=50',
+        'GET',
+        null,
+      )
+        .then(history => {
+          const pendingAfter = musePendingRef.current[requestId];
+          if (!pendingAfter) return;
+          const recovered = history && history.status >= 200 && history.status < 300
+            ? museAssistantReplyAfterAck(history.body, targetUserMessageId)
+            : '';
+          if (recovered && (!pendingAfter.text.trim() || recovered.length >= pendingAfter.text.length)) {
+            pendingAfter.text = recovered;
+            pendingAfter.resolve?.(recovered);
+            return;
+          }
+          scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3500);
+        })
+        .catch(() => {
+          if (musePendingRef.current[requestId]) {
+            scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 4500);
+          }
+        });
+    }, delayMs);
+  }, []);
+
   useEffect(() => {
     const handleEvent = (event: { accountId?: string; requestId: string; line: string }) => {
       const row = museJson(event.line);
@@ -825,7 +878,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           pending.lastEventSequence = eventSequence;
         }
         const status = museEventActivityCode({ ...row, ...payload } as Record<string, any>);
-        if (name === 'error' || name === 'subscription.error' || status === 'error' || status === 'failed' || status === 'cancelled') {
+        if (name === 'subscription.error') {
+          const subErrText = String(payload.error || payload.message || row.error || '');
+          // Only abort an acknowledged turn immediately on explicit auth/CVM failures;
+          // transient socket reconnects are handled by Swift auto-retry + periodic history backfill.
+          if (!pending.acknowledged || /401|403|412|owner_rv|expired|过期|重新登录|验证/i.test(subErrText)) {
+            pending.reject?.(new Error(subErrText || t('Muse 实时通道异常。')));
+          }
+          continue;
+        }
+        if (name === 'error' || status === 'error' || status === 'failed' || status === 'cancelled') {
           pending.reject?.(new Error(String(payload.error || payload.message || row.error || 'Muse 执行失败。')));
           continue;
         }
@@ -839,18 +901,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           : pending.assistantId;
         const eventText = museEventText(name, { ...row, ...payload } as Record<string, any>);
         if (name === 'delta.message_start') {
+          pending.lastDeltaAt = Date.now();
           if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
-          if (pending.fallbackTimer) { clearTimeout(pending.fallbackTimer); pending.fallbackTimer = undefined; }
           pending.assistantTexts[targetId] ||= '';
           pending.doneIds.delete(targetId);
           continue;
         }
         if (name === 'delta.text_append' && eventText) {
+          pending.lastDeltaAt = Date.now();
           if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
-          if (pending.fallbackTimer) { clearTimeout(pending.fallbackTimer); pending.fallbackTimer = undefined; }
           pending.assistantTexts[targetId] = `${pending.assistantTexts[targetId] || ''}${eventText}`;
         }
         else if ((name === 'delta.message_done' || name === 'message.assistant') && eventText) {
+          pending.lastDeltaAt = Date.now();
           if (pending.fallbackTimer) { clearTimeout(pending.fallbackTimer); pending.fallbackTimer = undefined; }
           pending.assistantTexts[targetId] = eventText;
           pending.doneIds.add(targetId);
@@ -983,6 +1046,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const watch = watchTurn({
       start: start || (() => bridge.readTurn(botId, sessionId, requestId)),
       read: () => bridge.readTurn(botId, sessionId, requestId, { wait: 8, len: answer.length, tool: lastTool, status: lastStatus }),
+      stream: typeof bridge.streamTurn === 'function'
+        ? handlers => bridge.streamTurn(botId, sessionId, requestId, handlers)
+        : undefined,
       stop: () => bridge.stopTurn(botId, sessionId, requestId),
     }, {
       snapshot: run => {
@@ -1071,20 +1137,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // Publish the host-owned agent, but do not put this optional write ahead of
     // the reads needed to render the connected app.
     void bridge.ensureCodexAgent().catch(() => {});
-    const [rawBots, sessions, savedPrefs, nativeSnapshot, nativeBindings] = await Promise.all([
+    const [rawBots, sessions, savedPrefs, nativeSnapshot, nativeBindings, activeTurns, groupsResult, groupRunsResult] = await Promise.all([
       bridge.bots(),
       bridge.sessions(),
       bridge.prefs(),
       readNativeGroupSnapshot(),
       readNativeBindings().catch(() => [] as NativeBinding[]),
-    ]);
-    // Older bridges have no group endpoints. A transient group read retains
-    // the last host view rather than erasing it or showing demo conversations.
-    let hostGroups: { group: BridgeGroup; rows?: Message[] }[] | undefined;
-    let groupRuns: GroupRunRef[] = [];
-    // These reads do not depend on one another. Run them together so a mobile
-    // launch pays for one network round trip rather than several in sequence.
-    const [activeTurns, groupsResult, groupRunsResult] = await Promise.all([
       bridge.activeTurns().catch(error => {
         if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
         return [] as BridgeRun[];
@@ -1098,6 +1156,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return [] as GroupRunRef[];
       }),
     ]);
+    // Older bridges have no group endpoints. A transient group read retains
+    // the last host view rather than erasing it or showing demo conversations.
+    let hostGroups: { group: BridgeGroup; rows?: Message[] }[] | undefined;
+    let groupRuns: GroupRunRef[] = [];
     const pending = activeTurns.filter(run => !run.requestId.startsWith('group-'));
     hostGroups = groupsResult;
     groupRuns = groupRunsResult;
@@ -1180,6 +1242,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!sameHost) {
       Object.values(watchesRef.current).forEach(watch => watch.detach());
       watchesRef.current = {}; turnsRef.current = {};
+      modelRefreshedAtRef.current = {};
     }
     client.current = bridge;
     profilesRef.current = profiles;
@@ -1280,11 +1343,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ? { ...thread, preview: previewOf(result.rows!, t('暂无会话')) } : thread));
         }
       }).catch(() => {});
-    void Promise.all(rawBots.map(async raw => ({ botId: raw.id, options: await bridge.models(raw.id).catch(() => undefined) })))
+    const nowMs = Date.now();
+    const botsNeedingModels = rawBots.filter(raw => !sameHost || !optionsRef.current[raw.id] || nowMs - (modelRefreshedAtRef.current[raw.id] || 0) > 5 * 60 * 1000);
+    if (botsNeedingModels.length > 0) void Promise.all(botsNeedingModels.map(async raw => ({ botId: raw.id, options: await bridge.models(raw.id).catch(() => undefined) })))
       .then(results => {
         if (generation !== syncGeneration.current || client.current !== bridge) return;
         const refreshed = { ...optionsRef.current };
-        for (const result of results) if (result.options) refreshed[result.botId] = result.options;
+        const fetchedAt = Date.now();
+        for (const result of results) {
+          if (result.options) {
+            refreshed[result.botId] = result.options;
+            modelRefreshedAtRef.current[result.botId] = fetchedAt;
+          }
+        }
         optionsRef.current = refreshed;
         setModelOptions(refreshed);
         const primaryOptions = results.find(result => rawBots.find(bot => bot.id === result.botId)?.primary)?.options;
@@ -1738,7 +1809,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             binding.accountId,
             '/chat/stream',
             'POST',
-            JSON.stringify({ session_id: sessionId, items: [{ type: 'text', text: prompt }], capabilities: MUSE_CHAT_CAPABILITIES }),
+            JSON.stringify({ session_id: sessionId, node_id: museNodeId(binding.accountId), items: [{ type: 'text', text: prompt }], capabilities: MUSE_CHAT_CAPABILITIES }),
             requestId,
           );
           if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
@@ -1755,19 +1826,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             for (const event of earlyEvents) museEventHandlerRef.current(event);
           }
           if (pending?.userMessageId && !pending.text.trim()) {
-            const targetUserMessageId = pending.userMessageId;
-            pending.fallbackTimer = setTimeout(() => {
-              const currentPending = musePendingRef.current[requestId];
-              if (!currentPending || currentPending.text.trim()) return;
-              void museNative.gatewayRequest(binding.accountId, '/chat/history?session_id=' + encodeURIComponent(sessionId) + '&limit=50', 'GET', null)
-                .then(history => {
-                  const activePending = musePendingRef.current[requestId];
-                  if (!activePending || activePending.text.trim()) return;
-                  const recovered = history && history.status >= 200 && history.status < 300 ? museAssistantReplyAfterAck(history.body, targetUserMessageId) : '';
-                  if (recovered) { activePending.text = recovered; activePending.resolve?.(recovered); }
-                })
-                .catch(() => undefined);
-            }, 4000);
+            scheduleMuseHistoryBackfill(requestId, binding.accountId, sessionId, pending.userMessageId, 4000);
           }
           return await reply;
         } finally {
@@ -1795,7 +1854,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }));
     }
     return cleanReply;
-  }, [ensureMuseSubscription, refreshNativeQuotaInBackground]);
+  }, [ensureMuseSubscription, refreshNativeQuotaInBackground, scheduleMuseHistoryBackfill]);
 
   const relayAgents = useMemo(() => {
     const bindings = bots
@@ -2774,6 +2833,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 try {
                   const streamPayload: Record<string, unknown> = {
                     ...(isMuseLazySessionId(activeSessionId) ? {} : { session_id: activeSessionId }),
+                    node_id: museNodeId(nativeBot.accountId),
                     items: [{ type: 'text', text: body }],
                     capabilities: MUSE_CHAT_CAPABILITIES,
                   };
@@ -2800,20 +2860,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     for (const event of earlyEvents) museEventHandlerRef.current(event);
                   }
                   if (pending?.userMessageId && !pending.text.trim() && !isMuseLazySessionId(activeSessionId)) {
-                    const targetUserMessageId = pending.userMessageId;
-                    const targetSessionId = activeSessionId;
-                    pending.fallbackTimer = setTimeout(() => {
-                      const currentPending = musePendingRef.current[requestId];
-                      if (!currentPending || currentPending.text.trim()) return;
-                      void museNative.gatewayRequest(nativeBot.accountId, '/chat/history?session_id=' + encodeURIComponent(targetSessionId) + '&limit=50', 'GET', null)
-                        .then(history => {
-                          const activePending = musePendingRef.current[requestId];
-                          if (!activePending || activePending.text.trim()) return;
-                          const recovered = history && history.status >= 200 && history.status < 300 ? museAssistantReplyAfterAck(history.body, targetUserMessageId) : '';
-                          if (recovered) { activePending.text = recovered; activePending.resolve?.(recovered); }
-                        })
-                        .catch(() => undefined);
-                    }, 4000);
+                    scheduleMuseHistoryBackfill(requestId, nativeBot.accountId, activeSessionId, pending.userMessageId, 4000);
                   }
                   return await reply;
                 } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
@@ -2969,7 +3016,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     musePendingRef.current[requestId] = { threadId, botId: native.id, assistantId, text: '', accountId: native.accountId, sessionId: groupSessionId, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
                   });
                   try {
-                    const result = await museNative.gatewayStream(native.accountId, '/chat/stream', 'POST', JSON.stringify({ session_id: groupSessionId, items: [{ type: 'text', text: prompt }], capabilities: MUSE_CHAT_CAPABILITIES }), requestId);
+                    const result = await museNative.gatewayStream(native.accountId, '/chat/stream', 'POST', JSON.stringify({ session_id: groupSessionId, node_id: museNodeId(native.accountId), items: [{ type: 'text', text: prompt }], capabilities: MUSE_CHAT_CAPABILITIES }), requestId);
                     if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
                     const ackError = museStreamAckError(result.body);
                     if (ackError) throw new Error(ackError);
@@ -2984,20 +3031,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                       for (const event of earlyEvents) museEventHandlerRef.current(event);
                     }
                     if (pending?.userMessageId && !pending.text.trim()) {
-                      const targetUserMessageId = pending.userMessageId;
-                      const targetSessionId = sessionId!;
-                      pending.fallbackTimer = setTimeout(() => {
-                        const currentPending = musePendingRef.current[requestId];
-                        if (!currentPending || currentPending.text.trim()) return;
-                        void museNative.gatewayRequest(native.accountId, '/chat/history?session_id=' + encodeURIComponent(targetSessionId) + '&limit=50', 'GET', null)
-                          .then(history => {
-                            const activePending = musePendingRef.current[requestId];
-                            if (!activePending || activePending.text.trim()) return;
-                            const recovered = history && history.status >= 200 && history.status < 300 ? museAssistantReplyAfterAck(history.body, targetUserMessageId) : '';
-                            if (recovered) { activePending.text = recovered; activePending.resolve?.(recovered); }
-                          })
-                          .catch(() => undefined);
-                      }, 4000);
+                      scheduleMuseHistoryBackfill(requestId, native.accountId, groupSessionId, pending.userMessageId, 4000);
                     }
                     const text = await reply;
                     if (text) refreshNativeQuotaInBackground('muse', native.accountId);
@@ -3203,7 +3237,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       })();
     },
-    [patchThread, observeRun, observeGroup],
+    [patchThread, observeRun, observeGroup, scheduleMuseHistoryBackfill],
   );
 
   const stop = useCallback<Store['stop']>((threadId) => {

@@ -685,6 +685,111 @@ export function createBridgeClient(rawBase: string, token: string) {
       })).run,
 
     /**
+     * Attach a live SSE stream to a detached turn. Closing this stream never
+     * cancels the server-owned run; unsupported bridges fall back to readTurn.
+     */
+    streamTurn(
+      botId: string,
+      sessionId: string,
+      requestId: string,
+      handlers: {
+        snapshot: (run: BridgeRun) => void;
+        unsupported: () => void;
+        closed: () => void;
+      },
+    ): () => void {
+      if (typeof XMLHttpRequest === 'undefined') {
+        handlers.unsupported();
+        return () => {};
+      }
+      const xhr = new XMLHttpRequest();
+      let seen = 0;
+      let buffer = '';
+      let closed = false;
+
+      const finish = (callback?: () => void) => {
+        if (closed) return;
+        closed = true;
+        callback?.();
+      };
+
+      const emit = (frame: string) => {
+        if (closed) return;
+        let event = 'message';
+        const data: string[] = [];
+        for (const line of frame.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) data.push(line.slice(5).trim());
+        }
+        if (!data.length) return;
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(data.join('\n'));
+        } catch {
+          return;
+        }
+        if (event === 'snapshot' && payload.run && typeof payload.run === 'object') {
+          handlers.snapshot(payload.run as BridgeRun);
+        }
+      };
+
+      const pump = (flush = false) => {
+        if (closed) return;
+        const text = xhr.responseText ?? '';
+        if (text.length > seen) {
+          buffer = (buffer + text.slice(seen)).replace(/\r\n/g, '\n');
+          seen = text.length;
+        }
+        let split = buffer.indexOf('\n\n');
+        while (split !== -1) {
+          const frame = buffer.slice(0, split);
+          buffer = buffer.slice(split + 2);
+          split = buffer.indexOf('\n\n');
+          if (frame.trim()) emit(frame);
+        }
+        if (flush && buffer.trim()) {
+          const frame = buffer;
+          buffer = '';
+          emit(frame);
+        }
+      };
+
+      xhr.open(
+        'GET',
+        `${root}/v1/sessions/${bot(botId)}/${session(sessionId)}/turns/${encodeURIComponent(requestId)}/stream`,
+      );
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.setRequestHeader('Accept', 'text/event-stream');
+      xhr.timeout = 5 * 60 * 1000;
+      xhr.onreadystatechange = () => {
+        if (closed) return;
+        if (xhr.readyState >= 2 && [404, 405, 501].includes(xhr.status)) {
+          finish(() => handlers.unsupported());
+          try { xhr.abort(); } catch {}
+        }
+      };
+      xhr.onprogress = () => pump();
+      xhr.onerror = () => finish(() => handlers.closed());
+      xhr.ontimeout = () => finish(() => handlers.closed());
+      xhr.onload = () => {
+        if (closed) return;
+        if ([404, 405, 501].includes(xhr.status)) {
+          finish(() => handlers.unsupported());
+          return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          pump(true);
+        }
+        finish(() => handlers.closed());
+      };
+      xhr.send();
+      return () => {
+        closed = true;
+        try { xhr.abort(); } catch {}
+      };
+    },
+
+    /**
      * One turn. Streams over XHR because a phone's fetch does not hand out a
      * readable body; `onprogress` is the one stream both iOS and the web give.
      */

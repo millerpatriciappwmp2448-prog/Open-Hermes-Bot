@@ -9,6 +9,8 @@ const { normalizePushRelayConfig, readLocalPushRelay, writeLocalPushRelay } = re
 const { ToolsScreen } = require('../src/screens/ToolsScreen.tsx');
 const { AutomationsScreen } = require('../src/screens/AutomationsScreen.tsx');
 const { ComputerViewerScreen } = require('../src/screens/ComputerViewerScreen.tsx');
+const { MessageSheet } = require('../src/screens/MessageSheet.tsx');
+const { ConversationsScreen } = require('../src/screens/ConversationsScreen.tsx');
 const { t } = require('../src/i18n/index.ts');
 
 test('MarkdownMessage parses headings, lists, blockquotes, tables, fenced code blocks, links and mentions', async () => {
@@ -174,6 +176,120 @@ test('PushRelay normalizes URLs and AutomationsScreen loads jobs and saves push 
     const texts = tree.root.findAllByType('Text').map(node => node.props.children).flat();
     assert.ok(texts.includes('Daily digest'), 'AutomationsScreen should render scheduled jobs across bots');
   } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('MessageSheet renders Grok Bot 6-emoji reaction bar, quote preview, reply/resend, and isolated danger card', async () => {
+  const reactions = [];
+  const replies = [];
+  const resends = [];
+  const removed = [];
+  const bot = { id: 'default', name: 'Hermes', shape: 'cercle', color: '#8b5cf6', role: 'Hermes', session: 's1' };
+  const thread = { id: 'bot:default', kind: 'bot', botId: 'default', name: 'Hermes', preview: '', time: '', threadModel: '' };
+  harness.setStore({
+    bots: [bot],
+    threads: [thread],
+    chatPreferences: { default: { tapbacks: true } },
+    threadById: id => (id === thread.id ? thread : undefined),
+    botById: id => (id === bot.id ? bot : undefined),
+    react: (tid, mid, emoji) => reactions.push([tid, mid, emoji]),
+    removeMessage: (tid, mid) => removed.push([tid, mid]),
+  });
+
+  const userMsg = { id: 'm-1', from: 'user', text: 'Please summarize our roadmap', createdAt: Date.now() };
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(MessageSheet, {
+      visible: true,
+      onClose: () => {},
+      threadId: thread.id,
+      message: userMsg,
+      authorName: t('你'),
+      canResend: true,
+      onReply: m => replies.push(m.id),
+      onResend: m => resends.push(m.id),
+    }));
+  });
+  try {
+    assert.ok(tree.root.findByProps({ testID: 'message-reaction-bar' }), '6-emoji reaction pill bar should render');
+    assert.ok(tree.root.findByProps({ testID: 'message-preview-card' }), 'message preview card should render');
+    assert.ok(tree.root.findByProps({ testID: 'message-action-card' }), 'primary action card should render');
+    assert.ok(tree.root.findByProps({ testID: 'message-danger-card' }), 'isolated danger card should render');
+
+    const emojiBtns = tree.root.findByProps({ testID: 'message-reaction-bar' }).findAllByType('Pressable');
+    assert.equal(emojiBtns.length, 6, 'reaction pill bar should offer 6 emojis');
+    await act(async () => emojiBtns[2].props.onPress());
+    assert.deepEqual(reactions, [['bot:default', 'm-1', '😂']]);
+
+    const pressables = tree.root.findAllByType('Pressable');
+    const findByText = label => pressables.find(node =>
+      node.findAllByType('Text').some(tx => tx.props.children === label),
+    );
+    await act(async () => findByText(t('引用回复')).props.onPress());
+    assert.deepEqual(replies, ['m-1']);
+    await act(async () => findByText(t('重新发送')).props.onPress());
+    assert.deepEqual(resends, ['m-1']);
+    await act(async () => findByText(t('删除消息')).props.onPress());
+    assert.deepEqual(removed, [['bot:default', 'm-1']]);
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('ConversationsScreen long-press menu renders identity header, 3-column quick actions, settings jump, and danger card', async () => {
+  const pins = [];
+  const navCalls = [];
+  const origNav = harness.navigation.navigate;
+  harness.navigation.navigate = (screen, params) => navCalls.push([screen, params]);
+  const bot = { id: 'default', name: 'Atlas', shape: 'capsule', color: '#4f9d8f', role: 'Hermes', session: 's1', section: '研发组' };
+  const thread = {
+    id: 'bot:default',
+    kind: 'bot',
+    botId: 'default',
+    name: 'Atlas',
+    section: '研发组',
+    preview: 'Ready',
+    time: '刚刚',
+    threadModel: 'gpt-5',
+    pinned: false,
+    unread: false,
+  };
+  harness.setStore({
+    bots: [bot],
+    threads: [thread],
+    connection: { status: 'connected', url: 'https://host.ts.net', device: 'iPhone', model: 'gpt-5', provider: 'openai' },
+    prefs: { defaultModel: 'gpt-5', host: 'host.ts.net', connected: true },
+    modelOptions: {},
+    botById: id => (id === bot.id ? bot : undefined),
+    togglePin: async id => { pins.push(id); },
+    markRead: () => {},
+    markUnread: () => {},
+    removeThread: async () => {},
+    updateBot: async () => {},
+  });
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(ConversationsScreen));
+  });
+  try {
+    const row = tree.root.findAllByType('Pressable').find(node => typeof node.props.onLongPress === 'function');
+    assert.ok(row, 'home thread row should expose onLongPress');
+    await act(async () => row.props.onLongPress());
+
+    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-header' }), 'identity header should render');
+    const quickBar = tree.root.findByProps({ testID: 'home-bot-quick-actions' });
+    const quickBtns = quickBar.findAllByType('Pressable');
+    assert.equal(quickBtns.length, 3, '3-column quick action bar should render 3 tiles');
+    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-actions' }), 'grouped secondary action card should render');
+    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-danger' }), 'isolated red danger card should render');
+
+    // Quick settings tile navigates directly to ChatSettings
+    await act(async () => quickBtns[2].props.onPress());
+    assert.deepEqual(navCalls.at(-1), ['ChatSettings', { threadId: 'bot:default' }]);
+  } finally {
+    harness.navigation.navigate = origNav;
     if (tree) await act(async () => tree.unmount());
   }
 });

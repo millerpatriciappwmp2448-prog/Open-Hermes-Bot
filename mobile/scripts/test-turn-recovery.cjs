@@ -184,3 +184,79 @@ test('watchTurn chains long-poll responses immediately at 0ms delay when deltas 
   assert.deepEqual(delays, [250, 0, 0]);
   handle.detach();
 });
+
+test('watchTurn prefers live SSE stream and falls back cleanly to polling when unsupported or dropped', async () => {
+  const snapshots = [], done = [];
+  let reads = 0, closed = false;
+  let handlersRef = null;
+  const handle = watchTurn({
+    start: async () => ({ status: 'running', text: '' }),
+    read: async () => { reads++; return { status: 'completed', text: 'polled finish' }; },
+    stream: handlers => {
+      handlersRef = handlers;
+      return () => { closed = true; };
+    },
+    stop: async () => {},
+  }, {
+    snapshot: run => snapshots.push(run.text || ''),
+    done: (text, status) => done.push([text, status]),
+    error: () => assert.fail('unexpected error'),
+  });
+  await new Promise(setImmediate);
+  assert.ok(handlersRef, 'should attach SSE stream immediately after start');
+  handlersRef.snapshot({ status: 'running', text: 'Fast ' });
+  handlersRef.snapshot({ status: 'running', text: 'Fast SSE!' });
+  handlersRef.snapshot({ status: 'completed', text: 'Fast SSE!' });
+  assert.deepEqual(snapshots, ['', 'Fast ', 'Fast SSE!', 'Fast SSE!']);
+  assert.deepEqual(done, [['Fast SSE!', 'completed']]);
+  assert.equal(reads, 0, 'completed SSE turn should require zero poll reads');
+  assert.equal(closed, true, 'completed turn should close its SSE handle');
+
+  // Verify fallback on unsupported (e.g., older bridge returning 404)
+  const fallbackDone = [];
+  let fallbackReads = 0;
+  const clock = recoveryClock();
+  const handle2 = watchTurn({
+    start: async () => ({ status: 'running', text: '' }),
+    read: async () => { fallbackReads++; return { status: 'completed', text: 'from poll' }; },
+    stream: handlers => {
+      queueMicrotask(() => handlers.unsupported());
+      return () => {};
+    },
+    stop: async () => {},
+  }, {
+    snapshot() {},
+    done: (text, status) => fallbackDone.push([text, status]),
+    error: () => assert.fail('fallback must not fail'),
+  }, clock);
+  await new Promise(setImmediate);
+  assert.equal(fallbackReads, 1);
+  assert.deepEqual(fallbackDone, [['from poll', 'completed']]);
+  handle2.detach();
+
+  // Verify dropped SSE stream schedules recovery timer and finishes cleanly
+  const dropDone = [];
+  let dropReads = 0;
+  let dropStreamCalls = 0;
+  const dropClock = recoveryClock();
+  const handle3 = watchTurn({
+    start: async () => ({ status: 'running', text: '' }),
+    read: async () => { dropReads++; return { status: 'completed', text: 'after drop' }; },
+    stream: handlers => {
+      dropStreamCalls++;
+      queueMicrotask(() => handlers.closed());
+      return () => {};
+    },
+    stop: async () => {},
+  }, {
+    snapshot() {},
+    done: (text, status) => dropDone.push([text, status]),
+    error: () => assert.fail('stream drop must recover via poll'),
+  }, dropClock);
+  await new Promise(setImmediate);
+  assert.equal(dropStreamCalls, 1);
+  await dropClock.tick();
+  assert.equal(dropReads, 1);
+  assert.deepEqual(dropDone, [['after drop', 'completed']]);
+  handle3.detach();
+});

@@ -6,7 +6,21 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 import { Bloub, BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
-import { CheckIcon, ChevronIcon, PlusIcon, SearchIcon, StarIcon } from '../components/Icons';
+import {
+  ChatsIcon,
+  CheckIcon,
+  ChevronIcon,
+  CloseIcon,
+  FolderIcon,
+  MonitorIcon,
+  PinIcon,
+  PlusIcon,
+  SearchIcon,
+  SettingsIcon,
+  StarIcon,
+  TrashIcon,
+  UnreadIcon,
+} from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
 import { Sheet } from '../components/Sheet';
@@ -71,6 +85,15 @@ export function ConversationsScreen() {
       .catch(() => undefined);
     return () => { active = false; };
   }, [menu, bots]);
+
+  function openMenu(thread: Thread) {
+    if (Haptics.impactAsync && Haptics.ImpactFeedbackStyle?.Light) {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+    } else {
+      void Haptics.selectionAsync?.().catch(() => undefined);
+    }
+    setMenu(thread);
+  }
 
   function closeMenu() {
     if (deleting || assigningDepartment) return;
@@ -355,7 +378,7 @@ export function ConversationsScreen() {
                     key={thread.id}
                     style={({ pressed }) => [styles.pinnedShowcaseItem, pressed && styles.pressed]}
                     onPress={() => open(thread)}
-                    onLongPress={() => setMenu(thread)}
+                    onLongPress={() => openMenu(thread)}
                     delayLongPress={260}
                   >
                     <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
@@ -384,7 +407,7 @@ export function ConversationsScreen() {
                     key={thread.id}
                     style={({ pressed }) => [styles.pinnedItem, pressed && styles.pressed]}
                     onPress={() => open(thread)}
-                    onLongPress={() => setMenu(thread)}
+                    onLongPress={() => openMenu(thread)}
                     delayLongPress={260}
                   >
                     <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
@@ -468,7 +491,7 @@ export function ConversationsScreen() {
                         <Pressable
                           style={({ pressed }) => [styles.thread, styles.threadInCard, pressed && styles.threadPressed]}
                           onPress={() => open(thread)}
-                          onLongPress={() => setMenu(thread)}
+                          onLongPress={() => openMenu(thread)}
                           delayLongPress={260}
                         >
                           <View style={styles.avatarWrap}>
@@ -544,7 +567,7 @@ export function ConversationsScreen() {
                     <Pressable
                       style={({ pressed }) => [styles.thread, sections.names.length > 0 && styles.threadInCard, pressed && styles.threadPressed]}
                       onPress={() => open(thread)}
-                      onLongPress={() => setMenu(thread)}
+                      onLongPress={() => openMenu(thread)}
                       delayLongPress={260}
                     >
                       <View style={styles.avatarWrap}>
@@ -679,57 +702,222 @@ export function ConversationsScreen() {
             </View>
           </>
         ) : menu ? (
-          <>
-            <SheetHeader
-              title={menu.name}
-              sub={menu.kind === 'group' ? menu.subtitle : t("一个智能体，一个会话")}
-              onClose={closeMenu}
-            />
-            <View style={styles.menuBody}>
-              <View style={styles.menuCard}>
-                <Row
-                  name={menu.pinned ? t("取消置顶") : t("置顶会话")}
-                  chevron={false}
-                  onPress={() => {
-                    void changePin(menu.id);
-                  }}
-                />
-                <View style={styles.menuLine} />
-                <Row
-                  name={menu.unread ? t("标为已读") : t("标为未读")}
-                  chevron={false}
-                  onPress={() => {
-                    if (menu.unread) markRead(menu.id);
-                    else markUnread(menu.id);
-                    setMenu(null);
-                  }}
-                />
-                {menu.kind === 'bot' ? (
-                  <>
-                    <View style={styles.menuLine} />
-                    <Row
-                      name={t('调整部门')}
-                      value={sectionOf(menu) || t('未分配部门')}
-                      onPress={() => setPickingDepartment(true)}
-                    />
-                  </>
-                ) : null}
-                <View style={styles.menuLine} />
-                <Row
-                  name={t("打开")}
-                  chevron={false}
+          <View style={styles.menuSheetWrap} testID="home-bot-context-menu">
+            {/* Identity Header */}
+            <View style={styles.menuIdentityHeader} testID="home-bot-menu-header">
+              <View style={styles.menuIdentityAvatar}>{faceOf(menu, 48)}</View>
+              <View style={styles.menuIdentityCopy}>
+                <View style={styles.menuIdentityTitleRow}>
+                  <Text style={styles.menuIdentityName} numberOfLines={1}>
+                    {menu.name}
+                  </Text>
+                  {(() => {
+                    const badge = threadBadge(menu);
+                    return badge ? (
+                      <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}>
+                        <Text style={[styles.platformBadgeText, { color: badge.color }]}>
+                          {badge.label}
+                        </Text>
+                      </View>
+                    ) : null;
+                  })()}
+                </View>
+                <Text style={styles.menuIdentitySub} numberOfLines={1}>
+                  {menu.kind === 'group'
+                    ? menu.subtitle || t('多智能体群组')
+                    : [
+                        sectionOf(menu),
+                        menu.threadModel,
+                      ].filter(Boolean).join(' · ') || t('一个智能体，一个会话')}
+                </Text>
+              </View>
+              <Pressable
+                style={({ pressed }) => [styles.menuCloseBtn, pressed && styles.pressed]}
+                onPress={closeMenu}
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+              >
+                <CloseIcon size={12} color={INK.quiet} />
+              </Pressable>
+            </View>
+
+            {/* 3-Column Quick Action Pill Bar */}
+            <View style={styles.quickActionBar} testID="home-bot-quick-actions">
+              <Pressable
+                style={({ pressed }) => [
+                  styles.quickActionTile,
+                  menu.pinned && styles.quickActionTileActive,
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => undefined);
+                  void changePin(menu.id);
+                }}
+                accessibilityRole="button"
+              >
+                <PinIcon size={18} color={menu.pinned ? C.paper : C.text} />
+                <Text
+                  style={[styles.quickActionLabel, menu.pinned && styles.quickActionLabelActive]}
+                  numberOfLines={1}
+                >
+                  {menu.pinned ? t('取消置顶') : t('置顶')}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.quickActionTile,
+                  menu.unread && styles.quickActionTileActive,
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => undefined);
+                  if (menu.unread) markRead(menu.id);
+                  else markUnread(menu.id);
+                  setMenu(null);
+                }}
+                accessibilityRole="button"
+              >
+                {menu.unread ? (
+                  <CheckIcon size={18} color={C.paper} />
+                ) : (
+                  <UnreadIcon size={18} color={C.text} />
+                )}
+                <Text
+                  style={[styles.quickActionLabel, menu.unread && styles.quickActionLabelActive]}
+                  numberOfLines={1}
+                >
+                  {menu.unread ? t('标为已读') : t('标为未读')}
+                </Text>
+              </Pressable>
+
+              {menu.kind === 'bot' ? (
+                <Pressable
+                  style={({ pressed }) => [styles.quickActionTile, pressed && styles.pressed]}
                   onPress={() => {
                     const target = menu;
+                    void Haptics.selectionAsync().catch(() => undefined);
+                    setMenu(null);
+                    navigation.navigate('ChatSettings', { threadId: target.id });
+                  }}
+                  accessibilityRole="button"
+                >
+                  <SettingsIcon size={18} color={C.text} />
+                  <Text style={styles.quickActionLabel} numberOfLines={1}>
+                    {t('设置')}
+                  </Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  style={({ pressed }) => [styles.quickActionTile, pressed && styles.pressed]}
+                  onPress={() => {
+                    const target = menu;
+                    void Haptics.selectionAsync().catch(() => undefined);
                     setMenu(null);
                     open(target);
                   }}
-                />
-                <View style={styles.menuLine} />
-                <Row name={menu.kind === 'bot' ? t('清除对话') : t("删除")} chevron={false}
-                  onPress={() => { setDeleteError(''); setConfirmDelete(menu); }} />
-              </View>
+                  accessibilityRole="button"
+                >
+                  <ChatsIcon size={18} color={C.text} />
+                  <Text style={styles.quickActionLabel} numberOfLines={1}>
+                    {t('打开')}
+                  </Text>
+                </Pressable>
+              )}
             </View>
-          </>
+
+            {/* Grouped Secondary Actions */}
+            <View style={styles.menuActionCard} testID="home-bot-menu-actions">
+              <Pressable
+                style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
+                onPress={() => {
+                  const target = menu;
+                  setMenu(null);
+                  open(target);
+                }}
+                accessibilityRole="button"
+              >
+                <View style={styles.menuIconBadge}>
+                  <ChatsIcon size={15} color={C.text} />
+                </View>
+                <Text style={styles.menuActionLabel}>
+                  {menu.kind === 'group' ? t('进入群聊') : t('进入对话')}
+                </Text>
+                <ChevronIcon size={13} color={INK.meta} />
+              </Pressable>
+
+              {menu.kind === 'bot' ? (
+                <>
+                  <View style={styles.menuActionDivider} />
+                  <Pressable
+                    style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
+                    onPress={() => setPickingDepartment(true)}
+                    accessibilityRole="button"
+                  >
+                    <View style={styles.menuIconBadge}>
+                      <FolderIcon size={15} color={C.text} />
+                    </View>
+                    <Text style={styles.menuActionLabel}>{t('调整部门')}</Text>
+                    <View style={styles.menuDeptValue}>
+                      {sectionOf(menu) ? (
+                        <View
+                          style={[
+                            styles.menuDeptDot,
+                            { backgroundColor: departmentAccent(sectionOf(menu)) },
+                          ]}
+                        />
+                      ) : null}
+                      <Text style={styles.menuActionValue} numberOfLines={1}>
+                        {sectionOf(menu) || t('未分配部门')}
+                      </Text>
+                    </View>
+                    <ChevronIcon size={13} color={INK.meta} />
+                  </Pressable>
+
+                  <View style={styles.menuActionDivider} />
+                  <Pressable
+                    style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
+                    onPress={() => {
+                      const target = menu;
+                      setMenu(null);
+                      navigation.navigate('ComputerViewer', { threadId: target.id });
+                    }}
+                    accessibilityRole="button"
+                  >
+                    <View style={styles.menuIconBadge}>
+                      <MonitorIcon size={15} color={C.text} />
+                    </View>
+                    <Text style={styles.menuActionLabel}>{t('远程电脑画面')}</Text>
+                    <ChevronIcon size={13} color={INK.meta} />
+                  </Pressable>
+                </>
+              ) : null}
+            </View>
+
+            {/* Isolated Red Danger Card */}
+            <View style={styles.menuDangerCard} testID="home-bot-menu-danger">
+              <Pressable
+                style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
+                onPress={() => {
+                  if (Haptics.notificationAsync && Haptics.NotificationFeedbackType?.Warning) {
+                    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
+                  } else {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                  }
+                  setDeleteError('');
+                  setConfirmDelete(menu);
+                }}
+                accessibilityRole="button"
+              >
+                <View style={styles.menuDangerBadge}>
+                  <TrashIcon size={15} color={C.red} />
+                </View>
+                <Text style={styles.menuDangerLabel}>
+                  {menu.kind === 'bot' ? t('清除对话') : t('删除')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         ) : null}
       </Sheet>
     </View>
@@ -1027,4 +1215,134 @@ const useStyles = themedStyles(({ C, INK }) => ({
   menuBody: { paddingTop: 14, paddingHorizontal: 12 },
   menuCard: { borderRadius: 13, backgroundColor: C.cardRaised, overflow: 'hidden' },
   menuLine: { height: 1, backgroundColor: C.hairline },
+  menuSheetWrap: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 10 },
+  menuIdentityHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingBottom: 14,
+  },
+  menuIdentityAvatar: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuIdentityCopy: { flex: 1, minWidth: 0, gap: 3 },
+  menuIdentityTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  menuIdentityName: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: C.text,
+    letterSpacing: -0.3,
+    flexShrink: 1,
+  },
+  menuIdentitySub: { fontSize: 12.5, color: INK.quiet },
+  menuCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: C.hover,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickActionBar: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 12,
+  },
+  quickActionTile: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 13,
+    paddingHorizontal: 8,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  quickActionTileActive: {
+    borderColor: C.paper,
+    backgroundColor: C.hover,
+  },
+  quickActionLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: C.text,
+  },
+  quickActionLabelActive: {
+    color: C.paper,
+  },
+  menuActionCard: {
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    overflow: 'hidden',
+  },
+  menuDangerCard: {
+    marginTop: 10,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    overflow: 'hidden',
+  },
+  menuActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  menuIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: C.hover,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuDangerBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: 'rgba(229, 72, 77, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuActionLabel: {
+    flex: 1,
+    fontSize: 15.5,
+    fontWeight: '500',
+    color: C.text,
+  },
+  menuDangerLabel: {
+    flex: 1,
+    fontSize: 15.5,
+    fontWeight: '600',
+    color: C.red,
+  },
+  menuActionDivider: {
+    height: 1,
+    marginLeft: 58,
+    backgroundColor: C.hairline,
+  },
+  menuDeptValue: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: 130,
+  },
+  menuDeptDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  menuActionValue: {
+    fontSize: 13,
+    color: INK.quiet,
+  },
 }));

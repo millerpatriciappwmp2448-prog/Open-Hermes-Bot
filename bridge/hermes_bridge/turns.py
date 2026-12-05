@@ -49,6 +49,7 @@ class Turns:
         self.hermes = hermes
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
+        self.starting: dict[str, threading.Event] = {}
         self.readers = set()
         self.live = {}
         try:
@@ -77,27 +78,49 @@ class Turns:
     def start(self, bot, session, request, message, model="", provider="", instructions=""):
         key = self.key(bot, session, request)
         fingerprint = hashlib.sha256(json.dumps([message, model, provider]).encode()).hexdigest()
-        with self.lock:
-            row = self.rows.get(key)
-            if row and row["fingerprint"] != fingerprint:
-                raise HermesError(409, "turn_conflict", "This request already belongs to another message.")
-            if not row:
-                # Persist the identity before submission. A lost acceptance is retried
-                # with the SAME Hermes idempotency key, even across bridge restarts.
-                row = dict(bot=bot, sessionId=session, requestId=request,
-                           fingerprint=fingerprint, createdAt=time.time(), id="")
-                self.rows[key] = row
-                self._save()
-            if not row["id"]:
-                options = {"instructions": instructions} if instructions else {}
-                accepted = self.hermes.start_run(bot, session, message, model, provider, "mobile-" + key, **options)
-                rid = accepted.get("run_id") or accepted.get("id")
-                if not isinstance(rid, str) or not rid:
-                    raise HermesError(502, "no_run", "Hermes did not return a run ID.")
+        while True:
+            waiter: threading.Event | None = None
+            with self.lock:
+                row = self.rows.get(key)
+                if row and row["fingerprint"] != fingerprint:
+                    raise HermesError(409, "turn_conflict", "This request already belongs to another message.")
+                if not row:
+                    # Persist the identity before submission. A lost acceptance is retried
+                    # with the SAME Hermes idempotency key, even across bridge restarts.
+                    row = dict(bot=bot, sessionId=session, requestId=request,
+                               fingerprint=fingerprint, createdAt=time.time(), id="")
+                    self.rows[key] = row
+                    self._save()
+                if row["id"]:
+                    self._subscribe(key)
+                    return self._public(row, self.live.get(key, {}))
+                waiter = self.starting.get(key)
+                if waiter is None:
+                    self.starting[key] = threading.Event()
+                    break
+            waiter.wait(timeout=30.0)
+
+        try:
+            options = {"instructions": instructions} if instructions else {}
+            accepted = self.hermes.start_run(bot, session, message, model, provider, "mobile-" + key, **options)
+            rid = accepted.get("run_id") or accepted.get("id")
+            if not isinstance(rid, str) or not rid:
+                raise HermesError(502, "no_run", "Hermes did not return a run ID.")
+            with self.lock:
+                row = self.rows.get(key)
+                if not row:
+                    row = dict(bot=bot, sessionId=session, requestId=request,
+                               fingerprint=fingerprint, createdAt=time.time(), id="")
+                    self.rows[key] = row
                 row.update(id=rid, status=accepted.get("status") or "queued")
                 self._save()
-            self._subscribe(key)
-            return self._public(row, self.live.get(key, {}))
+                self._subscribe(key)
+                return self._public(row, self.live.get(key, {}))
+        finally:
+            with self.lock:
+                done_event = self.starting.pop(key, None)
+                if done_event is not None:
+                    done_event.set()
 
     def _subscribe(self, key):
         row = self.rows[key]
@@ -172,7 +195,7 @@ class Turns:
                         if row.get("status") == "queued":
                             row["status"] = "running"
                             changed = True
-                    elif name in ("run.completed", "completed"):
+                    elif name in ("run.completed", "completed", "done", "response.completed"):
                         final = _extract_final_text(event)
                         if final:
                             live["text"] = final[-2_000_000:]
@@ -184,7 +207,7 @@ class Turns:
                             self._save()
                         self._notify_terminal(row, live)
                         changed = True
-                    elif name in ("run.failed", "error"):
+                    elif name in ("run.failed", "error", "response.failed"):
                         err = str(event.get("error") or event.get("message") or "")
                         if err:
                             live["error"] = err
@@ -244,9 +267,9 @@ class Turns:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    # Cap individual wait slices at 4s so an active stream avoids redundant
+                    # Cap individual wait slices at 2s so an active stream avoids redundant
                     # host status polls while waking immediately on any delta/tool event.
-                    self.cond.wait(timeout=min(remaining, 4.0))
+                    self.cond.wait(timeout=min(remaining, 2.0))
                     now = time.monotonic()
                     last_activity = live.get("last_event_at") or live.get("stream_started") or 0.0
                     if (
@@ -254,7 +277,7 @@ class Turns:
                         and (after_len is None or len(live.get("text", "")) == after_len)
                         and (after_tool is None or live.get("tool", "") == after_tool)
                         and (after_status is None or row.get("status", "") == after_status)
-                        and now - last_activity >= 4.0
+                        and now - last_activity >= 2.0
                     ):
                         break
             live = self.live.setdefault(key, {})
@@ -300,6 +323,84 @@ class Turns:
             if wait_sec > 0.0:
                 result["longPoll"] = True
             return result
+
+    def stream(self, bot, session, request, max_seconds=300.0):
+        """Yield live ('snapshot', run) and ('keepalive', {}) tuples for a detached run.
+
+        Closing this generator never stops or cancels the run on Hermes.
+        """
+        key = self.key(bot, session, request)
+        with self.lock:
+            row = self.rows.get(key)
+            if not row or not row.get("id"):
+                raise HermesError(404, "no_run", "No accepted run with this request ID.")
+            if row.get("status") not in TERMINAL:
+                self._subscribe(key)
+            live = self.live.setdefault(key, {"text": ""})
+            initial = self._public(row, live)
+            initial["sessionId"] = str(row.get("sessionId") or session)
+
+        last_sig = (initial["status"], len(initial["text"]), initial["tool"], len(initial["toolHistory"]), initial["error"])
+        yield ("snapshot", initial)
+        if initial["status"] in TERMINAL:
+            return
+
+        started = time.monotonic()
+        last_sent = started
+        last_poll = started
+        while time.monotonic() - started < max_seconds:
+            should_poll = False
+            snapshot = None
+            with self.lock:
+                row = self.rows.get(key)
+                if not row:
+                    return
+                live = self.live.setdefault(key, {"text": ""})
+                sig = (row.get("status") or "", len(live.get("text", "")), live.get("tool", ""), len(live.get("toolHistory", [])), live.get("error", ""))
+                if sig == last_sig and row.get("status") not in TERMINAL:
+                    self.cond.wait(timeout=1.5)
+                    row = self.rows.get(key)
+                    if not row:
+                        return
+                    live = self.live.setdefault(key, {"text": ""})
+                    sig = (row.get("status") or "", len(live.get("text", "")), live.get("tool", ""), len(live.get("toolHistory", [])), live.get("error", ""))
+                if sig != last_sig or row.get("status") in TERMINAL:
+                    last_sig = sig
+                    snapshot = self._public(row, live)
+                    snapshot["sessionId"] = str(row.get("sessionId") or session)
+                else:
+                    now = time.monotonic()
+                    last_activity = live.get("last_event_at") or live.get("stream_started") or 0.0
+                    if (not live.get("stream_active") or now - last_activity >= 2.5) and now - last_poll >= 2.0:
+                        should_poll = True
+                        last_poll = now
+
+            if snapshot is not None:
+                yield ("snapshot", snapshot)
+                last_sent = time.monotonic()
+                if snapshot["status"] in TERMINAL:
+                    return
+                continue
+
+            if should_poll:
+                try:
+                    polled = self.get(bot, session, request, wait=0.0)
+                except HermesError:
+                    polled = None
+                if polled is not None:
+                    sig = (polled["status"], len(polled["text"]), polled["tool"], len(polled.get("toolHistory") or []), polled["error"])
+                    if sig != last_sig or polled["status"] in TERMINAL:
+                        last_sig = sig
+                        yield ("snapshot", polled)
+                        last_sent = time.monotonic()
+                        if polled["status"] in TERMINAL:
+                            return
+                        continue
+
+            now = time.monotonic()
+            if now - last_sent >= 8.0:
+                yield ("keepalive", {})
+                last_sent = now
 
     def _notify_terminal(self, row, live):
         if live.get("push_sent") or row.get("status") not in ("completed", "failed"):

@@ -334,28 +334,41 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       setAccount(verifiedAccount); setAccounts(verifiedRegistry);
       await markSyncCheckpoint('同步会话与额度');
       const { createMuseAccountSession, listMuseAccountSessions } = await import('../museNative');
+      const withSyncTimeout = <T,>(work: Promise<T>, ms: number, label: string): Promise<T> => new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(label)), ms);
+        work.then(
+          value => { clearTimeout(timer); resolve(value); },
+          err => { clearTimeout(timer); reject(err); },
+        );
+      });
       let listedSessions: ReturnType<typeof museSessions> = [];
       let sessionSyncNote = '';
-      try {
-        listedSessions = await listMuseAccountSessions(accountId);
-      } catch (listErr) {
-        sessionSyncNote = listErr instanceof Error ? listErr.message : String(listErr);
-      }
       let quota: Record<string, any> | undefined;
       let quotaError: string | undefined;
-      try {
-        const quotaResult = await museNative.quotaAction(accountId);
-        if (quotaResult.status < 200 || quotaResult.status >= 300) throw new Error(`HTTP ${quotaResult.status}`);
-        quota = parseMuseQuota(quotaResult.body) || undefined;
-        if (!quota) throw new Error('Invalid Muse quota response');
-      } catch {
+      const [sessionsRes, quotaRes] = await Promise.allSettled([
+        withSyncTimeout(listMuseAccountSessions(accountId), 18_000, t('Muse 会话同步超时，已先保存账号连接，发送消息时会自动重试。')),
+        withSyncTimeout(museNative.quotaAction(accountId), 15_000, 'quota timeout'),
+      ]);
+      if (sessionsRes.status === 'fulfilled') {
+        listedSessions = sessionsRes.value;
+      } else {
+        sessionSyncNote = sessionsRes.reason instanceof Error ? sessionsRes.reason.message : String(sessionsRes.reason);
+      }
+      if (quotaRes.status === 'fulfilled' && quotaRes.value.status >= 200 && quotaRes.value.status < 300) {
+        quota = parseMuseQuota(quotaRes.value.body) || undefined;
+      }
+      if (!quota) {
         quota = accounts.find(row => row.accountId === accountId)?.quota;
         quotaError = t('额度暂时无法刷新，显示上次读取结果。');
       }
       let nextSessions = preserveMuseSessionPresentation(listedSessions, verifiedAccount.sessions);
-      if (!nextSessions.length) {
+      if (!nextSessions.length && !sessionSyncNote) {
         try {
-          const createdSessionId = await createMuseAccountSession(accountId, museNative.gatewayRequest);
+          const createdSessionId = await withSyncTimeout(
+            createMuseAccountSession(accountId, museNative.gatewayRequest),
+            15_000,
+            t('Muse 会话初始化超时，发送首条消息时会自动重试。'),
+          );
           if (createdSessionId && createdSessionId !== accountId) {
             nextSessions = [{ id: createdSessionId, title: 'Muse session' }];
             sessionSyncNote = '';

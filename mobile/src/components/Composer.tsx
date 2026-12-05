@@ -44,11 +44,19 @@ export type Outgoing = {
   duration?: string;
 };
 
+export type ReplyTarget = {
+  author: string;
+  text: string;
+  accent?: string;
+};
+
 type ComposerProps = {
   thread: Thread;
   bots: Bot[];
   onSend: (payload: Outgoing) => void;
   bottomInset: number;
+  replyTarget?: ReplyTarget | null;
+  onClearReply?: () => void;
 };
 
 /**
@@ -56,7 +64,7 @@ type ComposerProps = {
  * it offers answers: a file becomes a message, the microphone fills the draft
  * through the iPhone's speech recognizer, and an @ opens the roster.
  */
-export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
+export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onClearReply }: ComposerProps) {
   const { styles, C, INK, scheme } = useStyles();
   useTranslation();
   const { stop } = useStore();
@@ -265,12 +273,22 @@ export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
     setDraft((current) => insertNativeGroupMention(current, bot.name));
   }
 
+  useEffect(() => {
+    if (replyTarget) {
+      const timer = setTimeout(() => input.current?.focus(), 60);
+      return () => clearTimeout(timer);
+    }
+  }, [replyTarget]);
+
   function send() {
     // A reply is still being written: keep the draft for the next turn.
     if (!draft.trim() || thread.typing) return;
-    onSend({ text: draft });
+    const snippet = replyTarget?.text.replace(/\s+/g, ' ').trim().slice(0, 160);
+    const outgoingText = snippet ? `> ${snippet}\n\n${draft}` : draft;
+    onSend({ text: outgoingText });
     setDraft('');
     setWebHeight(INPUT_MIN);
+    if (replyTarget) onClearReply?.();
     input.current?.blur();
     Keyboard.dismiss();
   }
@@ -336,6 +354,28 @@ export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
                 <Text style={styles.optionRole}>{bot.role}</Text>
               </Pressable>
             ))}
+          </View>
+        ) : null}
+
+        {replyTarget ? (
+          <View style={styles.replyBar} testID="composer-reply-bar">
+            <View style={[styles.replyAccent, replyTarget.accent ? { backgroundColor: replyTarget.accent } : null]} />
+            <View style={styles.replyBody}>
+              <Text style={styles.replyAuthor} numberOfLines={1}>
+                {t('回复 {0}', { '0': replyTarget.author })}
+              </Text>
+              <Text style={styles.replySnippet} numberOfLines={1}>
+                {replyTarget.text.replace(/\s+/g, ' ').trim()}
+              </Text>
+            </View>
+            <Pressable
+              style={styles.replyClose}
+              onPress={onClearReply}
+              accessibilityRole="button"
+              accessibilityLabel={t('取消引用回复')}
+            >
+              <CloseIcon size={11} color={INK.quiet} />
+            </Pressable>
           </View>
         ) : null}
 
@@ -440,6 +480,35 @@ export function Composer({ thread, bots, onSend, bottomInset }: ComposerProps) {
 
 const useStyles = themedStyles(({ C, INK }) => ({
   dock: { paddingTop: 8, paddingHorizontal: 16, paddingBottom: 12 },
+  replyBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    backgroundColor: C.cardRaised,
+  },
+  replyAccent: {
+    width: 3,
+    alignSelf: 'stretch',
+    borderRadius: 2,
+    backgroundColor: C.paper,
+  },
+  replyBody: { flex: 1, minWidth: 0, gap: 1 },
+  replyAuthor: { fontSize: 12, fontWeight: '600', color: C.text },
+  replySnippet: { fontSize: 12.5, color: C.text2 },
+  replyClose: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.hover,
+  },
   composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   composer: {
     flex: 1,

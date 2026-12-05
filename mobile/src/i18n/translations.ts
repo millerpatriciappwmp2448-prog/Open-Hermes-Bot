@@ -1158,5 +1158,17 @@ export const english: Readonly<Record<string, string>> = {
   "管理原生账号": "Manage native accounts",
   "当前会话": "Active session",
   "主智能体": "Primary agent",
-  "正在刷新…": "Refreshing…"
+  "正在刷新…": "Refreshing…",
+  "回复 {0}": "Replying to {0}",
+  "取消引用回复": "Cancel reply",
+  "多智能体群组": "Multi-agent group",
+  "进入群聊": "Open group chat",
+  "进入对话": "Open conversation",
+  "引用回复": "Reply",
+  "重新发送": "Resend",
+  "重新生成": "Regenerate",
+  "删除消息": "Delete message",
+  "Muse 会话同步超时，已先保存账号连接，发送消息时会自动重试。": "Muse conversation sync timed out. Account connection was saved and will retry when you send a message.",
+  "Muse 会话初始化超时，发送首条消息时会自动重试。": "Muse conversation setup timed out. It will retry automatically on your first message.",
+  "Muse 实时通道异常。": "Muse live channel error."
 };

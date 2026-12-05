@@ -25,7 +25,7 @@ import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon } from '../components/Icons';
-import { Composer, type Outgoing } from '../components/Composer';
+import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
 import { TypingDots } from '../components/TypingDots';
@@ -92,6 +92,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [botOpen, setBotOpen] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [toolSteps, setToolSteps] = useState<{ name: string; status: 'running' | 'done' }[]>([]);
   const [toolsExpanded, setToolsExpanded] = useState(false);
@@ -121,6 +122,7 @@ export function ChatScreen({ route, navigation }: Props) {
     markRead(threadId);
     nearBottomRef.current = true;
     setShowScrollDown(false);
+    setReplyTarget(null);
   }, [markRead, threadId]);
 
   // The agent's own task list for this session, read from Hermes.
@@ -357,7 +359,14 @@ export function ChatScreen({ route, navigation }: Props) {
             {isGroup && !mine && author && !samePrev ? <Text style={styles.author}>{author.name}</Text> : null}
 
             <Pressable
-              onLongPress={() => setActive(message)}
+              onLongPress={() => {
+                if (Haptics.impactAsync && Haptics.ImpactFeedbackStyle?.Light) {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+                } else {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                }
+                setActive(message);
+              }}
               delayLongPress={260}
               style={[
                 styles.bubble,
@@ -755,7 +764,14 @@ export function ChatScreen({ route, navigation }: Props) {
         </View>
 
         {!isGroup ? <TaskDock todos={thread.todos} running={!!thread.typing} /> : null}
-        <Composer thread={thread} bots={bots} onSend={delivery} bottomInset={keyboardVisible ? 0 : insets.bottom} />
+        <Composer
+          thread={thread}
+          bots={bots}
+          onSend={delivery}
+          bottomInset={keyboardVisible ? 0 : insets.bottom}
+          replyTarget={replyTarget}
+          onClearReply={() => setReplyTarget(null)}
+        />
       </View>
 
       {/* The bot itself, from its face at the top of the conversation. */}
@@ -783,6 +799,42 @@ export function ChatScreen({ route, navigation }: Props) {
         onClose={() => setActive(null)}
         threadId={thread.id}
         message={active}
+        authorName={
+          active
+            ? active.from === 'user'
+              ? t('你')
+              : groupMembers.find(member => member.id === active.from)?.name || botById(active.from)?.name || thread.name
+            : undefined
+        }
+        accentColor={
+          active && active.from !== 'user'
+            ? groupMembers.find(member => member.id === active.from)?.color || botById(active.from)?.color || bot?.color
+            : undefined
+        }
+        canResend={!thread.typing}
+        onReply={msg => {
+          const sender = msg.from === 'user'
+            ? t('你')
+            : groupMembers.find(member => member.id === msg.from)?.name || botById(msg.from)?.name || thread.name;
+          const accent = msg.from === 'user'
+            ? undefined
+            : groupMembers.find(member => member.id === msg.from)?.color || botById(msg.from)?.color || bot?.color;
+          const bodyText = msg.kind === 'attachment' && msg.attachment ? msg.attachment.name : msg.text;
+          setReplyTarget({ author: sender, text: bodyText, accent });
+        }}
+        onResend={msg => {
+          if (thread.typing) return;
+          if (msg.from === 'user' && msg.text.trim()) {
+            delivery({ text: msg.text });
+            return;
+          }
+          const idx = turns.findIndex(item => item.id === msg.id);
+          const precedingUser = idx > 0
+            ? [...turns.slice(0, idx)].reverse().find(item => item.from === 'user' && item.text.trim())
+            : undefined;
+          const retryText = precedingUser?.text || lastUserPrompt;
+          if (retryText.trim()) delivery({ text: retryText });
+        }}
       />
 
       <Modal

@@ -285,3 +285,42 @@ export function StarIcon({ size = 10, color: customColor }: IconProps) {
     </Svg>
   );
 }
+
+export function ReplyIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="M9 14 4 9l5-5" />
+      <Path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+    </Svg>
+  );
+}
+
+export function RefreshIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="M20 11a8 8 0 1 0 1.4 5.2" />
+      <Path d="M20 4.5V11h-6.5" />
+    </Svg>
+  );
+}
+
+export function UnreadIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Rect x="3.5" y="5.5" width="17" height="13" rx="2.4" />
+      <Path d="m4.5 7 7.5 5.4L19.5 7" />
+    </Svg>
+  );
+}
+
+export function FolderIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="M3.5 7.5a2 2 0 0 1 2-2h4.2l2 2.2h6.8a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" />
+    </Svg>
+  );
+}
