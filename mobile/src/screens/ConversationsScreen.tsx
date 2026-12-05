@@ -54,7 +54,7 @@ export function ConversationsScreen() {
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const navigation = useAppNavigation();
-  const { bots, threads, botById, togglePin, markRead, markUnread, removeThread, updateBot } =
+  const { bots, threads, messages, botById, togglePin, markRead, markUnread, removeThread, updateBot } =
     useStore();
   const [query, setQuery] = useState('');
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter>('all');
@@ -105,6 +105,25 @@ export function ConversationsScreen() {
   }
 
   const needle = query.trim().toLowerCase();
+
+  const messageMatches = useMemo(() => {
+    if (!needle || !messages) return [];
+    const hits: Array<{ thread: Thread; messageId: string; from: string; text: string }> = [];
+    for (const thread of threads) {
+      const rows = messages[thread.id];
+      if (!rows || rows.length === 0) continue;
+      for (let idx = rows.length - 1; idx >= 0; idx -= 1) {
+        const msg = rows[idx];
+        if (msg.notice || !msg.text) continue;
+        if (msg.text.toLowerCase().includes(needle)) {
+          hits.push({ thread, messageId: msg.id, from: msg.from, text: msg.text.replace(/\s+/g, ' ').trim() });
+          break;
+        }
+      }
+      if (hits.length >= 15) break;
+    }
+    return hits;
+  }, [needle, messages, threads]);
 
   const threadKindOf = (thread: Thread): Exclude<WorkspaceFilter, 'all'> => {
     if (thread.kind === 'group') return 'group';
@@ -608,7 +627,43 @@ export function ConversationsScreen() {
           </View>
         )}
 
-        {recent.length === 0 ? (
+        {needle && messageMatches.length > 0 ? (
+          <View style={styles.section} testID="home-message-search-results">
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionName}>{t('匹配消息')}</Text>
+              <View style={styles.sectionCountPill}>
+                <Text style={styles.sectionCountPillText}>{messageMatches.length}</Text>
+              </View>
+            </View>
+            <View style={styles.sectionCard}>
+              {messageMatches.map((hit, idx) => (
+                <View key={`${hit.thread.id}:${hit.messageId}`}>
+                  {idx > 0 ? <View style={styles.threadDivider} /> : null}
+                  <Pressable
+                    style={({ pressed }) => [styles.thread, styles.threadInCard, pressed && styles.threadPressed]}
+                    onPress={() => open(hit.thread)}
+                    accessibilityRole="button"
+                  >
+                    <View style={styles.avatarWrap}>{faceOf(hit.thread)}</View>
+                    <View style={styles.threadCopy}>
+                      <View style={styles.threadTop}>
+                        <Text numberOfLines={1} style={styles.threadName}>{hit.thread.name}</Text>
+                        <Text style={styles.threadTime}>
+                          {hit.from === 'user' ? t('你') : t('智能体')}
+                        </Text>
+                      </View>
+                      <Text style={styles.threadPreview} numberOfLines={2}>
+                        {hit.text}
+                      </Text>
+                    </View>
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
+        {recent.length === 0 && messageMatches.length === 0 ? (
           <Text style={styles.none}>
             {needle
               ? t("没有找到匹配的智能体。")

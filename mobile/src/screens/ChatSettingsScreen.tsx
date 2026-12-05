@@ -34,6 +34,7 @@ import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { Sheet } from '../components/Sheet';
 import { ConfirmBlock, Row, SheetHeader } from '../components/UI';
 import { BotSheet } from './BotSheet';
+import { ChatMediaSearchSheet } from '../components/ChatMediaSearchSheet';
 import {
   departmentAccent,
   normalizeDepartmentName,
@@ -101,6 +102,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
   const [jobsOpen, setJobsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [editBotOpen, setEditBotOpen] = useState(false);
+  const [mediaSearchOpen, setMediaSearchOpen] = useState(false);
   const [deptPickerOpen, setDeptPickerOpen] = useState(false);
   const [departmentChoices, setDepartmentChoices] = useState<string[]>([]);
   const [assigningDept, setAssigningDept] = useState(false);
@@ -569,6 +571,21 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                   <View style={styles.divider} />
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel={t('查找聊天记录与媒体')}
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      setMediaSearchOpen(true);
+                    }}
+                    style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+                  >
+                    <Text style={[styles.rowText, styles.flex]}>{t('查找聊天记录与媒体')}</Text>
+                    <Text style={styles.rowValue}>{t('{0} 条', { '0': messageCount })}</Text>
+                    <ChevronIcon size={12} color={C.text2} />
+                  </Pressable>
+
+                  <View style={styles.divider} />
+                  <Pressable
+                    accessibilityRole="button"
                     accessibilityLabel={t('远程电脑画面')}
                     onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
                     style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
@@ -922,6 +939,15 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
           </View>
         </View>
       </Sheet>
+
+      {thread ? (
+        <ChatMediaSearchSheet
+          visible={mediaSearchOpen}
+          onClose={() => setMediaSearchOpen(false)}
+          threadName={thread.name}
+          messages={messages[thread.id] ?? []}
+        />
+      ) : null}
 
       {/* Clear / Delete Confirmation Sheet */}
       <Sheet

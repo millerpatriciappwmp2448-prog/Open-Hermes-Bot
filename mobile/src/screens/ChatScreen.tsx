@@ -1,6 +1,7 @@
 import { localeTag, t, useTranslation } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import {
+  Animated,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -30,10 +31,12 @@ import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
 import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
+import { VoiceCallModal } from '../components/VoiceCallModal';
 import { BotSheet } from './BotSheet';
 import { GroupDetailsSheet } from './GroupDetailsSheet';
 import { MessageSheet } from './MessageSheet';
 import { CHAT_EVENTS, type Attachment, type Bot, type Message } from '../data';
+import { playReceiveFeedback, playSendFeedback } from '../soundEffects';
 import { useStore } from '../store';
 import type { RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
@@ -70,6 +73,23 @@ function formatMessageDivider(epochMs: number): string {
   }
 }
 
+function BubbleEntrance({ animate, children }: { animate: boolean; children: React.ReactNode }) {
+  const anim = useRef(new Animated.Value(animate ? 0 : 1)).current;
+  useEffect(() => {
+    if (!animate) return;
+    Animated.parallel([
+      Animated.spring(anim, { toValue: 1, useNativeDriver: true, speed: 22, bounciness: 5 }),
+    ]).start();
+  }, [animate, anim]);
+  if (!animate) return <>{children}</>;
+  const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] });
+  return (
+    <Animated.View style={{ opacity: anim, transform: [{ translateY }] }}>
+      {children}
+    </Animated.View>
+  );
+}
+
 export function ChatScreen({ route, navigation }: Props) {
   const { styles, C } = useStyles();
   useTranslation();
@@ -81,6 +101,7 @@ export function ChatScreen({ route, navigation }: Props) {
     botById,
     chatPreferences,
     send,
+    stop,
     markRead,
     threadById,
     loadTodos,
@@ -91,9 +112,12 @@ export function ChatScreen({ route, navigation }: Props) {
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [botOpen, setBotOpen] = useState(false);
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
+  const knownMessageIdsRef = useRef<Set<string> | null>(null);
+  const prevTypingRef = useRef(false);
   const [toolSteps, setToolSteps] = useState<{ name: string; status: 'running' | 'done' }[]>([]);
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
@@ -123,6 +147,7 @@ export function ChatScreen({ route, navigation }: Props) {
     nearBottomRef.current = true;
     setShowScrollDown(false);
     setReplyTarget(null);
+    knownMessageIdsRef.current = null;
   }, [markRead, threadId]);
 
   // The agent's own task list for this session, read from Hermes.
@@ -159,6 +184,22 @@ export function ChatScreen({ route, navigation }: Props) {
       return [...marked, { name: activeTool, status: 'running' as const }];
     });
   }, [thread?.typing, thread?.tool, thread?.toolHistory]);
+
+  const activeTurns = thread ? (messages[thread.id] ?? []) : [];
+
+  useEffect(() => {
+    const typingNow = Boolean(thread?.typing);
+    if (prevTypingRef.current && !typingNow && focused) {
+      playReceiveFeedback();
+    }
+    prevTypingRef.current = typingNow;
+  }, [thread?.typing, focused]);
+
+  useEffect(() => {
+    const known = knownMessageIdsRef.current;
+    if (!known) return;
+    for (const item of activeTurns) known.add(item.id);
+  }, [activeTurns]);
 
   if (!thread) {
     return (
@@ -248,9 +289,14 @@ export function ChatScreen({ route, navigation }: Props) {
     }
   }
 
+  if (knownMessageIdsRef.current === null) {
+    knownMessageIdsRef.current = new Set(turns.map(item => item.id));
+  }
+
   function delivery(payload: Outgoing) {
     nearBottomRef.current = true;
     setShowScrollDown(false);
+    playSendFeedback();
     send(threadId, payload);
     setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 40);
   }
@@ -327,8 +373,10 @@ export function ChatScreen({ route, navigation }: Props) {
       !(message.reaction && tapbacks) &&
       handoffTargets.length === 0;
 
+    const isFreshBubble = Boolean(knownMessageIdsRef.current && !knownMessageIdsRef.current.has(message.id));
+
     return (
-      <View key={message.id}>
+      <BubbleEntrance key={message.id} animate={isFreshBubble}>
         {dividerEl}
         <View
           style={[
@@ -486,7 +534,7 @@ export function ChatScreen({ route, navigation }: Props) {
             ) : null}
           </View>
         </View>
-      </View>
+      </BubbleEntrance>
     );
   }
 
@@ -775,8 +823,19 @@ export function ChatScreen({ route, navigation }: Props) {
           bottomInset={keyboardVisible ? 0 : insets.bottom}
           replyTarget={replyTarget}
           onClearReply={() => setReplyTarget(null)}
+          onStartVoiceCall={() => setVoiceCallOpen(true)}
         />
       </View>
+
+      <VoiceCallModal
+        visible={voiceCallOpen}
+        onClose={() => setVoiceCallOpen(false)}
+        thread={thread}
+        bot={bot}
+        messages={turns}
+        onSend={text => delivery({ text })}
+        onStop={() => stop(thread.id)}
+      />
 
       {/* The bot itself, from its face at the top of the conversation. */}
       <BotSheet

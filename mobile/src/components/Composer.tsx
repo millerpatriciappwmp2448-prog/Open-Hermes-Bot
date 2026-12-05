@@ -2,6 +2,7 @@ import { localeTag, t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Keyboard, Linking, Platform, Pressable, Text, TextInput, View, type TextInputInstance } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
+import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as SecureStore from 'expo-secure-store';
@@ -11,10 +12,22 @@ import { themedStyles } from '../theme';
 import { createDictation, type DictationError, type DictationState } from '../dictation';
 import { getDictationRecognizer } from '../dictationDevice';
 import { insertNativeGroupMention, nativeGroupMentionDraft } from '../nativeGroup';
-import { ArrowUpIcon, CameraIcon, CheckIcon, CloseIcon, FileIcon, MicIcon, PhotoIcon, PlusIcon, StopIcon } from './Icons';
+import {
+  ArrowUpIcon,
+  CameraIcon,
+  CheckIcon,
+  ChevronIcon,
+  ClipboardPasteIcon,
+  CloseIcon,
+  FileIcon,
+  MicIcon,
+  PhotoIcon,
+  PlusIcon,
+  StopIcon,
+  VoiceWaveIcon,
+} from './Icons';
 import { Sheet } from './Sheet';
 import { BotAvatar } from './BotAvatar';
-import { SheetHeader } from './UI';
 import * as Haptics from 'expo-haptics';
 
 /** The draft grows with its lines up to about five, then scrolls inside. */
@@ -58,6 +71,7 @@ type ComposerProps = {
   bottomInset: number;
   replyTarget?: ReplyTarget | null;
   onClearReply?: () => void;
+  onStartVoiceCall?: () => void;
 };
 
 /**
@@ -65,7 +79,7 @@ type ComposerProps = {
  * it offers answers: a file becomes a message, the microphone fills the draft
  * through the iPhone's speech recognizer, and an @ opens the roster.
  */
-export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onClearReply }: ComposerProps) {
+export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onClearReply, onStartVoiceCall }: ComposerProps) {
   const { styles, C, INK, scheme } = useStyles();
   useTranslation();
   const { stop } = useStore();
@@ -215,6 +229,22 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
       const size = asset.fileSize ? `${(asset.fileSize / 1024 / 1024).toFixed(1)} MB` : '未知';
       sendAttachment({ kind: '相机', name, size, uri: asset.uri,
         bytes: asset.fileSize, mimeType: asset.mimeType, file: asset.file });
+    }
+  }
+
+  async function pasteClipboard() {
+    setAttaching(false);
+    try {
+      const text = (await Clipboard.getStringAsync()).trim();
+      if (!text) {
+        Alert.alert(t('剪贴板为空'), t('请先复制文本或链接后再粘贴。'));
+        return;
+      }
+      void Haptics.selectionAsync?.().catch(() => undefined);
+      setDraft(current => (current ? `${current}\n${text}` : text));
+      setTimeout(() => input.current?.focus(), 180);
+    } catch {
+      Alert.alert(t('无法读取剪贴板'), t('请手动在输入框中粘贴。'));
     }
   }
 
@@ -434,6 +464,20 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                   >
                     <ArrowUpIcon size={17} color={C.bg} />
                   </Pressable>
+                ) : onStartVoiceCall ? (
+                  <Pressable
+                    style={[styles.button, styles.cream]}
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      input.current?.blur();
+                      Keyboard.dismiss();
+                      onStartVoiceCall();
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("实时语音通话")}
+                  >
+                    <VoiceWaveIcon size={16} color={C.bg} />
+                  </Pressable>
                 ) : null}
               </>
             )}
@@ -443,59 +487,108 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
       )}
 
       <Sheet visible={attaching} onClose={() => setAttaching(false)} onDismiss={openPendingPicker}>
-        <SheetHeader
-          title={t("添加附件")}
-          onClose={() => setAttaching(false)}
-        />
-        <View style={styles.attachBody} testID="composer-attach-grid">
-          <View style={styles.attachGrid}>
+        <View style={styles.attachSheet} testID="composer-attach-grid">
+          <View style={styles.attachHeader}>
+            <View style={styles.attachHeaderCopy}>
+              <Text style={styles.attachHeaderTitle}>{t("添加附件")}</Text>
+              <Text style={styles.attachHeaderSub} numberOfLines={1}>
+                {t("发送图片、拍照或文件给 {0}", { "0": thread.name })}
+              </Text>
+            </View>
+            <Pressable
+              style={({ pressed }) => [styles.attachCloseBtn, pressed && styles.attachTilePressed]}
+              onPress={() => setAttaching(false)}
+              accessibilityRole="button"
+              accessibilityLabel={t("关闭")}
+            >
+              <CloseIcon size={12} color={INK.quiet} />
+            </Pressable>
+          </View>
+
+          {/* Top 2-Column Hero Media Cards */}
+          <View style={styles.attachHeroRow}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("照片")}
-              style={({ pressed }) => [styles.attachTile, pressed && styles.attachTilePressed]}
+              style={({ pressed }) => [styles.attachHeroCard, styles.attachHeroBlue, pressed && styles.attachTilePressed]}
               onPress={() => {
                 void Haptics.selectionAsync?.().catch(() => undefined);
                 queuePicker('photo');
               }}
             >
-              <View style={[styles.attachIconBadge, { backgroundColor: 'rgba(59, 130, 246, 0.12)' }]}>
-                <PhotoIcon size={20} color="#3b82f6" />
+              <View style={[styles.attachHeroIcon, { backgroundColor: '#3b82f6' }]}>
+                <PhotoIcon size={21} color="#ffffff" />
               </View>
-              <Text style={styles.attachTileTitle}>{t("照片")}</Text>
-              <Text style={styles.attachTileSub} numberOfLines={1}>{t("从相册选择")}</Text>
+              <Text style={styles.attachHeroTitle}>{t("照片")}</Text>
+              <Text style={styles.attachHeroSub} numberOfLines={1}>{t("从相册选择")}</Text>
             </Pressable>
 
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("相机")}
-              style={({ pressed }) => [styles.attachTile, pressed && styles.attachTilePressed]}
+              style={({ pressed }) => [styles.attachHeroCard, styles.attachHeroGreen, pressed && styles.attachTilePressed]}
               onPress={() => {
                 void Haptics.selectionAsync?.().catch(() => undefined);
                 queuePicker('camera');
               }}
             >
-              <View style={[styles.attachIconBadge, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
-                <CameraIcon size={20} color="#10b981" />
+              <View style={[styles.attachHeroIcon, { backgroundColor: '#10b981' }]}>
+                <CameraIcon size={21} color="#ffffff" />
               </View>
-              <Text style={styles.attachTileTitle}>{t("相机")}</Text>
-              <Text style={styles.attachTileSub} numberOfLines={1}>{t("拍摄照片")}</Text>
+              <Text style={styles.attachHeroTitle}>{t("相机")}</Text>
+              <Text style={styles.attachHeroSub} numberOfLines={1}>{t("拍摄照片")}</Text>
             </Pressable>
+          </View>
 
+          {/* Full-width Document Picker Card */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("文件")}
+            style={({ pressed }) => [styles.attachFileCard, pressed && styles.attachTilePressed]}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              queuePicker('file');
+            }}
+          >
+            <View style={[styles.attachFileIcon, { backgroundColor: 'rgba(245, 158, 11, 0.16)' }]}>
+              <FileIcon size={19} color="#d97706" />
+            </View>
+            <View style={styles.attachFileCopy}>
+              <Text style={styles.attachFileTitle}>{t("文件")}</Text>
+              <Text style={styles.attachFileSub} numberOfLines={1}>
+                {t("支持 PDF、代码、文档与表格（最大 25 MB）")}
+              </Text>
+            </View>
+            <ChevronIcon size={13} color={INK.meta} />
+          </Pressable>
+
+          {/* Bottom Quick Utility Row */}
+          <View style={styles.attachUtilRow}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t("文件")}
-              style={({ pressed }) => [styles.attachTile, pressed && styles.attachTilePressed]}
-              onPress={() => {
-                void Haptics.selectionAsync?.().catch(() => undefined);
-                queuePicker('file');
-              }}
+              accessibilityLabel={t("粘贴剪贴板")}
+              style={({ pressed }) => [styles.attachUtilPill, pressed && styles.attachTilePressed]}
+              onPress={() => void pasteClipboard()}
             >
-              <View style={[styles.attachIconBadge, { backgroundColor: 'rgba(245, 158, 11, 0.12)' }]}>
-                <FileIcon size={20} color="#f59e0b" />
-              </View>
-              <Text style={styles.attachTileTitle}>{t("文件")}</Text>
-              <Text style={styles.attachTileSub} numberOfLines={1}>{t("从文件中选择")}</Text>
+              <ClipboardPasteIcon size={15} color={C.text} />
+              <Text style={styles.attachUtilText} numberOfLines={1}>{t("粘贴剪贴板")}</Text>
             </Pressable>
+
+            {onStartVoiceCall ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("实时语音通话")}
+                style={({ pressed }) => [styles.attachUtilPill, styles.attachUtilAccent, pressed && styles.attachTilePressed]}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  setAttaching(false);
+                  setTimeout(() => onStartVoiceCall(), 160);
+                }}
+              >
+                <VoiceWaveIcon size={15} color={C.text} />
+                <Text style={styles.attachUtilText} numberOfLines={1}>{t("实时语音通话")}</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </Sheet>
@@ -594,31 +687,92 @@ const useStyles = themedStyles(({ C, INK }) => ({
     textTransform: 'uppercase',
   },
 
-  attachBody: { marginTop: 14, paddingHorizontal: 16, paddingBottom: 8 },
-  attachGrid: { flexDirection: 'row', gap: 10 },
-  attachTile: {
-    flex: 1,
+  attachSheet: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12, gap: 12 },
+  attachHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  attachHeaderCopy: { flex: 1, minWidth: 0, gap: 2 },
+  attachHeaderTitle: { fontSize: 17, fontWeight: '700', color: C.text, letterSpacing: -0.25 },
+  attachHeaderSub: { fontSize: 12.5, color: INK.quiet },
+  attachCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: C.hover,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 8,
-    borderRadius: 18,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.hairline,
-    gap: 5,
   },
-  attachTilePressed: { opacity: 0.72, transform: [{ scale: 0.97 }] },
-  attachIconBadge: {
+  attachHeroRow: { flexDirection: 'row', gap: 10 },
+  attachHeroCard: {
+    flex: 1,
+    paddingVertical: 18,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: 'flex-start',
+    gap: 4,
+  },
+  attachHeroBlue: {
+    backgroundColor: 'rgba(59, 130, 246, 0.08)',
+    borderColor: 'rgba(59, 130, 246, 0.18)',
+  },
+  attachHeroGreen: {
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
+    borderColor: 'rgba(16, 185, 129, 0.18)',
+  },
+  attachHeroIcon: {
     width: 44,
     height: 44,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 4,
+    marginBottom: 8,
   },
-  attachTileTitle: { fontSize: 14, fontWeight: '600', color: C.text },
-  attachTileSub: { fontSize: 11, color: INK.quiet },
+  attachHeroTitle: { fontSize: 15.5, fontWeight: '700', color: C.text },
+  attachHeroSub: { fontSize: 12, color: INK.quiet },
+  attachFileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  attachFileIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attachFileCopy: { flex: 1, minWidth: 0, gap: 2 },
+  attachFileTitle: { fontSize: 15, fontWeight: '600', color: C.text },
+  attachFileSub: { fontSize: 12, color: INK.quiet },
+  attachUtilRow: { flexDirection: 'row', gap: 10 },
+  attachUtilPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 15,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  attachUtilAccent: {
+    backgroundColor: C.hover,
+  },
+  attachUtilText: { fontSize: 13.5, fontWeight: '600', color: C.text },
+  attachTilePressed: { opacity: 0.72, transform: [{ scale: 0.97 }] },
 
   recorder: {
     flexDirection: 'row',

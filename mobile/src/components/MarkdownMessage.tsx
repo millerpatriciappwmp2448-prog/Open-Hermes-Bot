@@ -5,10 +5,12 @@ import * as Haptics from 'expo-haptics';
 import { CheckIcon, CopyIcon } from './Icons';
 import type { Bot } from '../data';
 import { t } from '../i18n';
+import { parseDisplayMathLayout, renderLatexToUnicode } from '../latexMath';
 import { themedStyles } from '../theme';
 
 export type MarkdownBlock =
   | { kind: 'code'; lang: string; content: string }
+  | { kind: 'math'; tex: string }
   | { kind: 'heading'; level: 1 | 2 | 3; text: string }
   | { kind: 'blockquote'; text: string }
   | { kind: 'list'; ordered: boolean; items: { marker: string; text: string }[] }
@@ -23,6 +25,7 @@ type InlineToken =
   | { kind: 'italic'; value: string }
   | { kind: 'strike'; value: string }
   | { kind: 'code'; value: string }
+  | { kind: 'math'; value: string }
   | { kind: 'link'; label: string; url: string }
   | { kind: 'mention'; value: string };
 
@@ -65,6 +68,34 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       }
       if (i < lines.length && lines[i].trim().startsWith('```')) i += 1;
       blocks.push({ kind: 'code', lang, content: codeLines.join('\n') });
+      continue;
+    }
+
+    // Display LaTeX math block: $$...$$ or \[...\]
+    const singleDollarMath = trimmed.match(/^\$\$(.+)\$\$$/);
+    if (singleDollarMath) {
+      blocks.push({ kind: 'math', tex: singleDollarMath[1].trim() });
+      i += 1;
+      continue;
+    }
+    const singleBracketMath = trimmed.match(/^\\\[(.+)\\\]$/);
+    if (singleBracketMath) {
+      blocks.push({ kind: 'math', tex: singleBracketMath[1].trim() });
+      i += 1;
+      continue;
+    }
+    if (trimmed === '$$' || trimmed === '\\[') {
+      const closer = trimmed === '$$' ? '$$' : '\\]';
+      const mathLines: string[] = [];
+      i += 1;
+      while (i < lines.length && lines[i].trim() !== closer) {
+        mathLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length && lines[i].trim() === closer) i += 1;
+      if (mathLines.join('\n').trim()) {
+        blocks.push({ kind: 'math', tex: mathLines.join('\n').trim() });
+      }
       continue;
     }
 
@@ -152,6 +183,10 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       if (
         !nextTrim ||
         /^```/.test(nextTrim) ||
+        nextTrim === '$$' ||
+        nextTrim === '\\[' ||
+        /^\$\$(.+)\$\$$/.test(nextTrim) ||
+        /^\\\[(.+)\\\]$/.test(nextTrim) ||
         /^#{1,3}\s+/.test(nextTrim) ||
         /^>\s?/.test(nextTrim) ||
         /^[-*•]\s+/.test(nextTrim) ||
@@ -181,6 +216,8 @@ export function tokenizeInline(text: string, mentionNames: readonly string[]): I
     : null;
   const parts = [
     '`([^`\\n]+)`',
+    '\\\\\\((.+?)\\\\\\)',
+    '\\$(?!\\s)(?=[^$\\n]*[a-zA-Z\\\\=+\\-*/^_])([^$\\n]+?)(?<!\\s)\\$',
     '\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)',
     '\\*\\*([^\\n*]+?)\\*\\*',
     '__([^\\n_]+?)__',
@@ -199,20 +236,24 @@ export function tokenizeInline(text: string, mentionNames: readonly string[]): I
     }
     if (match[1] !== undefined) {
       tokens.push({ kind: 'code', value: match[1] });
-    } else if (match[2] !== undefined && match[3] !== undefined) {
-      tokens.push({ kind: 'link', label: match[2], url: match[3] });
-    } else if (match[4] !== undefined) {
-      tokens.push({ kind: 'bold', value: match[4] });
-    } else if (match[5] !== undefined) {
-      tokens.push({ kind: 'bold', value: match[5] });
+    } else if (match[2] !== undefined) {
+      tokens.push({ kind: 'math', value: match[2] });
+    } else if (match[3] !== undefined) {
+      tokens.push({ kind: 'math', value: match[3] });
+    } else if (match[4] !== undefined && match[5] !== undefined) {
+      tokens.push({ kind: 'link', label: match[4], url: match[5] });
     } else if (match[6] !== undefined) {
-      tokens.push({ kind: 'strike', value: match[6] });
+      tokens.push({ kind: 'bold', value: match[6] });
     } else if (match[7] !== undefined) {
-      tokens.push({ kind: 'italic', value: match[7] });
+      tokens.push({ kind: 'bold', value: match[7] });
     } else if (match[8] !== undefined) {
-      tokens.push({ kind: 'link', label: match[8], url: match[8] });
+      tokens.push({ kind: 'strike', value: match[8] });
     } else if (match[9] !== undefined) {
-      tokens.push({ kind: 'mention', value: match[9] });
+      tokens.push({ kind: 'italic', value: match[9] });
+    } else if (match[10] !== undefined) {
+      tokens.push({ kind: 'link', label: match[10], url: match[10] });
+    } else if (match[11] !== undefined) {
+      tokens.push({ kind: 'mention', value: match[11] });
     }
     cursor = regex.lastIndex;
   }
@@ -280,6 +321,71 @@ function CodeBlock({
   );
 }
 
+function MathBlock({
+  tex,
+  mine,
+}: {
+  tex: string;
+  mine: boolean;
+}) {
+  const { styles, C } = useStyles();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const layout = useMemo(() => parseDisplayMathLayout(tex), [tex]);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  async function copyLatex() {
+    try {
+      await Clipboard.setStringAsync(tex);
+      void Haptics.selectionAsync?.().catch(() => undefined);
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable in headless test environments.
+    }
+  }
+
+  return (
+    <View style={[styles.mathBlock, mine && styles.mathBlockMine]} testID="markdown-math-block">
+      <View style={styles.mathHeader}>
+        <Text style={[styles.mathLabel, mine && styles.mathLabelMine]}>LaTeX</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={copied ? t('已复制公式') : t('复制公式')}
+          onPress={() => void copyLatex()}
+          style={({ pressed }) => [styles.mathCopyBtn, pressed && { opacity: 0.7 }]}
+        >
+          {copied ? <CheckIcon size={11} color={C.green} /> : <CopyIcon size={11} color={mine ? C.bg : C.text2} />}
+          <Text style={[styles.mathCopyText, mine && { color: C.bg }, copied && { color: C.green }]}>
+            {copied ? t('已复制') : t('复制')}
+          </Text>
+        </Pressable>
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mathScroll}>
+        {layout.kind === 'fraction' ? (
+          <View style={styles.mathRow}>
+            {layout.prefix ? <Text selectable style={[styles.mathFormula, mine && styles.mathFormulaMine]}>{layout.prefix}</Text> : null}
+            <View style={styles.fractionStack}>
+              <Text selectable style={[styles.fractionPart, mine && styles.mathFormulaMine]}>{layout.numerator}</Text>
+              <View style={[styles.fractionBar, mine && { backgroundColor: C.bg }]} />
+              <Text selectable style={[styles.fractionPart, mine && styles.mathFormulaMine]}>{layout.denominator}</Text>
+            </View>
+            {layout.suffix ? <Text selectable style={[styles.mathFormula, mine && styles.mathFormulaMine]}>{layout.suffix}</Text> : null}
+          </View>
+        ) : (
+          <Text selectable style={[styles.mathFormula, mine && styles.mathFormulaMine]}>
+            {layout.value}
+          </Text>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
 export function MarkdownMessage({
   text,
   users,
@@ -336,6 +442,13 @@ export function MarkdownMessage({
               </Text>
             );
           }
+          if (token.kind === 'math') {
+            return (
+              <Text key={idx} style={[styles.inlineMath, mine && { backgroundColor: mineTintBg }]}>
+                {` ${renderLatexToUnicode(token.value)} `}
+              </Text>
+            );
+          }
           if (token.kind === 'link') {
             return (
               <Text
@@ -373,6 +486,9 @@ export function MarkdownMessage({
       {blocks.map((block, index) => {
         if (block.kind === 'code') {
           return <CodeBlock key={index} lang={block.lang} content={block.content} />;
+        }
+        if (block.kind === 'math') {
+          return <MathBlock key={index} tex={block.tex} mine={mine} />;
         }
         if (block.kind === 'heading') {
           const headingStyle =
@@ -463,6 +579,7 @@ export function MarkdownMessage({
 }
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
+const MATH_FONT = Platform.select({ ios: 'Georgia', default: 'serif' });
 
 const useStyles = themedStyles(({ C, INK }) => ({
   root: { gap: 8, maxWidth: '100%' },
@@ -478,6 +595,87 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   inlineCodeMine: {
     backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  inlineMath: {
+    fontFamily: MATH_FONT,
+    fontStyle: 'italic',
+    backgroundColor: C.field,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  mathBlock: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: C.cardRaised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  mathBlockMine: {
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  mathHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: C.hairline,
+  },
+  mathLabel: {
+    color: INK.quiet,
+    fontSize: 10.5,
+    fontWeight: '600',
+    letterSpacing: 0.4,
+  },
+  mathLabelMine: { color: C.bg, opacity: 0.8 },
+  mathCopyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  mathCopyText: { color: C.text2, fontSize: 11, fontWeight: '600' },
+  mathScroll: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: '100%',
+  },
+  mathRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  mathFormula: {
+    color: C.text,
+    fontFamily: MATH_FONT,
+    fontSize: 17,
+    lineHeight: 24,
+  },
+  mathFormulaMine: { color: C.bg },
+  fractionStack: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  fractionPart: {
+    color: C.text,
+    fontFamily: MATH_FONT,
+    fontSize: 15.5,
+    lineHeight: 20,
+    paddingHorizontal: 4,
+    textAlign: 'center',
+  },
+  fractionBar: {
+    alignSelf: 'stretch',
+    height: 1.25,
+    backgroundColor: C.text,
+    marginVertical: 2,
   },
   link: {
     color: C.blue,

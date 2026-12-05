@@ -324,3 +324,43 @@ export function FolderIcon({ size = 16, color: customColor }: IconProps) {
     </Svg>
   );
 }
+
+export function VoiceWaveIcon({ size = 17, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.9)}>
+      <Path d="M4.5 10v4M8.2 7v10M12 4.5v15M15.8 7v10M19.5 10v4" />
+    </Svg>
+  );
+}
+
+export function ClipboardPasteIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Rect x="8" y="3" width="8" height="3.6" rx="1.4" />
+      <Path d="M8 4.8H6a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6.8a2 2 0 0 0-2-2h-2" />
+      <Path d="M8.5 12h7M8.5 16h4.5" />
+    </Svg>
+  );
+}
+
+export function VolumeIcon({ size = 17, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="M11 5.5 6.8 9H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h2.8L11 18.5V5.5Z" />
+      <Path d="M15.5 8.8a4.5 4.5 0 0 1 0 6.4M18.3 6.2a8 8 0 0 1 0 11.6" />
+    </Svg>
+  );
+}
+
+export function HangUpIcon({ size = 20, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.bg, 2.1)}>
+      <Path d="M3.5 14.5c4.8-4.2 12.2-4.2 17 0" />
+      <Path d="M5.5 14.5v2.2a1.5 1.5 0 0 1-1.5 1.5H3.2M18.5 14.5v2.2a1.5 1.5 0 0 0 1.5 1.5h.8" />
+    </Svg>
+  );
+}

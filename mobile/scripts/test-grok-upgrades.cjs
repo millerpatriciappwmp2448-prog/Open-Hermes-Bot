@@ -11,6 +11,10 @@ const { AutomationsScreen } = require('../src/screens/AutomationsScreen.tsx');
 const { ComputerViewerScreen } = require('../src/screens/ComputerViewerScreen.tsx');
 const { MessageSheet } = require('../src/screens/MessageSheet.tsx');
 const { ConversationsScreen } = require('../src/screens/ConversationsScreen.tsx');
+const { ChatMediaSearchSheet } = require('../src/components/ChatMediaSearchSheet.tsx');
+const { LiveTaskPill } = require('../src/components/LiveTaskPill.tsx');
+const { parseShareLinkUrl } = require('../src/components/ShareLinkRouter.tsx');
+const { parseDisplayMathLayout, renderLatexToUnicode } = require('../src/latexMath.ts');
 const { t } = require('../src/i18n/index.ts');
 
 test('MarkdownMessage parses headings, lists, blockquotes, tables, fenced code blocks, links and mentions', async () => {
@@ -291,5 +295,86 @@ test('ConversationsScreen long-press menu renders identity header, 3-column quic
   } finally {
     harness.navigation.navigate = origNav;
     if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('LaTeX math renderer handles inline math, display fractions, and ignores bare currency', async () => {
+  assert.equal(renderLatexToUnicode('E = mc^2'), 'E = mc²');
+  assert.equal(renderLatexToUnicode('\\alpha + \\beta \\le \\gamma'), 'α + β ≤ γ');
+  const layout = parseDisplayMathLayout('f(x) = \\frac{a + b}{c^2}');
+  assert.equal(layout.kind, 'fraction');
+  assert.equal(layout.numerator, 'a + b');
+  assert.equal(layout.denominator, 'c²');
+
+  const tokens = tokenizeInline('Price is $100 and energy is $E = mc^2$ with \\(\\alpha\\)', []);
+  assert.equal(tokens.filter(tok => tok.kind === 'math').length, 2, 'should parse 2 math tokens and ignore $100');
+
+  const blocks = parseMarkdownBlocks('$$\nf(x) = \\frac{1}{x^2}\n$$');
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].kind, 'math');
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(MarkdownMessage, {
+      text: 'Result:\n$$\nf(x) = \\frac{1}{x^2}\n$$',
+      users: [],
+      baseStyle: { color: '#111', fontSize: 16 },
+    }));
+  });
+  try {
+    assert.ok(tree.root.findByProps({ testID: 'markdown-math-block' }), 'display math block should render');
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('ShareLinkRouter URL parser, ChatMediaSearchSheet, and LiveTaskPill work cleanly', async () => {
+  assert.deepEqual(
+    parseShareLinkUrl('hermesbot://share?text=Summarize%20this&url=https%3A%2F%2Fexample.com'),
+    { text: 'Summarize this\nhttps://example.com', bot: undefined },
+  );
+  assert.equal(parseShareLinkUrl('https://example.com'), null);
+
+  const sampleMessages = [
+    { id: 'm1', from: 'user', text: 'Check https://example.com/spec', createdAt: Date.now() },
+    { id: 'm2', from: 'default', text: 'Roadmap summary ready', createdAt: Date.now() },
+    { id: 'm3', from: 'user', text: 'design.png', kind: 'attachment', attachment: { kind: '照片', name: 'design.png', size: '1.2 MB', uri: 'file:///design.png', mimeType: 'image/png' } },
+  ];
+  let mediaTree;
+  await act(async () => {
+    mediaTree = create(React.createElement(ChatMediaSearchSheet, {
+      visible: true,
+      onClose: () => {},
+      threadName: 'Atlas',
+      messages: sampleMessages,
+    }));
+  });
+  try {
+    assert.ok(mediaTree.root.findByProps({ testID: 'chat-media-search-sheet' }));
+  } finally {
+    if (mediaTree) await act(async () => mediaTree.unmount());
+  }
+
+  const bot = { id: 'default', name: 'Atlas', shape: 'cercle', color: '#4f9d8f', role: 'Hermes', session: 's1' };
+  const thread = { id: 'bot:default', kind: 'bot', botId: 'default', name: 'Atlas', preview: '', time: '', threadModel: '', typing: true };
+  harness.setStore({
+    bots: [bot],
+    threads: [thread],
+    botById: id => (id === bot.id ? bot : undefined),
+  });
+  const navFake = { isReady: () => true, navigate: () => {} };
+  let pillTree;
+  await act(async () => {
+    pillTree = create(React.createElement(LiveTaskPill, {
+      navigation: navFake,
+      ready: true,
+      currentRouteName: 'Chats',
+      currentThreadId: undefined,
+    }));
+  });
+  try {
+    assert.ok(pillTree.root.findByProps({ testID: 'live-task-pill' }), 'LiveTaskPill should float when another thread is typing');
+  } finally {
+    if (pillTree) await act(async () => pillTree.unmount());
   }
 });

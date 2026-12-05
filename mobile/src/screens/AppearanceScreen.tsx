@@ -1,13 +1,25 @@
+import { useEffect, useState } from 'react';
 import { t, useTranslation } from '../i18n';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { Page } from '../components/Page';
 import { CheckIcon } from '../components/Icons';
 import { palettes, themedStyles } from '../theme';
 import type { ThemeName } from '../appearance';
+import { readSoundEffectsEnabled, setSoundEffectsEnabled } from '../soundEffects';
 
 export function AppearanceScreen() {
   useTranslation();
   const { styles, C, preference, scheme, saveError, setAppearance } = useStyles();
+  const [soundEffects, setSoundEffects] = useState(true);
+  useEffect(() => {
+    let active = true;
+    void readSoundEffectsEnabled().then(enabled => { if (active) setSoundEffects(enabled); });
+    return () => { active = false; };
+  }, []);
+  const toggleSoundEffects = (next: boolean) => {
+    setSoundEffects(next);
+    void setSoundEffectsEnabled(next);
+  };
   return (
     <Page title={t('外观')}>
       <ScrollView contentContainerStyle={styles.body}>
@@ -31,6 +43,19 @@ export function AppearanceScreen() {
             {preference === 'system' ? <CheckIcon size={10} color={C.bg} /> : null}
           </View>
         </Pressable>
+        <View style={styles.feedbackCard}>
+          <View style={styles.flex}>
+            <Text style={styles.name}>{t('交互触感与反馈')}</Text>
+            <Text style={styles.meta}>{t('发送消息、收到回复与快捷操作时的轻微触感反馈')}</Text>
+          </View>
+          <Switch
+            accessibilityLabel={t('交互触感与反馈')}
+            value={soundEffects}
+            onValueChange={toggleSoundEffects}
+            trackColor={{ false: C.field2, true: C.green }}
+            ios_backgroundColor={C.field2}
+          />
+        </View>
         <Text accessibilityLiveRegion="polite" style={styles.note}>
           {t('当前为{0}模式', { 0: preference === 'ivory' ? t('象牙金') : scheme === 'light' ? t('白天') : t('夜间') })}
         </Text>
@@ -90,6 +115,7 @@ const useStyles = themedStyles(({ C }) => ({
   radio: { width: 21, height: 21, borderRadius: 11, borderWidth: 1.5, borderColor: C.text3, justifyContent: 'center', alignItems: 'center' },
   checked: { backgroundColor: C.green, borderColor: C.green },
   system: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 15, borderRadius: 16, borderWidth: 2, borderColor: C.line, backgroundColor: C.cardRaised },
+  feedbackCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 15, borderRadius: 16, borderWidth: 1, borderColor: C.line, backgroundColor: C.cardRaised },
   flex: { flex: 1, minWidth: 0 },
   meta: { color: C.text2, fontSize: 12, lineHeight: 18, marginTop: 3 },
   systemSymbol: { width: 25, height: 25, borderRadius: 13, borderWidth: 1.5, borderColor: C.text2, overflow: 'hidden' },

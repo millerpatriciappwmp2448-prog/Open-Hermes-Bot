@@ -35,13 +35,16 @@ import { ToolsScreen } from './src/screens/ToolsScreen';
 import { AutomationsScreen } from './src/screens/AutomationsScreen';
 import { ComputerViewerScreen } from './src/screens/ComputerViewerScreen';
 import type { RootStackParamList } from './src/nav';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTheme } from './src/theme';
 import { useInitializeAppearance } from './src/appearance';
 import { useInitializeLanguage } from './src/i18n';
 import { AvatarMotionProvider } from './src/components/AvatarMotion';
 import { ReplyNotificationRouter } from './src/components/ReplyNotificationRouter';
+import { LiveTaskPill } from './src/components/LiveTaskPill';
+import { ShareLinkRouter } from './src/components/ShareLinkRouter';
 import { CrashGuard } from './src/components/CrashGuard';
+import { readSoundEffectsEnabled } from './src/soundEffects';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -59,6 +62,15 @@ function AppRoot() {
   const { C, scheme, ready } = useTheme();
   const navigation = useNavigationContainerRef<RootStackParamList>();
   const [navigationReady, setNavigationReady] = useState(false);
+  const [routeMeta, setRouteMeta] = useState<{ name?: string; threadId?: string }>({});
+  useEffect(() => {
+    void readSoundEffectsEnabled();
+  }, []);
+  const syncRoute = () => {
+    const current = navigation.getCurrentRoute();
+    const params = current?.params as { threadId?: string } | undefined;
+    setRouteMeta({ name: current?.name, threadId: params?.threadId });
+  };
   const theme = useMemo<Theme>(() => {
     const base = scheme === 'dark' ? DarkTheme : DefaultTheme;
     return { ...base, colors: { ...base.colors, background: C.bg, card: C.bg, text: C.text, border: C.divider, primary: C.paper } };
@@ -70,7 +82,22 @@ function AppRoot() {
         <AvatarMotionProvider>
           <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
           <ReplyNotificationRouter navigation={navigation} ready={navigationReady} />
-          <NavigationContainer ref={navigation} onReady={() => setNavigationReady(true)} theme={theme}>
+          <LiveTaskPill
+            navigation={navigation}
+            ready={navigationReady}
+            currentRouteName={routeMeta.name}
+            currentThreadId={routeMeta.threadId}
+          />
+          <ShareLinkRouter navigation={navigation} ready={navigationReady} />
+          <NavigationContainer
+            ref={navigation}
+            onReady={() => {
+              setNavigationReady(true);
+              syncRoute();
+            }}
+            onStateChange={syncRoute}
+            theme={theme}
+          >
             <Stack.Navigator
               screenOptions={{
                 headerShown: false,
