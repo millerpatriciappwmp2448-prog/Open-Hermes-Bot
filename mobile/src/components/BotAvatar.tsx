@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useRef, useState } from 'react';
-import { useIsFocused } from '@react-navigation/native';
+import { useSafeIsFocused } from '../nav';
 import { Animated, Easing, Platform, View } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { Bloub } from './Bloub';
@@ -53,7 +53,7 @@ const AnimatedBrandAvatar = memo(function AnimatedBrandAvatar({
   reactionKey: number;
 }) {
   const allowed = useAvatarMotion();
-  const focused = useIsFocused();
+  const focused = useSafeIsFocused();
   const moving = animated && allowed && focused;
   const rawId = useId();
   const haloId = `brand-halo-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;

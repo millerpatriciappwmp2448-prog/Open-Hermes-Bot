@@ -378,3 +378,50 @@ test('ShareLinkRouter URL parser, ChatMediaSearchSheet, and LiveTaskPill work cl
     if (pillTree) await act(async () => pillTree.unmount());
   }
 });
+
+test('Bloub, BotAvatar, and LiveTaskPill render safely outside NavigationContainer when useIsFocused would throw', async () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  const FakeNavCtx = React.createContext(undefined);
+  const paths = [
+    require.resolve('../src/nav.ts'),
+    require.resolve('../src/components/Bloub.tsx'),
+    require.resolve('../src/components/BotAvatar.tsx'),
+    require.resolve('../src/components/LiveTaskPill.tsx'),
+  ];
+  const saved = new Map(paths.map(p => [p, require.cache[p]]));
+  let tree;
+  try {
+    for (const p of paths) delete require.cache[p];
+    Module._load = function (request, parent, isMain) {
+      if (request === '@react-navigation/native') {
+        return {
+          NavigationContext: FakeNavCtx,
+          useNavigation: () => { throw new Error("Couldn't find a navigation object. Is your component inside NavigationContainer?"); },
+          useIsFocused: () => { throw new Error("Couldn't find a navigation object. Is your component inside NavigationContainer?"); },
+        };
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+    const { LiveTaskPill: IsolatedPill } = require('../src/components/LiveTaskPill.tsx');
+    const bot = { id: 'default', name: 'Atlas', shape: 'cercle', color: '#4f9d8f', role: 'Hermes', session: 's1' };
+    const thread = { id: 'bot:default', kind: 'bot', botId: 'default', name: 'Atlas', preview: '', time: '', threadModel: '', typing: true };
+    harness.setStore({ bots: [bot], threads: [thread], botById: id => (id === bot.id ? bot : undefined) });
+    await act(async () => {
+      tree = create(React.createElement(IsolatedPill, {
+        navigation: { isReady: () => true, navigate: () => {} },
+        ready: true,
+        currentRouteName: 'Chats',
+        currentThreadId: undefined,
+      }));
+    });
+    assert.ok(tree.root.findByProps({ testID: 'live-task-pill' }), 'root overlay pill must render Bloub without NavigationContainer');
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+    Module._load = origLoad;
+    for (const [p, mod] of saved.entries()) {
+      if (mod) require.cache[p] = mod;
+      else delete require.cache[p];
+    }
+  }
+});

@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useRef, useState } from 'react';
-import { useIsFocused } from '@react-navigation/native';
+import { useSafeIsFocused } from '../nav';
 import { themedStyles } from '../theme';
 import { Animated, Easing, Platform, Text, View } from 'react-native';
 import { useAvatarMotion } from './AvatarMotion';
@@ -1020,7 +1020,7 @@ export const Bloub = memo(function Bloub({ shape = 'cercle', color, variant = 'n
   const view = data.viewBox;
   const px = box(size);
   const allowed = useAvatarMotion();
-  const focused = useIsFocused();
+  const focused = useSafeIsFocused();
   const moving = animated && allowed && focused;
   const tools = moving ? loadKit() : null;
   // Without the engine, a gentle whole-body sway keeps the still face alive.

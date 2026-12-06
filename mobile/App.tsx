@@ -67,6 +67,7 @@ function AppRoot() {
     void readSoundEffectsEnabled();
   }, []);
   const syncRoute = () => {
+    if (!navigation.isReady()) return;
     const current = navigation.getCurrentRoute();
     const params = current?.params as { threadId?: string } | undefined;
     setRouteMeta({ name: current?.name, threadId: params?.threadId });
@@ -82,13 +83,6 @@ function AppRoot() {
         <AvatarMotionProvider>
           <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
           <ReplyNotificationRouter navigation={navigation} ready={navigationReady} />
-          <LiveTaskPill
-            navigation={navigation}
-            ready={navigationReady}
-            currentRouteName={routeMeta.name}
-            currentThreadId={routeMeta.threadId}
-          />
-          <ShareLinkRouter navigation={navigation} ready={navigationReady} />
           <NavigationContainer
             ref={navigation}
             onReady={() => {
@@ -136,6 +130,13 @@ function AppRoot() {
               <Stack.Screen name="ComputerViewer" component={ComputerViewerScreen} />
             </Stack.Navigator>
           </NavigationContainer>
+          <LiveTaskPill
+            navigation={navigation}
+            ready={navigationReady}
+            currentRouteName={routeMeta.name}
+            currentThreadId={routeMeta.threadId}
+          />
+          <ShareLinkRouter navigation={navigation} ready={navigationReady} />
         </AvatarMotionProvider>
       </StoreProvider>
     </SafeAreaProvider>

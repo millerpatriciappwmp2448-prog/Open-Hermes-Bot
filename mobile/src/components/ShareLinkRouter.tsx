@@ -11,17 +11,27 @@ import { ChevronIcon, CloseIcon } from './Icons';
 import { Sheet } from './Sheet';
 
 export function parseShareLinkUrl(rawUrl: string | null | undefined): { text: string; bot?: string } | null {
-  if (!rawUrl) return null;
+  if (!rawUrl || !/^hermesbot:\/\//i.test(rawUrl)) return null;
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'hermesbot:') return null;
-    const host = (parsed.hostname || parsed.pathname.replace(/^\/+/, '')).toLowerCase();
+    const withoutScheme = rawUrl.replace(/^hermesbot:\/\//i, '');
+    const [pathPart, queryPart = ''] = withoutScheme.split('?');
+    const host = pathPart.split('/')[0].toLowerCase();
     if (host !== 'share' && host !== 'send') return null;
-    const text = (parsed.searchParams.get('text') || parsed.searchParams.get('url') || parsed.searchParams.get('message') || '').trim();
-    const url = (parsed.searchParams.get('url') || '').trim();
+    const params: Record<string, string> = {};
+    for (const pair of queryPart.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+      const rawVal = eq >= 0 ? pair.slice(eq + 1) : '';
+      const key = decodeURIComponent(rawKey.replace(/\+/g, ' ')).trim().toLowerCase();
+      const val = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+      if (key) params[key] = val;
+    }
+    const text = (params.text || params.url || params.message || '').trim();
+    const url = (params.url || '').trim();
     const combined = text && url && text !== url ? `${text}\n${url}` : text;
     if (!combined) return null;
-    const bot = (parsed.searchParams.get('bot') || '').trim() || undefined;
+    const bot = (params.bot || '').trim() || undefined;
     return { text: combined, bot };
   } catch {
     return null;

@@ -1,5 +1,48 @@
-import { useNavigation } from '@react-navigation/native';
+import { createContext, useCallback, useContext, useSyncExternalStore, type Context } from 'react';
+import { NavigationContext, useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+
+type ScreenNavLike = {
+  isFocused?: () => boolean;
+  addListener?: (event: string, listener: () => void) => () => void;
+};
+
+const FALLBACK_NAV_CONTEXT = createContext<ScreenNavLike | undefined>(undefined);
+
+/**
+ * Safe alternative to `useIsFocused()` for reusable components (such as `Bloub`
+ * and `BotAvatar`) that may render inside root overlays outside any screen's
+ * `NavigationContext`. Tracks screen focus normally inside screens and defaults
+ * to `true` outside screens instead of throwing.
+ */
+export function useSafeIsFocused(): boolean {
+  const NavCtx = NavigationContext as Context<ScreenNavLike | undefined> | undefined;
+  const screenNav = useContext(NavCtx ?? FALLBACK_NAV_CONTEXT);
+
+  const subscribe = useCallback(
+    (callback: () => void) => {
+      if (!screenNav?.addListener) return () => {};
+      const unsubFocus = screenNav.addListener('focus', callback);
+      const unsubBlur = screenNav.addListener('blur', callback);
+      return () => {
+        unsubFocus?.();
+        unsubBlur?.();
+      };
+    },
+    [screenNav],
+  );
+
+  const getSnapshot = useCallback(
+    () => (typeof screenNav?.isFocused === 'function' ? Boolean(screenNav.isFocused()) : true),
+    [screenNav],
+  );
+
+  const contextFocused = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  if (!NavCtx && typeof useIsFocused === 'function') {
+    return useIsFocused();
+  }
+  return contextFocused;
+}
 
 /** The screens of the app: the chats, a conversation, and the pages behind them. */
 export type RootStackParamList = {
