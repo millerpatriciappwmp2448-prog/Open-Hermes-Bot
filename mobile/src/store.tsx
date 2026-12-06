@@ -41,7 +41,7 @@ import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canon
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, museNative, museNodeId, museJson, runMuseSchedule, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, museNative, museNodeId, museJson, runMuseSchedule, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { withNativeSessionQueue } from './nativeSessionQueue';
@@ -458,11 +458,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     lastEventSequence?: number;
     lastActivity?: string;
     lastDeltaAt?: number;
+    lastRenderAt?: number;
+    toolHistory?: { name: string; status: 'running' | 'done' }[];
     earlyEvents?: { accountId?: string; requestId: string; line: string }[];
     resolve?: (text: string) => void;
     reject?: (error: Error) => void;
     doneTimer?: ReturnType<typeof setTimeout>;
     fallbackTimer?: ReturnType<typeof setTimeout>;
+    flushTimer?: ReturnType<typeof setTimeout>;
   }>>({});
   const museEventHandlerRef = useRef<(event: { accountId?: string; requestId: string; line: string }) => void>(() => {});
   const museSubscriptionsRef = useRef<Set<string>>(new Set());
@@ -702,7 +705,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const patchNativeThread = useCallback((threadId: string, text: string, finish = true) => {
     const preview = text.replace(/\s+/g, ' ').trim().slice(0, 90);
-    setThreads(current => current.map(thread => thread.id === threadId ? { ...thread, preview, time: t('刚刚'), ...(finish ? { typing: false } : {}) } : thread));
+    setThreads(current => current.map(thread => thread.id === threadId ? { ...thread, preview, time: t('刚刚'), ...(finish ? { typing: false, tool: undefined, toolHistory: undefined } : {}) } : thread));
   }, []);
 
   useEffect(() => {
@@ -915,6 +918,61 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ? `${pending.assistantId}:${eventMessageId}`
           : pending.assistantId;
         const eventText = museEventText(name, { ...row, ...payload } as Record<string, any>);
+        const flushMusePendingText = (immediate: boolean) => {
+          if (!pending.threadId) return;
+          const commit = () => {
+            if (pending.flushTimer) {
+              clearTimeout(pending.flushTimer);
+              pending.flushTimer = undefined;
+            }
+            pending.lastRenderAt = Date.now();
+            setMessages(current => {
+              const rows = current[pending.threadId] || [];
+              const nextRows = Object.entries(pending.assistantTexts || {}).filter(([, text]) => text).map(([id, text]) => ({ id, from: pending.botId, text }));
+              if (!nextRows.length) return current;
+              const ids = new Set(nextRows.map(item => item.id));
+              return { ...current, [pending.threadId]: [...rows.filter(item => !ids.has(item.id)), ...nextRows] };
+            });
+          };
+          const now = Date.now();
+          if (immediate || !pending.lastRenderAt || now - pending.lastRenderAt >= 50) {
+            commit();
+            return;
+          }
+          if (!pending.flushTimer) {
+            pending.flushTimer = setTimeout(commit, Math.max(16, 50 - (now - pending.lastRenderAt)));
+          }
+        };
+        const toolInfo = museEventToolInfo(name, { ...row, ...payload } as Record<string, any>);
+        if (toolInfo) {
+          pending.lastDeltaAt = Date.now();
+          if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
+          const prevSteps = pending.toolHistory || [];
+          let nextSteps: { name: string; status: 'running' | 'done' }[];
+          if (toolInfo.status === 'running') {
+            const marked = prevSteps.map(step => (step.status === 'running' && step.name !== toolInfo.name ? { ...step, status: 'done' as const } : step));
+            const last = marked[marked.length - 1];
+            nextSteps = last && last.name === toolInfo.name && last.status === 'running'
+              ? marked
+              : [...marked, { name: toolInfo.name, status: 'running' as const }].slice(-20);
+          } else {
+            const idx = [...prevSteps].reverse().findIndex(step => step.name === toolInfo.name);
+            if (idx >= 0) {
+              const targetIdx = prevSteps.length - 1 - idx;
+              nextSteps = prevSteps.map((step, i) => (i === targetIdx ? { ...step, status: 'done' as const } : step));
+            } else {
+              nextSteps = [...prevSteps.map(step => (step.status === 'running' ? { ...step, status: 'done' as const } : step)), { name: toolInfo.name, status: 'done' as const }].slice(-20);
+            }
+          }
+          pending.toolHistory = nextSteps;
+          const activeRunning = [...nextSteps].reverse().find(step => step.status === 'running')?.name;
+          if (pending.threadId) {
+            setThreads(current => current.map(thread => thread.id === pending.threadId
+              ? { ...thread, tool: activeRunning || undefined, toolHistory: [...nextSteps] }
+              : thread));
+          }
+          continue;
+        }
         if (name === 'delta.message_start') {
           pending.lastDeltaAt = Date.now();
           if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
@@ -926,32 +984,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           pending.lastDeltaAt = Date.now();
           if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
           pending.assistantTexts[targetId] = `${pending.assistantTexts[targetId] || ''}${eventText}`;
+          const hasRunningTool = Boolean(pending.toolHistory?.some(step => step.status === 'running'));
+          if (pending.threadId && !hasRunningTool) {
+            setThreads(current => current.map(thread => thread.id === pending.threadId && thread.tool ? { ...thread, tool: undefined } : thread));
+          }
         }
         else if ((name === 'delta.message_done' || name === 'message.assistant') && eventText) {
           pending.lastDeltaAt = Date.now();
           if (pending.fallbackTimer) { clearTimeout(pending.fallbackTimer); pending.fallbackTimer = undefined; }
           pending.assistantTexts[targetId] = eventText;
           pending.doneIds.add(targetId);
+          if (pending.toolHistory?.some(step => step.status === 'running')) {
+            pending.toolHistory = pending.toolHistory.map(step => ({ ...step, status: 'done' as const }));
+            if (pending.threadId) {
+              setThreads(current => current.map(thread => thread.id === pending.threadId
+                ? { ...thread, tool: undefined, toolHistory: [...(pending.toolHistory || [])] }
+                : thread));
+            }
+          }
         }
         else if (name === 'agent.status') {
           const busy = museActivityBusy(status, payload.busy);
           pending.lastActivity = busy ? status || 'working' : status;
           if (busy) {
             if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
+            const hasRunningTool = Boolean(pending.toolHistory?.some(step => step.status === 'running'));
+            const activityKey = museActivityLabelKey(status);
+            if (pending.threadId && !hasRunningTool && activityKey) {
+              setThreads(current => current.map(thread => thread.id === pending.threadId ? { ...thread, tool: t(activityKey) } : thread));
+            }
             continue;
           }
           if (!pending.text.trim()) continue;
         }
         else continue;
         pending.text = Object.values(pending.assistantTexts).filter(Boolean).join('\n\n');
-        if (pending.threadId) {
-          setMessages(current => {
-            const rows = current[pending.threadId] || [];
-            const nextRows = Object.entries(pending.assistantTexts || {}).filter(([, text]) => text).map(([id, text]) => ({ id, from: pending.botId, text }));
-            const ids = new Set(nextRows.map(item => item.id));
-            return { ...current, [pending.threadId]: [...rows.filter(item => !ids.has(item.id)), ...nextRows] };
-          });
-        }
+        flushMusePendingText(name !== 'delta.text_append');
         if (['delta.message_done', 'message.assistant', 'agent.status'].includes(name) && pending.text.trim()) {
           if (pending.threadId) patchNativeThread(pending.threadId, pending.text, false);
           if (pending.doneTimer) clearTimeout(pending.doneTimer);
@@ -1042,9 +1110,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     };
     let completed = false;
+    let streamFlushTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastStreamRenderAt = 0;
+    const clearStreamFlush = () => {
+      if (streamFlushTimer !== undefined) {
+        clearTimeout(streamFlushTimer);
+        streamFlushTimer = undefined;
+      }
+    };
+    const scheduleStreamUpsert = () => {
+      const now = Date.now();
+      if (!lastStreamRenderAt || now - lastStreamRenderAt >= 50) {
+        clearStreamFlush();
+        lastStreamRenderAt = now;
+        upsert(answer);
+        return;
+      }
+      if (streamFlushTimer === undefined) {
+        streamFlushTimer = setTimeout(() => {
+          streamFlushTimer = undefined;
+          if (completed) return;
+          lastStreamRenderAt = Date.now();
+          upsert(answer);
+        }, Math.max(16, 50 - (now - lastStreamRenderAt)));
+      }
+    };
     const finish = (text: string, failed = false, notify = false) => {
       if (completed) return;
       completed = true;
+      clearStreamFlush();
       delete watchesRef.current[threadId];
       delete turnsRef.current[threadId];
       upsert(text, failed);
@@ -1074,7 +1168,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         lastStatus = run.status || lastStatus;
         if (nextText !== answer) {
           answer = nextText;
-          upsert(answer);
+          scheduleStreamUpsert();
         }
         if (nextTool !== lastTool || nextSessionId !== lastSessionId || nextHistory) {
           lastTool = nextTool;
@@ -2777,12 +2871,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const active = client.current;
       if (thread.kind === 'bot' && nativeBot) {
+        if (payload.kind === 'attachment') {
+          const noticeText = t('当前直连会话暂不支持发送图片或文件附件，请改为粘贴文本或使用 Hermes 智能体。');
+          setMessages(current => ({
+            ...current,
+            [threadId]: [
+              ...(current[threadId] || []),
+              { id: `native-attach-unsupported:${userMessage.id}`, from: '', text: noticeText, notice: true },
+            ],
+          }));
+          patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview: noticeText });
+          return;
+        }
         const crossTarget = nativeBot.crossSpace !== false && online && active?.nativeRelay && typeof active.nativeRelay.messageHermes === 'function'
           ? extractCrossSpaceHermesTarget(body, botsRef.current.filter(bot => !bot.nativeBinding))
           : null;
         if (crossTarget && active?.nativeRelay) {
           const assistantId = `cross-space:${userMessage.id}`;
-          patchThread(threadId, { typing: true });
+          let crossStopped = false;
+          const stopCrossTurn = () => {
+            if (crossStopped) return;
+            crossStopped = true;
+            if (turnsRef.current[threadId] === stopCrossTurn) delete turnsRef.current[threadId];
+            patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview: t('已停止'), time: t('刚刚') });
+          };
+          turnsRef.current[threadId] = stopCrossTurn;
+          patchThread(threadId, { typing: true, tool: t('正在联系其他智能体'), toolHistory: undefined });
           void (async () => {
             try {
               const result = await active.nativeRelay.messageHermes(
@@ -2791,6 +2905,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 crossTarget.bot.id,
                 crossTarget.message,
               );
+              if (crossStopped) return;
+              if (turnsRef.current[threadId] === stopCrossTurn) delete turnsRef.current[threadId];
               const targetLabel = result.agentName || crossTarget.bot.name;
               const text = result.reply?.trim()
                 ? t('【跨空间 · {0}】\n{1}', { '0': targetLabel, '1': result.reply.trim() })
@@ -2804,6 +2920,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }));
               patchNativeThread(threadId, text);
             } catch (error) {
+              if (crossStopped) return;
+              if (turnsRef.current[threadId] === stopCrossTurn) delete turnsRef.current[threadId];
               const code = (error as { code?: string } | null)?.code;
               const text = code === 'cross_space_disabled'
                 ? t('「{0}」尚未开启跨空间智能体通信，请先在其聊天设置中打开该开关。', { '0': crossTarget.bot.name })
@@ -2817,19 +2935,73 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   { id: `${assistantId}:error`, from: crossTarget.bot.id, text, failed: true },
                 ],
               }));
-              patchThread(threadId, { typing: false, preview: text });
+              patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview: text });
             }
           })();
           return;
         }
         const assistantId = `native:${userMessage.id}`;
-        patchThread(threadId, { typing: true });
+        const museRequestId = `muse-${assistantId}`;
+        let nativeStopped = false;
+        let activeMuseSessionId = nativeBot.provider === 'muse' ? (nativeBot.sessionId || '') : '';
+        const stopNativeTurn = () => {
+          if (nativeStopped) return;
+          nativeStopped = true;
+          if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
+          let partialText = '';
+          if (nativeBot.provider === 'cue' && nativeBot.sessionId) {
+            const key = cuePendingKey(nativeBot.accountId, nativeBot.sessionId);
+            const pending = nativePendingRef.current[key];
+            if (pending?.assistantId === assistantId) {
+              partialText = pending.text || '';
+              delete nativePendingRef.current[key];
+              pending.resolve?.(partialText);
+            }
+          } else if (nativeBot.provider === 'muse') {
+            const pending = musePendingRef.current[museRequestId];
+            if (pending) {
+              partialText = pending.text || '';
+              if (pending.sessionId && !isMuseLazySessionId(pending.sessionId)) activeMuseSessionId = pending.sessionId;
+              if (pending.doneTimer) clearTimeout(pending.doneTimer);
+              if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
+              if (pending.flushTimer) clearTimeout(pending.flushTimer);
+              if (pending.assistantTexts && Object.values(pending.assistantTexts).some(Boolean)) {
+                const finalRows = Object.entries(pending.assistantTexts).filter(([, text]) => text).map(([id, text]) => ({ id, from: pending.botId, text }));
+                const ids = new Set(finalRows.map(item => item.id));
+                setMessages(current => ({
+                  ...current,
+                  [threadId]: [...(current[threadId] || []).filter(item => !ids.has(item.id)), ...finalRows],
+                }));
+              }
+              delete musePendingRef.current[museRequestId];
+              pending.resolve?.(partialText);
+            }
+            if (activeMuseSessionId && !isMuseLazySessionId(activeMuseSessionId)) {
+              void museNative.gatewayRequest(
+                nativeBot.accountId,
+                '/chat/cancel',
+                'POST',
+                JSON.stringify({ session_id: activeMuseSessionId }),
+              ).catch(() => undefined);
+            }
+          }
+          const preview = partialText.replace(/\s+/g, ' ').trim().slice(0, 90) || t('已停止');
+          patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview, time: t('刚刚') });
+        };
+        turnsRef.current[threadId] = stopNativeTurn;
+        patchThread(threadId, {
+          typing: true,
+          tool: nativeBot.provider === 'muse' ? t('正在连接 Muse 云端通道…') : undefined,
+          toolHistory: undefined,
+        });
         void (async () => {
           try {
             if (nativeBot.provider === 'cue' && nativeBot.sessionId) {
               const prompt = body;
               const text = await withNativeSessionQueue(nativeBot.accountId, nativeBot.sessionId, async () => {
+                if (nativeStopped) return '';
                 await cueNative.startSocket(nativeBot.accountId, nativeBot.sessionId!);
+                if (nativeStopped) return '';
                 let timer: ReturnType<typeof setTimeout>;
                 const reply = new Promise<string>((resolve, reject) => {
                   timer = setTimeout(() => { delete nativePendingRef.current[cuePendingKey(nativeBot.accountId, nativeBot.sessionId!)]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 120_000);
@@ -2851,11 +3023,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   throw error;
                 }
               });
+              if (nativeStopped) return;
+              if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
               patchNativeThread(threadId, text);
               refreshNativeQuotaInBackground('cue', nativeBot.accountId);
             } else if (nativeBot.provider === 'muse' && nativeBot.sessionId) {
               const queueKey = isMuseLazySessionId(nativeBot.sessionId) ? `lazy:${nativeBot.accountId}` : nativeBot.sessionId;
               const text = await withNativeSessionQueue(nativeBot.accountId, queueKey, async () => {
+                if (nativeStopped) return '';
                 let activeSessionId = nativeBot.sessionId!;
                 if (isMuseLazySessionId(activeSessionId)) {
                   const discovered = await listMuseAccountSessions(nativeBot.accountId)
@@ -2864,12 +3039,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   const created = discovered?.id || await createMuseAccountSession(nativeBot.accountId, museNative.gatewayRequest).catch(() => '');
                   if (created && created !== nativeBot.accountId && !isMuseLazySessionId(created)) {
                     activeSessionId = created;
+                    activeMuseSessionId = created;
                     await attachMuseBindingSession(nativeBot.id, created, discovered?.title || 'Muse session').catch(() => undefined);
                     void reloadNativeBindings().catch(() => undefined);
                   }
                 }
-                const requestId = `muse-${assistantId}`;
+                if (nativeStopped) return '';
+                const requestId = museRequestId;
                 const subscriptionId = await ensureMuseSubscription(nativeBot.accountId);
+                if (nativeStopped) return '';
                 const reply = new Promise<string>((resolve, reject) => {
                   const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 120_000);
                   musePendingRef.current[requestId] = { threadId, botId: thread.botId, assistantId, text: '', accountId: nativeBot.accountId, sessionId: activeSessionId, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
@@ -2882,6 +3060,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     capabilities: MUSE_CHAT_CAPABILITIES,
                   };
                   const result = await museNative.gatewayStream(nativeBot.accountId, '/chat/stream', 'POST', JSON.stringify(streamPayload), requestId);
+                  if (nativeStopped) {
+                    const lateAck = museStreamAck(result.body) || museJson(result.body);
+                    const lateResult = lateAck.result && typeof lateAck.result === 'object' ? lateAck.result as Record<string, any> : {};
+                    const cancelSession = String(lateAck.session_id || lateAck.sessionId || lateResult.session_id || lateResult.sessionId || activeSessionId || '').trim();
+                    if (cancelSession && !isMuseLazySessionId(cancelSession)) {
+                      void museNative.gatewayRequest(nativeBot.accountId, '/chat/cancel', 'POST', JSON.stringify({ session_id: cancelSession })).catch(() => undefined);
+                    }
+                    return '';
+                  }
                   if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
                   const ackError = museStreamAckError(result.body);
                   if (ackError) throw new Error(ackError);
@@ -2890,11 +3077,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   const ackSessionId = String(ack.session_id || ack.sessionId || ackResult.session_id || ackResult.sessionId || '').trim();
                   if (ackSessionId && ackSessionId !== nativeBot.accountId && isMuseLazySessionId(activeSessionId)) {
                     activeSessionId = ackSessionId;
+                    activeMuseSessionId = ackSessionId;
                     const activePending = musePendingRef.current[requestId];
                     if (activePending) activePending.sessionId = ackSessionId;
                     await attachMuseBindingSession(nativeBot.id, ackSessionId).catch(() => undefined);
                     void reloadNativeBindings().catch(() => undefined);
                   }
+                  // Clear initial channel-connect status once Muse acknowledges the message
+                  patchThread(threadId, { tool: undefined });
                   const pending = musePendingRef.current[requestId];
                   if (pending) {
                     pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
@@ -2907,8 +3097,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     scheduleMuseHistoryBackfill(requestId, nativeBot.accountId, activeSessionId, pending.userMessageId, 4000);
                   }
                   return await reply;
-                } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
+                } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
               });
+              if (nativeStopped) return;
+              if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
               if (text) setMessages(current => {
                 const rows = current[threadId] || [];
                 const next = { id: assistantId, from: thread.botId, text };
@@ -2918,9 +3110,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (text) refreshNativeQuotaInBackground('muse', nativeBot.accountId);
             }
           } catch (error) {
+            if (nativeStopped) return;
+            if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
             const text = error instanceof Error ? error.message : t('无法连接智能体。');
             setMessages(current => ({ ...current, [threadId]: [...(current[threadId] || []), { id: `${assistantId}:error`, from: thread.botId, text, failed: true }] }));
-            patchThread(threadId, { typing: false, preview: text });
+            patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview: text });
           }
         })();
         return;
@@ -2943,9 +3137,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               delete musePendingRef.current[key];
               if (pending.doneTimer) clearTimeout(pending.doneTimer);
               if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
+              if (pending.flushTimer) clearTimeout(pending.flushTimer);
+              if (pending.sessionId && !isMuseLazySessionId(pending.sessionId)) {
+                void museNative.gatewayRequest(
+                  pending.accountId,
+                  '/chat/cancel',
+                  'POST',
+                  JSON.stringify({ session_id: pending.sessionId }),
+                ).catch(() => undefined);
+              }
               pending.reject?.(new Error(t('已停止')));
             }
-            patchThread(threadId, { typing: false, preview: t('已停止') });
+            patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview: t('已停止') });
           };
           turnsRef.current[threadId] = cancelNativeRound;
           void (async () => {
@@ -3081,7 +3284,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     if (text) refreshNativeQuotaInBackground('muse', native.accountId);
                     displayReply(text);
                     return text;
-                  } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
+                  } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
                 });
                 throw new Error(`${native.name} 没有已绑定的可用会话。`);
               },

@@ -1236,5 +1236,19 @@ export const english: Readonly<Record<string, string>> = {
   "连接 Hermes 服务器或登录 Muse 原生账号后，这里会汇总智能体的定时任务与自动执行记录。": "Connect your Hermes server or sign in to a Muse account to view scheduled tasks and run history.",
   "暂无定时任务。你可以在 Hermes 详情页或直接发消息给 Muse 创建定时任务，创建后会自动同步显示在这里。": "No scheduled tasks yet. Create one from a Hermes bot's settings or by asking Muse in chat — it will appear here automatically.",
   "关于 Cue 定时任务：Cue 目前未开放独立的定时任务列表接口，你在 Cue 创建的定时任务会在云端运行，触发后的回复消息会同步显示在手机对应的 Cue 聊天中；如需编辑任务规则请前往 cue.im。": "About Cue schedules: Cue does not expose a standalone schedule list API yet. Tasks you create run on Cue's cloud and their results sync into your Cue chat thread on this phone; edit schedule rules on cue.im.",
-  "云端运行 · 结果回传聊天": "Cloud scheduled · replies in chat"
+  "云端运行 · 结果回传聊天": "Cloud scheduled · replies in chat",
+  "正在联网搜索": "Searching the web",
+  "正在浏览网页与电脑": "Browsing web & computer",
+  "正在运行代码与命令": "Running code & commands",
+  "正在调用工具": "Running tools",
+  "正在等待子智能体协作": "Waiting for subagents",
+  "正在深度思考": "Thinking deeply",
+  "正在读写文件": "Reading & writing files",
+  "正在处理任务": "Working on task",
+  "正在连接 Muse 云端通道…": "Connecting to Muse cloud channel…",
+  "当前直连会话暂不支持发送图片或文件附件，请改为粘贴文本或使用 Hermes 智能体。": "Direct chats do not support image or file attachments yet. Paste text instead or use a Hermes agent.",
+  "给 {0} 发消息": "Message {0}",
+  "暂不支持此附件": "Attachment not supported",
+  "当前直连会话暂不支持发送图片或文件附件，可使用粘贴剪贴板或实时语音。": "Direct chats do not support image or file attachments yet. Use Paste Clipboard or Live Voice instead.",
+  "当前直连会话暂不支持发送图片或文件，可使用粘贴剪贴板或实时语音": "Direct chats do not support photos or files yet — use Paste Clipboard or Live Voice"
 };

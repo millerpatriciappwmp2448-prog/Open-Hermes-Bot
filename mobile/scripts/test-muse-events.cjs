@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
-const { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } = require('../src/museEvents.ts');
+const { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } = require('../src/museEvents.ts');
 
 assert.equal(museEventName({ type: 'event', event: 'delta.text_append' }), 'delta.text_append');
 assert.equal(museEventName({ type: 'event', event_name: 'message.assistant' }), 'message.assistant');
@@ -51,4 +51,13 @@ assert.equal(museAssistantReplyAfterAck(JSON.stringify({ result: { events: [
   { event: 'message.user', payload: { message_id: 'nested-user', role: 'user', content: 'prompt' } },
   { event: 'delta.message_done', payload: { user_message_id: 'nested-user', message_id: 'nested-reply', display_text: 'nested reply' } },
 ] } }), 'nested-user'), 'nested reply');
+assert.deepEqual(museEventToolInfo('delta.tool_start', { payload: { tool_name: 'web_search' } }), { name: 'web_search', status: 'running' });
+assert.deepEqual(museEventToolInfo('delta.tool_done', { payload: { tool: { name: 'web_search' } } }), { name: 'web_search', status: 'done' });
+assert.deepEqual(museEventToolInfo('tool.call', { payload: { tool_call: { name: 'bash', status: 'completed' } } }), { name: 'bash', status: 'done' });
+assert.equal(museEventToolInfo('delta.text_append', { payload: { text: 'hello' } }), null);
+assert.equal(museActivityLabelKey('searching'), '正在联网搜索');
+assert.equal(museActivityLabelKey('browsing_web'), '正在浏览网页与电脑');
+assert.equal(museActivityLabelKey('running_code'), '正在运行代码与命令');
+assert.equal(museActivityLabelKey('waiting_for_subagents'), '正在等待子智能体协作');
+assert.equal(museActivityLabelKey('online'), '');
 console.log('PASS: Muse streaming event names and assistant transcript extraction');

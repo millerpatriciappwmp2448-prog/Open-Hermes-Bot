@@ -248,8 +248,24 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
     }
   }
 
+  const activeBot = thread.kind === 'bot' ? bots.find(bot => bot.id === thread.botId) : undefined;
+  const nativeAttachmentUnsupported = Boolean(
+    activeBot?.nativeBinding || (thread.kind === 'group' && (thread.localGroup || thread.nativeMembers?.length)),
+  );
+  const inputPlaceholder = thread.name?.trim()
+    ? t('给 {0} 发消息', { '0': thread.name.trim() })
+    : t('给 Hermes 发消息');
+
   function queuePicker(kind: 'photo' | 'file' | 'camera') {
     if (pickerLock.current || typing.current) return;
+    if (nativeAttachmentUnsupported) {
+      setAttaching(false);
+      Alert.alert(
+        t('暂不支持此附件'),
+        t('当前直连会话暂不支持发送图片或文件附件，可使用粘贴剪贴板或实时语音。'),
+      );
+      return;
+    }
     pickerLock.current = true;
     setPickerBusy(true);
     pendingPicker.current = kind;
@@ -425,9 +441,9 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
               ref={input}
               value={draft}
               onChangeText={setDraft}
-              placeholder={t("给 Hermes 发消息")}
+              placeholder={inputPlaceholder}
               placeholderTextColor={INK.meta}
-              accessibilityLabel={t("给 Hermes 发消息")}
+              accessibilityLabel={inputPlaceholder}
               style={[styles.input, Platform.OS === 'web' && { height: webHeight }]}
               multiline
               scrollEnabled
@@ -491,8 +507,10 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
           <View style={styles.attachHeader}>
             <View style={styles.attachHeaderCopy}>
               <Text style={styles.attachHeaderTitle}>{t("添加附件")}</Text>
-              <Text style={styles.attachHeaderSub} numberOfLines={1}>
-                {t("发送图片、拍照或文件给 {0}", { "0": thread.name })}
+              <Text style={styles.attachHeaderSub} numberOfLines={2}>
+                {nativeAttachmentUnsupported
+                  ? t('当前直连会话暂不支持发送图片或文件，可使用粘贴剪贴板或实时语音')
+                  : t("发送图片、拍照或文件给 {0}", { "0": thread.name })}
               </Text>
             </View>
             <Pressable
@@ -510,7 +528,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("照片")}
-              style={({ pressed }) => [styles.attachHeroCard, styles.attachHeroBlue, pressed && styles.attachTilePressed]}
+              style={({ pressed }) => [styles.attachHeroCard, styles.attachHeroBlue, nativeAttachmentUnsupported && styles.attachCardDisabled, pressed && styles.attachTilePressed]}
               onPress={() => {
                 void Haptics.selectionAsync?.().catch(() => undefined);
                 queuePicker('photo');
@@ -526,7 +544,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("相机")}
-              style={({ pressed }) => [styles.attachHeroCard, styles.attachHeroGreen, pressed && styles.attachTilePressed]}
+              style={({ pressed }) => [styles.attachHeroCard, styles.attachHeroGreen, nativeAttachmentUnsupported && styles.attachCardDisabled, pressed && styles.attachTilePressed]}
               onPress={() => {
                 void Haptics.selectionAsync?.().catch(() => undefined);
                 queuePicker('camera');
@@ -544,7 +562,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("文件")}
-            style={({ pressed }) => [styles.attachFileCard, pressed && styles.attachTilePressed]}
+            style={({ pressed }) => [styles.attachFileCard, nativeAttachmentUnsupported && styles.attachCardDisabled, pressed && styles.attachTilePressed]}
             onPress={() => {
               void Haptics.selectionAsync?.().catch(() => undefined);
               queuePicker('file');
@@ -772,6 +790,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.hover,
   },
   attachUtilText: { fontSize: 13.5, fontWeight: '600', color: C.text },
+  attachCardDisabled: { opacity: 0.45 },
   attachTilePressed: { opacity: 0.72, transform: [{ scale: 0.97 }] },
 
   recorder: {

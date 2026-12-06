@@ -3,7 +3,7 @@ import { EventEmitter, requireNativeModule } from 'expo-modules-core';
 import type { BridgeSession } from './api';
 import { t } from './i18n';
 import { sortSchedules, type Schedule } from './schedules';
-export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
+export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
 
 type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
 type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };

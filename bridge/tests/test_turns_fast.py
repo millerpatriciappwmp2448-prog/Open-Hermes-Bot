@@ -130,6 +130,29 @@ class FastTurnsTest(unittest.TestCase):
         self.assertEqual(last_data["text"], "Fast SSE!")
         self.assertEqual(fake.status_calls, 0)
 
+    def test_sse_stream_coalesces_rapid_burst_and_accepts_extended_delta_names(self):
+        fake = FakeStreamingHermes()
+        turns = Turns(self.config, fake)
+        turns.start("alpha", "s1", "req-burst-1", "burst")
+
+        def emit():
+            time.sleep(0.01)
+            for idx in range(1, 21):
+                event_name = "content_block_delta" if idx % 2 == 0 else "token"
+                fake.events.put({"seq": idx, "event": event_name, "delta": f"{idx} "})
+                time.sleep(0.002)
+            time.sleep(0.06)
+            fake.events.put({"seq": 21, "event": "run.completed", "output": " ".join(str(i) for i in range(1, 21)) + " "})
+            fake.events.put(None)
+
+        threading.Thread(target=emit, daemon=True).start()
+
+        frames = list(turns.stream("alpha", "s1", "req-burst-1"))
+        # First token immediate, rapid 2ms burst coalesced, terminal immediate
+        self.assertLess(len(frames), 12, "Rapid 2ms token bursts should coalesce instead of emitting 20+ full snapshots")
+        self.assertEqual(frames[-1][1]["status"], "completed")
+        self.assertEqual(frames[-1][1]["text"], " ".join(str(i) for i in range(1, 21)) + " ")
+
     def test_o1_get_bot_and_env_key_cache(self):
         bot = profiles.get_bot(self.config, "alpha")
         self.assertEqual(bot["name"], "Alpha")

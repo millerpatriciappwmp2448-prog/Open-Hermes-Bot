@@ -482,3 +482,25 @@ test('Bloub and BotAvatar render safely outside NavigationContainer when useIsFo
     }
   }
 });
+
+test('1-on-1 Muse/Cue stop cancellation, live tool updates, stream coalescing, and UX polish are wired', () => {
+  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  assert.match(storeSrc, /const stopNativeTurn = \(\) => \{[\s\S]*?'\/chat\/cancel'[\s\S]*?turnsRef\.current\[threadId\] = stopNativeTurn;/, '1-on-1 Muse/Cue turns must register turnsRef stop handler and send /chat/cancel for Muse');
+  assert.match(storeSrc, /const toolInfo = museEventToolInfo\(name,/, 'Muse gateway event handler must surface live tool call updates');
+  assert.match(storeSrc, /const scheduleStreamUpsert = \(\) => \{[\s\S]*?50/, 'Hermes observeRun must coalesce rapid streaming token bursts');
+  assert.match(storeSrc, /if \(payload\.kind === 'attachment'\)[\s\S]*?native-attach-unsupported/, '1-on-1 native bots must reject unsupported file attachments honestly instead of sending bare filenames');
+
+  const museScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
+  assert.match(museScreenSrc, /withSyncTimeout\(listMuseAccountSessions\(accountId\), 35_000/, 'Muse sync timeout must accommodate cold VM wake + Noise handshake');
+
+  const composerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Composer.tsx'), 'utf8');
+  assert.match(composerSrc, /t\('给 \{0\} 发消息', \{ '0': thread\.name\.trim\(\) \}\)/, 'Composer placeholder must personalize to the active bot/group name');
+  assert.match(composerSrc, /nativeAttachmentUnsupported[\s\S]*?attachCardDisabled/, 'Composer attachment sheet must clearly indicate unsupported native attachments');
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /testID="chat-inline-retry"/, 'ChatScreen must provide one-tap inline retry on failed bot messages');
+  assert.match(chatSrc, /RefreshControl[\s\S]*?onPullRefresh/, 'ChatScreen must support pull-to-refresh for native history and Hermes sync');
+
+  const convSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
+  assert.match(convSrc, /RefreshControl[\s\S]*?onPullRefresh/, 'ConversationsScreen must support pull-to-refresh');
+});

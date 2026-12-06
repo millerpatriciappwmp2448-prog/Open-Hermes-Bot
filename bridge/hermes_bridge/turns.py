@@ -158,7 +158,18 @@ class Turns:
                     live["last_event_at"] = now
                     name = str(event.get("event") or event.get("type") or "").strip()
                     changed = False
-                    if name in ("message.delta", "assistant.delta", "delta", "text.delta", "response.output_text.delta"):
+                    if name in (
+                        "message.delta",
+                        "assistant.delta",
+                        "assistant.text.delta",
+                        "content_block_delta",
+                        "output.delta",
+                        "run.delta",
+                        "delta",
+                        "text.delta",
+                        "token",
+                        "response.output_text.delta",
+                    ):
                         piece = _extract_delta(event)
                         if piece:
                             live["text"] = (live.get("text", "") + piece)[-2_000_000:]
@@ -348,6 +359,8 @@ class Turns:
         started = time.monotonic()
         last_sent = started
         last_poll = started
+        coalesce_window = 0.05  # 50ms coalescing for rapid text-only bursts; 0ms for first token/status/tool/terminal
+        first_text_sent = bool(initial["text"])
         while time.monotonic() - started < max_seconds:
             should_poll = False
             snapshot = None
@@ -365,7 +378,38 @@ class Turns:
                     live = self.live.setdefault(key, {"text": ""})
                     sig = (row.get("status") or "", len(live.get("text", "")), live.get("tool", ""), len(live.get("toolHistory", [])), live.get("error", ""))
                 if sig != last_sig or row.get("status") in TERMINAL:
+                    is_terminal = row.get("status") in TERMINAL
+                    non_text_changed = (
+                        sig[0] != last_sig[0]
+                        or sig[2] != last_sig[2]
+                        or sig[3] != last_sig[3]
+                        or sig[4] != last_sig[4]
+                    )
+                    is_first_text = not first_text_sent and sig[1] > 0
+                    elapsed_since_send = time.monotonic() - last_sent
+                    if not is_terminal and not non_text_changed and not is_first_text and elapsed_since_send < coalesce_window:
+                        coalesce_deadline = last_sent + coalesce_window
+                        while True:
+                            remaining = coalesce_deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            self.cond.wait(timeout=remaining)
+                            row = self.rows.get(key)
+                            if not row:
+                                return
+                            live = self.live.setdefault(key, {"text": ""})
+                            sig = (row.get("status") or "", len(live.get("text", "")), live.get("tool", ""), len(live.get("toolHistory", [])), live.get("error", ""))
+                            if (
+                                row.get("status") in TERMINAL
+                                or sig[0] != last_sig[0]
+                                or sig[2] != last_sig[2]
+                                or sig[3] != last_sig[3]
+                                or sig[4] != last_sig[4]
+                            ):
+                                break
                     last_sig = sig
+                    if sig[1] > 0:
+                        first_text_sent = True
                     snapshot = self._public(row, live)
                     snapshot["sessionId"] = str(row.get("sessionId") or session)
                 else:

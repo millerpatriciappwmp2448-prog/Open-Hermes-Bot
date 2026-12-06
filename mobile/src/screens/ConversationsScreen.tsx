@@ -1,6 +1,6 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, LayoutAnimation, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Animated, LayoutAnimation, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -52,8 +52,9 @@ export function ConversationsScreen() {
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const navigation = useAppNavigation();
-  const { bots, threads, messages, botById, togglePin, markRead, markUnread, removeThread, updateBot } =
+  const { bots, threads, messages, botById, togglePin, markRead, markUnread, removeThread, updateBot, refresh, reloadNativeBindings } =
     useStore();
+  const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter>('all');
   const [searchExpanded, setSearchExpanded] = useState(false);
@@ -297,6 +298,20 @@ export function ConversationsScreen() {
     setSearchExpanded(!searchExpanded);
   }
 
+  async function onPullRefresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    try {
+      await Promise.all([
+        typeof refresh === 'function' ? refresh().catch(() => undefined) : Promise.resolve(),
+        typeof reloadNativeBindings === 'function' ? reloadNativeBindings().catch(() => undefined) : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.head}>
@@ -463,7 +478,19 @@ export function ConversationsScreen() {
         </View>
       ) : null}
 
-      <ScrollView style={styles.recent} contentContainerStyle={styles.recentBody}>
+      <ScrollView
+        style={styles.recent}
+        contentContainerStyle={styles.recentBody}
+        refreshControl={
+          RefreshControl ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void onPullRefresh()}
+              tintColor={C.text2}
+            />
+          ) : undefined
+        }
+      >
         {sections.names.map((sectionName) => {
           const items = sections.grouped[sectionName];
           const isCollapsed = !needle && Boolean(collapsed[sectionName]);

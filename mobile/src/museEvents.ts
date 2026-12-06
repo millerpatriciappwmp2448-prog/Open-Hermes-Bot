@@ -25,6 +25,56 @@ export function museTurnCanSettle(activityCode: string, completedMessages: numbe
   return completedMessages > 0 && !hasIncompleteMessage && !museActivityBusy(activityCode);
 }
 
+const MUSE_TOOL_EVENT_RE = /(?:^|\.)(?:tool|remote_tool|function|call|action|search|browser|command|shell|terminal|code_exec|mcp)(?:[._-]|$)/i;
+const MUSE_TOOL_DONE_RE = /(?:done|complete|completed|finish|finished|end|ended|result|output|error|failed|cancelled)$/i;
+
+/** Extract live tool name & running/done state from Muse gateway tool/delta events. */
+export function museEventToolInfo(
+  name: string,
+  value: Record<string, any>,
+): { name: string; status: 'running' | 'done' } | null {
+  const eventName = String(name || '').trim();
+  if (!eventName || eventName === 'agent.status' || eventName === 'delta.text_append' || eventName === 'delta.message_start' || eventName === 'delta.message_done' || eventName === 'message.assistant' || eventName === 'message.user') {
+    return null;
+  }
+  const row = museEventPayload(value);
+  const toolObj = row.tool && typeof row.tool === 'object' ? row.tool as Record<string, any> : {};
+  const callObj = row.tool_call && typeof row.tool_call === 'object' ? row.tool_call as Record<string, any> : {};
+  const rawName = String(
+    row.tool_name ||
+    row.toolName ||
+    toolObj.name ||
+    toolObj.tool_name ||
+    callObj.name ||
+    callObj.tool_name ||
+    row.function_name ||
+    row.command_name ||
+    (typeof row.tool === 'string' ? row.tool : '') ||
+    (MUSE_TOOL_EVENT_RE.test(eventName) ? (row.name || row.title || row.label || '') : ''),
+  ).trim();
+  if (!rawName && !MUSE_TOOL_EVENT_RE.test(eventName)) return null;
+  const rawStatus = String(row.status || row.state || toolObj.status || callObj.status || '').trim().toLowerCase();
+  const isDone =
+    MUSE_TOOL_DONE_RE.test(eventName) ||
+    ['done', 'completed', 'complete', 'finished', 'success', 'succeeded', 'failed', 'error', 'cancelled'].includes(rawStatus);
+  const label = rawName || eventName.replace(/^(?:delta|remote|agent)\./i, '');
+  return { name: label, status: isDone ? 'done' : 'running' };
+}
+
+/** Friendly Chinese activity status key for Muse `agent.status` busy codes (pass through `t()` in UI). */
+export function museActivityLabelKey(code: string): string {
+  const normalized = String(code || '').trim().toLowerCase();
+  if (!normalized || !museActivityBusy(normalized)) return '';
+  if (/brows|navigate|page|computer|screen/.test(normalized)) return '正在浏览网页与电脑';
+  if (/search|web|lookup|query/.test(normalized)) return '正在联网搜索';
+  if (/code|exec|run|bash|shell|terminal|script|build|test/.test(normalized)) return '正在运行代码与命令';
+  if (/tool|mcp|call|plugin/.test(normalized)) return '正在调用工具';
+  if (/subagent|delegate|wait/.test(normalized)) return '正在等待子智能体协作';
+  if (/plan|reason|think|analy/.test(normalized)) return '正在深度思考';
+  if (/write|edit|file|read|doc/.test(normalized)) return '正在读写文件';
+  return '正在处理任务';
+}
+
 function nestedObject(value: unknown): Record<string, any> {
   return value && typeof value === 'object' ? value as Record<string, any> : {};
 }

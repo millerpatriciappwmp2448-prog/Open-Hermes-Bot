@@ -346,8 +346,8 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       let quota: Record<string, any> | undefined;
       let quotaError: string | undefined;
       const [sessionsRes, quotaRes] = await Promise.allSettled([
-        withSyncTimeout(listMuseAccountSessions(accountId), 18_000, t('Muse 会话同步超时，已先保存账号连接，发送消息时会自动重试。')),
-        withSyncTimeout(museNative.quotaAction(accountId), 15_000, 'quota timeout'),
+        withSyncTimeout(listMuseAccountSessions(accountId), 35_000, t('Muse 会话同步超时，已先保存账号连接，发送消息时会自动重试。')),
+        withSyncTimeout(museNative.quotaAction(accountId), 20_000, 'quota timeout'),
       ]);
       if (sessionsRes.status === 'fulfilled') {
         listedSessions = sessionsRes.value;
@@ -366,7 +366,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         try {
           const createdSessionId = await withSyncTimeout(
             createMuseAccountSession(accountId, museNative.gatewayRequest),
-            15_000,
+            22_000,
             t('Muse 会话初始化超时，发送首条消息时会自动重试。'),
           );
           if (createdSessionId && createdSessionId !== accountId) {

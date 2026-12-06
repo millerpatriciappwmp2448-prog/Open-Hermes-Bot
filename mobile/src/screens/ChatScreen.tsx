@@ -9,6 +9,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   Share,
   StyleSheet,
@@ -106,6 +107,7 @@ export function ChatScreen({ route, navigation }: Props) {
     threadById,
     loadTodos,
     loadNativeHistory,
+    refresh,
     connection,
     setViewingThread,
   } = useStore();
@@ -113,6 +115,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [botOpen, setBotOpen] = useState(false);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
@@ -320,6 +323,24 @@ export function ChatScreen({ route, navigation }: Props) {
     scroll.current?.scrollToEnd({ animated: true });
   }
 
+  async function onPullRefresh() {
+    if (refreshing || !thread) return;
+    setRefreshing(true);
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    try {
+      if (nativeBinding && (nativeBinding.provider === 'muse' || nativeBinding.provider === 'cue')) {
+        await loadNativeHistory(threadId).catch(() => undefined);
+      } else {
+        await Promise.all([
+          refresh().catch(() => undefined),
+          loadTodos(threadId).catch(() => undefined),
+        ]);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   function renderMessage(message: Message, index: number) {
     const prevMessage = index > 0 ? turns[index - 1] : undefined;
     const nextMessage = index < turns.length - 1 ? turns[index + 1] : undefined;
@@ -493,6 +514,21 @@ export function ChatScreen({ route, navigation }: Props) {
               )}
             </Pressable>
 
+            {failed && index === turns.length - 1 && !showAuthCheckpoint && !thread?.typing && lastUserPrompt ? (
+              <Pressable
+                testID="chat-inline-retry"
+                accessibilityRole="button"
+                accessibilityLabel={t('重试发送')}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  delivery({ text: lastUserPrompt });
+                }}
+                style={({ pressed }) => [styles.inlineRetryPill, pressed && styles.navPressed]}
+              >
+                <Text style={styles.inlineRetryText}>↻ {t('重试发送')}</Text>
+              </Pressable>
+            ) : null}
+
             {handoffTargets.length > 0 ? (
               <View style={styles.handoffRow}>
                 {handoffTargets.map(target => {
@@ -627,6 +663,15 @@ export function ChatScreen({ route, navigation }: Props) {
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           scrollEventThrottle={100}
+          refreshControl={
+            RefreshControl ? (
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void onPullRefresh()}
+                tintColor={C.text2}
+              />
+            ) : undefined
+          }
           onScroll={handleScroll}
           onContentSizeChange={() => {
             if (nearBottomRef.current) scroll.current?.scrollToEnd({ animated: !thread.typing });
@@ -1148,6 +1193,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bubbleFailed: { borderWidth: 1, borderColor: C.border, backgroundColor: C.recording },
   bubbleFailedText: { color: C.recordingInk, fontSize: 16, lineHeight: 23 },
   failedLabel: { marginBottom: 2, color: C.recordingInk, fontSize: 12, fontWeight: '600' },
+  inlineRetryPill: {
+    marginTop: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  inlineRetryText: { color: C.text, fontSize: 12, fontWeight: '600' },
   mention: { backgroundColor: C.mention, borderRadius: 4, fontWeight: '500' },
 
   attachment: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 150 },
@@ -1223,10 +1278,14 @@ const useStyles = themedStyles(({ C, INK }) => ({
   lightboxStage: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   lightboxImage: { width: '100%', height: '100%' },
 }), false);
-/** Friendly label for the tool a bot is running, without raw MCP names. */
+/** Friendly label for the tool or live status a bot is running, without raw MCP names. */
 function toolLabel(tool: string): string {
-  const name = tool.startsWith('mcp__') ? tool.split('__').slice(2).join('__') || tool : tool;
-  if (tool.startsWith('mcp__hermes_agents__')) {
+  const trimmed = tool.trim();
+  if (/^(正在|Connecting|Searching|Browsing|Running|Calling|Waiting|Thinking|Reading|Working|Contacting|Managing|Viewing)/i.test(trimmed)) {
+    return trimmed;
+  }
+  const name = trimmed.startsWith('mcp__') ? trimmed.split('__').slice(2).join('__') || trimmed : trimmed;
+  if (trimmed.startsWith('mcp__hermes_agents__')) {
     if (name === 'message_agent') return t('正在联系其他智能体');
     if (name === 'list_agents' || name === 'list_created') return t('正在查看其他智能体');
     return t('正在管理智能体');
