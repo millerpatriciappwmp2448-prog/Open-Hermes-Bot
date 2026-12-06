@@ -575,3 +575,150 @@ test('History dedup, ComputerViewer Muse hosts, Cue 16MiB socket, drafts store, 
   const autoScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'AutomationsScreen.tsx'), 'utf8');
   assert.match(autoScreenSrc, /testID="automations-muse-creator"/, 'AutomationsScreen must offer Muse natural-language schedule creator');
 });
+
+test('Muse live /api/session VM discovery, quota rediscovery, side-chat create/delete, and quota parser work cleanly', async () => {
+  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  assert.match(museSwift, /for sessionPath in \["\/api\/session\?vm_state=live", "\/api\/session"\]/, 'Muse VM discovery must query GET /api/session?vm_state=live first');
+  assert.match(museSwift, /"endpoint_url", "endpointUrl"/, 'Muse VM discovery must parse endpoint_url from /api/session response');
+  assert.match(museSwift, /let isInvalidVmType = snippetStr\.lowercased\(\)\.contains\("invalid vmtype"\)/, 'Muse lease-vm fallback must not let Invalid vmType overwrite earlier real errors');
+  assert.match(museSwift, /looksLikeSubscriptionPayload/, 'Muse quotaAction must validate subscription payload before returning fast-path 200');
+  assert.match(museSwift, /for pagePath in \["\/settings", "\/chat", "\/"\]/, 'Muse quotaAction must scan / in addition to /settings and /chat');
+  assert.match(museSwift, /sourceUrls\.prefix\(96\)/, 'Muse quotaAction must scan up to 96 Next.js chunks to locate fetchSubscriptionAction');
+  assert.match(museSwift, /tryRestQuotaEndpoints/, 'Muse quotaAction must include REST subscription fallback endpoints');
+
+  const { deleteMuseAccountSession, museSessions } = require('../src/museNative.ts');
+  const parsedList = museSessions({ ok: true, result: { sessions: [{ session_id: 's-1', title: 'Main', is_thread: false }, { session_id: 's-2', title: 'Side chat', is_thread: true }] } });
+  assert.equal(parsedList.length, 2);
+  assert.equal(parsedList[1].isThread, true);
+
+  const deleteCalls = [];
+  await deleteMuseAccountSession('acc-1', 's-2', async (accountId, reqPath, method, body) => {
+    deleteCalls.push({ accountId, reqPath, method, body: JSON.parse(body) });
+    return { status: 200, body: '{"ok":true}' };
+  });
+  assert.equal(deleteCalls.length, 1);
+  assert.equal(deleteCalls[0].reqPath, '/api/session/delete');
+  assert.deepEqual(deleteCalls[0].body, { method: '/api/session/delete', session_id: 's-2' });
+
+  const { parseMuseQuota } = require('../src/museQuota.ts');
+  const rscQuota = parseMuseQuota('0:["$@1"]\n1:{"success":true,"subscription":{"tier":{"name":"Muse Plus"},"usage":{"percentUsed":28},"usageRowLabel":"Weekly usage","usageRowValueLabel":"28% used","statusSubtitle":"Resets Mon"}}');
+  assert.ok(rscQuota);
+  assert.equal(rscQuota.tier.name, 'Muse Plus');
+  assert.equal(rscQuota.usage.percentUsed, 28);
+  assert.equal(rscQuota.usageRowValueLabel, '28% used');
+
+  const snakeQuota = parseMuseQuota('{"result":{"subscription":{"usage":{"percent_used":42},"usage_row_label":"Main","usage_row_value_label":"42%","status_subtitle":"Resets soon"}}}');
+  assert.ok(snakeQuota);
+  assert.equal(snakeQuota.usage.percentUsed, 42);
+  assert.equal(snakeQuota.usageRowValueLabel, '42%');
+  assert.equal(snakeQuota.statusSubtitle, 'Resets soon');
+  assert.equal(parseMuseQuota('<!DOCTYPE html><html><body>not quota</body></html>'), null);
+
+  const chatSettingsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatSettingsScreen.tsx'), 'utf8');
+  assert.match(chatSettingsSrc, /testID="chat-settings-new-muse-session"/, 'ChatSettingsScreen must offer creating a new Muse side session');
+  assert.match(chatSettingsSrc, /confirmDeleteMuseSideSession/, 'ChatSettingsScreen must support deleting Muse side sessions');
+  assert.match(chatSettingsSrc, /刷新会话与额度/, 'ChatSettingsScreen must refresh both sessions and quota');
+
+  const botSheetSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'BotSheet.tsx'), 'utf8');
+  assert.match(botSheetSrc, /confirmDeleteTarget/, 'BotSheet must support deleting Muse side sessions');
+  assert.match(botSheetSrc, /新建 Muse 分会话/, 'BotSheet must offer creating a new Muse side session');
+});
+
+test('Home long-press department row avoids column flex:1 overlap and Codex bot chat controls desktop sessions inline', async () => {
+  const convSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
+  assert.match(convSrc, /styles\.contextLabelCol[\s\S]*?styles\.contextRowTitle[\s\S]*?styles\.contextRowSub/, 'Department row inside vertical contextLabelCol must use contextRowTitle instead of flex:1 contextRowLabel');
+  const titleStyleMatch = convSrc.match(/contextRowTitle:\s*\{([\s\S]*?)\}/);
+  assert.ok(titleStyleMatch, 'contextRowTitle style must exist');
+  assert.doesNotMatch(titleStyleMatch[1], /\bflex\s*:/, 'contextRowTitle inside a vertical column must not set flex:1');
+
+  const { ChatScreen } = require('../src/screens/ChatScreen.tsx');
+  const bot = { id: 'codex-sup', name: 'Codex 监督员', shape: 'cercle', color: '#10b981', role: 'Codex', session: 's1', capabilities: ['codex-supervisor'] };
+  const thread = { id: 'bot:codex-sup', kind: 'bot', botId: bot.id, name: bot.name, preview: '', time: '', threadModel: '' };
+  const sentToDesktop = [];
+  const sentToPhoneBot = [];
+  const watchStarts = [];
+  harness.setStore({
+    bots: [bot],
+    threads: [thread],
+    messages: { [thread.id]: [] },
+    chatPreferences: {},
+    connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+    botById: id => (id === bot.id ? bot : undefined),
+    threadById: id => (id === thread.id ? thread : undefined),
+    markRead: () => {},
+    setViewingThread: () => {},
+    loadTodos: async () => {},
+    send: (tid, payload) => { sentToPhoneBot.push([tid, payload]); },
+    loadCodexStatus: async () => ({
+      enabled: false,
+      state: 'stopped',
+    }),
+    loadCodexChats: async () => ({
+      projects: [{ id: 'p-app', label: 'Hermes-iOS', path: 'D:/AI Projects/Open-Hermes-Bot' }],
+      sections: [{ id: 'threads', name: 'Projects', items: ['codex:project:p-app'] }],
+      threads: [{ id: 'desk-1', projectId: 'p-app', title: 'Fix Muse gateway', cwd: 'D:/AI Projects/Open-Hermes-Bot', status: { type: 'active' } }],
+    }),
+    loadCodexMessages: async id => ({
+      messages: [
+        { role: 'user', content: 'Audit lease-vm' },
+        { role: 'assistant', content: 'Switched to /api/session?vm_state=live' },
+      ],
+      status: 'active',
+      turnStatus: null,
+    }),
+    sendCodexMessage: async (id, prompt) => {
+      sentToDesktop.push([id, prompt]);
+      return { status: 'sent' };
+    },
+    startCodexWatch: async spec => {
+      watchStarts.push(spec);
+      return { enabled: true, state: 'watching', spec, observed: { title: 'Fix Muse gateway' } };
+    },
+    pauseCodexWatch: async () => ({ enabled: false, state: 'paused' }),
+  });
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(ChatScreen, {
+      route: { key: 'chat', name: 'Chat', params: { threadId: thread.id } },
+      navigation: harness.navigation,
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    const bar = tree.root.findByProps({ testID: 'codex-desktop-bar' });
+    assert.ok(bar, 'Codex bot chat must display sticky desktop projects & sessions bar');
+    await act(async () => { bar.props.onPress(); });
+    assert.ok(tree.root.findByProps({ testID: 'codex-desktop-sheet' }), 'CodexDesktopSheet must open');
+
+    // Expand project group & pick session
+    await act(async () => { tree.root.findByProps({ testID: 'codex-group:project:p-app' }).props.onPress(); });
+    await act(async () => { tree.root.findByProps({ testID: 'codex-choice:desk-1' }).props.onPress(); });
+    assert.ok(tree.root.findByProps({ testID: 'codex-sheet-detail' }), 'Selecting a desktop session opens transcript & control view');
+    assert.ok(JSON.stringify(tree.toJSON()).includes('Switched to /api/session?vm_state=live'), 'Desktop transcript messages should render');
+
+    // One-tap continue task
+    await act(async () => { await tree.root.findByProps({ testID: 'codex-sheet-continue' }).props.onPress(); });
+    assert.equal(sentToDesktop.length, 1);
+    assert.equal(sentToDesktop[0][0], 'desk-1');
+
+    // Custom message send
+    await act(async () => { tree.root.findByProps({ testID: 'codex-sheet-input' }).props.onChangeText('请继续跑完集成测试'); });
+    await act(async () => { await tree.root.findByProps({ testID: 'codex-sheet-send' }).props.onPress(); });
+    assert.deepEqual(sentToDesktop[1], ['desk-1', '请继续跑完集成测试']);
+
+    // Inline watch editor must stay open without resetting selected session
+    await act(async () => { tree.root.findByProps({ testID: 'codex-sheet-set-watch' }).props.onPress(); });
+    assert.ok(tree.root.findByProps({ testID: 'codex-sheet-watch-form' }), 'Watch editor form must remain open for selected desktop session');
+    await act(async () => { await tree.root.findByProps({ testID: 'codex-sheet-watch-save' }).props.onPress(); });
+    assert.equal(watchStarts.length, 1);
+    assert.equal(watchStarts[0].threadId, 'desk-1');
+
+    // Handoff to phone Codex bot
+    await act(async () => { tree.root.findByProps({ testID: 'codex-sheet-handoff' }).props.onPress(); });
+    assert.equal(sentToPhoneBot.length, 1);
+    assert.equal(sentToPhoneBot[0][0], thread.id);
+    assert.match(sentToPhoneBot[0][1].text, /desk-1/);
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+});

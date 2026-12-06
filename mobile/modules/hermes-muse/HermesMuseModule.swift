@@ -788,7 +788,7 @@ public final class HermesMuseModule: Module {
     cookieHeader = saved
     guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = timeoutInterval
-    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader)
+    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader, contentType: request.httpMethod == "GET" ? nil : "application/json")
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
     let (data, response) = try await accountSession.data(for: request)
     if let response = response as? HTTPURLResponse { await persistResponseCookies(response, accountId: accountId, staged: staged) }
@@ -805,6 +805,14 @@ public final class HermesMuseModule: Module {
     let (data, response) = try await accountSession.data(for: request)
     return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": String(data: data, encoding: .utf8) ?? "{}"]
   }
+  private static func looksLikeSubscriptionPayload(_ text: String) -> Bool {
+    return text.contains("\"subscription\"")
+      || text.contains("\"percentUsed\"")
+      || text.contains("\"percent_used\"")
+      || text.contains("\"usageRowValueLabel\"")
+      || text.contains("\"usage_row_value_label\"")
+  }
+
   private func invokeQuotaAction(actionId: String, cookie: String, base: URL, timeout: TimeInterval = 10) async throws -> [String: Any]? {
     for actionPath in ["/settings", "/"] {
       guard let actionUrl = URL(string: actionPath, relativeTo: base) else { continue }
@@ -814,11 +822,28 @@ public final class HermesMuseModule: Module {
       request.httpBody = try JSONSerialization.data(withJSONObject: [["includeAgreement": false]])
       let (data, response) = try await accountSession.data(for: request)
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-      if status >= 200 && status < 300 {
-        return ["status": status, "body": String(decoding: data, as: UTF8.self)]
-      }
+      let body = String(decoding: data, as: UTF8.self)
       if status == 401 || status == 403 {
-        return ["status": status, "body": String(decoding: data, as: UTF8.self)]
+        return ["status": status, "body": body]
+      }
+      if status >= 200 && status < 300 && Self.looksLikeSubscriptionPayload(body) {
+        return ["status": status, "body": body]
+      }
+    }
+    return nil
+  }
+
+  private func tryRestQuotaEndpoints(cookie: String, base: URL) async -> [String: Any]? {
+    for endpoint in ["/api/subscription", "/api/hatch/subscription", "/api/billing/subscription"] {
+      guard let url = URL(string: endpoint, relativeTo: base) else { continue }
+      var request = URLRequest(url: url); request.httpMethod = "GET"; request.timeoutInterval = 8
+      applyMuseRequestHeaders(&request, cookieHeader: cookie, accept: "application/json", contentType: nil, refererPath: "/")
+      guard let (data, response) = try? await accountSession.data(for: request),
+            let http = response as? HTTPURLResponse,
+            http.statusCode >= 200 && http.statusCode < 300 else { continue }
+      let body = String(decoding: data, as: UTF8.self)
+      if Self.looksLikeSubscriptionPayload(body) || body.contains("\"tier\"") {
+        return ["status": http.statusCode, "body": body]
       }
     }
     return nil
@@ -842,6 +867,7 @@ public final class HermesMuseModule: Module {
     cookie = saved
     guard let base = URL(string: "https://muse.ai") else { throw error("Muse service URL is invalid", 500) }
     // Fast path: try the cached or known Next-Action hash first (~0.4s) before scanning HTML/JS bundles.
+    // Only accept responses that actually contain subscription data so a stale hash returning HTML/empty 200 triggers rediscovery.
     let knownId = getCachedQuotaActionId() ?? "409b972cbb33d3e372f4ca9d3c8332677217064f62"
     if let fast = try? await invokeQuotaAction(actionId: knownId, cookie: cookie, base: base, timeout: 10) {
       return fast
@@ -855,7 +881,7 @@ public final class HermesMuseModule: Module {
     var sourceUrls: [URL] = []
     var seenSources = Set<String>()
     var directActionId: String?
-    for pagePath in ["/settings", "/chat"] {
+    for pagePath in ["/settings", "/chat", "/"] {
       guard let pageUrl = URL(string: pagePath, relativeTo: base) else { continue }
       var pageRequest = URLRequest(url: pageUrl); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
       if #available(iOS 14.5, *) { pageRequest.assumesHTTP3Capable = false }
@@ -881,7 +907,7 @@ public final class HermesMuseModule: Module {
       }
     }
     var actionId: String?
-    let sourcesToCheck = Array(sourceUrls.prefix(16))
+    let sourcesToCheck = Array(sourceUrls.prefix(96))
     for start in stride(from: 0, to: sourcesToCheck.count, by: 8) where actionId == nil {
       let batch = Array(sourcesToCheck[start..<min(start + 8, sourcesToCheck.count)])
       actionId = await withTaskGroup(of: String?.self, returning: String?.self) { group in
@@ -909,10 +935,13 @@ public final class HermesMuseModule: Module {
         return nil
       }
     }
-    let resolvedId = directActionId ?? actionId ?? knownId
-    if let res = try await invokeQuotaAction(actionId: resolvedId, cookie: cookie, base: base, timeout: 12) {
+    if let resolvedId = directActionId ?? actionId,
+       let res = try await invokeQuotaAction(actionId: resolvedId, cookie: cookie, base: base, timeout: 12) {
       setCachedQuotaActionId(resolvedId)
       return res
+    }
+    if let rest = await tryRestQuotaEndpoints(cookie: cookie, base: base) {
+      return rest
     }
     throw error("Muse quota Server Action is unavailable on this page", 404)
   }
@@ -939,16 +968,17 @@ public final class HermesMuseModule: Module {
   }
   private func fetchGatewayTicket(accountId: String, forceRefresh: Bool = false) async throws -> MuseGatewayTicket {
     var leaseError: Error?
+    var leaseAttempts: [String] = []
     var vmName = ""
     var gatewayUrl = ""
     var vmId = ""
     var ready = false
     let readyStatuses: Set<String> = ["assigned", "ready", "running", "active", "allocated", "provisioned", "ok", "healthy"]
     let wakingStatuses: Set<String> = ["sleeping", "stopped", "suspended", "waking", "starting", "provisioning", "pending", "creating"]
-    let leaseBodies = [
-      "{\"vmType\":\"standard\"}",
-      "{\"vmType\":\"hatch_vm\"}",
-      "{\"vmType\":\"hatch_cvm\"}",
+    let leaseBodies: [(label: String, body: String)] = [
+      ("standard", "{\"vmType\":\"standard\"}"),
+      ("hatch_vm", "{\"vmType\":\"hatch_vm\"}"),
+      ("hatch_cvm", "{\"vmType\":\"hatch_cvm\"}"),
     ]
     func firstString(_ dicts: [[String: Any]], keys: [String]) -> String {
       for dict in dicts {
@@ -961,87 +991,173 @@ public final class HermesMuseModule: Module {
       }
       return ""
     }
+    func preferredVmEntries(from root: [String: Any]) -> [[String: Any]] {
+      var list: [[String: Any]] = []
+      if let vms = root["vms"] as? [[String: Any]], !vms.isEmpty {
+        let sorted = vms.sorted { lhs, rhs in
+          let lhsPref = (lhs["is_preferred"] as? Bool == true) || (lhs["isPreferred"] as? Bool == true)
+          let rhsPref = (rhs["is_preferred"] as? Bool == true) || (rhs["isPreferred"] as? Bool == true)
+          if lhsPref != rhsPref { return lhsPref }
+          let lhsCvm = ((lhs["vm_type"] as? String) ?? (lhs["vmType"] as? String) ?? "").lowercased().contains("cvm")
+          let rhsCvm = ((rhs["vm_type"] as? String) ?? (rhs["vmType"] as? String) ?? "").lowercased().contains("cvm")
+          if lhsCvm != rhsCvm { return !lhsCvm }
+          return false
+        }
+        list.append(contentsOf: sorted)
+      }
+      if let data = root["data"] as? [String: Any] { list.append(data) }
+      if let vm = root["vm"] as? [String: Any] { list.append(vm) }
+      if let lease = root["lease"] as? [String: Any] { list.append(lease) }
+      if let elig = root["cvm_eligibility"] as? [String: Any], let defVm = elig["defaultVm"] as? [String: Any] {
+        list.append(defVm)
+      }
+      list.append(root)
+      return list
+    }
+    func applyVmDiscoveryPayload(_ rawBody: String, sourceLabel: String) throws -> (isReady: Bool, isWaking: Bool) {
+      let root = try json(rawBody)
+      let nested = preferredVmEntries(from: root)
+      // Prefer top-level `status` / `state` over `vm_state` because live `/api/session?vm_state=live`
+      // returns `status: "assigned"` alongside `vm_state: "UNKNOWN"` when the VM is fully connectable.
+      let explicitStatus = firstString([root, root["data"] as? [String: Any], root["lease"] as? [String: Any]].compactMap { $0 }, keys: ["status", "state"]).lowercased()
+      let vmState = firstString(nested, keys: ["vm_state", "vmState"]).lowercased()
+      let status = !explicitStatus.isEmpty ? explicitStatus : (vmState == "unknown" ? "" : vmState)
+      let candidateName = firstString(nested, keys: ["vm_name", "vmName", "name", "id"])
+      var candidateGateway = firstString(nested, keys: ["endpoint_url", "endpointUrl", "gatewayUrl", "gateway_url", "vmAddress", "vm_address", "vmHostname", "vm_hostname", "hostname", "url", "endpoint"])
+      let explicitVmId = firstString(nested, keys: ["vm_id", "vmId"])
+      let candidateId = !explicitVmId.isEmpty
+        ? explicitVmId
+        : (Self.vmId(candidateGateway) ?? (candidateName.isEmpty ? firstString(nested, keys: ["id"]) : candidateName))
+      if candidateGateway.isEmpty, !candidateId.isEmpty {
+        candidateGateway = "wss://\(candidateId).metaaivm.com/"
+      }
+      if !candidateName.isEmpty { vmName = candidateName }
+      else if vmName.isEmpty && !candidateId.isEmpty { vmName = candidateId }
+      if !candidateGateway.isEmpty { gatewayUrl = candidateGateway }
+      if !candidateId.isEmpty { vmId = candidateId }
+      if status.contains("cvm_") || status.contains("owner") || status.contains("locked") {
+        leaseError = error("Muse CVM verification required (\(status)). Open Muse web in Account Management once to complete verification.", 412)
+        return (false, false)
+      }
+      if (readyStatuses.contains(status) || status.isEmpty) && !gatewayUrl.isEmpty && !vmId.isEmpty {
+        return (true, false)
+      }
+      leaseAttempts.append("\(sourceLabel): status=\(status.isEmpty ? "unknown" : status)")
+      if leaseError == nil {
+        leaseError = error("Muse VM lease status: \(status.isEmpty ? "unknown" : status)", 503)
+      }
+      return (false, wakingStatuses.contains(status) && !vmId.isEmpty)
+    }
 
-    // Mirror official Muse control plane: proactively wake the VM before leasing so a sleeping VM does not reject the Noise WebSocket upgrade with HTTP 502/503 (-1011).
-    await wakeVm(accountId: accountId, vmId: nil, retryCount: 0)
-
-    for attempt in 0..<2 {
+    // Step 1 (Official live muse.ai control plane): query GET /api/session?vm_state=live (and /api/session)
+    // to obtain the user's already-assigned VM (endpoint_url / vm_id / vm_name) before falling back to lease-vm.
+    for sessionPath in ["/api/session?vm_state=live", "/api/session"] {
       if Task.isCancelled { throw MuseError(message: "Muse 连接请求已取消，请重试。") }
-      var sawWakingVm = false
-      for body in leaseBodies {
-        do {
-          let lease = try await http(accountId: accountId, path: "/api/hatch/lease-vm", method: "POST", body: body, timeoutInterval: 12)
-          let statusCode = lease["status"] as? Int ?? 0
-          let rawBody = lease["body"] as? String ?? "{}"
-          if statusCode == 401 || statusCode == 403 {
-            throw error("Muse 登录已过期（HTTP \(statusCode)），请重新登录账号。", statusCode)
-          }
-          guard statusCode >= 200, statusCode < 300 else {
-            let snippet = rawBody.replacingOccurrences(of: "\n", with: " ").prefix(120)
-            leaseError = error("Muse VM lease failed (HTTP \(statusCode)\(snippet.isEmpty ? "" : ": \(snippet)"))", statusCode > 0 ? statusCode : 503)
-            continue
-          }
-          let root = try json(rawBody)
-          let nested = [
-            root["data"] as? [String: Any],
-            root["vm"] as? [String: Any],
-            root["lease"] as? [String: Any],
-            root,
-          ].compactMap { $0 }
-          let status = firstString(nested, keys: ["status", "state", "vmState", "vm_state"]).lowercased()
-          let candidateName = firstString(nested, keys: ["vmName", "vm_name", "name"])
-          var candidateGateway = firstString(nested, keys: ["gatewayUrl", "gateway_url", "vmAddress", "vm_address", "vmHostname", "vm_hostname", "hostname", "url", "endpoint"])
-          let explicitVmId = firstString(nested, keys: ["vmId", "vm_id"])
-          let candidateId = !explicitVmId.isEmpty
-            ? explicitVmId
-            : (Self.vmId(candidateGateway) ?? (candidateName.isEmpty ? firstString(nested, keys: ["id"]) : candidateName))
-          if candidateGateway.isEmpty, !candidateId.isEmpty {
-            candidateGateway = "wss://\(candidateId).metaaivm.com"
-          }
-          if !candidateName.isEmpty { vmName = candidateName }
-          else if vmName.isEmpty && !candidateId.isEmpty { vmName = candidateId }
-          if !candidateGateway.isEmpty { gatewayUrl = candidateGateway }
-          if !candidateId.isEmpty { vmId = candidateId }
-          if status.contains("cvm_") || status.contains("owner") || status.contains("locked") {
-            leaseError = error("Muse CVM verification required (\(status)). Open Muse web in Account Management once to complete verification.", 412)
-            continue
-          }
-          if (readyStatuses.contains(status) || status.isEmpty) && !gatewayUrl.isEmpty && !vmId.isEmpty {
+      do {
+        let sessionRes = try await http(accountId: accountId, path: sessionPath, method: "GET", body: nil, timeoutInterval: 12)
+        let statusCode = sessionRes["status"] as? Int ?? 0
+        let rawBody = sessionRes["body"] as? String ?? "{}"
+        if statusCode == 401 || statusCode == 403 {
+          throw error("Muse 登录已过期（HTTP \(statusCode)），请重新登录账号。", statusCode)
+        }
+        if statusCode >= 200 && statusCode < 300 {
+          let outcome = try applyVmDiscoveryPayload(rawBody, sourceLabel: sessionPath)
+          if outcome.isReady {
             ready = true
             break
           }
-          leaseError = error("Muse VM lease status: \(status.isEmpty ? "unknown" : status)", 503)
-          if wakingStatuses.contains(status) && !vmId.isEmpty {
-            sawWakingVm = true
-            break
-          }
-        } catch {
-          let ns = error as NSError
-          if ns.code == 401 || ns.code == 403 { throw error }
-          leaseError = error
+        } else {
+          let snippet = rawBody.replacingOccurrences(of: "\n", with: " ").prefix(90)
+          leaseAttempts.append("\(sessionPath): HTTP \(statusCode)\(snippet.isEmpty ? "" : " \(snippet)")")
         }
+      } catch {
+        let ns = error as NSError
+        if ns.code == 401 || ns.code == 403 { throw error }
+        leaseAttempts.append("\(sessionPath): \(error.localizedDescription)")
       }
-      if ready && !gatewayUrl.isEmpty && !vmId.isEmpty {
-        break
-      }
-      if !vmId.isEmpty {
-        await wakeVm(accountId: accountId, vmId: vmId, retryCount: attempt + 1)
-      } else if !sawWakingVm {
-        break
-      }
-      if attempt < 1 {
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
+    }
+
+    // Proactively wake the VM (now with the real vm_id when /api/session discovered it) so a sleeping VM
+    // does not reject the Noise WebSocket upgrade with HTTP 502/503 (-1011).
+    await wakeVm(accountId: accountId, vmId: vmId.isEmpty ? nil : vmId, retryCount: 0)
+
+    // Step 2 (Fallback for brand-new accounts with no assigned VM in /api/session yet): POST /api/hatch/lease-vm.
+    if !ready {
+      for attempt in 0..<2 {
+        if Task.isCancelled { throw MuseError(message: "Muse 连接请求已取消，请重试。") }
+        var sawWakingVm = false
+        for entry in leaseBodies {
+          do {
+            let lease = try await http(accountId: accountId, path: "/api/hatch/lease-vm", method: "POST", body: entry.body, timeoutInterval: 12)
+            let statusCode = lease["status"] as? Int ?? 0
+            let rawBody = lease["body"] as? String ?? "{}"
+            if statusCode == 401 || statusCode == 403 {
+              throw error("Muse 登录已过期（HTTP \(statusCode)），请重新登录账号。", statusCode)
+            }
+            guard statusCode >= 200, statusCode < 300 else {
+              let snippet = rawBody.replacingOccurrences(of: "\n", with: " ").prefix(120)
+              let snippetStr = String(snippet)
+              leaseAttempts.append("\(entry.label): HTTP \(statusCode)\(snippetStr.isEmpty ? "" : " \(snippetStr)")")
+              let isInvalidVmType = snippetStr.lowercased().contains("invalid vmtype")
+              if leaseError == nil || !isInvalidVmType {
+                leaseError = error("Muse VM lease failed (HTTP \(statusCode)\(snippetStr.isEmpty ? "" : ": \(snippetStr)"))", statusCode > 0 ? statusCode : 503)
+              }
+              continue
+            }
+            let outcome = try applyVmDiscoveryPayload(rawBody, sourceLabel: entry.label)
+            if outcome.isReady {
+              ready = true
+              break
+            }
+            if outcome.isWaking {
+              sawWakingVm = true
+              break
+            }
+          } catch {
+            let ns = error as NSError
+            if ns.code == 401 || ns.code == 403 { throw error }
+            leaseAttempts.append("\(entry.label): \(error.localizedDescription)")
+            if leaseError == nil { leaseError = error }
+          }
+        }
+        if ready && !gatewayUrl.isEmpty && !vmId.isEmpty {
+          break
+        }
+        if !vmId.isEmpty {
+          await wakeVm(accountId: accountId, vmId: vmId, retryCount: attempt + 1)
+        } else if !sawWakingVm {
+          break
+        }
+        if attempt < 1 {
+          try? await Task.sleep(nanoseconds: 1_200_000_000)
+        }
       }
     }
     guard ready, !gatewayUrl.isEmpty, !vmId.isEmpty else {
-      throw leaseError ?? error("Muse VM is unavailable", 503)
+      if let leaseError { throw leaseError }
+      let detail = leaseAttempts.prefix(3).joined(separator: "; ")
+      throw error(detail.isEmpty ? "Muse VM is unavailable" : "Muse VM is unavailable (\(detail))", 503)
     }
-    var tokenPayload: [String: Any] = ["vmAddress": gatewayUrl, "vmName": vmName]
-    if forceRefresh { tokenPayload["force_refresh"] = true }
-    let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(tokenPayload), timeoutInterval: 12)
-    let tokenStatus = token["status"] as? Int ?? 0
-    if tokenStatus == 401 || tokenStatus == 403 {
-      throw error("Muse 登录已过期（HTTP \(tokenStatus)），请重新登录账号。", tokenStatus)
+    // Step 3: POST /api/hatch/token — try exact gatewayUrl first, and toggle trailing slash once on HTTP 400.
+    var tokenAddresses = [gatewayUrl]
+    let altAddress = gatewayUrl.hasSuffix("/") ? String(gatewayUrl.dropLast()) : "\(gatewayUrl)/"
+    if !altAddress.isEmpty && altAddress != gatewayUrl { tokenAddresses.append(altAddress) }
+    var token: [String: Any] = [:]
+    var tokenStatus = 0
+    for (idx, addr) in tokenAddresses.enumerated() {
+      var tokenPayload: [String: Any] = ["vmAddress": addr, "vmName": vmName]
+      if forceRefresh { tokenPayload["force_refresh"] = true }
+      let res = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(tokenPayload), timeoutInterval: 12)
+      token = res
+      tokenStatus = res["status"] as? Int ?? 0
+      if tokenStatus == 401 || tokenStatus == 403 {
+        throw error("Muse 登录已过期（HTTP \(tokenStatus)），请重新登录账号。", tokenStatus)
+      }
+      if tokenStatus >= 200 && tokenStatus < 300 {
+        gatewayUrl = addr
+        break
+      }
+      if tokenStatus != 400 || idx + 1 >= tokenAddresses.count { break }
     }
     guard tokenStatus >= 200, tokenStatus < 300 else { throw error("Muse gateway token request failed (HTTP \(tokenStatus))", tokenStatus > 0 ? tokenStatus : 502) }
     let tokenRoot = try json(token["body"] as? String ?? "{}")

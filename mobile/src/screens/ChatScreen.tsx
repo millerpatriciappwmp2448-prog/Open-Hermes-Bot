@@ -32,7 +32,9 @@ import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
 import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
+import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
+import type { CodexChat } from '../codexSupervisor';
 import { BotSheet } from './BotSheet';
 import { GroupDetailsSheet } from './GroupDetailsSheet';
 import { MessageSheet } from './MessageSheet';
@@ -114,6 +116,8 @@ export function ChatScreen({ route, navigation }: Props) {
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [botOpen, setBotOpen] = useState(false);
+  const [codexSheetOpen, setCodexSheetOpen] = useState(false);
+  const [codexSheetInitial, setCodexSheetInitial] = useState<CodexChat | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
@@ -252,6 +256,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const turns = messages[thread.id] ?? [];
   const meta = CHAT_EVENTS[thread.id];
   const isGroup = thread.kind === 'group';
+  const isCodexBot = Boolean(!isGroup && bot?.capabilities?.includes('codex-supervisor'));
   const nativeBinding = !isGroup ? bot?.nativeBinding : undefined;
   const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
   const showAuthCheckpoint = Boolean(
@@ -655,6 +660,37 @@ export function ChatScreen({ route, navigation }: Props) {
           </View>
         </View>
 
+        {isCodexBot ? (
+          <View style={styles.codexBarWrap}>
+            <Pressable
+              testID="codex-desktop-bar"
+              accessibilityRole="button"
+              accessibilityLabel={t('查看电脑 Codex 项目与会话')}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                setCodexSheetInitial(null);
+                setCodexSheetOpen(true);
+              }}
+              style={({ pressed }) => [styles.codexBar, pressed && styles.navPressed]}
+            >
+              <View style={styles.codexBarIcon}>
+                <MonitorIcon size={14} color={C.green} />
+              </View>
+              <View style={styles.codexBarCopy}>
+                <Text style={styles.codexBarTitle} numberOfLines={1}>
+                  {t('电脑 Codex 项目与会话')}
+                </Text>
+                <Text style={styles.codexBarSub} numberOfLines={1}>
+                  {t('查看进度、发消息或一键继续任务')}
+                </Text>
+              </View>
+              <View style={styles.codexBarPill}>
+                <Text style={styles.codexBarPillText}>{t('查看')} ▾</Text>
+              </View>
+            </Pressable>
+          </View>
+        ) : null}
+
         <View style={styles.bodyStage}>
         <ScrollView
           ref={scroll}
@@ -684,9 +720,16 @@ export function ChatScreen({ route, navigation }: Props) {
             </>
           ) : null}
 
-          {bot?.capabilities?.includes('codex-supervisor') ? (
-            <SupervisorChatStatus botId={bot.id} onDetails={() => navigation.navigate('CodexSupervisor')}
-              revision={`${thread.sessionId || ''}:${turns.length}:${!!thread.typing}`} />
+          {isCodexBot && bot ? (
+            <SupervisorChatStatus
+              botId={bot.id}
+              onDetails={() => navigation.navigate('CodexSupervisor')}
+              onInspectChat={chat => {
+                setCodexSheetInitial(chat);
+                setCodexSheetOpen(true);
+              }}
+              revision={`${thread.sessionId || ''}:${turns.length}:${!!thread.typing}`}
+            />
           ) : null}
 
           {turns.length === 0 ? (
@@ -885,6 +928,25 @@ export function ChatScreen({ route, navigation }: Props) {
         onSend={text => delivery({ text })}
         onStop={() => stop(thread.id)}
       />
+
+      {isCodexBot && bot ? (
+        <CodexDesktopSheet
+          visible={codexSheetOpen}
+          botId={bot.id}
+          initialChat={codexSheetInitial}
+          onClose={() => {
+            setCodexSheetOpen(false);
+            setCodexSheetInitial(null);
+          }}
+          onOpenSupervisor={targetId => {
+            navigation.navigate(
+              'CodexSupervisor',
+              targetId ? { threadId: targetId, connectionUrl: connection.url } : undefined,
+            );
+          }}
+          onAskSupervisor={prompt => delivery({ text: prompt })}
+        />
+      ) : null}
 
       {/* The bot itself, from its face at the top of the conversation. */}
       <BotSheet
@@ -1277,6 +1339,44 @@ const useStyles = themedStyles(({ C, INK }) => ({
   lightboxTitle: { flex: 1, color: '#ffffff', fontSize: 14, fontWeight: '600', textAlign: 'center' },
   lightboxStage: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   lightboxImage: { width: '100%', height: '100%' },
+  codexBarWrap: {
+    paddingHorizontal: 14,
+    paddingBottom: 8,
+    backgroundColor: C.bg,
+  },
+  codexBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 15,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  codexBarIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.selected,
+  },
+  codexBarCopy: { flex: 1, minWidth: 0, gap: 1 },
+  codexBarTitle: { color: C.text, fontSize: 13, lineHeight: 17, fontWeight: '600' },
+  codexBarSub: { color: INK.quiet, fontSize: 11, lineHeight: 15 },
+  codexBarPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.selected,
+  },
+  codexBarPillText: { color: C.green, fontSize: 11.5, fontWeight: '700' },
 }), false);
 /** Friendly label for the tool or live status a bot is running, without raw MCP names. */
 function toolLabel(tool: string): string {

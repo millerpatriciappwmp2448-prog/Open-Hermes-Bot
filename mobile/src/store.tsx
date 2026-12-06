@@ -239,6 +239,7 @@ type Store = {
   reloadNativeBindings: () => Promise<void>;
   setNativeBotTarget: (botId: string, targetId: string) => Promise<void>;
   createNativeBotSession: (botId: string) => Promise<void>;
+  deleteNativeBotSession: (botId: string, sessionId: string) => Promise<void>;
   refreshNativeBotTargets: (botId: string) => Promise<void>;
   listNativeBotTargets: (botId: string) => Promise<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>;
 
@@ -569,9 +570,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await nativeHistoryLoader.current(`bot:${botId}`);
   }, []);
 
+  const deleteNativeBotSession = useCallback<Store['deleteNativeBotSession']>(async (botId, sessionId) => {
+    const bot = botsRef.current.find(row => row.id === botId);
+    if (bot?.nativeBinding?.provider !== 'muse') throw new BridgeError(t('只有 Muse 支持删除分会话。'));
+    const wasActive = bot.nativeBinding.sessionId === sessionId || bot.nativeBinding.agentId === sessionId;
+    const { deleteMuseBindingSession } = await import('./nativeAgents');
+    const updated = await deleteMuseBindingSession(botId, sessionId);
+    if (wasActive && updated?.sessionId) {
+      nativeHistoryGeneration.current[`bot:${botId}`] = (nativeHistoryGeneration.current[`bot:${botId}`] || 0) + 1;
+      setMessages(current => ({ ...current, [`bot:${botId}`]: [] }));
+      setBots(current => current.map(row => row.id === botId ? { ...row, nativeBinding: updated, session: updated.sessionId!.slice(0, 8) } : row));
+      setThreads(current => current.map(thread => thread.kind === 'bot' && thread.botId === botId
+        ? { ...thread, sessionId: updated.sessionId, preview: t('会话已切换，正在同步历史。') }
+        : thread.kind === 'group' ? withUpdatedGroupMemberBinding(thread, updated) : thread));
+      if (!isMuseLazySessionId(updated.sessionId)) {
+        await nativeHistoryLoader.current(`bot:${botId}`).catch(() => undefined);
+      }
+    }
+    await reloadNativeBindings();
+  }, [reloadNativeBindings]);
+
   const refreshNativeBotTargets = useCallback<Store['refreshNativeBotTargets']>(async botId => {
     const binding = botsRef.current.find(row => row.id === botId)?.nativeBinding;
     if (!binding) return;
+    const quotaTask = refreshNativeAccountQuota(binding.provider, binding.accountId, { force: true }).catch(() => false);
     if (binding.provider === 'cue') {
       const { markPrimaryCueAgents, parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
       const { cueNative: native } = await import('./cueNative');
@@ -596,6 +618,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const { refreshMuseAccountTargets } = await import('./nativeAgents');
       await refreshMuseAccountTargets(binding.accountId);
     }
+    await quotaTask;
     await reloadNativeBindings();
   }, [reloadNativeBindings]);
 
@@ -3589,6 +3612,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       reloadNativeBindings,
       setNativeBotTarget,
       createNativeBotSession,
+      deleteNativeBotSession,
       refreshNativeBotTargets,
       listNativeBotTargets,
       addGroup,
@@ -3652,6 +3676,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       reloadNativeBindings,
       setNativeBotTarget,
       createNativeBotSession,
+      deleteNativeBotSession,
       refreshNativeBotTargets,
       listNativeBotTargets,
       loadTranscript,

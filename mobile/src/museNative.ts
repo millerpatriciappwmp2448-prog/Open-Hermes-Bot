@@ -54,7 +54,7 @@ export function museJson(body: string): Record<string, any> {
   try { const value = JSON.parse(body); return value && typeof value === 'object' ? value : {}; } catch { return {}; }
 }
 
-export function museSessions(value: unknown): { id: string; title: string; preview?: string }[] {
+export function museSessions(value: unknown): { id: string; title: string; preview?: string; isThread?: boolean }[] {
   let payload = value;
   for (let depth = 0; depth < 3; depth++) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) break;
@@ -84,6 +84,7 @@ export function museSessions(value: unknown): { id: string; title: string; previ
     id: String(row.id || row.session_id || row.sessionId || row.thread_id || row.threadId || row.conversation_id || row.conversationId || ''),
     title: String(row.title || row.name || row.display_title || row.displayTitle || 'Muse session'),
     preview: String(row.preview || row.snippet || row.last_message_preview || row.subtitle || ''),
+    isThread: row.is_thread === true || row.isThread === true ? true : undefined,
   })).filter((row: any) => row.id);
 }
 
@@ -195,6 +196,33 @@ export async function createMuseAccountSession(
     if (![404, 405, 501].includes(response.status)) break;
   }
   throw new Error(`Muse 创建会话失败（HTTP ${lastStatus || '未知'}${lastSnippet ? `：${lastSnippet}` : ''}）。`);
+}
+
+export async function deleteMuseAccountSession(
+  accountId: string,
+  sessionId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const cleanId = sessionId.trim();
+  if (!cleanId || isMuseLazySessionId(cleanId)) return;
+  const candidates: Array<{ path: string; body: Record<string, unknown> }> = [
+    { path: '/api/session/delete', body: { method: '/api/session/delete', session_id: cleanId } },
+    { path: '/session/delete', body: { method: '/session/delete', session_id: cleanId } },
+  ];
+  let lastStatus = 0;
+  let lastSnippet = '';
+  for (const candidate of candidates) {
+    const response = await gatewayRequest(accountId, candidate.path, 'POST', JSON.stringify(candidate.body));
+    lastStatus = response.status;
+    lastSnippet = (response.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (response.status >= 200 && response.status < 300) {
+      const parsed = museJson(response.body);
+      if (parsed.ok !== false && parsed.success !== false && !parsed.error) return;
+      continue;
+    }
+    if (![400, 404, 405, 501].includes(response.status)) break;
+  }
+  throw new Error(`Muse 删除分会话失败（HTTP ${lastStatus || '未知'}${lastSnippet ? `：${lastSnippet}` : ''}）。`);
 }
 
 const MUSE_WEEKDAYS: Record<string, string> = {

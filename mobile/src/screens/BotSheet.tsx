@@ -1,6 +1,6 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
@@ -35,7 +35,7 @@ export function BotSheet({
   const { styles, C } = useStyles();
   useTranslation();
   const navigation = useAppNavigation();
-  const { bots, botById, threads, updateBot, removeBot, setNativeBotTarget, createNativeBotSession, refreshNativeBotTargets, listNativeBotTargets } = useStore();
+  const { bots, botById, threads, updateBot, removeBot, setNativeBotTarget, createNativeBotSession, deleteNativeBotSession, refreshNativeBotTargets, listNativeBotTargets } = useStore();
   const bot = botId ? botById(botId) : undefined;
   const [name, setName] = useState(bot?.name ?? '');
   const [tag, setTag] = useState(bot?.tag ?? '');
@@ -104,6 +104,28 @@ export function BotSheet({
     try { await setNativeBotTarget(bot!.id, targetId); }
     catch (error) { setSaveError(error instanceof Error ? error.message : t('无法切换账号会话。')); }
     finally { setTargetBusy(false); }
+  }
+
+  function confirmDeleteTarget(target: { id: string; name: string }) {
+    if (!nativeBinding || nativeBinding.provider !== 'muse' || targetBusy || typeof deleteNativeBotSession !== 'function') return;
+    Alert.alert(
+      t('删除 Muse 分会话'),
+      t('确定删除分会话「{0}」吗？该分会话在 Muse 云端的聊天记录也会被移除。', { '0': target.name }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('删除'),
+          style: 'destructive',
+          onPress: () => {
+            setTargetBusy(true); setSaveError('');
+            void deleteNativeBotSession(bot!.id, target.id)
+              .then(() => listNativeBotTargets(bot!.id).then(setTargets))
+              .catch(error => setSaveError(error instanceof Error ? error.message : t('无法删除 Muse 分会话。')))
+              .finally(() => setTargetBusy(false));
+          },
+        },
+      ],
+    );
   }
 
   async function save() {
@@ -237,35 +259,48 @@ export function BotSheet({
               <View style={{ height: 4, width: `${Math.max(4, pct)}%`, borderRadius: 2, backgroundColor: pct < 15 ? C.red : nativeBinding.provider === 'cue' ? '#2563eb' : '#1d4ed8' }} />
             </View>;
           })()}
+          {nativeBinding.quota?.detail ? <Text style={[styles.nativeMeta, { marginTop: 6 }]}>{nativeBinding.quota.detail}</Text> : null}
           <SectionLabel>{t('账号会话')}</SectionLabel>
           {targets.map(target => {
             const activeTarget = target.id === nativeBinding.agentId;
             return (
-              <Pressable
-                key={target.id}
-                disabled={targetBusy}
-                onPress={() => void selectTarget(target.id)}
-                style={({ pressed }) => [styles.nativeTarget, activeTarget && styles.nativeTargetActive, pressed && { opacity: 0.72 }]}
-              >
-                <View style={[styles.nativeTargetDot, activeTarget && styles.nativeTargetDotActive]} />
-                <Text numberOfLines={1} style={[styles.nativeTargetText, activeTarget && styles.nativeTargetTextActive]}>
-                  {target.name}
-                </Text>
-                {nativeBinding.provider === 'cue' && target.isPrimary ? (
-                  <View style={styles.primaryBadge}>
-                    <Text style={styles.primaryBadgeText}>{t('主 Bot')}</Text>
-                  </View>
+              <View key={target.id} style={styles.nativeTargetWrap}>
+                <Pressable
+                  disabled={targetBusy}
+                  onPress={() => void selectTarget(target.id)}
+                  style={({ pressed }) => [styles.nativeTarget, activeTarget && styles.nativeTargetActive, pressed && { opacity: 0.72 }]}
+                >
+                  <View style={[styles.nativeTargetDot, activeTarget && styles.nativeTargetDotActive]} />
+                  <Text numberOfLines={1} style={[styles.nativeTargetText, activeTarget && styles.nativeTargetTextActive]}>
+                    {target.name}
+                  </Text>
+                  {nativeBinding.provider === 'cue' && target.isPrimary ? (
+                    <View style={styles.primaryBadge}>
+                      <Text style={styles.primaryBadgeText}>{t('主 Bot')}</Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+                {nativeBinding.provider === 'muse' && targets.length > 1 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('删除分会话')}
+                    disabled={targetBusy}
+                    onPress={() => confirmDeleteTarget(target)}
+                    style={({ pressed }) => [styles.nativeTargetDeleteBtn, pressed && { opacity: 0.72 }]}
+                  >
+                    <Text style={styles.nativeTargetDeleteText}>×</Text>
+                  </Pressable>
                 ) : null}
-              </Pressable>
+              </View>
             );
           })}
-          {nativeBinding.provider === 'muse' ? <View style={{ marginTop: 8 }}><PrimaryButton tone="quiet" label={t('新建 Muse 会话')} disabled={busy || targetBusy} onPress={() => {
+          {nativeBinding.provider === 'muse' ? <View style={{ marginTop: 8 }}><PrimaryButton tone="quiet" label={t('新建 Muse 分会话')} disabled={busy || targetBusy} onPress={() => {
             setTargetBusy(true); setSaveError('');
             void createNativeBotSession(bot!.id).then(() => listNativeBotTargets(bot!.id).then(setTargets))
-              .catch(error => setSaveError(error instanceof Error ? error.message : t('无法创建 Muse 会话。')))
+              .catch(error => setSaveError(error instanceof Error ? error.message : t('无法创建 Muse 分会话。')))
               .finally(() => setTargetBusy(false));
           }} /></View> : null}
-          <View style={{ marginTop: 6 }}><PrimaryButton tone="quiet" label={targetBusy ? t('正在同步…') : t('刷新会话列表')} disabled={busy || targetBusy} onPress={() => void refreshTargets()} /></View>
+          <View style={{ marginTop: 6 }}><PrimaryButton tone="quiet" label={targetBusy ? t('正在同步…') : t('刷新会话与额度')} disabled={busy || targetBusy} onPress={() => void refreshTargets()} /></View>
           <View style={{ marginTop: 6 }}><PrimaryButton tone="quiet" label={t('管理关联账号 / 重新授权')} disabled={busy} onPress={() => {
             onClose();
             if (nativeBinding.provider === 'cue') {
@@ -421,7 +456,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
   nativeCard: { marginTop: 10, padding: 12, borderRadius: 14, backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line },
   nativeTitle: { color: C.text, fontSize: 12.5, fontWeight: '700' },
   nativeMeta: { marginTop: 2, color: INK.quiet, fontSize: 10.5 },
-  nativeTarget: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.field, borderWidth: 1, borderColor: 'transparent', marginTop: 5 },
+  nativeTargetWrap: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 5 },
+  nativeTarget: { flex: 1, minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.field, borderWidth: 1, borderColor: 'transparent' },
+  nativeTargetDeleteBtn: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: C.field },
+  nativeTargetDeleteText: { color: INK.quiet, fontSize: 15, fontWeight: '600', lineHeight: 18 },
   nativeTargetActive: { borderColor: '#2563eb44', backgroundColor: '#2563eb12' },
   nativeTargetDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: INK.label, opacity: 0.4 },
   nativeTargetDotActive: { backgroundColor: '#10b981', opacity: 1 },

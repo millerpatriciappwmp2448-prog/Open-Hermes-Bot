@@ -85,6 +85,8 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
     listNativeBotTargets,
     refreshNativeBotTargets,
     setNativeBotTarget,
+    createNativeBotSession,
+    deleteNativeBotSession,
   } = store;
   const bots = store.bots ?? [];
 
@@ -220,6 +222,44 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
     } finally {
       setTargetBusy(false);
     }
+  }
+
+  async function createMuseSideSession() {
+    if (!bot || nativeBinding?.provider !== 'muse' || targetBusy || typeof createNativeBotSession !== 'function') return;
+    void Haptics.selectionAsync().catch(() => undefined);
+    setTargetBusy(true); setTargetError('');
+    try {
+      await createNativeBotSession(bot.id);
+      if (typeof listNativeBotTargets === 'function') {
+        setTargets(await listNativeBotTargets(bot.id));
+      }
+    } catch (error) {
+      setTargetError(error instanceof Error ? error.message : t('无法创建 Muse 分会话。'));
+    } finally {
+      setTargetBusy(false);
+    }
+  }
+
+  function confirmDeleteMuseSideSession(target: { id: string; name: string }) {
+    if (!bot || nativeBinding?.provider !== 'muse' || targetBusy || typeof deleteNativeBotSession !== 'function') return;
+    Alert.alert(
+      t('删除 Muse 分会话'),
+      t('确定删除分会话「{0}」吗？该分会话在 Muse 云端的聊天记录也会被移除。', { '0': target.name }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('删除'),
+          style: 'destructive',
+          onPress: () => {
+            setTargetBusy(true); setTargetError('');
+            void deleteNativeBotSession(bot.id, target.id)
+              .then(() => typeof listNativeBotTargets === 'function' ? listNativeBotTargets(bot.id).then(setTargets) : undefined)
+              .catch(error => setTargetError(error instanceof Error ? error.message : t('无法删除 Muse 分会话。')))
+              .finally(() => setTargetBusy(false));
+          },
+        },
+      ],
+    );
   }
 
   async function changePermission(key: 'crossSpace' | 'manageCreated', value: boolean) {
@@ -477,6 +517,9 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                       </View>
                     );
                   })()}
+                  {nativeBinding.quota?.detail ? (
+                    <Text style={styles.metaHint}>{nativeBinding.quota.detail}</Text>
+                  ) : null}
 
                   {targets.length > 0 ? (
                     <View style={styles.nativeTargetList}>
@@ -484,25 +527,51 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                       {targets.map(target => {
                         const activeTarget = target.id === nativeBinding.agentId;
                         return (
-                          <Pressable
-                            key={target.id}
-                            disabled={targetBusy}
-                            onPress={() => void selectNativeTarget(target.id)}
-                            style={({ pressed }) => [
-                              styles.nativeTargetRow,
-                              activeTarget && styles.nativeTargetRowActive,
-                              pressed && styles.pressed,
-                            ]}
-                          >
-                            <View style={[styles.nativeTargetDot, activeTarget && styles.nativeTargetDotActive]} />
-                            <Text numberOfLines={1} style={[styles.nativeTargetName, activeTarget && styles.nativeTargetNameActive]}>
-                              {target.name}
-                            </Text>
-                            {activeTarget ? <CheckIcon size={14} color={C.green} /> : null}
-                          </Pressable>
+                          <View key={target.id} style={styles.nativeTargetWrap}>
+                            <Pressable
+                              disabled={targetBusy}
+                              onPress={() => void selectNativeTarget(target.id)}
+                              style={({ pressed }) => [
+                                styles.nativeTargetRow,
+                                activeTarget && styles.nativeTargetRowActive,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <View style={[styles.nativeTargetDot, activeTarget && styles.nativeTargetDotActive]} />
+                              <Text numberOfLines={1} style={[styles.nativeTargetName, activeTarget && styles.nativeTargetNameActive]}>
+                                {target.name}
+                              </Text>
+                              {activeTarget ? <CheckIcon size={14} color={C.green} /> : null}
+                            </Pressable>
+                            {nativeBinding.provider === 'muse' && targets.length > 1 ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('删除分会话')}
+                                disabled={targetBusy}
+                                onPress={() => confirmDeleteMuseSideSession(target)}
+                                style={({ pressed }) => [styles.nativeTargetDeleteBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.nativeTargetDeleteText}>×</Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
                         );
                       })}
                     </View>
+                  ) : null}
+
+                  {nativeBinding.provider === 'muse' ? (
+                    <Pressable
+                      testID="chat-settings-new-muse-session"
+                      accessibilityRole="button"
+                      disabled={targetBusy}
+                      onPress={() => void createMuseSideSession()}
+                      style={({ pressed }) => [styles.newMuseSessionBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.newMuseSessionText}>
+                        {targetBusy ? t('正在创建…') : `+ ${t('新建 Muse 分会话')}`}
+                      </Text>
+                    </Pressable>
                   ) : null}
 
                   <View style={styles.nativeFooter}>
@@ -512,7 +581,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                       onPress={() => void refreshTargets()}
                       style={({ pressed }) => [styles.nativeFooterBtn, pressed && styles.pressed]}
                     >
-                      <Text style={styles.link}>{targetBusy ? t('正在刷新…') : t('刷新会话')}</Text>
+                      <Text style={styles.link}>{targetBusy ? t('正在刷新…') : t('刷新会话与额度')}</Text>
                     </Pressable>
                     <Pressable
                       accessibilityRole="button"
@@ -1128,8 +1197,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
   quotaTrack: { height: 4.5, borderRadius: 99, backgroundColor: C.field, overflow: 'hidden' },
   quotaFill: { height: 4.5, borderRadius: 99 },
   nativeTargetList: { gap: 6, paddingTop: 2 },
+  nativeTargetWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   nativeSubLabel: { color: INK.quiet, fontSize: 11, fontWeight: '600' },
   nativeTargetRow: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -1138,6 +1209,26 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderRadius: 11,
     backgroundColor: C.field,
   },
+  nativeTargetDeleteBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.field,
+  },
+  nativeTargetDeleteText: { color: INK.quiet, fontSize: 16, fontWeight: '600', lineHeight: 18 },
+  newMuseSessionBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 11,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  newMuseSessionText: { color: C.text, fontSize: 12.5, fontWeight: '600' },
   nativeTargetRowActive: { backgroundColor: C.selected, borderWidth: 1, borderColor: C.selectedBorder },
   nativeTargetDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: INK.quiet, opacity: 0.45 },
   nativeTargetDotActive: { backgroundColor: C.green, opacity: 1 },

@@ -480,6 +480,35 @@ export async function createMuseBindingSession(bindingId: string): Promise<Nativ
   });
 }
 
+export async function deleteMuseBindingSession(bindingId: string, sessionId: string): Promise<NativeBinding | null> {
+  const cleanId = sessionId.trim();
+  if (!cleanId) return null;
+  return serializeBindingMutation(async () => {
+    const rows = await readNativeBindings();
+    const binding = rows.find(row => row.id === bindingId && row.provider === 'muse');
+    if (!binding) return null;
+    const { deleteMuseAccountSession, MUSE_LAZY_SESSION_ID, museNative } = await import('./museNative');
+    await deleteMuseAccountSession(binding.accountId, cleanId, museNative.gatewayRequest);
+    const [active, accounts] = await Promise.all([readNativeAccount('muse'), readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, [])]);
+    const saved = accounts.find(row => row.accountId === binding.accountId) || (active?.accountId === binding.accountId ? active : null);
+    let remainingSessions: NonNullable<NativeAccountSnapshot['sessions']> = [];
+    if (saved) {
+      remainingSessions = (saved.sessions || []).filter(row => row.id !== cleanId);
+      const nextSaved = { ...saved, sessions: remainingSessions };
+      await SecureStore.setItemAsync(MUSE_ACCOUNTS_KEY, JSON.stringify([...accounts.filter(row => row.accountId !== binding.accountId), nextSaved]));
+      if (active?.accountId === binding.accountId) await SecureStore.setItemAsync(MUSE_KEY, JSON.stringify(nextSaved));
+    }
+    if (binding.sessionId !== cleanId && binding.agentId !== cleanId) {
+      return binding;
+    }
+    const fallbackId = remainingSessions[0]?.id || MUSE_LAZY_SESSION_ID;
+    const nextBinding: NativeBinding = { ...binding, agentId: fallbackId, sessionId: fallbackId };
+    await writeNativeBindings(rows.map(row => row.id === bindingId ? nextBinding : row));
+    await syncNativePresentation(nextBinding);
+    return nextBinding;
+  });
+}
+
 export async function refreshMuseAccountTargets(accountId: string): Promise<void> {
   const { listMuseAccountSessions } = await import('./museNative');
   const sessions = await listMuseAccountSessions(accountId);
@@ -765,11 +794,11 @@ export async function readNativeAccount(provider: NativeProvider): Promise<Nativ
   return value?.accountId ? value : null;
 }
 
-export async function refreshNativeAccountQuota(provider: NativeProvider, accountId: string): Promise<boolean> {
+export async function refreshNativeAccountQuota(provider: NativeProvider, accountId: string, opts: { force?: boolean } = {}): Promise<boolean> {
   const key = `${provider}:${accountId}`;
   const inFlight = quotaRefreshes.get(key);
   if (inFlight) return inFlight;
-  if (Date.now() - (quotaRefreshAt.get(key) || 0) < 30_000) return false;
+  if (!opts.force && Date.now() - (quotaRefreshAt.get(key) || 0) < 30_000) return false;
   quotaRefreshAt.set(key, Date.now());
   const refresh = (async () => {
     const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;

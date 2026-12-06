@@ -940,7 +940,7 @@ export function ConversationsScreen() {
                             accessibilityRole="button"
                           >
                             <View style={styles.contextLabelCol}>
-                              <Text style={styles.contextRowLabel}>{t('调整部门')}</Text>
+                              <Text style={styles.contextRowTitle} numberOfLines={1}>{t('调整部门')}</Text>
                               <Text style={styles.contextRowSub} numberOfLines={1}>
                                 {sectionOf(menu) || t('未分配部门')}
                               </Text>
@@ -1430,13 +1430,22 @@ const useStyles = themedStyles(({ C, INK }) => ({
     color: C.text,
     letterSpacing: -0.2,
   },
+  contextRowTitle: {
+    fontSize: 16,
+    lineHeight: 21,
+    fontWeight: '400',
+    color: C.text,
+    letterSpacing: -0.2,
+  },
   contextLabelCol: {
     flex: 1,
     minWidth: 0,
-    gap: 1,
+    justifyContent: 'center',
+    gap: 2,
   },
   contextRowSub: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
     color: INK.quiet,
   },
   contextDangerLabel: {

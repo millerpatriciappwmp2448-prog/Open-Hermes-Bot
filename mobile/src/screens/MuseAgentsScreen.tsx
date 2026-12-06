@@ -506,6 +506,29 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
     return () => { clearInterval(timer); subscription.remove(); };
   }, [focused, account?.accountId, sessionAuthorized]);
 
+  async function createAccountSideSession() {
+    if (!account || busy || accountOperationInFlight.current) return;
+    setBusy(true); setError('');
+    try {
+      const { createMuseAccountSession } = await import('../museNative');
+      const sessionId = await createMuseAccountSession(account.accountId, museNative.gatewayRequest);
+      if (!sessionId || sessionId === account.accountId) {
+        throw new Error(t('无法创建 Muse 分会话。'));
+      }
+      const nextSessions = [{ id: sessionId, title: 'Muse session' }, ...account.sessions.filter(row => row.id !== sessionId)];
+      const next: Account = { ...account, sessions: nextSessions };
+      const registry = [...accounts.filter(row => row.accountId !== next.accountId), next];
+      await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(registry));
+      await SecureStore.setItemAsync(KEY, JSON.stringify(next));
+      setAccount(next); setAccounts(registry);
+      await updateNativeBindingsForAccount('muse', next.accountId, { sessions: nextSessions });
+      await reloadNativeBindings();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t('无法创建 Muse 分会话。'));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function signOut() {
     if (accountOperationInFlight.current) return;
     accountOperationInFlight.current = true;
@@ -596,7 +619,11 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => void signOut()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: C.red, fontSize: 12, fontWeight: '600' }}>{t('退出 Muse 授权')}</Text></Pressable>
         </View>
       </View></Card>}
-      <SectionLabel>{t('Muse 原生会话')}</SectionLabel><Card>{(account?.sessions || []).map(row => <Row key={row.id} name={row.displayName || row.title || t('Muse 会话')} meta={row.preview || row.id} />)}</Card>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <SectionLabel>{t('Muse 原生会话')}</SectionLabel>
+        {account ? <Pressable testID="muse-screen-new-session" accessibilityRole="button" disabled={busy} onPress={() => void createAccountSideSession()} style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 99, backgroundColor: bluePillBg, opacity: busy ? 0.5 : pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{busy ? t('正在创建…') : `+ ${t('新建 Muse 分会话')}`}</Text></Pressable> : null}
+      </View>
+      <Card>{(account?.sessions || []).map(row => <Row key={row.id} name={row.displayName || row.title || t('Muse 会话')} meta={row.preview || row.id} />)}</Card>
       {account?.quotaError ? <Text style={{ color: C.text2 }}>{account.quotaError}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: C.red }}>{error}</Text> : null}
     </ScrollView> : <View testID="muse-fullscreen-login" style={{ flex: 1, minHeight: 0 }}>
