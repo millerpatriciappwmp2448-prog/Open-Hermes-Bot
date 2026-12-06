@@ -34,6 +34,7 @@ import {
 } from '../departments';
 import { NewAgentSheet } from './NewAgentSheet';
 import type { Thread } from '../data';
+import { getAllDrafts, hydrateDrafts, subscribeDrafts } from '../drafts';
 import { useStore } from '../store';
 import { useAppNavigation } from '../nav';
 import { themedStyles } from '../theme';
@@ -55,6 +56,7 @@ export function ConversationsScreen() {
   const { bots, threads, messages, botById, togglePin, markRead, markUnread, removeThread, updateBot, refresh, reloadNativeBindings } =
     useStore();
   const [refreshing, setRefreshing] = useState(false);
+  const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>(() => getAllDrafts());
   const [query, setQuery] = useState('');
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter>('all');
   const [searchExpanded, setSearchExpanded] = useState(false);
@@ -84,7 +86,14 @@ export function ConversationsScreen() {
   }, [menu, menuAnim]);
 
   useEffect(() => {
+    void hydrateDrafts();
+    setDraftsByThread(getAllDrafts());
+    return subscribeDrafts(() => setDraftsByThread(getAllDrafts()));
+  }, []);
+
+  useEffect(() => {
     if (!focused) return;
+    setDraftsByThread(getAllDrafts());
     let active = true;
     void readCollapsedSections().then(saved => {
       if (active) setCollapsed(saved);
@@ -580,7 +589,12 @@ export function ConversationsScreen() {
                               ]}
                               numberOfLines={2}
                             >
-                              {thread.preview}
+                              {!thread.typing && draftsByThread[thread.id] ? (
+                                <>
+                                  <Text style={styles.draftBadge}>{t('[草稿] ')}</Text>
+                                  {draftsByThread[thread.id].replace(/\s+/g, ' ').trim()}
+                                </>
+                              ) : thread.preview}
                             </Text>
                           </View>
                         </Pressable>
@@ -656,7 +670,12 @@ export function ConversationsScreen() {
                           ]}
                           numberOfLines={2}
                         >
-                          {thread.preview}
+                          {!thread.typing && draftsByThread[thread.id] ? (
+                            <>
+                              <Text style={styles.draftBadge}>{t('[草稿] ')}</Text>
+                              {draftsByThread[thread.id].replace(/\s+/g, ' ').trim()}
+                            </>
+                          ) : thread.preview}
                         </Text>
                       </View>
                     </Pressable>
@@ -1298,6 +1317,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   threadPreview: { color: INK.quiet, fontSize: 13, lineHeight: 18 },
   threadPreviewUnread: { color: C.text, opacity: 0.82 },
   threadPreviewTyping: { color: C.blue, fontWeight: '500' },
+  draftBadge: { color: C.red, fontWeight: '600' },
   none: { color: INK.quiet, fontSize: 12, padding: 12 },
 
   contextBackdrop: {

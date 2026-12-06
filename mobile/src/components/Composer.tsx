@@ -1,5 +1,5 @@
 import { localeTag, t, useTranslation } from "../i18n";
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Keyboard, Linking, Platform, Pressable, Text, TextInput, View, type TextInputInstance } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
@@ -7,6 +7,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as SecureStore from 'expo-secure-store';
 import type { Attachment, Bot, MessageKind, Thread } from '../data';
+import { clearDraft, getDraft, hydrateDrafts, setDraftText } from '../drafts';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import { createDictation, type DictationError, type DictationState } from '../dictation';
@@ -83,7 +84,15 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
   const { styles, C, INK, scheme } = useStyles();
   useTranslation();
   const { stop } = useStore();
-  const [draft, setDraft] = useState('');
+  const [draft, setDraftState] = useState(() => getDraft(thread.id));
+  const threadIdRef = useRef(thread.id);
+  const setDraft = useCallback((value: string | ((prev: string) => string)) => {
+    setDraftState(prev => {
+      const next = typeof value === 'function' ? value(prev) : value;
+      setDraftText(threadIdRef.current, next);
+      return next;
+    });
+  }, []);
   const [dictation, setDictation] = useState<DictationState>(IDLE_DICTATION);
   const [dictationSeconds, setDictationSeconds] = useState(0);
   const autoSendVoiceRef = useRef(false);
@@ -113,6 +122,17 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
       .catch(() => undefined);
     return () => { mounted.current = false; pendingPicker.current = null; };
   }, [focused]);
+
+  useEffect(() => {
+    threadIdRef.current = thread.id;
+    setDraftState(getDraft(thread.id));
+    void hydrateDrafts().then(() => {
+      if (mounted.current && threadIdRef.current === thread.id) {
+        const restored = getDraft(thread.id);
+        if (restored) setDraftState(cur => (cur ? cur : restored));
+      }
+    });
+  }, [thread.id]);
 
   useEffect(() => {
     if (dictation.phase === 'idle') {
@@ -250,8 +270,9 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
 
   const activeBot = thread.kind === 'bot' ? bots.find(bot => bot.id === thread.botId) : undefined;
   const nativeAttachmentUnsupported = Boolean(
-    activeBot?.nativeBinding || (thread.kind === 'group' && (thread.localGroup || thread.nativeMembers?.length)),
+    activeBot?.nativeBinding?.provider === 'cue' || (thread.kind === 'group' && (thread.localGroup || thread.nativeMembers?.length)),
   );
+  const isMuseDirect = activeBot?.nativeBinding?.provider === 'muse';
   const inputPlaceholder = thread.name?.trim()
     ? t('给 {0} 发消息', { '0': thread.name.trim() })
     : t('给 Hermes 发消息');
@@ -262,7 +283,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
       setAttaching(false);
       Alert.alert(
         t('暂不支持此附件'),
-        t('当前直连会话暂不支持发送图片或文件附件，可使用粘贴剪贴板或实时语音。'),
+        t('当前 Cue 直连或本地群聊暂不支持发送图片或文件附件，可使用粘贴剪贴板或实时语音。'),
       );
       return;
     }
@@ -334,6 +355,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
     const outgoingText = snippet ? `> ${snippet}\n\n${draft}` : draft;
     onSend({ text: outgoingText });
     setDraft('');
+    clearDraft(thread.id);
     setWebHeight(INPUT_MIN);
     if (replyTarget) onClearReply?.();
     input.current?.blur();
@@ -509,7 +531,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
               <Text style={styles.attachHeaderTitle}>{t("添加附件")}</Text>
               <Text style={styles.attachHeaderSub} numberOfLines={2}>
                 {nativeAttachmentUnsupported
-                  ? t('当前直连会话暂不支持发送图片或文件，可使用粘贴剪贴板或实时语音')
+                  ? t('当前 Cue 直连或本地群聊暂不支持发送图片或文件，可使用粘贴剪贴板或实时语音')
                   : t("发送图片、拍照或文件给 {0}", { "0": thread.name })}
               </Text>
             </View>
@@ -574,7 +596,9 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             <View style={styles.attachFileCopy}>
               <Text style={styles.attachFileTitle}>{t("文件")}</Text>
               <Text style={styles.attachFileSub} numberOfLines={1}>
-                {t("支持 PDF、代码、文档与表格（最大 25 MB）")}
+                {isMuseDirect
+                  ? t("支持图片与各类文档直传至 Muse 云端工作区（最大 20 MB）")
+                  : t("支持 PDF、代码、文档与表格（最大 25 MB）")}
               </Text>
             </View>
             <ChevronIcon size={13} color={INK.meta} />

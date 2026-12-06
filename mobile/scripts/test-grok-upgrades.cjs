@@ -488,7 +488,7 @@ test('1-on-1 Muse/Cue stop cancellation, live tool updates, stream coalescing, a
   assert.match(storeSrc, /const stopNativeTurn = \(\) => \{[\s\S]*?'\/chat\/cancel'[\s\S]*?turnsRef\.current\[threadId\] = stopNativeTurn;/, '1-on-1 Muse/Cue turns must register turnsRef stop handler and send /chat/cancel for Muse');
   assert.match(storeSrc, /const toolInfo = museEventToolInfo\(name,/, 'Muse gateway event handler must surface live tool call updates');
   assert.match(storeSrc, /const scheduleStreamUpsert = \(\) => \{[\s\S]*?50/, 'Hermes observeRun must coalesce rapid streaming token bursts');
-  assert.match(storeSrc, /if \(payload\.kind === 'attachment'\)[\s\S]*?native-attach-unsupported/, '1-on-1 native bots must reject unsupported file attachments honestly instead of sending bare filenames');
+  assert.match(storeSrc, /if \(payload\.kind === 'attachment' && nativeBot\.provider !== 'muse'\)[\s\S]*?native-attach-unsupported/, '1-on-1 Cue bots must reject unsupported file attachments honestly while Muse uploads them natively');
 
   const museScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
   assert.match(museScreenSrc, /withSyncTimeout\(listMuseAccountSessions\(accountId\), 35_000/, 'Muse sync timeout must accommodate cold VM wake + Noise handshake');
@@ -503,4 +503,75 @@ test('1-on-1 Muse/Cue stop cancellation, live tool updates, stream coalescing, a
 
   const convSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
   assert.match(convSrc, /RefreshControl[\s\S]*?onPullRefresh/, 'ConversationsScreen must support pull-to-refresh');
+  assert.match(convSrc, /draftBadge[\s\S]*?\[草稿\] /, 'ConversationsScreen must show [草稿] indicator for threads with unsent drafts');
+});
+
+test('History dedup, ComputerViewer Muse hosts, Cue 16MiB socket, drafts store, Muse attachments & schedule creator work cleanly', async () => {
+  const viewerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
+  assert.match(viewerSrc, /MUSE_VIEWER_HOSTS[\s\S]*?'meta\.ai'[\s\S]*?'metaaivm\.com'/, 'ComputerViewer MUSE_VIEWER_HOSTS must include meta.ai and metaaivm.com');
+
+  const cueSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCueModule.swift'), 'utf8');
+  assert.match(cueSwift, /task\.maximumMessageSize = 16 \* 1024 \* 1024/, 'Cue WebSocket must lift the default 1 MiB message size limit');
+
+  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  assert.match(storeSrc, /mergeNativeHistoryMessages\(history, current\[threadId\] \|\| \[\], 'muse-history:'\)/, 'Muse loadNativeHistory must deduplicate local messages');
+  assert.match(storeSrc, /mergeNativeHistoryMessages\(history, current\[threadId\] \|\| \[\], 'cue-history:'\)/, 'Cue loadNativeHistory must deduplicate local messages');
+  assert.match(storeSrc, /prepareMuseAttachmentItem\(nativeBot\.accountId, payload\.attachment/, 'Muse 1-on-1 send must upload/attach images and files natively');
+
+  const { getDraft, setDraftText, clearDraft, getAllDrafts, subscribeDrafts, _resetDraftsForTest } = require('../src/drafts.ts');
+  _resetDraftsForTest();
+  let notifications = 0;
+  const unsub = subscribeDrafts(() => { notifications += 1; });
+  setDraftText('bot:alpha', 'draft message');
+  assert.equal(getDraft('bot:alpha'), 'draft message');
+  assert.equal(getAllDrafts()['bot:alpha'], 'draft message');
+  assert.ok(notifications >= 1);
+  clearDraft('bot:alpha');
+  assert.equal(getDraft('bot:alpha'), '');
+  unsub();
+  _resetDraftsForTest();
+
+  const { buildMuseWorkspaceUploadPath, uploadMuseWorkspaceFile, prepareMuseAttachmentItem } = require('../src/museNative.ts');
+  assert.match(buildMuseWorkspaceUploadPath('quarterly report (1).pdf'), /^workspace\/user\/files\/quarterly_report__1__[a-z0-9_]+\.pdf$/);
+
+  const calls = [];
+  const fakeGateway = async (accountId, reqPath, method, body) => {
+    calls.push({ accountId, reqPath, method, body: JSON.parse(body) });
+    return { status: 200, body: '{"ok":true}' };
+  };
+  // Multi-chunk base64 test (> 699,048 chars -> 2 chunks + /fs/rename)
+  const rawBytes = Buffer.alloc(600_000, 0x61);
+  const b64 = rawBytes.toString('base64');
+  const uploadedPath = await uploadMuseWorkspaceFile('acc-1', 'big.txt', b64, fakeGateway);
+  assert.match(uploadedPath, /^workspace\/user\/files\/big_.*\.txt$/);
+  assert.equal(calls.length, 3, 'Multi-chunk upload should issue 2 /fs/write calls + 1 /fs/rename');
+  assert.equal(calls[0].reqPath, '/fs/write');
+  assert.equal(calls[0].body.overwrite, true);
+  assert.equal(calls[0].body.append, false);
+  assert.equal(calls[1].reqPath, '/fs/write');
+  assert.equal(calls[1].body.overwrite, false);
+  assert.equal(calls[1].body.append, true);
+  assert.equal(calls[2].reqPath, '/fs/rename');
+  const reconstructed = Buffer.concat([
+    Buffer.from(calls[0].body.data_base64, 'base64'),
+    Buffer.from(calls[1].body.data_base64, 'base64'),
+  ]);
+  assert.equal(reconstructed.equals(rawBytes), true, 'Chunked base64 upload must reconstruct exact byte-for-byte original payload');
+
+  // Small image -> inline image item
+  const imgItem = await prepareMuseAttachmentItem('acc-1', {
+    kind: '照片',
+    name: 'photo.png',
+    size: '4 B',
+    mimeType: 'image/png',
+    file: { size: 4, arrayBuffer: async () => Uint8Array.from([0x89, 0x50, 0x4e, 0x47]).buffer },
+  }, fakeGateway);
+  assert.equal(imgItem.type, 'image');
+  assert.equal(imgItem.mime_type, 'image/png');
+  assert.equal(imgItem.data_base64, 'iVBORw==');
+
+  const botAutoSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'BotAutomation.tsx'), 'utf8');
+  assert.match(botAutoSrc, /testID="muse-schedule-creator"/, 'BotAutomation must offer Muse natural-language schedule creator');
+  const autoScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'AutomationsScreen.tsx'), 'utf8');
+  assert.match(autoScreenSrc, /testID="automations-muse-creator"/, 'AutomationsScreen must offer Muse natural-language schedule creator');
 });

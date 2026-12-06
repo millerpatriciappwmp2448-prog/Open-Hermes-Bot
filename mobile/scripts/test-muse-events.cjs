@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
-const { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } = require('../src/museEvents.ts');
+const { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } = require('../src/museEvents.ts');
 
 assert.equal(museEventName({ type: 'event', event: 'delta.text_append' }), 'delta.text_append');
 assert.equal(museEventName({ type: 'event', event_name: 'message.assistant' }), 'message.assistant');
@@ -60,4 +60,33 @@ assert.equal(museActivityLabelKey('browsing_web'), '正在浏览网页与电脑'
 assert.equal(museActivityLabelKey('running_code'), '正在运行代码与命令');
 assert.equal(museActivityLabelKey('waiting_for_subagents'), '正在等待子智能体协作');
 assert.equal(museActivityLabelKey('online'), '');
+assert.equal(museEventTimestampMs({ ts_ms: 1710000000123 }), 1710000000123);
+assert.equal(museEventTimestampMs({ payload: { created_at: 1710000000 } }), 1710000000000);
+assert.equal(museEventTimestampMs({ payload: { created_at: '2026-01-02T03:04:05Z' } }), Date.parse('2026-01-02T03:04:05Z'));
+{
+  const merged = mergeNativeHistoryMessages(
+    [
+      { id: 'muse-history:1', from: 'user', text: 'hello' },
+      { id: 'muse-history:2', from: 'native:muse:1', text: 'hi there' },
+    ],
+    [
+      { id: 'muse-history:old', from: 'user', text: 'old' },
+      { id: 'm-100', from: 'user', text: 'hello' },
+      { id: 'native:m-100', from: 'native:muse:1', text: 'hi there' },
+      { id: 'native:m-101:error', from: 'native:muse:1', text: 'network glitch', failed: true },
+      { id: 'm-102', from: 'user', text: 'unsynced latest' },
+    ],
+    'muse-history:',
+  );
+  assert.deepEqual(
+    merged.map(m => `${m.id}:${m.text}`),
+    [
+      'muse-history:1:hello',
+      'muse-history:2:hi there',
+      'native:m-101:error:network glitch',
+      'm-102:unsynced latest',
+    ],
+    'mergeNativeHistoryMessages must deduplicate cloud-synced turns without dropping errors or unsynced drafts',
+  );
+}
 console.log('PASS: Muse streaming event names and assistant transcript extraction');

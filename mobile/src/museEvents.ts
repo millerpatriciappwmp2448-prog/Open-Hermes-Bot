@@ -124,6 +124,89 @@ export function museEventMessageId(value: Record<string, any>): string {
   return String(row.message_id || row.messageId || row.id || context.message_id || context.messageId || context.id || '');
 }
 
+/** Extract Unix epoch milliseconds from a Muse history/gateway event when present. */
+export function museEventTimestampMs(value: Record<string, any>): number | undefined {
+  const row = museEventPayload(value);
+  const candidates = [
+    value.ts_ms,
+    value.timestamp_ms,
+    row.ts_ms,
+    row.timestamp_ms,
+    row.created_at_ms,
+    row.createdAtMs,
+    row.timestamp,
+    row.created_at,
+    row.createdAt,
+    value.timestamp,
+    value.created_at,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const asNum = Number(raw.trim());
+      if (Number.isFinite(asNum) && asNum > 0) {
+        return asNum < 1e12 ? Math.round(asNum * 1000) : Math.round(asNum);
+      }
+      const parsed = Date.parse(raw.trim());
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return undefined;
+}
+
+function normalizeNativeCompareText(text: string): string {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Merge authoritative cloud history with local in-memory messages without duplicating
+ * messages already sent/replied in the current session, while preserving local errors,
+ * notices, and unsynced in-flight turns.
+ */
+export function mergeNativeHistoryMessages<T extends { id: string; from: string; text: string; failed?: boolean; notice?: boolean; kind?: string; attachment?: { name?: string } }>(
+  history: T[],
+  existing: T[],
+  historyPrefix: 'muse-history:' | 'cue-history:',
+): T[] {
+  const live = existing.filter(row => !row.id.startsWith(historyPrefix));
+  if (!live.length) return history;
+  // Build multiset counts from the tail of cloud history so repeated identical prompts
+  // (e.g., two separate "ok" messages) only deduplicate as many times as history contains them.
+  const counts = new Map<string, number>();
+  for (const row of history) {
+    const norm = normalizeNativeCompareText(row.text);
+    if (!norm) continue;
+    const key = `${row.from}::${norm}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const remainingLive: T[] = [];
+  for (const row of live) {
+    if (row.notice || row.failed) {
+      remainingLive.push(row);
+      continue;
+    }
+    const norm = normalizeNativeCompareText(row.text);
+    const key = `${row.from}::${norm}`;
+    const available = counts.get(key) || 0;
+    if (available > 0) {
+      counts.set(key, available - 1);
+      continue;
+    }
+    // Also match attachment bubbles whose prompt text was echoed into history
+    if (row.kind === 'attachment' && row.attachment?.name) {
+      const attachName = normalizeNativeCompareText(row.attachment.name);
+      const matchedAttach = history.some(
+        h => h.from === row.from && normalizeNativeCompareText(h.text).includes(attachName),
+      );
+      if (matchedAttach) continue;
+    }
+    remainingLive.push(row);
+  }
+  return [...history, ...remainingLive];
+}
+
 export function museEventText(name: string, payload: Record<string, any>): string {
   payload = museEventPayload(payload);
   const message = payload.message && typeof payload.message === 'object' ? payload.message as Record<string, any> : {};

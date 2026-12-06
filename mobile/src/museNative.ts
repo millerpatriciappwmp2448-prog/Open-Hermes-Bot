@@ -1,9 +1,10 @@
 import { Platform } from 'react-native';
 import { EventEmitter, requireNativeModule } from 'expo-modules-core';
 import type { BridgeSession } from './api';
+import type { Attachment } from './data';
 import { t } from './i18n';
 import { sortSchedules, type Schedule } from './schedules';
-export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
+export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
 
 type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
 type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };
@@ -399,4 +400,178 @@ export async function deleteMuseSchedule(accountId: string, jobId: string): Prom
   if (response.status < 200 || response.status >= 300) {
     throw new Error(t('删除 Muse 定时任务失败（HTTP {0}）。', { '0': response.status || 0 }));
   }
+}
+
+export type MuseChatItem = {
+  type: 'text' | 'image' | 'file' | 'file_ref';
+  text?: string;
+  mime_type?: string;
+  data_base64?: string;
+  filename?: string;
+  path?: string;
+};
+
+// 699,048 base64 chars = 174,762 * 4 chars = 524,286 raw bytes (~512 KiB), matching official Muse fs.write chunking.
+const MUSE_FS_CHUNK_B64_CHARS = 699_048;
+const MUSE_INLINE_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
+const MUSE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+export function buildMuseWorkspaceUploadPath(filename: string): string {
+  const safe = String(filename || 'file').replace(/[^a-zA-Z0-9._-]/g, '_') || 'file';
+  const dot = safe.lastIndexOf('.');
+  const base = (dot > 0 ? safe.slice(0, dot) : safe).slice(0, 64) || 'file';
+  const ext = dot > 0 ? safe.slice(dot).replace(/[^a-zA-Z0-9.]/g, '_').slice(0, 16) : '';
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `workspace/user/files/${base}_${Date.now().toString(36)}_${rand}${ext}`;
+}
+
+export function inferMuseAttachmentMime(attachment: Pick<Attachment, 'name' | 'mimeType'>): string {
+  const explicit = String(attachment.mimeType || '').trim().toLowerCase();
+  if (explicit && explicit !== 'application/octet-stream') return explicit;
+  const lower = String(attachment.name || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'image/heic';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.txt') || lower.endsWith('.md')) return 'text/plain';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.json')) return 'application/json';
+  return explicit || 'application/octet-stream';
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += alphabet[(triple >> 18) & 63];
+    out += alphabet[(triple >> 12) & 63];
+    out += has1 ? alphabet[(triple >> 6) & 63] : '=';
+    out += has2 ? alphabet[triple & 63] : '=';
+  }
+  return out;
+}
+
+async function readAttachmentBase64(attachment: Attachment): Promise<{ base64: string; bytes: number }> {
+  if (attachment.file && typeof attachment.file.arrayBuffer === 'function') {
+    const buf = new Uint8Array(await attachment.file.arrayBuffer());
+    return { base64: uint8ToBase64(buf), bytes: buf.byteLength };
+  }
+  if (!attachment.uri) {
+    throw new Error(t('无法读取所选附件，请重新选择。'));
+  }
+  const fsMod = await import('expo-file-system');
+  const FileCtor = fsMod?.File;
+  if (typeof FileCtor === 'function') {
+    const fileObj = new FileCtor(attachment.uri);
+    const raw = await fileObj.base64();
+    const clean = String(raw || '').replace(/\s+/g, '');
+    const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+    const bytes = Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+    return { base64: clean, bytes };
+  }
+  throw new Error(t('当前平台不支持读取本地附件。'));
+}
+
+/** Upload base64 payload to Muse CVM workspace via official chunked `POST /fs/write` (+ staging rename when multi-chunk). */
+export async function uploadMuseWorkspaceFile(
+  accountId: string,
+  filename: string,
+  base64Data: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<string> {
+  const clean = String(base64Data || '').replace(/\s+/g, '');
+  const dest = buildMuseWorkspaceUploadPath(filename);
+  const chunks: string[] = [];
+  if (clean.length === 0) {
+    chunks.push('');
+  } else {
+    for (let offset = 0; offset < clean.length; offset += MUSE_FS_CHUNK_B64_CHARS) {
+      chunks.push(clean.slice(offset, offset + MUSE_FS_CHUNK_B64_CHARS));
+    }
+  }
+  const staged = chunks.length > 1;
+  const slash = dest.lastIndexOf('/');
+  const dir = slash >= 0 ? dest.slice(0, slash + 1) : '';
+  const stagingPath = `${dir}.upload-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.part`;
+  const targetPath = staged ? stagingPath : dest;
+
+  for (let i = 0; i < chunks.length; i += 1) {
+    const res = await gatewayRequest(
+      accountId,
+      '/fs/write',
+      'POST',
+      JSON.stringify({
+        path: targetPath,
+        data_base64: chunks[i],
+        overwrite: i === 0,
+        append: i !== 0,
+        create_parent: i === 0,
+      }),
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(t('上传附件到 Muse 失败（HTTP {0}）。', { '0': res.status || 0 }));
+    }
+  }
+
+  if (staged) {
+    const renamed = await gatewayRequest(
+      accountId,
+      '/fs/rename',
+      'POST',
+      JSON.stringify({
+        source: stagingPath,
+        destination: dest,
+        create_parent: true,
+        overwrite: true,
+      }),
+    );
+    if (renamed.status < 200 || renamed.status >= 300) {
+      throw new Error(t('保存 Muse 附件失败（HTTP {0}）。', { '0': renamed.status || 0 }));
+    }
+  }
+  return dest;
+}
+
+/** Read and prepare an image or file attachment for Muse `/chat/stream` `items`. */
+export async function prepareMuseAttachmentItem(
+  accountId: string,
+  attachment: Attachment,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseChatItem> {
+  const declaredBytes = attachment.bytes ?? attachment.file?.size;
+  if (declaredBytes !== undefined && declaredBytes > MUSE_UPLOAD_MAX_BYTES) {
+    throw new Error(t('Muse 单次附件不能超过 20 MB，请压缩后重试。'));
+  }
+  const { base64, bytes } = await readAttachmentBase64(attachment);
+  if (bytes <= 0) {
+    throw new Error(t('所选附件为空，请重新选择。'));
+  }
+  if (bytes > MUSE_UPLOAD_MAX_BYTES) {
+    throw new Error(t('Muse 单次附件不能超过 20 MB，请压缩后重试。'));
+  }
+  const mime = inferMuseAttachmentMime(attachment);
+  const filename = attachment.name || 'attachment';
+  if (mime.startsWith('image/') && bytes <= MUSE_INLINE_IMAGE_MAX_BYTES) {
+    return {
+      type: 'image',
+      mime_type: mime,
+      data_base64: base64,
+      filename,
+    };
+  }
+  const uploadedPath = await uploadMuseWorkspaceFile(accountId, filename, base64, gatewayRequest);
+  return {
+    type: 'file_ref',
+    path: uploadedPath,
+    filename,
+    mime_type: mime,
+  };
 }

@@ -41,7 +41,7 @@ import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canon
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, museNative, museNodeId, museJson, runMuseSchedule, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, runMuseSchedule, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, type MuseChatItem } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { withNativeSessionQueue } from './nativeSessionQueue';
@@ -2464,14 +2464,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const currentThread = threadsRef.current.find(row => row.id === threadId);
       const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
       if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'cue' || currentBinding.accountId !== expectedAccountId || currentBinding.sessionId !== expectedSessionId || !rows.length) return;
-      const history: Message[] = rows.map(row => ({ id: `cue-history:${row.id}`, from: row.role === 'user' ? 'user' : binding.id, text: row.text }));
-      setMessages(current => {
-        const existing = current[threadId] || [];
-        const live = existing.filter(row => !row.id.startsWith('cue-history:'));
-        return { ...current, [threadId]: [...history, ...live] };
-      });
+      const history: Message[] = rows.map(row => ({
+        id: `cue-history:${row.id}`,
+        from: row.role === 'user' ? 'user' : binding.id,
+        text: row.text,
+        ...(row.createdAtMs ? { createdAt: row.createdAtMs } : {}),
+      }));
+      setMessages(current => ({
+        ...current,
+        [threadId]: mergeNativeHistoryMessages(history, current[threadId] || [], 'cue-history:'),
+      }));
       const last = history[history.length - 1];
-      if (last) patchNativeThread(threadId, last.text);
+      if (last) patchNativeThread(threadId, last.text, !currentThread?.typing);
       return;
     }
     // Pre-warm Muse subscription and VM gateway ticket cache in parallel with history loading.
@@ -2499,18 +2503,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const payload = museEventPayload(event);
       const content = museEventText(name, { ...event, ...payload });
       if (!content) continue;
-      history.push({ id: `muse-history:${museEventMessageId(event) || index}`, from: name === 'message.user' ? 'user' : binding.id, text: content });
+      const createdAt = museEventTimestampMs(event);
+      history.push({
+        id: `muse-history:${museEventMessageId(event) || index}`,
+        from: name === 'message.user' ? 'user' : binding.id,
+        text: content,
+        ...(createdAt ? { createdAt } : {}),
+      });
     }
     const currentThread = threadsRef.current.find(row => row.id === threadId);
     const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
     if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'muse' || currentBinding.accountId !== expectedAccountId || (currentBinding.sessionId !== expectedSessionId && currentBinding.sessionId !== museSessionId) || !history.length) return;
-    setMessages(current => {
-      const existing = current[threadId] || [];
-      const live = existing.filter(row => !row.id.startsWith('muse-history:'));
-      return { ...current, [threadId]: [...history, ...live] };
-    });
+    setMessages(current => ({
+      ...current,
+      [threadId]: mergeNativeHistoryMessages(history, current[threadId] || [], 'muse-history:'),
+    }));
     const last = history[history.length - 1];
-    if (last) patchNativeThread(threadId, last.text);
+    if (last) patchNativeThread(threadId, last.text, !currentThread?.typing);
   }, [patchNativeThread, reloadNativeBindings]);
   nativeHistoryLoader.current = loadNativeHistory;
 
@@ -2871,8 +2880,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const active = client.current;
       if (thread.kind === 'bot' && nativeBot) {
-        if (payload.kind === 'attachment') {
-          const noticeText = t('当前直连会话暂不支持发送图片或文件附件，请改为粘贴文本或使用 Hermes 智能体。');
+        if (payload.kind === 'attachment' && nativeBot.provider !== 'muse') {
+          const noticeText = t('当前 Cue 直连会话暂不支持发送图片或文件附件，请改为粘贴文本或使用 Hermes / Muse 智能体。');
           setMessages(current => ({
             ...current,
             [threadId]: [
@@ -3053,10 +3062,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   musePendingRef.current[requestId] = { threadId, botId: thread.botId, assistantId, text: '', accountId: nativeBot.accountId, sessionId: activeSessionId, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
                 });
                 try {
+                  const chatItems: MuseChatItem[] = [];
+                  if (payload.kind === 'attachment' && payload.attachment) {
+                    patchThread(threadId, { tool: t('正在上传附件到 Muse…') });
+                    const mediaItem = await prepareMuseAttachmentItem(nativeBot.accountId, payload.attachment, museNative.gatewayRequest);
+                    if (nativeStopped) return '';
+                    const promptText = body && body !== payload.attachment.name
+                      ? body
+                      : t('请查看我发送的附件：{0}', { '0': payload.attachment.name });
+                    chatItems.push({ type: 'text', text: promptText }, mediaItem);
+                    patchThread(threadId, { tool: t('正在连接 Muse 云端通道…') });
+                  } else {
+                    chatItems.push({ type: 'text', text: body });
+                  }
                   const streamPayload: Record<string, unknown> = {
                     ...(isMuseLazySessionId(activeSessionId) ? {} : { session_id: activeSessionId }),
                     node_id: museNodeId(nativeBot.accountId),
-                    items: [{ type: 'text', text: body }],
+                    items: chatItems,
                     capabilities: MUSE_CHAT_CAPABILITIES,
                   };
                   const result = await museNative.gatewayStream(nativeBot.accountId, '/chat/stream', 'POST', JSON.stringify(streamPayload), requestId);

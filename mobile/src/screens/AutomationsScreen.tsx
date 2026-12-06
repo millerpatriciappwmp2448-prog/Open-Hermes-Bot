@@ -33,10 +33,12 @@ export function AutomationsScreen() {
   const navigation = useAppNavigation();
   const {
     bots,
+    threads,
     connection,
     loadJobs,
     jobAction,
     loadRuns,
+    send,
     loadPushRelay,
     savePushRelay,
     testPushRelay,
@@ -68,6 +70,16 @@ export function AutomationsScreen() {
   const [loading, setLoading] = useState(false);
   const [actionKey, setActionKey] = useState('');
   const [jobsError, setJobsError] = useState('');
+  const [museCreateOpen, setMuseCreateOpen] = useState(false);
+  const [museTargetBotId, setMuseTargetBotId] = useState('');
+  const [museFreq, setMuseFreq] = useState<'daily' | 'weekly' | 'hourly' | 'once'>('daily');
+  const [museTime, setMuseTime] = useState('09:00');
+  const [musePrompt, setMusePrompt] = useState('');
+  const [museCreateFeedback, setMuseCreateFeedback] = useState<{ text: string; threadId: string } | null>(null);
+  const selectedMuseBot = museAccountBots.find(b => b.id === museTargetBotId) || museAccountBots[0];
+  const selectedMuseThread = selectedMuseBot
+    ? (threads || []).find(row => row.kind === 'bot' && row.botId === selectedMuseBot.id)
+    : undefined;
 
   useEffect(() => {
     let active = true;
@@ -187,6 +199,29 @@ export function AutomationsScreen() {
     }
   }
 
+  function handleCreateMuseSchedule() {
+    if (!selectedMuseBot || !selectedMuseThread || !musePrompt.trim() || selectedMuseThread.typing) return;
+    const whenText = museFreq === 'hourly'
+      ? t('每小时')
+      : museFreq === 'weekly'
+        ? t('每周一 {0}', { '0': museTime.trim() || '09:00' })
+        : museFreq === 'once'
+          ? t('今天 {0} 执行一次', { '0': museTime.trim() || '09:00' })
+          : t('每天 {0}', { '0': museTime.trim() || '09:00' });
+    const instruction = t('请为我创建一个定时任务：{0}，执行内容：{1}。创建完成后请确认任务名称和下次执行时间。', {
+      '0': whenText,
+      '1': musePrompt.trim(),
+    });
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    send(selectedMuseThread.id, { text: instruction });
+    setMusePrompt('');
+    setMuseCreateOpen(false);
+    setMuseCreateFeedback({
+      text: t('已发送给「{0}」创建定时任务，可进入对话查看确认或稍后点「刷新」。', { '0': selectedMuseBot.name }),
+      threadId: selectedMuseThread.id,
+    });
+  }
+
   const urlPlaceholder =
     relay.kind === 'bark'
       ? 'https://api.day.app/YOUR_BARK_KEY/'
@@ -304,21 +339,116 @@ export function AutomationsScreen() {
 
         <View style={styles.sectionHeaderRow}>
           <SectionLabel>{t('全部智能体定时任务')}</SectionLabel>
-          {canLoadSchedules ? (
-            <Pressable
-              disabled={loading}
-              accessibilityRole="button"
-              accessibilityLabel={t('刷新')}
-              onPress={() => {
-                void Haptics.selectionAsync().catch(() => undefined);
-                void refreshAutomations();
-              }}
-              style={({ pressed }) => [styles.refreshPill, pressed && styles.pressed, loading && { opacity: 0.45 }]}
-            >
-              <Text style={styles.refreshPillText}>↻ {t('刷新')}</Text>
-            </Pressable>
-          ) : null}
+          <View style={styles.headerActionGroup}>
+            {selectedMuseThread ? (
+              <Pressable
+                testID="automations-muse-create-toggle"
+                accessibilityRole="button"
+                accessibilityLabel={t('新建任务')}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  setMuseCreateOpen(v => !v);
+                  setMuseCreateFeedback(null);
+                }}
+                style={({ pressed }) => [styles.refreshPill, pressed && styles.pressed]}
+              >
+                <Text style={styles.refreshPillText}>{museCreateOpen ? t('收起') : t('+ 新建 Muse 任务')}</Text>
+              </Pressable>
+            ) : null}
+            {canLoadSchedules ? (
+              <Pressable
+                disabled={loading}
+                accessibilityRole="button"
+                accessibilityLabel={t('刷新')}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => undefined);
+                  void refreshAutomations();
+                }}
+                style={({ pressed }) => [styles.refreshPill, pressed && styles.pressed, loading && { opacity: 0.45 }]}
+              >
+                <Text style={styles.refreshPillText}>↻ {t('刷新')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
+        {museCreateOpen && selectedMuseThread && selectedMuseBot ? (
+          <Card>
+            <View style={styles.cardBody} testID="automations-muse-creator">
+              <Text style={styles.rowTitle}>{t('新建 Muse 云端定时任务')}</Text>
+              <Text style={styles.rowMeta}>{t('通过自然语言指令让 Muse 在云端自动创建定时任务，无需手动写 Cron。')}</Text>
+              {museAccountBots.length > 1 ? (
+                <View style={styles.kindRow}>
+                  {museAccountBots.map(candidate => {
+                    const active = candidate.id === selectedMuseBot.id;
+                    return (
+                      <Pressable
+                        key={candidate.id}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => setMuseTargetBotId(candidate.id)}
+                        style={[styles.kindPill, active && styles.kindPillActive]}
+                      >
+                        <Text numberOfLines={1} style={[styles.kindText, active && styles.kindTextActive]}>{candidate.name}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+              <View style={styles.kindRow}>
+                {([
+                  { id: 'daily' as const, label: t('每天') },
+                  { id: 'weekly' as const, label: t('每周') },
+                  { id: 'hourly' as const, label: t('每小时') },
+                  { id: 'once' as const, label: t('单次') },
+                ]).map(opt => {
+                  const active = museFreq === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => setMuseFreq(opt.id)}
+                      style={[styles.kindPill, active && styles.kindPillActive]}
+                    >
+                      <Text style={[styles.kindText, active && styles.kindTextActive]}>{opt.label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {museFreq !== 'hourly' ? (
+                <Field
+                  label={t('执行时间，例如 09:00')}
+                  value={museTime}
+                  onChange={setMuseTime}
+                  placeholder="09:00"
+                />
+              ) : null}
+              <Field
+                label={t('要让 Muse 定时做什么？例如：整理今日 AI 与科技要闻')}
+                value={musePrompt}
+                onChange={setMusePrompt}
+                placeholder={t('例如：每天整理科技新闻，用中文写成 5 条要点。')}
+              />
+              <PrimaryButton
+                label={selectedMuseThread.typing ? t('Muse 正在回复中…') : t('发送给 Muse 创建')}
+                disabled={!musePrompt.trim() || Boolean(selectedMuseThread.typing)}
+                onPress={handleCreateMuseSchedule}
+              />
+            </View>
+          </Card>
+        ) : null}
+        {museCreateFeedback ? (
+          <View style={[styles.okBanner, styles.feedbackRow]}>
+            <Text style={[styles.okText, { flex: 1 }]}>{museCreateFeedback.text}</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => navigation.navigate('Chat', { threadId: museCreateFeedback.threadId })}
+              style={({ pressed }) => [styles.refreshPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.refreshPillText}>{t('去对话查看')}</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {!canLoadSchedules ? (
           <View style={styles.emptyCard}>
             <Text style={styles.emptyText}>{t('连接 Hermes 服务器或登录 Muse 原生账号后，这里会汇总智能体的定时任务与自动执行记录。')}</Text>
@@ -599,6 +729,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'space-between',
     gap: 8,
   },
+  headerActionGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  feedbackRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   refreshPill: {
     paddingHorizontal: 10,
     paddingVertical: 4,

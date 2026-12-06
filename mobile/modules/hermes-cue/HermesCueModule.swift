@@ -864,6 +864,7 @@ public final class HermesCueModule: Module {
       request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
       request.setValue(deviceId, forHTTPHeaderField: "x-client-id")
       let task = self.socketSession.webSocketTask(with: request)
+      task.maximumMessageSize = 16 * 1024 * 1024
       guard let token = Self.sessionToken(in: cookieHeader) else {
         throw NSError(domain: "HermesCue", code: 401, userInfo: [NSLocalizedDescriptionKey: "No Cue session credential found in website cookies."])
       }

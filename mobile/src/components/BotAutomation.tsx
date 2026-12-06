@@ -132,10 +132,11 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
   reloadKey?: number;
   embedded?: boolean;
 }) {
-  const { styles, C } = useStyles();
+  const { styles, C, scheme } = useStyles();
   useTranslation();
-  const { loadJobs, loadRuns, jobAction, botById } = useStore();
+  const { loadJobs, loadRuns, jobAction, botById, threads, send } = useStore();
   const isMuseBot = botById(botId)?.nativeBinding?.provider === 'muse';
+  const museThread = isMuseBot ? threads.find(row => row.kind === 'bot' && row.botId === botId) : undefined;
   const [jobs, setJobs] = useState<Schedule[] | null>(null);
   const [runs, setRuns] = useState<Record<string, ScheduleRun[]>>({});
   const [loading, setLoading] = useState(false);
@@ -144,6 +145,11 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
   const [acting, setActing] = useState('');
   const [notice, setNotice] = useState<{ id: string; text: string; bad: boolean } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [museCreateOpen, setMuseCreateOpen] = useState(false);
+  const [museFreq, setMuseFreq] = useState<'daily' | 'weekly' | 'hourly' | 'once'>('daily');
+  const [museTime, setMuseTime] = useState('09:00');
+  const [musePrompt, setMusePrompt] = useState('');
+  const [museSentNotice, setMuseSentNotice] = useState('');
   const pending = useRef(false);
   const latest = useRef(0);
   const alive = useRef(true);
@@ -190,6 +196,25 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
     }
   }
 
+  function submitMuseSchedule() {
+    if (!museThread || !musePrompt.trim() || museThread.typing) return;
+    const whenText = museFreq === 'hourly'
+      ? t('每小时')
+      : museFreq === 'weekly'
+        ? t('每周一 {0}', { '0': museTime.trim() || '09:00' })
+        : museFreq === 'once'
+          ? t('今天 {0} 执行一次', { '0': museTime.trim() || '09:00' })
+          : t('每天 {0}', { '0': museTime.trim() || '09:00' });
+    const instruction = t('请为我创建一个定时任务：{0}，执行内容：{1}。创建完成后请确认任务名称和下次执行时间。', {
+      '0': whenText,
+      '1': musePrompt.trim(),
+    });
+    send(museThread.id, { text: instruction });
+    setMusePrompt('');
+    setMuseCreateOpen(false);
+    setMuseSentNotice(t('已发送创建指令给 Muse，完成确认后点击上方「刷新」即可在列表看到。'));
+  }
+
   const standing = schedulerStanding(jobs ?? [], now);
 
   function actionButton(job: Schedule, action: 'pause' | 'resume' | 'run' | 'delete') {
@@ -215,11 +240,92 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
         <Text style={styles.section}>
           {jobs ? t('{0} 个任务', { 0: jobs.length }) : t('定时任务')}
         </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('刷新')} disabled={loading}
-          onPress={() => void reload()} style={({ pressed }) => [styles.refresh, pressed && styles.pressed, loading && styles.disabled]}>
-          {loading ? <ActivityIndicator size="small" color={C.green} /> : <Text style={styles.refreshText}>{t('刷新')}</Text>}
-        </Pressable>
+        <View style={styles.headerRight}>
+          {isMuseBot && museThread ? (
+            <Pressable
+              testID="muse-schedule-create-toggle"
+              accessibilityRole="button"
+              accessibilityLabel={t('新建任务')}
+              onPress={() => { setMuseCreateOpen(v => !v); setMuseSentNotice(''); }}
+              style={({ pressed }) => [styles.refresh, pressed && styles.pressed]}
+            >
+              <Text style={styles.refreshText}>{museCreateOpen ? t('收起') : t('+ 新建任务')}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable accessibilityRole="button" accessibilityLabel={t('刷新')} disabled={loading}
+            onPress={() => void reload()} style={({ pressed }) => [styles.refresh, pressed && styles.pressed, loading && styles.disabled]}>
+            {loading ? <ActivityIndicator size="small" color={C.green} /> : <Text style={styles.refreshText}>{t('刷新')}</Text>}
+          </Pressable>
+        </View>
       </View>
+
+      {isMuseBot && museCreateOpen && museThread ? (
+        <View style={styles.card} testID="muse-schedule-creator">
+          <View style={styles.cardBody}>
+            <Text style={styles.name}>{t('新建 Muse 云端定时任务')}</Text>
+            <Text style={styles.meta}>{t('通过自然语言指令让 Muse 在云端自动创建定时任务，无需手动写 Cron。')}</Text>
+            <View style={styles.chips}>
+              {([
+                { id: 'daily' as const, label: t('每天') },
+                { id: 'weekly' as const, label: t('每周') },
+                { id: 'hourly' as const, label: t('每小时') },
+                { id: 'once' as const, label: t('单次') },
+              ]).map(opt => {
+                const active = museFreq === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setMuseFreq(opt.id)}
+                    style={[styles.chip, active && styles.chipOn]}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextOn]}>{opt.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {museFreq !== 'hourly' ? (
+              <TextInput
+                keyboardAppearance={scheme}
+                value={museTime}
+                onChangeText={setMuseTime}
+                placeholder={t('执行时间，例如 09:00')}
+                placeholderTextColor={C.text2}
+                style={styles.input}
+              />
+            ) : null}
+            <TextInput
+              keyboardAppearance={scheme}
+              value={musePrompt}
+              onChangeText={setMusePrompt}
+              placeholder={t('要让 Muse 定时做什么？例如：整理今日 AI 与科技要闻')}
+              placeholderTextColor={C.text2}
+              style={[styles.input, styles.multiline]}
+              multiline
+              textAlignVertical="top"
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={!musePrompt.trim() || Boolean(museThread.typing)}
+              onPress={submitMuseSchedule}
+              style={({ pressed }) => [
+                styles.apply,
+                (!musePrompt.trim() || Boolean(museThread.typing)) && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.applyText}>
+                {museThread.typing ? t('Muse 正在回复中…') : t('发送给 Muse 创建')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {museSentNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.success}>{museSentNotice}</Text>
+      ) : null}
 
       {standing.text ? <View style={styles.warningBox}><Text style={styles.warning}>{standing.text}</Text></View> : null}
 
@@ -377,6 +483,7 @@ const useStyles = themedStyles(({ C }) => ({
   embedded: { gap: 12 },
   flex: { flex: 1, minWidth: 0 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   identity: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   avatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   botName: { color: C.text, fontSize: 17, lineHeight: 22, fontWeight: '600' },
