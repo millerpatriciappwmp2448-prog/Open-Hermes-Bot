@@ -42,7 +42,20 @@ export function AutomationsScreen() {
     testPushRelay,
   } = useStore();
   const hermesBots = useMemo(() => bots.filter(bot => !bot.nativeBinding), [bots]);
+  const museAccountBots = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Bot[] = [];
+    for (const bot of bots) {
+      if (bot.nativeBinding?.provider !== 'muse') continue;
+      if (seen.has(bot.nativeBinding.accountId)) continue;
+      seen.add(bot.nativeBinding.accountId);
+      out.push(bot);
+    }
+    return out;
+  }, [bots]);
+  const hasCueBots = useMemo(() => bots.some(bot => bot.nativeBinding?.provider === 'cue'), [bots]);
   const online = connection.status === 'connected';
+  const canLoadSchedules = (online && hermesBots.length > 0) || museAccountBots.length > 0;
 
   const [relay, setRelay] = useState<PushRelayConfig>(DEFAULT_PUSH_RELAY);
   const [savingRelay, setSavingRelay] = useState(false);
@@ -65,7 +78,11 @@ export function AutomationsScreen() {
   }, [loadPushRelay]);
 
   const refreshAutomations = useCallback(async () => {
-    if (!online || hermesBots.length === 0) {
+    const targetBots: Bot[] = [
+      ...(online ? hermesBots : []),
+      ...museAccountBots,
+    ];
+    if (targetBots.length === 0) {
       setJobs([]);
       setRuns([]);
       return;
@@ -74,7 +91,7 @@ export function AutomationsScreen() {
     setJobsError('');
     try {
       const results = await Promise.all(
-        hermesBots.map(async bot => {
+        targetBots.map(async bot => {
           const [botJobs, botRuns] = await Promise.all([
             loadJobs(bot.id).catch(() => [] as Schedule[]),
             loadRuns(bot.id).catch(() => [] as BridgeSession[]),
@@ -97,7 +114,7 @@ export function AutomationsScreen() {
     } finally {
       setLoading(false);
     }
-  }, [hermesBots, loadJobs, loadRuns, online]);
+  }, [hermesBots, loadJobs, loadRuns, museAccountBots, online]);
 
   useEffect(() => {
     void refreshAutomations();
@@ -154,7 +171,7 @@ export function AutomationsScreen() {
     }
   }
 
-  async function triggerJobAction(item: BotJobItem, action: 'pause' | 'resume' | 'run') {
+  async function triggerJobAction(item: BotJobItem, action: 'pause' | 'resume' | 'run' | 'delete') {
     const key = `${item.bot.id}:${item.job.id}:${action}`;
     if (actionKey) return;
     void Haptics.selectionAsync().catch(() => undefined);
@@ -287,7 +304,7 @@ export function AutomationsScreen() {
 
         <View style={styles.sectionHeaderRow}>
           <SectionLabel>{t('全部智能体定时任务')}</SectionLabel>
-          {online ? (
+          {canLoadSchedules ? (
             <Pressable
               disabled={loading}
               accessibilityRole="button"
@@ -302,9 +319,9 @@ export function AutomationsScreen() {
             </Pressable>
           ) : null}
         </View>
-        {!online ? (
+        {!canLoadSchedules ? (
           <View style={styles.emptyCard}>
-            <Text style={styles.emptyText}>{t('连接 Hermes 服务器后，这里会汇总所有智能体的定时任务与自动执行记录。')}</Text>
+            <Text style={styles.emptyText}>{t('连接 Hermes 服务器或登录 Muse 原生账号后，这里会汇总智能体的定时任务与自动执行记录。')}</Text>
           </View>
         ) : loading ? (
           <View style={styles.loadingRow}>
@@ -313,12 +330,13 @@ export function AutomationsScreen() {
           </View>
         ) : jobs.length === 0 ? (
           <View style={styles.emptyCard}>
-            <Text style={styles.emptyText}>{t('暂无定时任务。你可以在任意智能体详情页创建定时巡检或每日摘要任务。')}</Text>
+            <Text style={styles.emptyText}>{t('暂无定时任务。你可以在 Hermes 详情页或直接发消息给 Muse 创建定时任务，创建后会自动同步显示在这里。')}</Text>
           </View>
         ) : (
           <View style={styles.listGap}>
             {jobs.map(item => {
               const paused = item.job.state === 'paused';
+              const isMuseJob = item.job.source === 'muse' || item.bot.nativeBinding?.provider === 'muse';
               return (
                 <Card key={`${item.bot.id}:${item.job.id}`}>
                   <View style={styles.jobCard}>
@@ -326,14 +344,23 @@ export function AutomationsScreen() {
                       <BotAvatar
                         shape={item.bot.shape}
                         color={item.bot.color}
+                        provider={item.bot.nativeBinding?.provider}
+                        avatarStyle={item.bot.avatarStyle || item.bot.nativeBinding?.avatarStyle}
                         size={30}
                         animated={false}
                         ringColor={C.card}
                       />
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <Text numberOfLines={1} style={styles.rowTitle}>{item.job.name}</Text>
+                        <View style={styles.jobTitleRow}>
+                          <Text numberOfLines={1} style={[styles.rowTitle, { flexShrink: 1 }]}>{item.job.name}</Text>
+                          {isMuseJob ? (
+                            <View style={styles.sourceBadge}>
+                              <Text style={styles.sourceBadgeText}>Muse</Text>
+                            </View>
+                          ) : null}
+                        </View>
                         <Text numberOfLines={1} style={styles.rowMeta}>
-                          {item.bot.name} · {item.job.when || item.job.expression || item.job.nextRun || t('定时执行')}
+                          {item.bot.name} · {item.job.when || item.job.expression || (item.job.nextRun ? new Date(item.job.nextRun).toLocaleString() : t('定时执行'))}
                         </Text>
                       </View>
                       <View style={[styles.statePill, !paused && styles.statePillOn]}>
@@ -351,14 +378,25 @@ export function AutomationsScreen() {
                       >
                         <Text style={styles.jobBtnText}>{t('立即运行')}</Text>
                       </Pressable>
-                      <Pressable
-                        disabled={Boolean(actionKey)}
-                        accessibilityRole="button"
-                        onPress={() => void triggerJobAction(item, paused ? 'resume' : 'pause')}
-                        style={({ pressed }) => [styles.jobBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.jobBtnText}>{paused ? t('恢复') : t('暂停')}</Text>
-                      </Pressable>
+                      {isMuseJob ? (
+                        <Pressable
+                          disabled={Boolean(actionKey)}
+                          accessibilityRole="button"
+                          onPress={() => void triggerJobAction(item, 'delete')}
+                          style={({ pressed }) => [styles.jobBtn, styles.jobBtnDanger, pressed && styles.pressed]}
+                        >
+                          <Text style={[styles.jobBtnText, { color: C.red }]}>{t('删除')}</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          disabled={Boolean(actionKey)}
+                          accessibilityRole="button"
+                          onPress={() => void triggerJobAction(item, paused ? 'resume' : 'pause')}
+                          style={({ pressed }) => [styles.jobBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.jobBtnText}>{paused ? t('恢复') : t('暂停')}</Text>
+                        </Pressable>
+                      )}
                     </View>
                   </View>
                 </Card>
@@ -367,42 +405,65 @@ export function AutomationsScreen() {
           </View>
         )}
 
+        {hasCueBots ? (
+          <View style={styles.emptyCard} testID="cue-schedules-note">
+            <Text style={styles.emptyText}>
+              {t('关于 Cue 定时任务：Cue 目前未开放独立的定时任务列表接口，你在 Cue 创建的定时任务会在云端运行，触发后的回复消息会同步显示在手机对应的 Cue 聊天中；如需编辑任务规则请前往 cue.im。')}
+            </Text>
+          </View>
+        ) : null}
+
         {jobsError ? (
           <View style={styles.errorBanner}>
             <Text accessibilityRole="alert" style={styles.errorText}>{jobsError}</Text>
           </View>
         ) : null}
 
-        {online && runs.length > 0 ? (
+        {canLoadSchedules && runs.length > 0 ? (
           <>
             <SectionLabel>{t('近期自动运行记录')}</SectionLabel>
             <Card>
-              {runs.map((item, idx) => (
-                <Pressable
-                  key={`${item.bot.id}:${item.run.id}`}
-                  onPress={() =>
-                    navigation.navigate('SessionTranscript', {
-                      botId: item.bot.id,
-                      sessionId: item.run.id,
-                      title: item.run.title || item.bot.name,
-                    })
-                  }
-                  style={({ pressed }) => [
-                    styles.runRow,
-                    idx > 0 && styles.runRowDivider,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <BotAvatar shape={item.bot.shape} color={item.bot.color} size={26} animated={false} ringColor={C.card} />
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text numberOfLines={1} style={styles.rowTitle}>{item.run.title || item.bot.name}</Text>
-                    <Text numberOfLines={1} style={styles.rowMeta}>
-                      {item.bot.name} · {t('{0} 条消息', { '0': item.run.messageCount })}
-                    </Text>
-                  </View>
-                  <ChevronIcon size={13} color={INK.quiet} />
-                </Pressable>
-              ))}
+              {runs.map((item, idx) => {
+                const isMuseRun = item.bot.nativeBinding?.provider === 'muse' || item.run.source === 'muse';
+                return (
+                  <Pressable
+                    key={`${item.bot.id}:${item.run.id}`}
+                    disabled={isMuseRun}
+                    onPress={() => {
+                      if (isMuseRun) return;
+                      navigation.navigate('SessionTranscript', {
+                        botId: item.bot.id,
+                        sessionId: item.run.id,
+                        title: item.run.title || item.bot.name,
+                      });
+                    }}
+                    style={({ pressed }) => [
+                      styles.runRow,
+                      idx > 0 && styles.runRowDivider,
+                      pressed && !isMuseRun && styles.pressed,
+                    ]}
+                  >
+                    <BotAvatar
+                      shape={item.bot.shape}
+                      color={item.bot.color}
+                      provider={item.bot.nativeBinding?.provider}
+                      avatarStyle={item.bot.avatarStyle || item.bot.nativeBinding?.avatarStyle}
+                      size={26}
+                      animated={false}
+                      ringColor={C.card}
+                    />
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text numberOfLines={1} style={styles.rowTitle}>{item.run.title || item.bot.name}</Text>
+                      <Text numberOfLines={1} style={styles.rowMeta}>
+                        {isMuseRun
+                          ? `${item.bot.name} · ${item.run.lastActive ? new Date(item.run.lastActive * 1000).toLocaleString() : 'Muse'}`
+                          : `${item.bot.name} · ${t('{0} 条消息', { '0': item.run.messageCount })}`}
+                      </Text>
+                    </View>
+                    {!isMuseRun ? <ChevronIcon size={13} color={INK.quiet} /> : null}
+                  </Pressable>
+                );
+              })}
             </Card>
           </>
         ) : null}
@@ -485,6 +546,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
   listGap: { gap: 9 },
   jobCard: { padding: 12, gap: 10 },
   jobHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  jobTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sourceBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 99,
+    backgroundColor: '#2563eb22',
+  },
+  sourceBadgeText: { color: '#5796ff', fontSize: 10, fontWeight: '700' },
+  jobBtnDanger: { borderColor: `${C.red}44` },
   statePill: {
     paddingHorizontal: 8,
     paddingVertical: 3,

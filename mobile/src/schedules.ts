@@ -45,6 +45,8 @@ export type Schedule = {
   deliver: string;
   noAgent: boolean;
   completed: number;
+  /** Origin of this schedule so UI shows platform-appropriate controls. */
+  source?: 'hermes' | 'muse';
 };
 
 function word(value: unknown): string {
@@ -237,6 +239,7 @@ export function runsByJob(
 export function deliverText(deliver: string): string {
   const where = word(deliver).toLowerCase();
   if (!where || where === 'local') return t("保留在服务器");
+  if (where === 'muse') return t("Muse 云端自动执行");
   if (where.startsWith('bot-chat:')) {
     const bot = word(deliver).slice('bot-chat:'.length).trim();
     return t("交给 {0} 的聊天", { "0": bot || t("智能体") });

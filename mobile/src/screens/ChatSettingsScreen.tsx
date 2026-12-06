@@ -606,7 +606,11 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                         <Text style={[styles.rowText, styles.flex]}>{t('工具与插件')}</Text>
                         <ChevronIcon size={12} color={C.text2} />
                       </Pressable>
+                    </>
+                  ) : null}
 
+                  {!nativeBot || nativeBinding?.provider === 'muse' ? (
+                    <>
                       <View style={styles.divider} />
                       <Pressable
                         accessibilityRole="button"
@@ -614,7 +618,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                         accessibilityState={{ expanded: jobsOpen, disabled: serverBot && !online }}
                         disabled={serverBot && !online}
                         onPress={() => {
-                          if (serverBot) {
+                          if (serverBot || nativeBinding?.provider === 'muse') {
                             animateLayout();
                             setJobsOpen(value => !value);
                           } else {
@@ -629,10 +633,18 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                         </View>
                       </Pressable>
                     </>
+                  ) : nativeBinding?.provider === 'cue' ? (
+                    <>
+                      <View style={styles.divider} />
+                      <View style={styles.row}>
+                        <Text style={[styles.rowText, styles.flex]}>{t('定时任务')}</Text>
+                        <Text style={styles.rowValue}>{t('云端运行 · 结果回传聊天')}</Text>
+                      </View>
+                    </>
                   ) : null}
                 </View>
 
-                {!nativeBot && jobsOpen && online ? (
+                {((!nativeBot && online) || nativeBinding?.provider === 'muse') && jobsOpen ? (
                   <JobsPage
                     key={thread.botId}
                     botId={thread.botId}

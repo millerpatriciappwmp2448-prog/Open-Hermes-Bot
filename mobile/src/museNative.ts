@@ -1,5 +1,8 @@
 import { Platform } from 'react-native';
 import { EventEmitter, requireNativeModule } from 'expo-modules-core';
+import type { BridgeSession } from './api';
+import { t } from './i18n';
+import { sortSchedules, type Schedule } from './schedules';
 export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
 
 type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
@@ -191,4 +194,209 @@ export async function createMuseAccountSession(
     if (![404, 405, 501].includes(response.status)) break;
   }
   throw new Error(`Muse 创建会话失败（HTTP ${lastStatus || '未知'}${lastSnippet ? `：${lastSnippet}` : ''}）。`);
+}
+
+const MUSE_WEEKDAYS: Record<string, string> = {
+  sun: 'Sun',
+  mon: 'Mon',
+  tue: 'Tue',
+  wed: 'Wed',
+  thu: 'Thu',
+  fri: 'Fri',
+  sat: 'Sat',
+};
+
+function formatMuseScheduleKey(key: string): string {
+  const raw = key.trim();
+  if (!raw) return '';
+  const at = raw.indexOf('@');
+  const kind = (at >= 0 ? raw.slice(0, at) : raw).toLowerCase();
+  const payload = at >= 0 ? raw.slice(at + 1) : '';
+  switch (kind) {
+    case 'runonce':
+      return payload ? `${t('单次')} · ${payload.replace('T', ' ').replace(/\.\d+Z?$/, ' UTC')}` : t('单次');
+    case 'interval': {
+      const m = /^(\d+)([smh])$/i.exec(payload);
+      if (!m) return payload ? t('每 {0}', { '0': payload }) : t('定时间隔');
+      const n = Number(m[1]);
+      const unit = m[2].toLowerCase();
+      if (unit === 'h') return t('每{0}小时', { '0': n });
+      if (unit === 'm') return t('每{0}分钟', { '0': n });
+      return t('每 {0} 秒', { '0': n });
+    }
+    case 'hourly':
+      return t('每小时');
+    case 'daily':
+      return payload ? `${t('每天')} · ${payload}` : t('每天');
+    case 'weekly': {
+      const [days, time] = payload.split('-');
+      const dayLabel = (days || '')
+        .split(',')
+        .map(d => MUSE_WEEKDAYS[d.trim().toLowerCase()] || d.trim())
+        .filter(Boolean)
+        .join(', ');
+      return time ? `${t('每周')} · ${dayLabel} ${time}` : `${t('每周')} · ${dayLabel || payload}`;
+    }
+    case 'monthly': {
+      const [doms, time] = payload.split('-');
+      return time ? `${t('每月')} · ${doms} · ${time}` : `${t('每月')} · ${payload}`;
+    }
+    case 'yearly':
+      return payload ? `${t('每年')} · ${payload}` : t('每年');
+    default:
+      return raw;
+  }
+}
+
+function museEpochMs(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? Math.round(value * 1000) : Math.round(value);
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const asNum = Number(value.trim());
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e12 ? Math.round(asNum * 1000) : Math.round(asNum);
+    }
+    const parsed = Date.parse(value.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+/** Parse Muse `/tasks` RPC payload into the shared Schedule list shape (filters out heartbeat jobs). */
+export function parseMuseSchedules(raw: unknown): Schedule[] {
+  let root: unknown = raw;
+  if (typeof root === 'string') root = museJson(root);
+  if (root && typeof root === 'object' && !Array.isArray(root)) {
+    const o = root as Record<string, unknown>;
+    if (o.ok === false || o.success === false) return [];
+    if ('result' in o && o.result && typeof o.result === 'object') root = o.result;
+    else if ('data' in o && o.data && typeof o.data === 'object' && !Array.isArray(o.schedules) && !Array.isArray(o.tasks)) root = o.data;
+  }
+  const obj = root && typeof root === 'object' && !Array.isArray(root) ? root as Record<string, unknown> : {};
+  const list = obj.schedules ?? obj.tasks ?? obj.items ?? (Array.isArray(root) ? root : []);
+  if (!Array.isArray(list)) return [];
+  const rows: Schedule[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const id = String(row.id || row.job_id || row.schedule_id || '').trim();
+    if (!id) continue;
+    const mode = String(row.mode || '').trim().toLowerCase();
+    const isHeartbeat = row.is_heartbeat === true || row.isHeartbeat === true || mode === 'heartbeat';
+    if (isHeartbeat) continue;
+    const scheduleKey = String(row.schedule_key || row.scheduleKey || '').trim();
+    const cadence = row.cadence && typeof row.cadence === 'object' ? row.cadence as Record<string, unknown> : null;
+    let when = '';
+    if (cadence && String(cadence.kind || '').toLowerCase() === 'interval') {
+      const sec = Number(cadence.interval_seconds ?? cadence.intervalSeconds ?? 0);
+      if (Number.isFinite(sec) && sec > 0) {
+        if (sec % 3600 === 0) when = t('每{0}小时', { '0': sec / 3600 });
+        else if (sec % 60 === 0) when = t('每{0}分钟', { '0': sec / 60 });
+        else when = t('每 {0} 秒', { '0': sec });
+      }
+    }
+    if (!when) when = formatMuseScheduleKey(scheduleKey);
+    const timezone = String(row.timezone || row.time_zone || '').trim();
+    if (timezone && when && !when.includes(timezone)) {
+      when = `${when} (${timezone})`;
+    }
+    const enabled = row.enabled !== false;
+    const rawStatus = String(row.status || row.state || '').trim().toLowerCase();
+    const state: Schedule['state'] = !enabled || rawStatus === 'paused'
+      ? 'paused'
+      : rawStatus === 'failed' || rawStatus === 'error'
+        ? 'failed'
+        : rawStatus === 'done' || rawStatus === 'completed'
+          ? 'done'
+          : 'scheduled';
+    rows.push({
+      id,
+      name: String(row.title || row.name || '').trim() || t('未命名任务'),
+      when: when || t('定时执行'),
+      expression: scheduleKey,
+      prompt: String(row.prompt || row.instruction || row.description || '').trim(),
+      state,
+      nextRun: museEpochMs(row.next_run_at_utc ?? row.nextRunAtUtc ?? row.next_run_at),
+      lastRun: museEpochMs(row.last_run_at_utc ?? row.lastRunAtUtc ?? row.last_run_at),
+      lastStatus: String(row.last_status || row.lastStatus || '').trim(),
+      lastError: String(row.last_error || row.lastError || '').trim(),
+      lastDeliveryError: '',
+      deliver: 'muse',
+      noAgent: false,
+      completed: 0,
+      source: 'muse',
+    });
+  }
+  return sortSchedules(rows);
+}
+
+/** Parse Muse `/tasks/runs` RPC payload into BridgeSession-like rows for AutomationsScreen / JobsPage. */
+export function parseMuseTaskRuns(raw: unknown): BridgeSession[] {
+  let root: unknown = raw;
+  if (typeof root === 'string') root = museJson(root);
+  if (root && typeof root === 'object' && !Array.isArray(root)) {
+    const o = root as Record<string, unknown>;
+    if (o.ok === false || o.success === false) return [];
+    if ('result' in o && o.result && typeof o.result === 'object') root = o.result;
+    else if ('data' in o && o.data && typeof o.data === 'object' && !Array.isArray(o.runs) && !Array.isArray(o.items)) root = o.data;
+  }
+  const obj = root && typeof root === 'object' && !Array.isArray(root) ? root as Record<string, unknown> : {};
+  const list = obj.runs ?? obj.items ?? obj.results ?? (Array.isArray(root) ? root : []);
+  if (!Array.isArray(list)) return [];
+  const rows: BridgeSession[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const runId = String(row.id || row.run_id || '').trim();
+    const jobId = String(row.job_id || row.schedule_id || row.task_id || '').trim();
+    if (!runId && !jobId) continue;
+    const finishedMs = museEpochMs(row.finished_at_utc ?? row.finishedAtUtc ?? row.finished_at);
+    const startedMs = museEpochMs(row.started_at_utc ?? row.startedAtUtc ?? row.started_at);
+    const atMs = finishedMs || startedMs;
+    const tsDate = atMs ? new Date(atMs) : new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${tsDate.getUTCFullYear()}${pad(tsDate.getUTCMonth() + 1)}${pad(tsDate.getUTCDate())}_${pad(tsDate.getUTCHours())}${pad(tsDate.getUTCMinutes())}${pad(tsDate.getUTCSeconds())}`;
+    const status = String(row.status || row.state || '').trim();
+    const titleBase = String(row.title || '').trim() || t('Muse 定时运行');
+    const title = status ? `${titleBase} · ${status}` : titleBase;
+    rows.push({
+      id: jobId ? `cron_${jobId}_${stamp}` : runId,
+      bot: 'muse',
+      title,
+      messageCount: 1,
+      lastActive: atMs ? Math.floor(atMs / 1000) : 0,
+      archived: false,
+      source: 'muse',
+    });
+  }
+  return rows.sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0));
+}
+
+export async function listMuseSchedules(accountId: string): Promise<Schedule[]> {
+  const response = await museNative.gatewayRequest(accountId, '/tasks', 'GET', null);
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(t('读取 Muse 定时任务失败（HTTP {0}）。', { '0': response.status || 0 }));
+  }
+  return parseMuseSchedules(response.body);
+}
+
+export async function listMuseTaskRuns(accountId: string): Promise<BridgeSession[]> {
+  const response = await museNative.gatewayRequest(accountId, '/tasks/runs', 'GET', null);
+  if (response.status < 200 || response.status >= 300) return [];
+  return parseMuseTaskRuns(response.body);
+}
+
+export async function runMuseSchedule(accountId: string, jobId: string): Promise<void> {
+  const response = await museNative.gatewayRequest(accountId, `/tasks/${encodeURIComponent(jobId)}/run`, 'POST', '{}');
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(t('触发 Muse 定时任务失败（HTTP {0}）。', { '0': response.status || 0 }));
+  }
+}
+
+export async function deleteMuseSchedule(accountId: string, jobId: string): Promise<void> {
+  const response = await museNative.gatewayRequest(accountId, `/api/tasks/${encodeURIComponent(jobId)}`, 'DELETE', null);
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(t('删除 Muse 定时任务失败（HTTP {0}）。', { '0': response.status || 0 }));
+  }
 }

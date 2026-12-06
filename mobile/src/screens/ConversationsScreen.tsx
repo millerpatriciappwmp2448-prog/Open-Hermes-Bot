@@ -1,6 +1,6 @@
 import { t, useTranslation } from "../i18n";
-import { useEffect, useMemo, useState } from 'react';
-import { Alert, LayoutAnimation, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Animated, LayoutAnimation, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -11,7 +11,6 @@ import {
   ChatsIcon,
   CheckIcon,
   ChevronIcon,
-  CloseIcon,
   FolderIcon,
   MonitorIcon,
   PinIcon,
@@ -24,7 +23,6 @@ import {
 } from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
-import { Sheet } from '../components/Sheet';
 import { ConfirmBlock } from '../components/UI';
 import {
   departmentAccent,
@@ -68,6 +66,21 @@ export function ConversationsScreen() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [collapsed, setCollapsed] = useState<SectionState>({});
+  const menuAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!menu) {
+      menuAnim.setValue(0);
+      return;
+    }
+    menuAnim.setValue(0);
+    Animated.spring(menuAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      speed: 26,
+      bounciness: 5,
+    }).start();
+  }, [menu, menuAnim]);
 
   useEffect(() => {
     if (!focused) return;
@@ -687,317 +700,287 @@ export function ConversationsScreen() {
         }}
       />
 
-      <Sheet
+      <Modal
         visible={menu !== null}
-        onClose={closeMenu}
+        transparent
+        animationType="fade"
+        onRequestClose={closeMenu}
+        statusBarTranslucent
       >
-        {menu && confirmDelete ? (
-          <ConfirmBlock
-            title={menu.kind === 'bot' ? t('清空此会话？') : t("删除 {0}？", {"0": menu.name})}
-            message={t("将删除该会话，智能体及其记忆仍会保留。")}
-            confirmLabel={menu.kind === 'bot' ? t('清空') : t("删除")}
-            busy={deleting} error={deleteError}
-            onCancel={() => { if (!deleting) { setConfirmDelete(null); setDeleteError(''); } }}
-            onConfirm={() => {
-              if (deleting) return;
-              setDeleting(true); setDeleteError('');
-              void removeThread(menu.id).then(() => { setConfirmDelete(null); setMenu(null); })
-                .catch(error => setDeleteError(error instanceof Error ? error.message : t('无法删除服务器会话。')))
-                .finally(() => setDeleting(false));
-            }}
+        <View style={[styles.contextBackdrop, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={closeMenu}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
           />
-        ) : menu && pickingDepartment && menu.kind === 'bot' ? (
-          <View style={styles.menuSheetWrap} testID="home-bot-dept-picker">
-            <View style={styles.deptSheetHeader}>
-              <Pressable
-                style={({ pressed }) => [styles.menuCloseBtn, pressed && styles.pressed]}
-                onPress={() => setPickingDepartment(false)}
-                accessibilityRole="button"
-                accessibilityLabel={t('返回')}
-              >
-                <BackIcon size={15} color={C.text} />
-              </Pressable>
-              <View style={styles.deptSheetCopy}>
-                <Text style={styles.deptSheetTitle}>{t('调整部门')}</Text>
-                <Text style={styles.menuIdentitySub} numberOfLines={1}>{menu.name}</Text>
-              </View>
-              <Pressable
-                style={({ pressed }) => [styles.menuCloseBtn, pressed && styles.pressed]}
-                onPress={closeMenu}
-                accessibilityRole="button"
-                accessibilityLabel={t('关闭')}
-              >
-                <CloseIcon size={12} color={INK.quiet} />
-              </Pressable>
-            </View>
-            <View style={styles.menuActionCard}>
-              {[{ id: '', label: t('未分配部门') }, ...departmentChoices.map(name => ({ id: name, label: name }))].map((choice, idx) => {
-                const currentSection = sectionOf(menu);
-                const selected = choice.id ? sameDepartmentName(currentSection, choice.id) : !currentSection;
-                const accent = choice.id ? departmentAccent(choice.id) : '';
-                return (
-                  <View key={choice.id || 'unassigned'}>
-                    {idx > 0 ? <View style={styles.menuLine} /> : null}
-                    <Pressable
-                      disabled={assigningDepartment || selected}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
-                      onPress={() => void assignMenuDepartment(choice.id)}
-                      style={({ pressed }) => [styles.deptPickerRow, pressed && !selected && styles.threadPressed]}
-                    >
-                      <View
-                        style={[
-                          styles.deptPickerDot,
-                          choice.id
-                            ? { backgroundColor: accent }
-                            : { backgroundColor: INK.quiet, opacity: 0.45 },
-                        ]}
-                      />
-                      <Text style={[styles.deptPickerName, selected && styles.deptPickerNameActive]}>
-                        {choice.label}
-                      </Text>
-                      {selected ? <CheckIcon size={15} color={choice.id ? accent : C.text} /> : null}
-                    </Pressable>
-                  </View>
-                );
-              })}
-              <View style={styles.menuLine} />
-              <Pressable
-                style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
-                onPress={() => {
-                  setPickingDepartment(false);
-                  setMenu(null);
-                  navigation.navigate('Departments');
-                }}
-                accessibilityRole="button"
-              >
-                <View style={styles.menuIconBadge}>
-                  <FolderIcon size={15} color={C.text} />
+          {menu ? (
+            <Animated.View
+              style={[
+                styles.contextStage,
+                {
+                  opacity: menuAnim,
+                  transform: [
+                    { scale: menuAnim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) },
+                    { translateY: menuAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) },
+                  ],
+                },
+              ]}
+            >
+              {confirmDelete ? (
+                <View style={styles.contextConfirmCard}>
+                  <ConfirmBlock
+                    title={menu.kind === 'bot' ? t('清空此会话？') : t("删除 {0}？", {"0": menu.name})}
+                    message={t("将删除该会话，智能体及其记忆仍会保留。")}
+                    confirmLabel={menu.kind === 'bot' ? t('清空') : t("删除")}
+                    busy={deleting} error={deleteError}
+                    onCancel={() => { if (!deleting) { setConfirmDelete(null); setDeleteError(''); } }}
+                    onConfirm={() => {
+                      if (deleting) return;
+                      setDeleting(true); setDeleteError('');
+                      void removeThread(menu.id).then(() => { setConfirmDelete(null); setMenu(null); })
+                        .catch(error => setDeleteError(error instanceof Error ? error.message : t('无法删除服务器会话。')))
+                        .finally(() => setDeleting(false));
+                    }}
+                  />
                 </View>
-                <Text style={styles.menuActionLabel}>{t('管理部门…')}</Text>
-                <ChevronIcon size={13} color={INK.meta} />
-              </Pressable>
-            </View>
-          </View>
-        ) : menu ? (
-          <View style={styles.menuSheetWrap} testID="home-bot-context-menu">
-            {/* Identity Header */}
-            <View style={styles.menuIdentityHeader} testID="home-bot-menu-header">
-              <View style={styles.menuIdentityAvatar}>{faceOf(menu, 48)}</View>
-              <View style={styles.menuIdentityCopy}>
-                <View style={styles.menuIdentityTitleRow}>
-                  <Text style={styles.menuIdentityName} numberOfLines={1}>
-                    {menu.name}
-                  </Text>
-                  {(() => {
-                    const badge = threadBadge(menu);
-                    return badge ? (
-                      <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}>
-                        <Text style={[styles.platformBadgeText, { color: badge.color }]}>
-                          {badge.label}
+              ) : (
+                <View style={styles.contextWrap} testID="home-bot-context-menu">
+                  {/* Elevated native iOS conversation preview card */}
+                  <View style={styles.contextPreviewCard} testID="home-bot-menu-header">
+                    <View style={styles.contextPreviewTop}>
+                      <View style={styles.menuIdentityAvatar}>{faceOf(menu, 46)}</View>
+                      <View style={styles.menuIdentityCopy}>
+                        <View style={styles.menuIdentityTitleRow}>
+                          <Text style={styles.menuIdentityName} numberOfLines={1}>
+                            {menu.name}
+                          </Text>
+                          {(() => {
+                            const badge = threadBadge(menu);
+                            return badge ? (
+                              <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}>
+                                <Text style={[styles.platformBadgeText, { color: badge.color }]}>
+                                  {badge.label}
+                                </Text>
+                              </View>
+                            ) : null;
+                          })()}
+                          {menu.time ? <Text style={styles.contextPreviewTime}>{menu.time}</Text> : null}
+                        </View>
+                        <Text style={styles.menuIdentitySub} numberOfLines={1}>
+                          {menu.kind === 'group'
+                            ? menu.subtitle || t('多智能体群组')
+                            : [sectionOf(menu), menu.threadModel].filter(Boolean).join(' · ') || t('一个智能体，一个会话')}
                         </Text>
                       </View>
-                    ) : null;
-                  })()}
-                </View>
-                <Text style={styles.menuIdentitySub} numberOfLines={1}>
-                  {menu.kind === 'group'
-                    ? menu.subtitle || t('多智能体群组')
-                    : [
-                        sectionOf(menu),
-                        menu.threadModel,
-                      ].filter(Boolean).join(' · ') || t('一个智能体，一个会话')}
-                </Text>
-              </View>
-              <Pressable
-                style={({ pressed }) => [styles.menuCloseBtn, pressed && styles.pressed]}
-                onPress={closeMenu}
-                accessibilityRole="button"
-                accessibilityLabel={t('关闭')}
-              >
-                <CloseIcon size={12} color={INK.quiet} />
-              </Pressable>
-            </View>
-
-            {/* 3-Column Quick Action Pill Bar */}
-            <View style={styles.quickActionBar} testID="home-bot-quick-actions">
-              <Pressable
-                style={({ pressed }) => [
-                  styles.quickActionTile,
-                  menu.pinned && styles.quickActionTileActive,
-                  pressed && styles.pressed,
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => undefined);
-                  void changePin(menu.id);
-                }}
-                accessibilityRole="button"
-              >
-                <PinIcon size={18} color={menu.pinned ? C.paper : C.text} />
-                <Text
-                  style={[styles.quickActionLabel, menu.pinned && styles.quickActionLabelActive]}
-                  numberOfLines={1}
-                >
-                  {menu.pinned ? t('取消置顶') : t('置顶')}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                style={({ pressed }) => [
-                  styles.quickActionTile,
-                  menu.unread && styles.quickActionTileActive,
-                  pressed && styles.pressed,
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => undefined);
-                  if (menu.unread) markRead(menu.id);
-                  else markUnread(menu.id);
-                  setMenu(null);
-                }}
-                accessibilityRole="button"
-              >
-                {menu.unread ? (
-                  <CheckIcon size={18} color={C.paper} />
-                ) : (
-                  <UnreadIcon size={18} color={C.text} />
-                )}
-                <Text
-                  style={[styles.quickActionLabel, menu.unread && styles.quickActionLabelActive]}
-                  numberOfLines={1}
-                >
-                  {menu.unread ? t('标为已读') : t('标为未读')}
-                </Text>
-              </Pressable>
-
-              {menu.kind === 'bot' ? (
-                <Pressable
-                  style={({ pressed }) => [styles.quickActionTile, pressed && styles.pressed]}
-                  onPress={() => {
-                    const target = menu;
-                    void Haptics.selectionAsync().catch(() => undefined);
-                    setMenu(null);
-                    navigation.navigate('ChatSettings', { threadId: target.id });
-                  }}
-                  accessibilityRole="button"
-                >
-                  <SettingsIcon size={18} color={C.text} />
-                  <Text style={styles.quickActionLabel} numberOfLines={1}>
-                    {t('设置')}
-                  </Text>
-                </Pressable>
-              ) : (
-                <Pressable
-                  style={({ pressed }) => [styles.quickActionTile, pressed && styles.pressed]}
-                  onPress={() => {
-                    const target = menu;
-                    void Haptics.selectionAsync().catch(() => undefined);
-                    setMenu(null);
-                    open(target);
-                  }}
-                  accessibilityRole="button"
-                >
-                  <ChatsIcon size={18} color={C.text} />
-                  <Text style={styles.quickActionLabel} numberOfLines={1}>
-                    {t('打开')}
-                  </Text>
-                </Pressable>
-              )}
-            </View>
-
-            {/* Grouped Secondary Actions */}
-            <View style={styles.menuActionCard} testID="home-bot-menu-actions">
-              <Pressable
-                style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
-                onPress={() => {
-                  const target = menu;
-                  setMenu(null);
-                  open(target);
-                }}
-                accessibilityRole="button"
-              >
-                <View style={styles.menuIconBadge}>
-                  <ChatsIcon size={15} color={C.text} />
-                </View>
-                <Text style={styles.menuActionLabel}>
-                  {menu.kind === 'group' ? t('进入群聊') : t('进入对话')}
-                </Text>
-                <ChevronIcon size={13} color={INK.meta} />
-              </Pressable>
-
-              {menu.kind === 'bot' ? (
-                <>
-                  <View style={styles.menuActionDivider} />
-                  <Pressable
-                    style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
-                    onPress={() => setPickingDepartment(true)}
-                    accessibilityRole="button"
-                  >
-                    <View style={styles.menuIconBadge}>
-                      <FolderIcon size={15} color={C.text} />
                     </View>
-                    <Text style={styles.menuActionLabel}>{t('调整部门')}</Text>
-                    <View style={styles.menuDeptValue}>
-                      {sectionOf(menu) ? (
-                        <View
-                          style={[
-                            styles.menuDeptDot,
-                            { backgroundColor: departmentAccent(sectionOf(menu)) },
-                          ]}
-                        />
-                      ) : null}
-                      <Text style={styles.menuActionValue} numberOfLines={1}>
-                        {sectionOf(menu) || t('未分配部门')}
+                    {menu.preview ? (
+                      <Text style={styles.contextPreviewSnippet} numberOfLines={2}>
+                        {menu.preview}
                       </Text>
-                    </View>
-                    <ChevronIcon size={13} color={INK.meta} />
-                  </Pressable>
+                    ) : null}
+                  </View>
 
-                  <View style={styles.menuActionDivider} />
-                  <Pressable
-                    style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
-                    onPress={() => {
-                      const target = menu;
-                      setMenu(null);
-                      navigation.navigate('ComputerViewer', { threadId: target.id });
-                    }}
-                    accessibilityRole="button"
-                  >
-                    <View style={styles.menuIconBadge}>
-                      <MonitorIcon size={15} color={C.text} />
+                  {/* Native iOS .contextMenu popover (label left, monochrome icon right) */}
+                  {pickingDepartment && menu.kind === 'bot' ? (
+                    <View style={styles.contextPopover} testID="home-bot-dept-picker">
+                      <Pressable
+                        style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                        onPress={() => setPickingDepartment(false)}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('返回')}
+                      >
+                        <View style={styles.contextBackRow}>
+                          <BackIcon size={14} color={C.text} />
+                          <Text style={styles.contextBackLabel}>{t('调整部门')}</Text>
+                        </View>
+                      </Pressable>
+                      <View style={styles.contextSectionGap} />
+                      {[{ id: '', label: t('未分配部门') }, ...departmentChoices.map(name => ({ id: name, label: name }))].map((choice, idx) => {
+                        const currentSection = sectionOf(menu);
+                        const selected = choice.id ? sameDepartmentName(currentSection, choice.id) : !currentSection;
+                        const accent = choice.id ? departmentAccent(choice.id) : '';
+                        return (
+                          <View key={choice.id || 'unassigned'}>
+                            {idx > 0 ? <View style={styles.contextRowDivider} /> : null}
+                            <Pressable
+                              disabled={assigningDepartment || selected}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected }}
+                              onPress={() => void assignMenuDepartment(choice.id)}
+                              style={({ pressed }) => [styles.contextRow, pressed && !selected && styles.contextRowPressed]}
+                            >
+                              <View style={styles.contextDeptLeft}>
+                                <View
+                                  style={[
+                                    styles.deptPickerDot,
+                                    choice.id
+                                      ? { backgroundColor: accent }
+                                      : { backgroundColor: INK.quiet, opacity: 0.45 },
+                                  ]}
+                                />
+                                <Text style={[styles.contextRowLabel, selected && styles.deptPickerNameActive]} numberOfLines={1}>
+                                  {choice.label}
+                                </Text>
+                              </View>
+                              {selected ? <CheckIcon size={16} color={choice.id ? accent : C.text} /> : null}
+                            </Pressable>
+                          </View>
+                        );
+                      })}
+                      <View style={styles.contextSectionGap} />
+                      <Pressable
+                        style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                        onPress={() => {
+                          setPickingDepartment(false);
+                          setMenu(null);
+                          navigation.navigate('Departments');
+                        }}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.contextRowLabel}>{t('管理部门…')}</Text>
+                        <FolderIcon size={17} color={C.text} />
+                      </Pressable>
                     </View>
-                    <Text style={styles.menuActionLabel}>{t('远程电脑画面')}</Text>
-                    <ChevronIcon size={13} color={INK.meta} />
-                  </Pressable>
-                </>
-              ) : null}
-            </View>
+                  ) : (
+                    <View style={styles.contextPopover} testID="home-bot-menu-actions">
+                      <Pressable
+                        testID="home-bot-action-pin"
+                        style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => undefined);
+                          void changePin(menu.id);
+                        }}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.contextRowLabel}>
+                          {menu.pinned ? t('取消置顶') : t('置顶')}
+                        </Text>
+                        <PinIcon size={17} color={menu.pinned ? C.paper : C.text} />
+                      </Pressable>
 
-            {/* Isolated Red Danger Card */}
-            <View style={styles.menuDangerCard} testID="home-bot-menu-danger">
-              <Pressable
-                style={({ pressed }) => [styles.menuActionRow, pressed && styles.threadPressed]}
-                onPress={() => {
-                  if (Haptics.notificationAsync && Haptics.NotificationFeedbackType?.Warning) {
-                    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
-                  } else {
-                    void Haptics.selectionAsync?.().catch(() => undefined);
-                  }
-                  setDeleteError('');
-                  setConfirmDelete(menu);
-                }}
-                accessibilityRole="button"
-              >
-                <View style={styles.menuDangerBadge}>
-                  <TrashIcon size={15} color={C.red} />
+                      <View style={styles.contextRowDivider} />
+                      <Pressable
+                        testID="home-bot-action-read"
+                        style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => undefined);
+                          if (menu.unread) markRead(menu.id);
+                          else markUnread(menu.id);
+                          setMenu(null);
+                        }}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.contextRowLabel}>
+                          {menu.unread ? t('标为已读') : t('标为未读')}
+                        </Text>
+                        {menu.unread ? (
+                          <CheckIcon size={17} color={C.text} />
+                        ) : (
+                          <UnreadIcon size={17} color={C.text} />
+                        )}
+                      </Pressable>
+
+                      {menu.kind === 'bot' ? (
+                        <>
+                          <View style={styles.contextRowDivider} />
+                          <Pressable
+                            testID="home-bot-action-department"
+                            style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                            onPress={() => {
+                              void Haptics.selectionAsync().catch(() => undefined);
+                              setPickingDepartment(true);
+                            }}
+                            accessibilityRole="button"
+                          >
+                            <View style={styles.contextLabelCol}>
+                              <Text style={styles.contextRowLabel}>{t('调整部门')}</Text>
+                              <Text style={styles.contextRowSub} numberOfLines={1}>
+                                {sectionOf(menu) || t('未分配部门')}
+                              </Text>
+                            </View>
+                            <FolderIcon size={17} color={C.text} />
+                          </Pressable>
+
+                          <View style={styles.contextRowDivider} />
+                          <Pressable
+                            testID="home-bot-action-settings"
+                            style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                            onPress={() => {
+                              const target = menu;
+                              void Haptics.selectionAsync().catch(() => undefined);
+                              setMenu(null);
+                              navigation.navigate('ChatSettings', { threadId: target.id });
+                            }}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.contextRowLabel}>{t('聊天设置')}</Text>
+                            <SettingsIcon size={17} color={C.text} />
+                          </Pressable>
+
+                          <View style={styles.contextRowDivider} />
+                          <Pressable
+                            testID="home-bot-action-computer"
+                            style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                            onPress={() => {
+                              const target = menu;
+                              void Haptics.selectionAsync().catch(() => undefined);
+                              setMenu(null);
+                              navigation.navigate('ComputerViewer', { threadId: target.id });
+                            }}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.contextRowLabel}>{t('远程电脑画面')}</Text>
+                            <MonitorIcon size={17} color={C.text} />
+                          </Pressable>
+                        </>
+                      ) : (
+                        <>
+                          <View style={styles.contextRowDivider} />
+                          <Pressable
+                            style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                            onPress={() => {
+                              const target = menu;
+                              setMenu(null);
+                              open(target);
+                            }}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.contextRowLabel}>{t('进入群聊')}</Text>
+                            <ChatsIcon size={17} color={C.text} />
+                          </Pressable>
+                        </>
+                      )}
+
+                      <View style={styles.contextSectionGap} />
+                      <View testID="home-bot-menu-danger">
+                        <Pressable
+                          style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                          onPress={() => {
+                            if (Haptics.notificationAsync && Haptics.NotificationFeedbackType?.Warning) {
+                              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
+                            } else {
+                              void Haptics.selectionAsync?.().catch(() => undefined);
+                            }
+                            setDeleteError('');
+                            setConfirmDelete(menu);
+                          }}
+                          accessibilityRole="button"
+                        >
+                          <Text style={styles.contextDangerLabel}>
+                            {menu.kind === 'bot' ? t('清除对话') : t('删除')}
+                          </Text>
+                          <TrashIcon size={17} color={C.red} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  )}
                 </View>
-                <Text style={styles.menuDangerLabel}>
-                  {menu.kind === 'bot' ? t('清除对话') : t('删除')}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
-      </Sheet>
+              )}
+            </Animated.View>
+          ) : null}
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1290,145 +1273,155 @@ const useStyles = themedStyles(({ C, INK }) => ({
   threadPreviewTyping: { color: C.blue, fontWeight: '500' },
   none: { color: INK.quiet, fontSize: 12, padding: 12 },
 
-  menuBody: { paddingTop: 14, paddingHorizontal: 12 },
-  menuCard: { borderRadius: 13, backgroundColor: C.cardRaised, overflow: 'hidden' },
-  menuLine: { height: 1, backgroundColor: C.hairline },
-  menuSheetWrap: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 10 },
-  menuIdentityHeader: {
+  contextBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+    backgroundColor: C.scrim,
+  },
+  contextStage: {
+    width: '100%',
+    alignItems: 'center',
+  },
+  contextWrap: {
+    width: '100%',
+    maxWidth: 360,
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  contextConfirmCard: {
+    width: '100%',
+    maxWidth: 340,
+    borderRadius: 18,
+    backgroundColor: C.cardRaised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.hairline,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.24,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 10,
+  },
+  contextPreviewCard: {
+    width: '100%',
+    borderRadius: 20,
+    backgroundColor: C.cardRaised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.hairline,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 8,
+  },
+  contextPreviewTop: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingBottom: 14,
+  },
+  contextPreviewTime: {
+    marginLeft: 'auto',
+    fontSize: 11.5,
+    color: INK.meta,
+    fontVariant: ['tabular-nums'],
+  },
+  contextPreviewSnippet: {
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: C.text2,
+    paddingTop: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: C.hairline,
   },
   menuIdentityAvatar: {
-    width: 48,
-    height: 48,
+    width: 46,
+    height: 46,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  menuIdentityCopy: { flex: 1, minWidth: 0, gap: 3 },
+  menuIdentityCopy: { flex: 1, minWidth: 0, gap: 2 },
   menuIdentityTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   menuIdentityName: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '700',
     color: C.text,
-    letterSpacing: -0.3,
+    letterSpacing: -0.25,
     flexShrink: 1,
   },
-  menuIdentitySub: { fontSize: 12.5, color: INK.quiet },
-  menuCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: C.hover,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  deptSheetHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingBottom: 14,
-  },
-  deptSheetCopy: { flex: 1, minWidth: 0, gap: 1 },
-  deptSheetTitle: { fontSize: 16.5, fontWeight: '700', color: C.text, letterSpacing: -0.2 },
-  quickActionBar: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 12,
-  },
-  quickActionTile: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 13,
-    paddingHorizontal: 8,
-    borderRadius: 16,
+  menuIdentitySub: { fontSize: 12, color: INK.quiet },
+  contextPopover: {
+    width: 262,
+    borderRadius: 14,
     backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.hairline,
-  },
-  quickActionTileActive: {
-    borderColor: C.paper,
-    backgroundColor: C.hover,
-  },
-  quickActionLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: C.text,
-  },
-  quickActionLabelActive: {
-    color: C.paper,
-  },
-  menuActionCard: {
-    borderRadius: 16,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: C.hairline,
     overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.24,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 10,
   },
-  menuDangerCard: {
-    marginTop: 10,
-    borderRadius: 16,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.hairline,
-    overflow: 'hidden',
-  },
-  menuActionRow: {
+  contextRow: {
+    minHeight: 45,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
   },
-  menuIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: C.hover,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  menuDangerBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: 'rgba(229, 72, 77, 0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  menuActionLabel: {
+  contextRowPressed: { backgroundColor: C.hover },
+  contextRowLabel: {
     flex: 1,
-    fontSize: 15.5,
-    fontWeight: '500',
+    fontSize: 16,
+    fontWeight: '400',
     color: C.text,
+    letterSpacing: -0.2,
   },
-  menuDangerLabel: {
+  contextLabelCol: {
     flex: 1,
-    fontSize: 15.5,
-    fontWeight: '600',
+    minWidth: 0,
+    gap: 1,
+  },
+  contextRowSub: {
+    fontSize: 11.5,
+    color: INK.quiet,
+  },
+  contextDangerLabel: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: '400',
     color: C.red,
+    letterSpacing: -0.2,
   },
-  menuActionDivider: {
-    height: 1,
-    marginLeft: 58,
+  contextBackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  contextBackLabel: {
+    fontSize: 15.5,
+    fontWeight: '600',
+    color: C.text,
+  },
+  contextDeptLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minWidth: 0,
+  },
+  contextRowDivider: {
+    height: StyleSheet.hairlineWidth,
     backgroundColor: C.hairline,
   },
-  menuDeptValue: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    maxWidth: 130,
-  },
-  menuDeptDot: {
-    width: 7,
+  contextSectionGap: {
     height: 7,
-    borderRadius: 3.5,
-  },
-  menuActionValue: {
-    fontSize: 13,
-    color: INK.quiet,
+    backgroundColor: C.field,
   },
 }));

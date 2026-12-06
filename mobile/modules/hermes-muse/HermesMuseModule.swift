@@ -390,9 +390,7 @@ public final class HermesMuseModule: Module {
   private var gatewayTickets: [String: MuseGatewayTicket] = [:]
   private var cachedQuotaActionId: String?
   private let gatewayPool = MuseGatewayPool()
-  private var subscriptionTasks: [String: Task<Void, Never>] = [:]
-  private var subscriptionAccounts: [String: String] = [:]
-  private var subscriptionGenerations: [String: Int] = [:]
+  private let subscriptionRegistry = MuseSubscriptionRegistry()
   private var activeAccountId: String?
   private var activeLoginStoreId: String?
   private lazy var accountSession: URLSession = {
@@ -540,24 +538,28 @@ public final class HermesMuseModule: Module {
     }
 
     AsyncFunction("gatewayStream") { (accountId: String, path: String, method: String, body: String?, requestId: String) async throws -> [String: Any] in
-      return try await self.gateway(accountId: accountId, path: path, method: method, body: body, requestId: requestId, timeoutSeconds: 30)
+      return try await self.streamGateway(accountId: accountId, path: path, method: method, body: body, requestId: requestId, timeoutSeconds: 30)
     }
 
     AsyncFunction("startChatSubscription") { (accountId: String, subscriptionId: String) async throws -> Void in
       guard !accountId.isEmpty, !subscriptionId.isEmpty else { throw self.error("Missing Muse subscription identity", 400) }
       let gw = await self.gatewayPool.gateway(for: accountId)
-      if self.subscriptionTasks[subscriptionId] != nil {
-        let active = await gw.hasActiveSubscription(id: subscriptionId)
-        if active { return }
+      let active = await gw.hasActiveSubscription(id: subscriptionId)
+      if active { return }
+      // Coalesce concurrent callers (e.g. history pre-warm + user send) on the same in-flight
+      // subscription gate instead of cancelling the first task and raising Swift.CancellationError.
+      if let existingGate = await self.subscriptionRegistry.existingGate(id: subscriptionId, accountId: accountId) {
+        let pending = await existingGate.isPending()
+        if pending {
+          try await existingGate.wait(timeoutSeconds: 38, stageProvider: { await gw.currentConnectStage() })
+          return
+        }
       }
-      self.subscriptionTasks.removeValue(forKey: subscriptionId)?.cancel()
-      let generation = (self.subscriptionGenerations[subscriptionId] ?? 0) + 1
-      self.subscriptionGenerations[subscriptionId] = generation
-      self.subscriptionAccounts[subscriptionId] = accountId
 
       let subscribeBody = "{\"capabilities\":[\"hotel_results\",\"chat_cancel\",\"delta_stream\",\"custom_reactions\",\"custom_reactions_facebook_thumbs_up_v1\"]}"
       let readyGate = MuseAsyncGate()
       let subState = MuseSubscriptionState()
+      let generation = await self.subscriptionRegistry.nextGeneration(id: subscriptionId)
 
       let task = Task { [weak self] in
         guard let self else { await readyGate.fail(MuseError(message: "Muse module released")); return }
@@ -582,8 +584,11 @@ public final class HermesMuseModule: Module {
             let nsError = error as NSError
             let hadSubscribed = await subState.didSubscribe()
             let retry = await subState.incrementRetries()
-            if retry == 1 && !hadSubscribed {
-              await readyGate.fail(error)
+            if !hadSubscribed {
+              let cleanError: Error = (error is CancellationError)
+                ? MuseError(message: "Muse 实时通道连接被中断，请重试。")
+                : error
+              await readyGate.fail(cleanError)
             }
             if nsError.code == 401 || nsError.code == 403 || nsError.code == 412 {
               let payload = try? JSONSerialization.data(withJSONObject: ["type": "subscription.error", "error": error.localizedDescription])
@@ -605,22 +610,17 @@ public final class HermesMuseModule: Module {
             try? await Task.sleep(nanoseconds: delayNs)
           }
         }
-        await readyGate.fail(CancellationError())
-        if self.subscriptionGenerations[subscriptionId] == generation {
-          self.subscriptionTasks.removeValue(forKey: subscriptionId)
-          self.subscriptionAccounts.removeValue(forKey: subscriptionId)
-        }
+        await readyGate.fail(MuseError(message: "Muse 实时通道已重新初始化，请重试。"))
+        await self.subscriptionRegistry.clearIfGeneration(id: subscriptionId, generation: generation)
       }
-      self.subscriptionTasks[subscriptionId] = task
+      await self.subscriptionRegistry.register(id: subscriptionId, accountId: accountId, generation: generation, task: task, readyGate: readyGate)
       // Wait until the persistent Noise socket is connected and /chat/subscribe is acknowledged
       // so the immediate /chat/stream request never races ahead of the event listener.
-      try await readyGate.wait(timeoutSeconds: 22)
+      try await readyGate.wait(timeoutSeconds: 38, stageProvider: { await gw.currentConnectStage() })
     }
 
     AsyncFunction("stopChatSubscription") { (subscriptionId: String) async -> Void in
-      self.subscriptionTasks.removeValue(forKey: subscriptionId)?.cancel()
-      let accountId = self.subscriptionAccounts.removeValue(forKey: subscriptionId)
-      self.subscriptionGenerations[subscriptionId] = (self.subscriptionGenerations[subscriptionId] ?? 0) + 1
+      let accountId = await self.subscriptionRegistry.remove(id: subscriptionId)
       if let accountId {
         let gw = await self.gatewayPool.gateway(for: accountId)
         await gw.cancelSubscription(id: subscriptionId)
@@ -741,12 +741,7 @@ public final class HermesMuseModule: Module {
     }
 
     AsyncFunction("signOut") { (accountId: String, storeId: String?) async -> Void in
-      let ids = self.subscriptionAccounts.filter { $0.value == accountId }.map { $0.key }
-      for id in ids {
-        self.subscriptionTasks.removeValue(forKey: id)?.cancel()
-        self.subscriptionAccounts.removeValue(forKey: id)
-        self.subscriptionGenerations[id] = (self.subscriptionGenerations[id] ?? 0) + 1
-      }
+      await self.subscriptionRegistry.removeAll(forAccount: accountId)
       await self.cookieMutationGate.acquire()
       self.clearGatewayTicket(for: accountId)
       await self.gatewayPool.reset(accountId: accountId)
@@ -765,10 +760,7 @@ public final class HermesMuseModule: Module {
 
   private func error(_ message: String, _ code: Int) -> NSError { NSError(domain: "HermesMuse", code: code, userInfo: [NSLocalizedDescriptionKey: message]) }
   private func stopAllSubscriptions() {
-    for task in subscriptionTasks.values { task.cancel() }
-    subscriptionTasks.removeAll()
-    subscriptionAccounts.removeAll()
-    subscriptionGenerations.removeAll()
+    Task { await self.subscriptionRegistry.removeAll() }
   }
   private static let museUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
   private func applyMuseRequestHeaders(_ request: inout URLRequest, cookieHeader: String, accept: String = "application/json", contentType: String? = "application/json", refererPath: String = "/") {
@@ -974,11 +966,11 @@ public final class HermesMuseModule: Module {
     await wakeVm(accountId: accountId, vmId: nil, retryCount: 0)
 
     for attempt in 0..<2 {
-      if Task.isCancelled { throw CancellationError() }
+      if Task.isCancelled { throw MuseError(message: "Muse 连接请求已取消，请重试。") }
       var sawWakingVm = false
       for body in leaseBodies {
         do {
-          let lease = try await http(accountId: accountId, path: "/api/hatch/lease-vm", method: "POST", body: body, timeoutInterval: 15)
+          let lease = try await http(accountId: accountId, path: "/api/hatch/lease-vm", method: "POST", body: body, timeoutInterval: 12)
           let statusCode = lease["status"] as? Int ?? 0
           let rawBody = lease["body"] as? String ?? "{}"
           if statusCode == 401 || statusCode == 403 {
@@ -999,8 +991,10 @@ public final class HermesMuseModule: Module {
           let status = firstString(nested, keys: ["status", "state", "vmState", "vm_state"]).lowercased()
           let candidateName = firstString(nested, keys: ["vmName", "vm_name", "name"])
           var candidateGateway = firstString(nested, keys: ["gatewayUrl", "gateway_url", "vmAddress", "vm_address", "vmHostname", "vm_hostname", "hostname", "url", "endpoint"])
-          let explicitId = firstString(nested, keys: ["vmId", "vm_id", "id"])
-          let candidateId = explicitId.isEmpty ? (Self.vmId(candidateGateway) ?? candidateName) : explicitId
+          let explicitVmId = firstString(nested, keys: ["vmId", "vm_id"])
+          let candidateId = !explicitVmId.isEmpty
+            ? explicitVmId
+            : (Self.vmId(candidateGateway) ?? (candidateName.isEmpty ? firstString(nested, keys: ["id"]) : candidateName))
           if candidateGateway.isEmpty, !candidateId.isEmpty {
             candidateGateway = "wss://\(candidateId).metaaivm.com"
           }
@@ -1036,7 +1030,7 @@ public final class HermesMuseModule: Module {
         break
       }
       if attempt < 1 {
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
       }
     }
     guard ready, !gatewayUrl.isEmpty, !vmId.isEmpty else {
@@ -1044,7 +1038,7 @@ public final class HermesMuseModule: Module {
     }
     var tokenPayload: [String: Any] = ["vmAddress": gatewayUrl, "vmName": vmName]
     if forceRefresh { tokenPayload["force_refresh"] = true }
-    let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(tokenPayload), timeoutInterval: 15)
+    let token = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(tokenPayload), timeoutInterval: 12)
     let tokenStatus = token["status"] as? Int ?? 0
     if tokenStatus == 401 || tokenStatus == 403 {
       throw error("Muse 登录已过期（HTTP \(tokenStatus)），请重新登录账号。", tokenStatus)
@@ -1055,7 +1049,7 @@ public final class HermesMuseModule: Module {
     let auth = firstString(tokenDicts, keys: ["token", "accessToken", "access_token", "gatewayToken", "gateway_token"])
     guard !auth.isEmpty else { throw error("Muse gateway token unavailable", 502) }
     var notary = firstString(tokenDicts, keys: ["notary_token", "notaryToken"])
-    if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: Self.jsonString(["vmName": vmName]), timeoutInterval: 10) {
+    if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: Self.jsonString(["vmName": vmName]), timeoutInterval: 6) {
       if (fallback["status"] as? Int ?? 0) >= 200 && (fallback["status"] as? Int ?? 0) < 300 {
         let fallbackObj = (try? json(fallback["body"] as? String ?? "{}")) ?? [:]
         notary = firstString([fallbackObj["data"] as? [String: Any], fallbackObj].compactMap { $0 }, keys: ["notary_token", "notaryToken"])
@@ -1072,7 +1066,7 @@ public final class HermesMuseModule: Module {
       payload["vm_id"] = vmId
       payload["vmId"] = vmId
     }
-    _ = try? await http(accountId: accountId, path: "/api/hatch/vm/wake", method: "POST", body: Self.jsonString(payload), timeoutInterval: 8)
+    _ = try? await http(accountId: accountId, path: "/api/hatch/vm/wake", method: "POST", body: Self.jsonString(payload), timeoutInterval: 5)
   }
   private func resolveTicket(accountId: String, forceRefresh: Bool) async throws -> MuseGatewayTicket {
     if !forceRefresh, let cached = cachedGatewayTicket(for: accountId) {
@@ -1109,6 +1103,32 @@ public final class HermesMuseModule: Module {
       }
     )
   }
+  private func streamGateway(accountId: String, path: String, method: String, body: String?, requestId: String, timeoutSeconds: UInt64 = 30) async throws -> [String: Any] {
+    guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
+    guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
+    guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
+    let gw = await gatewayPool.gateway(for: accountId)
+    let result = try await gw.streamRequest(
+      socketUrl: gatewaySocketUrl,
+      userAgent: Self.museUserAgent,
+      path: path,
+      method: method,
+      body: body ?? "{}",
+      ackTimeoutSeconds: timeoutSeconds,
+      fetchTicket: { [weak self] force in
+        guard let self else { throw MuseError(message: "Muse module released") }
+        return try await self.resolveTicket(accountId: accountId, forceRefresh: force)
+      },
+      onWake: { [weak self] vmId in
+        guard let self else { return }
+        await self.wakeVm(accountId: accountId, vmId: vmId, retryCount: 1)
+      },
+      onLine: { [weak self] line in
+        self?.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": requestId, "line": line])
+      }
+    )
+    return ["status": result.status, "body": result.body]
+  }
   private func gateway(accountId: String, path: String, method: String, body: String?, requestId: String?, timeoutSeconds: UInt64 = 20) async throws -> [String: Any] {
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
@@ -1116,7 +1136,7 @@ public final class HermesMuseModule: Module {
     let gw = await gatewayPool.gateway(for: accountId)
     var lastError: Error?
     for attempt in 0..<2 {
-      if Task.isCancelled { throw CancellationError() }
+      if Task.isCancelled { throw MuseError(message: "Muse 请求已取消。") }
       do {
         let result = try await gw.unaryRequest(
           socketUrl: gatewaySocketUrl,
@@ -1146,11 +1166,19 @@ public final class HermesMuseModule: Module {
         let nsError = error as NSError
         // Do not retry explicit auth failures, CVM owner verification failures, or task cancellations.
         if Task.isCancelled || nsError.code == 401 || nsError.code == 403 || nsError.code == 412 { throw error }
-        clearGatewayTicket(for: accountId)
-        await gw.disconnect(reason: "retry")
+        // Never tear down a healthy active subscription socket on a single unary stream timeout.
+        let isStreamTimeout = error.localizedDescription.contains("response timed out")
+        let socketAlive = await gw.isSocketAlive()
+        if isStreamTimeout && socketAlive {
+          throw error
+        }
+        if !socketAlive {
+          clearGatewayTicket(for: accountId)
+          await gw.disconnect(reason: "retry")
+        }
         if attempt == 0 {
           await wakeVm(accountId: accountId, vmId: nil, retryCount: 1)
-          try? await Task.sleep(nanoseconds: 1_000_000_000)
+          try? await Task.sleep(nanoseconds: 800_000_000)
           continue
         }
         throw error
@@ -1408,9 +1436,130 @@ private actor MuseSubscriptionState {
   }
 }
 
+private actor MuseSubscriptionRegistry {
+  private struct Entry {
+    let accountId: String
+    let generation: Int
+    let task: Task<Void, Never>
+    let readyGate: MuseAsyncGate
+  }
+
+  private var entries: [String: Entry] = [:]
+  private var generations: [String: Int] = [:]
+
+  func existingGate(id: String, accountId: String) -> MuseAsyncGate? {
+    guard let entry = entries[id], entry.accountId == accountId, !entry.task.isCancelled else { return nil }
+    return entry.readyGate
+  }
+
+  func nextGeneration(id: String) -> Int {
+    let next = (generations[id] ?? 0) + 1
+    generations[id] = next
+    return next
+  }
+
+  func register(id: String, accountId: String, generation: Int, task: Task<Void, Never>, readyGate: MuseAsyncGate) {
+    if let old = entries.removeValue(forKey: id) {
+      old.task.cancel()
+    }
+    entries[id] = Entry(accountId: accountId, generation: generation, task: task, readyGate: readyGate)
+  }
+
+  func clearIfGeneration(id: String, generation: Int) {
+    if entries[id]?.generation == generation {
+      entries.removeValue(forKey: id)
+    }
+  }
+
+  func remove(id: String) -> String? {
+    generations[id] = (generations[id] ?? 0) + 1
+    guard let entry = entries.removeValue(forKey: id) else { return nil }
+    entry.task.cancel()
+    return entry.accountId
+  }
+
+  func removeAll(forAccount accountId: String) {
+    let ids = entries.filter { $0.value.accountId == accountId }.map { $0.key }
+    for id in ids {
+      generations[id] = (generations[id] ?? 0) + 1
+      entries.removeValue(forKey: id)?.task.cancel()
+    }
+  }
+
+  func removeAll() {
+    for (id, entry) in entries {
+      generations[id] = (generations[id] ?? 0) + 1
+      entry.task.cancel()
+    }
+    entries.removeAll()
+  }
+}
+
+private final class MuseWebSocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+  struct Snapshot: Sendable {
+    let didOpen: Bool
+    let closeCode: Int
+    let closeReason: String
+    let httpStatus: Int
+    let completeError: String
+  }
+
+  private let lock = NSLock()
+  private var didOpen = false
+  private var closeCode = 0
+  private var closeReason = ""
+  private var httpStatus = 0
+  private var completeError = ""
+  private let onOpenCallback: (@Sendable () -> Void)?
+
+  init(onOpen: (@Sendable () -> Void)? = nil) {
+    self.onOpenCallback = onOpen
+    super.init()
+  }
+
+  func snapshot() -> Snapshot {
+    lock.lock()
+    defer { lock.unlock() }
+    return Snapshot(didOpen: didOpen, closeCode: closeCode, closeReason: closeReason, httpStatus: httpStatus, completeError: completeError)
+  }
+
+  func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+    lock.lock()
+    didOpen = true
+    lock.unlock()
+    onOpenCallback?()
+  }
+
+  func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+    let reasonText = reason.flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    lock.lock()
+    self.closeCode = closeCode.rawValue
+    self.closeReason = String(reasonText.prefix(100))
+    lock.unlock()
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+    let desc = error?.localizedDescription ?? ""
+    lock.lock()
+    if status > 0 { httpStatus = status }
+    if !desc.isEmpty { completeError = desc }
+    lock.unlock()
+  }
+}
+
 private actor MuseAsyncGate {
   private var settled: Result<Void, Error>?
   private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+  func isPending() -> Bool {
+    settled == nil
+  }
+
+  func hasFailed() -> Bool {
+    if case .failure = settled { return true }
+    return false
+  }
 
   func succeed() {
     guard settled == nil else { return }
@@ -1433,7 +1582,7 @@ private actor MuseAsyncGate {
     waiter.resume(throwing: error)
   }
 
-  func wait(timeoutSeconds: UInt64) async throws {
+  func wait(timeoutSeconds: UInt64, stageProvider: (@Sendable () async -> String)? = nil) async throws {
     if let settled {
       try settled.get()
       return
@@ -1442,7 +1591,16 @@ private actor MuseAsyncGate {
     let timeoutTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
       guard !Task.isCancelled else { return }
-      await self?.resumeWaiter(id, with: MuseError(message: "Muse 实时通道连接超时，请检查网络或代理设置。"))
+      let stage: String
+      if let stageProvider {
+        stage = await stageProvider()
+      } else {
+        stage = ""
+      }
+      let msg = stage.isEmpty
+        ? "Muse 实时通道连接超时，请检查网络或代理设置。"
+        : "Muse 实时通道连接超时（阶段：\(stage)），请检查网络或代理设置。"
+      await self?.resumeWaiter(id, with: MuseError(message: msg))
     }
     defer { timeoutTask.cancel() }
     try await withTaskCancellationHandler {
@@ -1454,7 +1612,7 @@ private actor MuseAsyncGate {
         }
       }
     } onCancel: {
-      Task { await self.resumeWaiter(id, with: CancellationError()) }
+      Task { await self.resumeWaiter(id, with: MuseError(message: "Muse 连接等待已取消，请重试。")) }
     }
   }
 }
@@ -1498,12 +1656,21 @@ private actor MusePersistentGateway {
     var lineBuffer = Data()
     var ackNotified = false
     let isSubscription: Bool
+    let resolveOnFirstAck: Bool
     let onLine: (@Sendable (String) -> Void)?
     let onAck: (@Sendable () -> Void)?
     var finish: CheckedContinuation<(status: Int, body: String), Error>?
+    var timeoutTask: Task<Void, Never>?
 
-    init(isSubscription: Bool, onLine: (@Sendable (String) -> Void)?, onAck: (@Sendable () -> Void)?, finish: CheckedContinuation<(status: Int, body: String), Error>?) {
+    init(
+      isSubscription: Bool,
+      resolveOnFirstAck: Bool,
+      onLine: (@Sendable (String) -> Void)?,
+      onAck: (@Sendable () -> Void)?,
+      finish: CheckedContinuation<(status: Int, body: String), Error>?
+    ) {
       self.isSubscription = isSubscription
+      self.resolveOnFirstAck = resolveOnFirstAck
       self.onLine = onLine
       self.onAck = onAck
       self.finish = finish
@@ -1512,6 +1679,7 @@ private actor MusePersistentGateway {
 
   private var socket: URLSessionWebSocketTask?
   private var session: URLSession?
+  private var socketDelegate: MuseWebSocketDelegate?
   private var sendCipher: MuseCipher?
   private var recvCipher: MuseCipher?
   private var activeVmId: String?
@@ -1525,9 +1693,23 @@ private actor MusePersistentGateway {
   private var sendChain: Task<Void, Never>?
   private var lastActivityAt: Date = Date()
   private var generation: Int = 0
+  private var connectStage: String = "准备连接"
 
   private static func encodeQueryValue(_ value: String) -> String {
     value.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? value
+  }
+
+  func currentConnectStage() -> String {
+    connectStage
+  }
+
+  private func setConnectStage(_ stage: String) {
+    connectStage = stage
+  }
+
+  func isSocketAlive() -> Bool {
+    guard socket != nil, sendCipher != nil, recvCipher != nil else { return false }
+    return Date().timeIntervalSince(lastActivityAt) <= 75
   }
 
   func hasActiveSubscription(id: String) -> Bool {
@@ -1539,10 +1721,12 @@ private actor MusePersistentGateway {
   func cancelSubscription(id: String) {
     guard let streamId = subscriptionStreams.removeValue(forKey: id),
           let pending = streams.removeValue(forKey: streamId) else { return }
+    pending.timeoutTask?.cancel()
+    pending.timeoutTask = nil
     sendReset(streamId: streamId)
     let cont = pending.finish
     pending.finish = nil
-    cont?.resume(throwing: CancellationError())
+    cont?.resume(throwing: MuseError(message: "Muse 订阅通道已关闭。"))
   }
 
   func disconnect(reason: String) {
@@ -1564,6 +1748,7 @@ private actor MusePersistentGateway {
     let oldSession = session
     socket = nil
     session = nil
+    socketDelegate = nil
     sendCipher = nil
     recvCipher = nil
     activeVmId = nil
@@ -1575,6 +1760,8 @@ private actor MusePersistentGateway {
     oldSession?.invalidateAndCancel()
     let err = MuseError(message: "Muse gateway disconnected (\(reason))")
     for pending in pendingList {
+      pending.timeoutTask?.cancel()
+      pending.timeoutTask = nil
       let cont = pending.finish
       pending.finish = nil
       cont?.resume(throwing: err)
@@ -1598,8 +1785,15 @@ private actor MusePersistentGateway {
       disconnect(reason: "force-refresh")
     }
     if let existingConnect = connectTask {
-      try await existingConnect.value
-      return
+      do {
+        try await existingConnect.value
+        return
+      } catch is CancellationError {
+        // Another caller reset the connection mid-flight; start fresh below if needed.
+        if socket != nil, sendCipher != nil, recvCipher != nil { return }
+      } catch {
+        throw error
+      }
     }
     let task = Task<Void, Error> {
       try await self.performConnect(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
@@ -1608,6 +1802,9 @@ private actor MusePersistentGateway {
     do {
       try await task.value
       if connectTask == task { connectTask = nil }
+    } catch is CancellationError {
+      if connectTask == task { connectTask = nil }
+      throw MuseError(message: "Muse 网关连接已重置，请重试。")
     } catch {
       if connectTask == task { connectTask = nil }
       throw error
@@ -1620,6 +1817,7 @@ private actor MusePersistentGateway {
     forceRefresh: Bool,
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws {
+    connectStage = "唤醒并申请云端 VM"
     let ticket = try await fetchTicket(forceRefresh)
     var queryPairs = [
       "vm_id=\(Self.encodeQueryValue(ticket.vmId))",
@@ -1642,6 +1840,7 @@ private actor MusePersistentGateway {
     request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
     request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
     if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
+    connectStage = "建立 WebSocket 连接"
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
@@ -1650,18 +1849,25 @@ private actor MusePersistentGateway {
     }
     let session = URLSession(configuration: configuration)
     let socket = session.webSocketTask(with: request)
+    socket.maximumMessageSize = 16 * 1024 * 1024
+    let wsDelegate = MuseWebSocketDelegate(onOpen: { [weak self] in
+      Task { await self?.setConnectStage("Noise 加密握手") }
+    })
+    socket.delegate = wsDelegate
     socket.resume()
     do {
-      let pair = try await MuseNoiseHandshake(socket: socket).run(timeoutSeconds: 12)
+      let pair = try await MuseNoiseHandshake(socket: socket, wsDelegate: wsDelegate).run(timeoutSeconds: 12)
       generation += 1
       let connGen = generation
       self.socket = socket
       self.session = session
+      self.socketDelegate = wsDelegate
       self.sendCipher = pair.send
       self.recvCipher = pair.recv
       self.activeVmId = ticket.vmId
       self.nextStreamId = 1
       self.lastActivityAt = Date()
+      self.connectStage = "已连接"
       self.sendChain?.cancel()
       self.sendChain = nil
       self.assemblies.removeAll()
@@ -1672,22 +1878,31 @@ private actor MusePersistentGateway {
         await self?.runHeartbeatLoop(connectionGeneration: connGen)
       }
     } catch {
-      let httpStatus = (socket.response as? HTTPURLResponse)?.statusCode ?? 0
+      let snap = wsDelegate.snapshot()
+      let httpStatus = (socket.response as? HTTPURLResponse)?.statusCode ?? snap.httpStatus
       socket.cancel(with: .goingAway, reason: nil)
       session.invalidateAndCancel()
       let nsError = error as NSError
-      if httpStatus > 0 && nsError.domain == NSURLErrorDomain {
+      if httpStatus > 0 && (nsError.domain == NSURLErrorDomain || !snap.didOpen) {
         throw NSError(
           domain: "HermesMuse",
           code: httpStatus,
           userInfo: [NSLocalizedDescriptionKey: "Muse 网关握手被拒绝（HTTP \(httpStatus)）"]
         )
       }
+      if snap.closeCode > 0 && snap.closeCode != URLSessionWebSocketTask.CloseCode.normalClosure.rawValue {
+        let suffix = snap.closeReason.isEmpty ? "" : "：\(snap.closeReason)"
+        throw NSError(
+          domain: "HermesMuse",
+          code: (snap.closeCode == 4001 || snap.closeCode == 4003 || snap.closeCode == 1008) ? 401 : 502,
+          userInfo: [NSLocalizedDescriptionKey: "Muse 网关关闭了连接（code \(snap.closeCode)\(suffix)）"]
+        )
+      }
       if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorBadServerResponse {
         throw NSError(
           domain: "HermesMuse",
           code: 502,
-          userInfo: [NSLocalizedDescriptionKey: "Muse 网关握手异常（-1011，云端环境可能仍在唤醒或被拦截）"]
+          userInfo: [NSLocalizedDescriptionKey: "Muse 网关握手异常（-1011，云端环境可能仍在唤醒或被代理拦截）"]
         )
       }
       throw error
@@ -1721,6 +1936,7 @@ private actor MusePersistentGateway {
           body: "{\"presence\":\"visible\"}",
           timeoutSeconds: 10,
           isSubscription: false,
+          resolveOnFirstAck: false,
           subscriptionId: nil,
           onAck: nil,
           onLine: nil
@@ -1749,6 +1965,7 @@ private actor MusePersistentGateway {
     let oldSession = session
     socket = nil
     session = nil
+    socketDelegate = nil
     sendCipher = nil
     recvCipher = nil
     assemblies.removeAll()
@@ -1758,6 +1975,8 @@ private actor MusePersistentGateway {
     oldSocket?.cancel(with: .goingAway, reason: nil)
     oldSession?.invalidateAndCancel()
     for pending in pendingList {
+      pending.timeoutTask?.cancel()
+      pending.timeoutTask = nil
       let cont = pending.finish
       pending.finish = nil
       cont?.resume(throwing: error)
@@ -1783,7 +2002,7 @@ private actor MusePersistentGateway {
     return frames
   }
 
-  private func enqueueSend(_ frames: [Data], socket: URLSessionWebSocketTask, streamId: UInt64?) {
+  private func enqueueSend(_ frames: [Data], socket: URLSessionWebSocketTask, connectionGeneration: Int, streamId: UInt64?) {
     let previous = sendChain
     sendChain = Task { [weak self] in
       if let previous { await previous.value }
@@ -1793,6 +2012,8 @@ private actor MusePersistentGateway {
           try await socket.send(.data(frame))
         }
       } catch {
+        // Sending failed after sendCipher advanced its nonce; tear down the socket so it reconnects cleanly.
+        await self?.failConnection(generation: connectionGeneration, error: error)
         if let streamId {
           await self?.finishStream(streamId: streamId, error: error)
         }
@@ -1805,7 +2026,7 @@ private actor MusePersistentGateway {
     let resetBody = MuseProto.uint(1, 1)
     let service = MuseProto.uint(1, streamId) + MuseProto.bytes(5, resetBody)
     guard let frames = try? encryptFrames(serviceFrame: service) else { return }
-    enqueueSend(frames, socket: socket, streamId: nil)
+    enqueueSend(frames, socket: socket, connectionGeneration: generation, streamId: nil)
   }
 
   private func handleInboundEncrypted(_ data: Data) throws {
@@ -1872,9 +2093,9 @@ private actor MusePersistentGateway {
           }
           pending.body.append(raw)
         }
-        Self.feedLines(raw, buffer: &pending.lineBuffer, onLine: pending.onLine)
+        processChunkLines(raw, streamId: streamId, pending: pending)
       }
-      if pending.isSubscription && !pending.ackNotified {
+      if pending.isSubscription && !pending.ackNotified && streams[streamId] != nil {
         if status >= 200 && status < 300 {
           pending.ackNotified = true
           pending.onAck?()
@@ -1883,20 +2104,26 @@ private actor MusePersistentGateway {
           return
         }
       }
+      if pending.resolveOnFirstAck && (status < 200 || status >= 300) && streams[streamId] != nil && MuseProto.integer(responseFields[4] ?? Data()) == 0 {
+        let bodyText = String(data: pending.body, encoding: .utf8) ?? "{}"
+        resolveStreamAck(streamId: streamId, pending: pending, status: status, body: bodyText)
+      }
       if MuseProto.integer(responseFields[4] ?? Data()) != 0 {
         finishStream(streamId: streamId, error: nil)
       }
     } else if let bodyChunk = serviceFrame[4] {
       let bodyFields = MuseProto.fields(bodyChunk)
       if let bytes = bodyFields[1], !bytes.isEmpty {
-        if !pending.isSubscription {
+        if !pending.isSubscription && !pending.resolveOnFirstAck {
           guard bytes.count <= 4 * 1024 * 1024 - pending.body.count else {
             finishStream(streamId: streamId, error: MuseError(message: "Muse gateway response exceeded 4 MiB"))
             return
           }
           pending.body.append(bytes)
+        } else if pending.resolveOnFirstAck && !pending.ackNotified && pending.body.count < 512 * 1024 {
+          pending.body.append(bytes)
         }
-        Self.feedLines(bytes, buffer: &pending.lineBuffer, onLine: pending.onLine)
+        processChunkLines(bytes, streamId: streamId, pending: pending)
       }
       if MuseProto.integer(bodyFields[2] ?? Data()) != 0 {
         finishStream(streamId: streamId, error: nil)
@@ -1906,8 +2133,68 @@ private actor MusePersistentGateway {
     }
   }
 
+  private func resolveStreamAck(streamId: UInt64, pending: PendingStream, status: Int, body: String) {
+    pending.ackNotified = true
+    pending.timeoutTask?.cancel()
+    // Keep /chat/stream open in background to continue relaying NDJSON events until endBody,
+    // with a 5-minute safety ceiling so an abandoned stream cannot linger forever.
+    pending.timeoutTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 300_000_000_000)
+      guard !Task.isCancelled else { return }
+      await self?.cleanupIdlePostAckStream(streamId: streamId)
+    }
+    let cont = pending.finish
+    pending.finish = nil
+    cont?.resume(returning: (status, body))
+  }
+
+  private func cleanupIdlePostAckStream(streamId: UInt64) {
+    guard let pending = streams.removeValue(forKey: streamId) else { return }
+    pending.timeoutTask?.cancel()
+    pending.timeoutTask = nil
+    sendReset(streamId: streamId)
+  }
+
+  private func processChunkLines(_ data: Data, streamId: UInt64, pending: PendingStream) {
+    let lines = Self.extractLines(data, buffer: &pending.lineBuffer)
+    for line in lines {
+      guard streams[streamId] != nil else { return }
+      processSingleLine(line, streamId: streamId, pending: pending)
+    }
+  }
+
+  private func processSingleLine(_ line: String, streamId: UInt64, pending: PendingStream) {
+    if (pending.isSubscription || pending.resolveOnFirstAck),
+       let jsonData = line.data(using: .utf8),
+       let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+      let type = (obj["type"] as? String) ?? ""
+      if type != "event" {
+        if pending.isSubscription {
+          let failed = (obj["ok"] as? Bool == false) || (obj["success"] as? Bool == false)
+          if failed {
+            let errObj = obj["error"] as? [String: Any]
+            let msg = (errObj?["message"] as? String) ?? (obj["error"] as? String) ?? (obj["message"] as? String) ?? "Muse 订阅请求被拒绝"
+            finishStream(streamId: streamId, error: NSError(domain: "HermesMuse", code: pending.status ?? 400, userInfo: [NSLocalizedDescriptionKey: msg]))
+            return
+          }
+          if !pending.ackNotified {
+            pending.ackNotified = true
+            pending.onAck?()
+          }
+        } else if pending.resolveOnFirstAck && !pending.ackNotified {
+          pending.onLine?(line)
+          resolveStreamAck(streamId: streamId, pending: pending, status: pending.status ?? 200, body: line)
+          return
+        }
+      }
+    }
+    pending.onLine?(line)
+  }
+
   private func finishStream(streamId: UInt64, error: Error?) {
     guard let pending = streams.removeValue(forKey: streamId) else { return }
+    pending.timeoutTask?.cancel()
+    pending.timeoutTask = nil
     for (subId, mapped) in subscriptionStreams where mapped == streamId {
       subscriptionStreams.removeValue(forKey: subId)
     }
@@ -1930,6 +2217,8 @@ private actor MusePersistentGateway {
 
   private func cancelTimedOutStream(streamId: UInt64, message: String) {
     guard let pending = streams.removeValue(forKey: streamId) else { return }
+    pending.timeoutTask?.cancel()
+    pending.timeoutTask = nil
     for (subId, mapped) in subscriptionStreams where mapped == streamId {
       subscriptionStreams.removeValue(forKey: subId)
     }
@@ -1945,6 +2234,7 @@ private actor MusePersistentGateway {
     body: String,
     timeoutSeconds: UInt64?,
     isSubscription: Bool,
+    resolveOnFirstAck: Bool,
     subscriptionId: String?,
     onAck: (@Sendable () -> Void)?,
     onLine: (@Sendable (String) -> Void)?
@@ -1953,37 +2243,39 @@ private actor MusePersistentGateway {
     let streamId = nextStreamId
     nextStreamId += 1
     let upperMethod = method.uppercased()
+    let omitBody = upperMethod == "GET" || upperMethod == "DELETE" || body.isEmpty
     let headers = [
-      upperMethod == "GET" ? Data() : MuseProto.bytes(3, MuseProto.bytes(1, Data("Content-Type".utf8)) + MuseProto.bytes(2, Data("application/json".utf8))),
+      omitBody ? Data() : MuseProto.bytes(3, MuseProto.bytes(1, Data("Content-Type".utf8)) + MuseProto.bytes(2, Data("application/json".utf8))),
       MuseProto.bytes(3, MuseProto.bytes(1, Data("x-request-id".utf8)) + MuseProto.bytes(2, Data(UUID().uuidString.utf8))),
       MuseProto.bytes(3, MuseProto.bytes(1, Data("x-app-id".utf8)) + MuseProto.bytes(2, Data("hatch-web".utf8))),
       MuseProto.bytes(3, MuseProto.bytes(1, Data("Accept-Language".utf8)) + MuseProto.bytes(2, Data("en-US".utf8)))
     ].reduce(Data(), +)
-    let request = MuseProto.bytes(1, Data(upperMethod.utf8)) + MuseProto.bytes(2, Data(path.utf8)) + headers + (upperMethod == "GET" ? Data() : MuseProto.bytes(4, Data(body.utf8))) + MuseProto.bool(5, true)
+    let request = MuseProto.bytes(1, Data(upperMethod.utf8)) + MuseProto.bytes(2, Data(path.utf8)) + headers + (omitBody ? Data() : MuseProto.bytes(4, Data(body.utf8))) + MuseProto.bool(5, true)
     let service = MuseProto.uint(1, streamId) + MuseProto.bytes(2, request)
     let frames = try encryptFrames(serviceFrame: service)
-
-    let timeoutTask: Task<Void, Never>?
-    if let timeoutSeconds {
-      timeoutTask = Task { [weak self] in
-        try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-        guard !Task.isCancelled else { return }
-        await self?.cancelTimedOutStream(streamId: streamId, message: "Muse gateway response timed out (\(path))")
-      }
-    } else {
-      timeoutTask = nil
-    }
-
-    defer { timeoutTask?.cancel() }
+    let connGen = generation
 
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(status: Int, body: String), Error>) in
-        let pending = PendingStream(isSubscription: isSubscription, onLine: onLine, onAck: onAck, finish: continuation)
+        let pending = PendingStream(
+          isSubscription: isSubscription,
+          resolveOnFirstAck: resolveOnFirstAck,
+          onLine: onLine,
+          onAck: onAck,
+          finish: continuation
+        )
+        if let timeoutSeconds {
+          pending.timeoutTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.cancelTimedOutStream(streamId: streamId, message: "Muse gateway response timed out (\(path))")
+          }
+        }
         self.streams[streamId] = pending
         if let subscriptionId {
           self.subscriptionStreams[subscriptionId] = streamId
         }
-        self.enqueueSend(frames, socket: socket, streamId: streamId)
+        self.enqueueSend(frames, socket: socket, connectionGeneration: connGen, streamId: streamId)
       }
     } onCancel: {
       Task { await self.cancelTimedOutStream(streamId: streamId, message: "Muse request cancelled") }
@@ -2008,6 +2300,40 @@ private actor MusePersistentGateway {
       body: body,
       timeoutSeconds: timeoutSeconds,
       isSubscription: false,
+      resolveOnFirstAck: false,
+      subscriptionId: nil,
+      onAck: nil,
+      onLine: onLine
+    )
+  }
+
+  func streamRequest(
+    socketUrl: URL,
+    userAgent: String,
+    path: String,
+    method: String,
+    body: String,
+    ackTimeoutSeconds: UInt64,
+    fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket,
+    onWake: @escaping @Sendable (String?) async -> Void,
+    onLine: @escaping @Sendable (String) -> Void
+  ) async throws -> (status: Int, body: String) {
+    do {
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: false, fetchTicket: fetchTicket)
+    } catch {
+      let nsError = error as NSError
+      if nsError.code == 401 || nsError.code == 403 || nsError.code == 412 || Task.isCancelled { throw error }
+      await onWake(activeVmId)
+      try? await Task.sleep(nanoseconds: 800_000_000)
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: true, fetchTicket: fetchTicket)
+    }
+    return try await executeStreamOnActiveSocket(
+      path: path,
+      method: method,
+      body: body,
+      timeoutSeconds: ackTimeoutSeconds,
+      isSubscription: false,
+      resolveOnFirstAck: true,
       subscriptionId: nil,
       onAck: nil,
       onLine: onLine
@@ -2031,34 +2357,38 @@ private actor MusePersistentGateway {
       let nsError = error as NSError
       if nsError.code == 401 || nsError.code == 403 || nsError.code == 412 || Task.isCancelled { throw error }
       await onWake(activeVmId)
-      try? await Task.sleep(nanoseconds: 1_000_000_000)
+      try? await Task.sleep(nanoseconds: 800_000_000)
       try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: true, fetchTicket: fetchTicket)
     }
+    connectStage = "订阅实时消息通道"
     _ = try await executeStreamOnActiveSocket(
       path: path,
       method: "POST",
       body: body,
       timeoutSeconds: nil,
       isSubscription: true,
+      resolveOnFirstAck: false,
       subscriptionId: id,
       onAck: onSubscribed,
       onLine: onLine
     )
   }
 
-  private static func feedLines(_ data: Data, buffer: inout Data, onLine: (@Sendable (String) -> Void)?) {
-    guard let onLine else { return }
+  private static func extractLines(_ data: Data, buffer: inout Data) -> [String] {
+    var out: [String] = []
     buffer.append(data)
     while let newline = buffer.firstIndex(of: 0x0a) {
       let line = String(decoding: buffer[..<newline], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
       buffer.removeSubrange(buffer.startIndex..<buffer.index(after: newline))
-      if !line.isEmpty { onLine(line) }
+      if !line.isEmpty { out.append(line) }
     }
+    return out
   }
 }
 
 private struct MuseNoiseHandshake: @unchecked Sendable {
   let socket: URLSessionWebSocketTask
+  let wsDelegate: MuseWebSocketDelegate
   private static func isOwnerRvChallenge(_ payload: Data) -> Bool {
     let fields = MuseProto.fields(payload)
     guard let att = fields[1], !att.isEmpty,
@@ -2097,6 +2427,11 @@ private struct MuseNoiseHandshake: @unchecked Sendable {
       let pair = state.split(); return (pair.0, pair.1)
     } catch {
       if await timer.didTimeOut() {
+        let snap = wsDelegate.snapshot()
+        if !snap.didOpen {
+          let detail = snap.httpStatus > 0 ? "（HTTP \(snap.httpStatus)）" : ""
+          throw MuseError(message: "Muse WebSocket 连接超时（\(timeoutSeconds)s\(detail)），请检查网络或代理是否放行 metaaivm.com。")
+        }
         throw MuseError(message: "Muse 网关 Noise 握手超时（\(timeoutSeconds)s），请检查代理或重试。")
       }
       throw error

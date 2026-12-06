@@ -156,11 +156,15 @@ export function ChatScreen({ route, navigation }: Props) {
     void loadTodos(threadId);
   }, [loadTodos, threadId, sessionId, connection.status]);
 
+  const nativeBotBinding = thread?.kind === 'bot' && thread.botId ? botById(thread.botId)?.nativeBinding : undefined;
+  const nativeHistoryProvider = nativeBotBinding?.provider;
+  const nativeHistoryAccountId = nativeBotBinding?.accountId;
+  const nativeHistorySessionId = nativeBotBinding?.sessionId;
   useEffect(() => {
-    if (thread?.kind === 'bot' && thread.botId && ['muse', 'cue'].includes(botById(thread.botId)?.nativeBinding?.provider || '')) {
+    if (thread?.kind === 'bot' && (nativeHistoryProvider === 'muse' || nativeHistoryProvider === 'cue') && nativeHistoryAccountId && nativeHistorySessionId) {
       void loadNativeHistory(threadId).catch(() => undefined);
     }
-  }, [botById, loadNativeHistory, thread?.botId, thread?.kind, threadId]);
+  }, [loadNativeHistory, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind, threadId]);
 
   useEffect(() => {
     if (!thread?.typing) {

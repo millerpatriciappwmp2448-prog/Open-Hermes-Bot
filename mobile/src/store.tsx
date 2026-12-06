@@ -41,7 +41,7 @@ import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canon
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, museNative, museNodeId, museJson, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, museNative, museNodeId, museJson, runMuseSchedule, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { withNativeSessionQueue } from './nativeSessionQueue';
@@ -225,7 +225,7 @@ type Store = {
   autoTagBot: (botId: string) => Promise<void>;
   loadJobs: (botId: string) => Promise<Schedule[]>;
   createJob: (botId: string, input: JobInput) => Promise<void>;
-  jobAction: (botId: string, jobId: string, action: JobAction) => Promise<void>;
+  jobAction: (botId: string, jobId: string, action: JobAction | 'delete') => Promise<void>;
   loadBotTools: (botId: string) => Promise<BridgeToolCatalog>;
   saveBotMcpServer: (botId: string, name: string, spec: { enabled?: boolean; url?: string; command?: string; args?: string[]; description?: string }) => Promise<BridgeToolCatalog>;
   deleteBotMcpServer: (botId: string, name: string) => Promise<BridgeToolCatalog>;
@@ -454,6 +454,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     messageIds?: Record<string, string>;
     assistantTexts?: Record<string, string>;
     doneIds?: Set<string>;
+    seenEventKeys?: Set<string>;
     lastEventSequence?: number;
     lastActivity?: string;
     lastDeltaAt?: number;
@@ -465,6 +466,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }>>({});
   const museEventHandlerRef = useRef<(event: { accountId?: string; requestId: string; line: string }) => void>(() => {});
   const museSubscriptionsRef = useRef<Set<string>>(new Set());
+  const museSubscriptionInFlightRef = useRef<Record<string, Promise<string>>>({});
   botsRef.current = bots;
 
   const nativeBindingPreview = (binding: NativeBinding) => {
@@ -781,9 +783,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const ensureMuseSubscription = useCallback(async (accountId: string): Promise<string> => {
     const subscriptionId = `muse-sub:${accountId}`;
-    await museNative.startChatSubscription(accountId, subscriptionId);
-    museSubscriptionsRef.current.add(subscriptionId);
-    return subscriptionId;
+    const existing = museSubscriptionInFlightRef.current[subscriptionId];
+    if (existing) return existing;
+    const work = (async () => {
+      await museNative.startChatSubscription(accountId, subscriptionId);
+      museSubscriptionsRef.current.add(subscriptionId);
+      return subscriptionId;
+    })().finally(() => {
+      if (museSubscriptionInFlightRef.current[subscriptionId] === work) {
+        delete museSubscriptionInFlightRef.current[subscriptionId];
+      }
+    });
+    museSubscriptionInFlightRef.current[subscriptionId] = work;
+    return work;
   }, []);
 
   const scheduleMuseHistoryBackfill = useCallback((
@@ -872,10 +884,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       for (const [, pending] of pendingRows) {
         if (!sessionId && !eventUserId && pendingRows.length !== 1) continue;
         if (eventUserId && pending.userMessageId && eventUserId !== pending.userMessageId) continue;
+        const eventMessageId = museEventMessageId(row);
         const eventSequence = museEventSequence(row);
         if (eventSequence > 0) {
-          if ((pending.lastEventSequence || 0) >= eventSequence) continue;
-          pending.lastEventSequence = eventSequence;
+          pending.seenEventKeys ||= new Set<string>();
+          const eventKey = `${eventSequence}:${name}:${eventMessageId}`;
+          if (pending.seenEventKeys.has(eventKey)) continue;
+          pending.seenEventKeys.add(eventKey);
+          pending.lastEventSequence = Math.max(pending.lastEventSequence || 0, eventSequence);
         }
         const status = museEventActivityCode({ ...row, ...payload } as Record<string, any>);
         if (name === 'subscription.error') {
@@ -891,7 +907,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           pending.reject?.(new Error(String(payload.error || payload.message || row.error || 'Muse 执行失败。')));
           continue;
         }
-        const eventMessageId = museEventMessageId(row);
         const assistantKey = eventMessageId || '__default__';
         pending.messageIds ||= {};
         pending.assistantTexts ||= {};
@@ -2208,6 +2223,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadJobs = useCallback<Store['loadJobs']>(async (botId) => {
+    const bot = botsRef.current.find(row => row.id === botId);
+    if (bot?.nativeBinding?.provider === 'muse') {
+      return listMuseSchedules(bot.nativeBinding.accountId);
+    }
+    if (bot?.nativeBinding?.provider === 'cue') {
+      return [];
+    }
     const active = client.current;
     if (!active) throw new BridgeError(t('请先连接服务器。'));
     return readSchedules(await active.jobs(botId));
@@ -2220,6 +2242,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const jobAction = useCallback<Store['jobAction']>(async (botId, jobId, action) => {
+    const bot = botsRef.current.find(row => row.id === botId);
+    if (bot?.nativeBinding?.provider === 'muse') {
+      if (action === 'run') {
+        await runMuseSchedule(bot.nativeBinding.accountId, jobId);
+        return;
+      }
+      if (action === 'delete') {
+        await deleteMuseSchedule(bot.nativeBinding.accountId, jobId);
+        return;
+      }
+      throw new Error(t('Muse 定时任务暂不支持暂停/恢复，可在对话中让 Muse 修改或直接删除。'));
+    }
+    if (action === 'delete') {
+      throw new BridgeError(t('请通过对话或服务器管理删除 Hermes 定时任务。'));
+    }
     const active = client.current;
     if (!active) throw new BridgeError(t('请先连接服务器。'));
     await active.jobAction(botId, jobId, action);
@@ -2297,6 +2334,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadRuns = useCallback<Store['loadRuns']>(async (botId) => {
+    const bot = botsRef.current.find(row => row.id === botId);
+    if (bot?.nativeBinding?.provider === 'muse') {
+      return listMuseTaskRuns(bot.nativeBinding.accountId);
+    }
+    if (bot?.nativeBinding?.provider === 'cue') {
+      return [];
+    }
     const active = client.current;
     if (!active) throw new BridgeError(t('请先连接服务器。'));
     return active.runs(botId);

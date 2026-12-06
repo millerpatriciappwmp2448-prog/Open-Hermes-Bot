@@ -12,10 +12,12 @@ const { ComputerViewerScreen } = require('../src/screens/ComputerViewerScreen.ts
 const { MessageSheet } = require('../src/screens/MessageSheet.tsx');
 const { ConversationsScreen } = require('../src/screens/ConversationsScreen.tsx');
 const { ChatMediaSearchSheet } = require('../src/components/ChatMediaSearchSheet.tsx');
-const { LiveTaskPill } = require('../src/components/LiveTaskPill.tsx');
 const { parseShareLinkUrl } = require('../src/components/ShareLinkRouter.tsx');
 const { parseDisplayMathLayout, renderLatexToUnicode } = require('../src/latexMath.ts');
+const { parseMuseSchedules, parseMuseTaskRuns } = require('../src/museNative.ts');
 const { t } = require('../src/i18n/index.ts');
+const fs = require('node:fs');
+const path = require('node:path');
 
 test('MarkdownMessage parses headings, lists, blockquotes, tables, fenced code blocks, links and mentions', async () => {
   const sample = [
@@ -241,7 +243,7 @@ test('MessageSheet renders Grok Bot 6-emoji reaction bar, quote preview, reply/r
   }
 });
 
-test('ConversationsScreen long-press menu renders identity header, 3-column quick actions, settings jump, and danger card', async () => {
+test('ConversationsScreen long-press menu renders native iOS preview card, popover actions, settings jump, and danger row', async () => {
   const pins = [];
   const navCalls = [];
   const origNav = harness.navigation.navigate;
@@ -282,15 +284,12 @@ test('ConversationsScreen long-press menu renders identity header, 3-column quic
     assert.ok(row, 'home thread row should expose onLongPress');
     await act(async () => row.props.onLongPress());
 
-    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-header' }), 'identity header should render');
-    const quickBar = tree.root.findByProps({ testID: 'home-bot-quick-actions' });
-    const quickBtns = quickBar.findAllByType('Pressable');
-    assert.equal(quickBtns.length, 3, '3-column quick action bar should render 3 tiles');
-    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-actions' }), 'grouped secondary action card should render');
-    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-danger' }), 'isolated red danger card should render');
+    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-header' }), 'elevated preview card should render');
+    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-actions' }), 'native iOS context menu popover should render');
+    assert.ok(tree.root.findByProps({ testID: 'home-bot-menu-danger' }), 'destructive danger row should render');
 
-    // Quick settings tile navigates directly to ChatSettings
-    await act(async () => quickBtns[2].props.onPress());
+    const settingsBtn = tree.root.findByProps({ testID: 'home-bot-action-settings' });
+    await act(async () => settingsBtn.props.onPress());
     assert.deepEqual(navCalls.at(-1), ['ChatSettings', { threadId: 'bot:default' }]);
   } finally {
     harness.navigation.navigate = origNav;
@@ -328,12 +327,15 @@ test('LaTeX math renderer handles inline math, display fractions, and ignores ba
   }
 });
 
-test('ShareLinkRouter URL parser, ChatMediaSearchSheet, and LiveTaskPill work cleanly', async () => {
+test('ShareLinkRouter URL parser, ChatMediaSearchSheet, and App root (without Dynamic Island pill) work cleanly', async () => {
   assert.deepEqual(
     parseShareLinkUrl('hermesbot://share?text=Summarize%20this&url=https%3A%2F%2Fexample.com'),
     { text: 'Summarize this\nhttps://example.com', bot: undefined },
   );
   assert.equal(parseShareLinkUrl('https://example.com'), null);
+
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'App.tsx'), 'utf8');
+  assert.doesNotMatch(appSrc, /LiveTaskPill/, 'App.tsx must not render the floating Dynamic Island LiveTaskPill');
 
   const sampleMessages = [
     { id: 'm1', from: 'user', text: 'Check https://example.com/spec', createdAt: Date.now() },
@@ -354,32 +356,91 @@ test('ShareLinkRouter URL parser, ChatMediaSearchSheet, and LiveTaskPill work cl
   } finally {
     if (mediaTree) await act(async () => mediaTree.unmount());
   }
+});
 
-  const bot = { id: 'default', name: 'Atlas', shape: 'cercle', color: '#4f9d8f', role: 'Hermes', session: 's1' };
-  const thread = { id: 'bot:default', kind: 'bot', botId: 'default', name: 'Atlas', preview: '', time: '', threadModel: '', typing: true };
-  harness.setStore({
-    bots: [bot],
-    threads: [thread],
-    botById: id => (id === bot.id ? bot : undefined),
+test('Muse schedules parser, AutomationsScreen Muse support, and Cue schedule notice work offline from Hermes', async () => {
+  const parsed = parseMuseSchedules({
+    ok: true,
+    result: {
+      schedules: [
+        { id: 'hb-1', title: 'Heartbeat', mode: 'heartbeat', is_heartbeat: true, enabled: true },
+        { id: 'job-news', title: 'Morning News', schedule_key: 'daily@09:00', timezone: 'Asia/Shanghai', enabled: true, next_run_at_utc: 1796605200 },
+        { id: 'job-int', title: 'Monitor', cadence: { kind: 'interval', interval_seconds: 1800 }, enabled: false },
+      ],
+    },
   });
-  const navFake = { isReady: () => true, navigate: () => {} };
-  let pillTree;
+  assert.equal(parsed.length, 2, 'heartbeat schedule should be filtered out');
+  assert.equal(parsed[0].id, 'job-news');
+  assert.equal(parsed[0].source, 'muse');
+  assert.equal(parsed[0].state, 'scheduled');
+  assert.equal(parsed[1].id, 'job-int');
+  assert.equal(parsed[1].state, 'paused');
+
+  const runs = parseMuseTaskRuns({
+    ok: true,
+    result: {
+      runs: [{ id: 'r1', job_id: 'job-news', status: 'completed', title: 'Morning News', finished_at_utc: 1796518800 }],
+    },
+  });
+  assert.equal(runs.length, 1);
+  assert.match(runs[0].id, /^cron_job-news_\d{8}_\d{6}$/);
+
+  const museBot = {
+    id: 'native:muse:acc1:s1',
+    name: 'Meta Muse',
+    shape: 'cercle',
+    color: '#2563eb',
+    role: 'Muse',
+    session: 's1',
+    nativeBinding: { id: 'native:muse:acc1:s1', provider: 'muse', accountId: 'acc1', agentId: 's1', sessionId: 's1', name: 'Meta Muse' },
+  };
+  const cueBot = {
+    id: 'native:cue:acc2:a1',
+    name: 'Cue Main',
+    shape: 'cercle',
+    color: '#2563eb',
+    role: 'Cue',
+    session: 'cs1',
+    nativeBinding: { id: 'native:cue:acc2:a1', provider: 'cue', accountId: 'acc2', agentId: 'a1', sessionId: 'cs1', name: 'Cue Main' },
+  };
+  const actions = [];
+  harness.setStore({
+    bots: [museBot, cueBot],
+    connection: { status: 'offline', url: '', device: '', model: '', provider: '' },
+    loadJobs: async botId => (botId === museBot.id ? parsed : []),
+    loadRuns: async botId => (botId === museBot.id ? runs : []),
+    jobAction: async (botId, jobId, action) => { actions.push([botId, jobId, action]); },
+    loadPushRelay: async () => ({ enabled: false, kind: 'bark', url: '', token: '', group: 'Hermes Bot' }),
+    savePushRelay: async value => value,
+    testPushRelay: async () => ({ ok: true, status: 200 }),
+  });
+
+  let tree;
   await act(async () => {
-    pillTree = create(React.createElement(LiveTaskPill, {
-      navigation: navFake,
-      ready: true,
-      currentRouteName: 'Chats',
-      currentThreadId: undefined,
-    }));
+    tree = create(React.createElement(AutomationsScreen));
   });
   try {
-    assert.ok(pillTree.root.findByProps({ testID: 'live-task-pill' }), 'LiveTaskPill should float when another thread is typing');
+    const texts = tree.root.findAllByType('Text').map(node => node.props.children).flat();
+    assert.ok(texts.includes('Morning News'), 'AutomationsScreen should list Muse schedules even when Hermes is offline');
+    assert.ok(tree.root.findByProps({ testID: 'cue-schedules-note' }), 'AutomationsScreen should show honest Cue schedule note');
   } finally {
-    if (pillTree) await act(async () => pillTree.unmount());
+    if (tree) await act(async () => tree.unmount());
   }
 });
 
-test('Bloub, BotAvatar, and LiveTaskPill render safely outside NavigationContainer when useIsFocused would throw', async () => {
+test('Muse gateway Swift module coalesces subscriptions, resolves /chat/stream on first ACK, and ChatScreen avoids botById reload loops', () => {
+  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  assert.match(museSwift, /private actor MuseSubscriptionRegistry/, 'Muse subscriptions must be coordinated by a thread-safe actor');
+  assert.match(museSwift, /existingGate\(id: subscriptionId, accountId: accountId\)[\s\S]*?existingGate\.isPending\(\)/, 'Concurrent startChatSubscription calls must coalesce on in-flight gate instead of throwing CancellationError');
+  assert.match(museSwift, /socket\.maximumMessageSize = 16 \* 1024 \* 1024/, 'Muse WebSocket must lift the default 1 MiB message size limit');
+  assert.match(museSwift, /resolveStreamAck[\s\S]*?resolveOnFirstAck: true/, 'Muse /chat/stream must resolve immediately on the first NDJSON ACK line while keeping the stream open for events');
+  assert.match(museSwift, /MuseWebSocketDelegate[\s\S]*?currentConnectStage/, 'Muse gateway must track WebSocket delegate state and diagnostic connection stage');
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.doesNotMatch(chatSrc, /loadNativeHistory\(threadId\)[\s\S]{0,160}\[botById,/, 'ChatScreen native history effect must not depend on botById and re-fire mid-turn');
+});
+
+test('Bloub and BotAvatar render safely outside NavigationContainer when useIsFocused would throw', async () => {
   const Module = require('node:module');
   const origLoad = Module._load;
   const FakeNavCtx = React.createContext(undefined);
@@ -387,7 +448,6 @@ test('Bloub, BotAvatar, and LiveTaskPill render safely outside NavigationContain
     require.resolve('../src/nav.ts'),
     require.resolve('../src/components/Bloub.tsx'),
     require.resolve('../src/components/BotAvatar.tsx'),
-    require.resolve('../src/components/LiveTaskPill.tsx'),
   ];
   const saved = new Map(paths.map(p => [p, require.cache[p]]));
   let tree;
@@ -403,19 +463,16 @@ test('Bloub, BotAvatar, and LiveTaskPill render safely outside NavigationContain
       }
       return origLoad.call(this, request, parent, isMain);
     };
-    const { LiveTaskPill: IsolatedPill } = require('../src/components/LiveTaskPill.tsx');
-    const bot = { id: 'default', name: 'Atlas', shape: 'cercle', color: '#4f9d8f', role: 'Hermes', session: 's1' };
-    const thread = { id: 'bot:default', kind: 'bot', botId: 'default', name: 'Atlas', preview: '', time: '', threadModel: '', typing: true };
-    harness.setStore({ bots: [bot], threads: [thread], botById: id => (id === bot.id ? bot : undefined) });
+    const { BotAvatar: IsolatedAvatar } = require('../src/components/BotAvatar.tsx');
     await act(async () => {
-      tree = create(React.createElement(IsolatedPill, {
-        navigation: { isReady: () => true, navigate: () => {} },
-        ready: true,
-        currentRouteName: 'Chats',
-        currentThreadId: undefined,
+      tree = create(React.createElement(IsolatedAvatar, {
+        shape: 'cercle',
+        color: '#4f9d8f',
+        size: 32,
+        animated: true,
       }));
     });
-    assert.ok(tree.root.findByProps({ testID: 'live-task-pill' }), 'root overlay pill must render Bloub without NavigationContainer');
+    assert.ok(tree.toJSON(), 'BotAvatar/Bloub must render safely without NavigationContainer');
   } finally {
     if (tree) await act(async () => tree.unmount());
     Module._load = origLoad;

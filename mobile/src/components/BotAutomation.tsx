@@ -134,7 +134,8 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
 }) {
   const { styles, C } = useStyles();
   useTranslation();
-  const { loadJobs, loadRuns, jobAction } = useStore();
+  const { loadJobs, loadRuns, jobAction, botById } = useStore();
+  const isMuseBot = botById(botId)?.nativeBinding?.provider === 'muse';
   const [jobs, setJobs] = useState<Schedule[] | null>(null);
   const [runs, setRuns] = useState<Record<string, ScheduleRun[]>>({});
   const [loading, setLoading] = useState(false);
@@ -172,7 +173,7 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
   }
   useEffect(() => { void reload(); }, [botId, reloadKey]);
 
-  async function act(job: Schedule, action: 'pause' | 'resume' | 'run') {
+  async function act(job: Schedule, action: 'pause' | 'resume' | 'run' | 'delete') {
     if (pending.current) return;
     pending.current = true;
     setActing(`${job.id}:${action}`); setNotice(null);
@@ -191,16 +192,17 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
 
   const standing = schedulerStanding(jobs ?? [], now);
 
-  function actionButton(job: Schedule, action: 'pause' | 'resume' | 'run') {
+  function actionButton(job: Schedule, action: 'pause' | 'resume' | 'run' | 'delete') {
     const busy = acting === `${job.id}:${action}`;
     const disabled = Boolean(acting);
-    const label = action === 'pause' ? t('暂停') : action === 'resume' ? t('恢复') : t('立即运行');
+    const label = action === 'pause' ? t('暂停') : action === 'resume' ? t('恢复') : action === 'delete' ? t('删除') : t('立即运行');
+    const isDanger = action === 'delete';
     return (
       <Pressable key={action} accessibilityRole="button" accessibilityLabel={`${label} · ${job.name}`}
         accessibilityState={{ disabled, busy }} disabled={disabled} onPress={() => void act(job, action)}
-        style={({ pressed }) => [styles.action, action === 'run' && styles.actionMain, disabled && !busy && styles.disabled, pressed && styles.pressed]}>
-        {busy ? <ActivityIndicator size="small" color={action === 'run' ? C.bg : C.text} /> : null}
-        <Text style={[styles.actionText, action === 'run' && styles.actionMainText]}>
+        style={({ pressed }) => [styles.action, action === 'run' && styles.actionMain, isDanger && styles.actionDanger, disabled && !busy && styles.disabled, pressed && styles.pressed]}>
+        {busy ? <ActivityIndicator size="small" color={action === 'run' ? C.bg : isDanger ? C.red : C.text} /> : null}
+        <Text style={[styles.actionText, action === 'run' && styles.actionMainText, isDanger && styles.actionDangerText]}>
           {busy && action === 'run' ? t('正在运行…') : label}
         </Text>
       </Pressable>
@@ -238,8 +240,12 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
 
       {jobs && !jobs.length ? (
         <View style={styles.empty}>
-          <Text style={styles.name}>{emptyText()}</Text>
-          <Text style={styles.meta}>{t('例如：每天整理科技新闻，用中文写成 5 条要点。')}</Text>
+          <Text style={styles.name}>{isMuseBot ? t('Muse 云端还没有定时任务') : emptyText()}</Text>
+          <Text style={styles.meta}>
+            {isMuseBot
+              ? t('直接在对话里对 Muse 说「每天早上 9 点整理科技新闻」，创建后会自动同步显示在这里。')
+              : t('例如：每天整理科技新闻，用中文写成 5 条要点。')}
+          </Text>
         </View>
       ) : null}
 
@@ -263,8 +269,17 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
               </View>
               {job.state !== 'done' ? (
                 <View style={styles.actions}>
-                  {actionButton(job, job.state === 'paused' ? 'resume' : 'pause')}
-                  {actionButton(job, 'run')}
+                  {job.source === 'muse' || isMuseBot ? (
+                    <>
+                      {actionButton(job, 'delete')}
+                      {actionButton(job, 'run')}
+                    </>
+                  ) : (
+                    <>
+                      {actionButton(job, job.state === 'paused' ? 'resume' : 'pause')}
+                      {actionButton(job, 'run')}
+                    </>
+                  )}
                 </View>
               ) : null}
               {own ? (
@@ -276,11 +291,12 @@ export function JobsPage({ botId, onOpenRun, onCount, reloadKey = 0, embedded = 
                 <Text style={styles.runsLabel}>{t('最近运行')}</Text>
                 {recent.map((run) => (
                   <Pressable key={run.id} accessibilityRole="button" accessibilityLabel={`${run.title} · ${distance(run.at, now)}`}
-                    onPress={() => onOpenRun({ id: run.id, title: run.title })}
-                    style={({ pressed }) => [styles.run, pressed && styles.pressed]}>
+                    disabled={isMuseBot}
+                    onPress={() => { if (!isMuseBot) onOpenRun({ id: run.id, title: run.title }); }}
+                    style={({ pressed }) => [styles.run, pressed && !isMuseBot && styles.pressed]}>
                     <Text style={[styles.runTitle, styles.flex]} numberOfLines={1}>{run.title}</Text>
                     <Text style={styles.runTime}>{distance(run.at, now)}</Text>
-                    <ChevronIcon size={10} color={C.text2} />
+                    {!isMuseBot ? <ChevronIcon size={10} color={C.text2} /> : null}
                   </Pressable>
                 ))}
               </View>
@@ -398,8 +414,10 @@ const useStyles = themedStyles(({ C }) => ({
   actions: { flexDirection: 'row', gap: 8, paddingTop: 4 },
   action: { flex: 1, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: C.line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10 },
   actionMain: { backgroundColor: C.paper, borderColor: C.paper },
+  actionDanger: { borderColor: `${C.red}55` },
   actionText: { color: C.text, fontSize: 13, fontWeight: '500' },
   actionMainText: { color: C.bg, fontWeight: '600' },
+  actionDangerText: { color: C.red, fontWeight: '500' },
   runs: { borderTopWidth: 1, borderTopColor: C.line, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 4 },
   runsLabel: { color: C.text2, fontSize: 11, fontWeight: '500', marginBottom: 2 },
   run: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40 },
