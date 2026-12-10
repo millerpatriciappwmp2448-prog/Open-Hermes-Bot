@@ -1,6 +1,6 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, LayoutAnimation, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Animated, LayoutAnimation, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -35,6 +35,7 @@ import {
 import { NewAgentSheet } from './NewAgentSheet';
 import type { Thread } from '../data';
 import { getAllDrafts, hydrateDrafts, subscribeDrafts } from '../drafts';
+import { relativeTime } from '../time';
 import { useStore } from '../store';
 import { useAppNavigation } from '../nav';
 import { themedStyles } from '../theme';
@@ -53,7 +54,7 @@ export function ConversationsScreen() {
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const navigation = useAppNavigation();
-  const { bots, threads, messages, botById, togglePin, markRead, markUnread, removeThread, updateBot, refresh, reloadNativeBindings } =
+  const { bots, threads, messages, botById, togglePin, pinnedOrder = [], reorderPinned, markRead, markUnread, removeThread, updateBot, refresh, reloadNativeBindings } =
     useStore();
   const [refreshing, setRefreshing] = useState(false);
   const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>(() => getAllDrafts());
@@ -69,7 +70,18 @@ export function ConversationsScreen() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [collapsed, setCollapsed] = useState<SectionState>({});
+  const [pinEditMode, setPinEditMode] = useState(false);
+  const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const menuAnim = useRef(new Animated.Value(0)).current;
+  const pinDragX = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!focused) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
+    return () => clearInterval(timer);
+  }, [focused]);
 
   useEffect(() => {
     if (!menu) {
@@ -169,6 +181,7 @@ export function ConversationsScreen() {
     }
     if (bot?.nativeBinding?.provider === 'muse') return { label: 'Muse', bg: '#2563eb22', color: '#5796ff' };
     if (bot?.capabilities?.includes('codex-supervisor')) return { label: 'Codex', bg: C.selected, color: C.green };
+    if (bot?.permissions?.coordinator) return { label: t('总协调'), bg: '#f59e0b22', color: '#d97706' };
     return null;
   };
 
@@ -197,15 +210,90 @@ export function ConversationsScreen() {
         : unpinned,
     [needle, unpinned],
   );
+  const pinnedOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    (pinnedOrder || []).forEach((id, idx) => map.set(id, idx));
+    return map;
+  }, [pinnedOrder]);
+  const allPinnedOrdered = useMemo(() => {
+    const all = threads.filter((thread) => thread.pinned);
+    if (all.length < 2) return all;
+    return [...all].sort((left, right) => {
+      const li = pinnedOrderMap.get(left.id);
+      const ri = pinnedOrderMap.get(right.id);
+      if (li !== undefined && ri !== undefined) return li - ri;
+      if (li !== undefined) return -1;
+      if (ri !== undefined) return 1;
+      return 0;
+    });
+  }, [threads, pinnedOrderMap]);
   const pinned = useMemo(
     () =>
       visibleThreads
         .filter((thread) => thread.pinned)
         .filter((thread) =>
           needle ? `${thread.name} ${thread.preview}`.toLowerCase().includes(needle) : true,
-        ),
-    [needle, visibleThreads],
+        )
+        .sort((left, right) => {
+          const li = pinnedOrderMap.get(left.id);
+          const ri = pinnedOrderMap.get(right.id);
+          if (li !== undefined && ri !== undefined) return li - ri;
+          if (li !== undefined) return -1;
+          if (ri !== undefined) return 1;
+          return 0;
+        }),
+    [needle, visibleThreads, pinnedOrderMap],
   );
+
+  useEffect(() => {
+    if (pinned.length < 2 && pinEditMode) setPinEditMode(false);
+  }, [pinned.length, pinEditMode]);
+
+  function movePinned(threadId: string, delta: number) {
+    if (!delta) return;
+    const baseIds = allPinnedOrdered.map(row => row.id);
+    const currentIndex = baseIds.indexOf(threadId);
+    if (currentIndex < 0) return;
+    const targetIndex = Math.max(0, Math.min(baseIds.length - 1, currentIndex + delta));
+    if (targetIndex === currentIndex) return;
+    const nextIds = [...baseIds];
+    const [moved] = nextIds.splice(currentIndex, 1);
+    nextIds.splice(targetIndex, 0, moved);
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+    void reorderPinned?.(nextIds);
+  }
+
+  function makePinPanHandlers(threadId: string, slotWidth: number) {
+    if (!pinEditMode || !PanResponder?.create) return {};
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => pinEditMode,
+      onMoveShouldSetPanResponder: (_evt, gestureState) => pinEditMode && Math.abs(gestureState.dx) > 4,
+      onPanResponderGrant: () => {
+        setDraggingPinId(threadId);
+        pinDragX.setValue(0);
+        void Haptics.selectionAsync?.().catch(() => undefined);
+      },
+      onPanResponderMove: (_evt, gestureState) => {
+        pinDragX.setValue(gestureState.dx);
+      },
+      onPanResponderRelease: (_evt, gestureState) => {
+        const steps = Math.round(gestureState.dx / slotWidth);
+        pinDragX.setValue(0);
+        setDraggingPinId(null);
+        if (steps !== 0) movePinned(threadId, steps);
+      },
+      onPanResponderTerminate: () => {
+        pinDragX.setValue(0);
+        setDraggingPinId(null);
+      },
+    }).panHandlers;
+  }
+
+  const threadTimeLabel = (thread: Thread) =>
+    thread.lastActivityAt ? relativeTime(thread.lastActivityAt, nowSec) : thread.time;
 
   const sectionOf = (thread: Thread): string =>
     normalizeDepartmentName(thread.section || (thread.kind === 'bot' ? botById(thread.botId)?.section : ''));
@@ -425,61 +513,150 @@ export function ConversationsScreen() {
         <>
       {pinned.length > 0 ? (
         <View style={styles.pinned}>
+          {pinned.length > 1 || pinEditMode ? (
+            <View style={styles.sectionLabel}>
+              <Text style={styles.sectionText}>
+                {pinEditMode ? t('拖动头像或点箭头调整顺序') : `${t('置顶')} · ${pinned.length}`}
+              </Text>
+              <Pressable
+                testID="pinned-reorder-toggle"
+                accessibilityRole="button"
+                accessibilityLabel={pinEditMode ? t('完成排序') : t('调整置顶顺序')}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  setPinEditMode(v => !v);
+                }}
+                style={({ pressed }) => [styles.pinOrderPill, pinEditMode && styles.pinOrderPillActive, pressed && styles.pressed]}
+              >
+                <Text style={[styles.pinOrderPillText, pinEditMode && styles.pinOrderPillTextActive]}>
+                  {pinEditMode ? t('完成') : t('排序')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
           {pinned.length <= 3 ? (
             <View style={styles.pinnedShowcase}>
-              {pinned.map((thread) => {
+              {pinned.map((thread, idx) => {
                 const pinnedBot = thread.kind === 'bot' ? botById(thread.botId) : undefined;
                 const isPrimaryBot = Boolean(pinnedBot?.primary || pinnedBot?.nativeBinding?.isPrimary);
+                const isDragging = draggingPinId === thread.id;
                 return (
-                  <Pressable
+                  <Animated.View
                     key={thread.id}
-                    style={({ pressed }) => [styles.pinnedShowcaseItem, pressed && styles.pressed]}
-                    onPress={() => open(thread)}
-                    onLongPress={() => openMenu(thread)}
-                    delayLongPress={260}
+                    {...makePinPanHandlers(thread.id, 96)}
+                    style={[
+                      styles.pinnedShowcaseItem,
+                      pinEditMode && styles.pinnedItemEditing,
+                      isDragging && { transform: [{ translateX: pinDragX }, { scale: 1.06 }], zIndex: 5 },
+                    ]}
                   >
-                    <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
-                      {faceOf(thread, 66)}
-                      {thread.unread ? <View style={styles.pinnedUnread} /> : null}
-                      {isPrimaryBot ? (
-                        <View style={styles.pinnedStarBadge}>
-                          <StarIcon size={9} color="#ffffff" />
-                        </View>
-                      ) : null}
-                    </View>
-                    <Text style={[styles.pinnedName, styles.pinnedShowcaseName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
-                      {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
-                    </Text>
-                  </Pressable>
+                    <Pressable
+                      style={({ pressed }) => [{ alignItems: 'center', gap: 8, width: '100%' }, pressed && !pinEditMode && styles.pressed]}
+                      onPress={() => { if (!pinEditMode) open(thread); }}
+                      onLongPress={() => { if (!pinEditMode) openMenu(thread); }}
+                      delayLongPress={260}
+                    >
+                      <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive, pinEditMode && styles.pinnedAvatarRingEditing]}>
+                        {faceOf(thread, 66)}
+                        {thread.unread ? <View style={styles.pinnedUnread} /> : null}
+                        {isPrimaryBot ? (
+                          <View style={styles.pinnedStarBadge}>
+                            <StarIcon size={9} color="#ffffff" />
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text style={[styles.pinnedName, styles.pinnedShowcaseName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
+                        {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
+                      </Text>
+                    </Pressable>
+                    {pinEditMode ? (
+                      <View style={styles.pinReorderControls}>
+                        <Pressable
+                          testID={`pin-move-left-${thread.id}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('左移')}
+                          disabled={idx === 0}
+                          onPress={() => movePinned(thread.id, -1)}
+                          style={[styles.pinArrowBtn, idx === 0 && styles.pinArrowBtnDisabled]}
+                        >
+                          <Text style={styles.pinArrowText}>‹</Text>
+                        </Pressable>
+                        <Pressable
+                          testID={`pin-move-right-${thread.id}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('右移')}
+                          disabled={idx === pinned.length - 1}
+                          onPress={() => movePinned(thread.id, 1)}
+                          style={[styles.pinArrowBtn, idx === pinned.length - 1 && styles.pinArrowBtnDisabled]}
+                        >
+                          <Text style={styles.pinArrowText}>›</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </Animated.View>
                 );
               })}
             </View>
           ) : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pinnedGrid}>
-              {pinned.map((thread) => {
+            <ScrollView horizontal scrollEnabled={!pinEditMode || draggingPinId === null} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pinnedGrid}>
+              {pinned.map((thread, idx) => {
                 const pinnedBot = thread.kind === 'bot' ? botById(thread.botId) : undefined;
                 const isPrimaryBot = Boolean(pinnedBot?.primary || pinnedBot?.nativeBinding?.isPrimary);
+                const isDragging = draggingPinId === thread.id;
                 return (
-                  <Pressable
+                  <Animated.View
                     key={thread.id}
-                    style={({ pressed }) => [styles.pinnedItem, pressed && styles.pressed]}
-                    onPress={() => open(thread)}
-                    onLongPress={() => openMenu(thread)}
-                    delayLongPress={260}
+                    {...makePinPanHandlers(thread.id, 86)}
+                    style={[
+                      styles.pinnedItem,
+                      pinEditMode && styles.pinnedItemEditing,
+                      isDragging && { transform: [{ translateX: pinDragX }, { scale: 1.06 }], zIndex: 5 },
+                    ]}
                   >
-                    <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive]}>
-                      {faceOf(thread, 56)}
-                      {thread.unread ? <View style={styles.pinnedUnread} /> : null}
-                      {isPrimaryBot ? (
-                        <View style={styles.pinnedStarBadge}>
-                          <StarIcon size={9} color="#ffffff" />
-                        </View>
-                      ) : null}
-                    </View>
-                    <Text style={[styles.pinnedName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
-                      {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
-                    </Text>
-                  </Pressable>
+                    <Pressable
+                      style={({ pressed }) => [{ alignItems: 'center', gap: 7, width: '100%' }, pressed && !pinEditMode && styles.pressed]}
+                      onPress={() => { if (!pinEditMode) open(thread); }}
+                      onLongPress={() => { if (!pinEditMode) openMenu(thread); }}
+                      delayLongPress={260}
+                    >
+                      <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive, pinEditMode && styles.pinnedAvatarRingEditing]}>
+                        {faceOf(thread, 56)}
+                        {thread.unread ? <View style={styles.pinnedUnread} /> : null}
+                        {isPrimaryBot ? (
+                          <View style={styles.pinnedStarBadge}>
+                            <StarIcon size={9} color="#ffffff" />
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text style={[styles.pinnedName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
+                        {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
+                      </Text>
+                    </Pressable>
+                    {pinEditMode ? (
+                      <View style={styles.pinReorderControls}>
+                        <Pressable
+                          testID={`pin-move-left-${thread.id}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('左移')}
+                          disabled={idx === 0}
+                          onPress={() => movePinned(thread.id, -1)}
+                          style={[styles.pinArrowBtn, idx === 0 && styles.pinArrowBtnDisabled]}
+                        >
+                          <Text style={styles.pinArrowText}>‹</Text>
+                        </Pressable>
+                        <Pressable
+                          testID={`pin-move-right-${thread.id}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('右移')}
+                          disabled={idx === pinned.length - 1}
+                          onPress={() => movePinned(thread.id, 1)}
+                          style={[styles.pinArrowBtn, idx === pinned.length - 1 && styles.pinArrowBtnDisabled]}
+                        >
+                          <Text style={styles.pinArrowText}>›</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </Animated.View>
                 );
               })}
             </ScrollView>
@@ -579,7 +756,7 @@ export function ConversationsScreen() {
                                   return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
                                 })()}
                               </View>
-                              <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{thread.time}</Text>
+                              <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{threadTimeLabel(thread)}</Text>
                             </View>
                             <Text
                               style={[
@@ -660,7 +837,7 @@ export function ConversationsScreen() {
                               return badge ? <View style={[styles.platformBadge, { backgroundColor: badge.bg }]}><Text style={[styles.platformBadgeText, { color: badge.color }]}>{badge.label}</Text></View> : null;
                             })()}
                           </View>
-                          <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{thread.time}</Text>
+                          <Text style={[styles.threadTime, thread.unread && styles.threadTimeUnread]}>{threadTimeLabel(thread)}</Text>
                         </View>
                         <Text
                           style={[
@@ -811,7 +988,7 @@ export function ConversationsScreen() {
                               </View>
                             ) : null;
                           })()}
-                          {menu.time ? <Text style={styles.contextPreviewTime}>{menu.time}</Text> : null}
+                          {threadTimeLabel(menu) ? <Text style={styles.contextPreviewTime}>{threadTimeLabel(menu)}</Text> : null}
                         </View>
                         <Text style={styles.menuIdentitySub} numberOfLines={1}>
                           {menu.kind === 'group'
@@ -904,6 +1081,25 @@ export function ConversationsScreen() {
                         </Text>
                         <PinIcon size={17} color={menu.pinned ? C.paper : C.text} />
                       </Pressable>
+
+                      {menu.pinned && pinned.length > 1 ? (
+                        <>
+                          <View style={styles.contextRowDivider} />
+                          <Pressable
+                            testID="home-bot-action-reorder"
+                            style={({ pressed }) => [styles.contextRow, pressed && styles.contextRowPressed]}
+                            onPress={() => {
+                              void Haptics.selectionAsync().catch(() => undefined);
+                              setMenu(null);
+                              setPinEditMode(true);
+                            }}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.contextRowLabel}>{t('调整置顶顺序')}</Text>
+                            <ChevronIcon size={17} color={C.text} />
+                          </Pressable>
+                        </>
+                      ) : null}
 
                       <View style={styles.contextRowDivider} />
                       <Pressable
@@ -1161,6 +1357,60 @@ const useStyles = themedStyles(({ C, INK }) => ({
   pinnedAvatarRingActive: {
     borderColor: `${C.blue}66`,
     backgroundColor: `${C.blue}10`,
+  },
+  pinnedAvatarRingEditing: {
+    borderColor: `${C.paper}88`,
+    backgroundColor: C.field,
+  },
+  pinnedItemEditing: {
+    borderRadius: 14,
+    paddingHorizontal: 4,
+  },
+  pinOrderPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  pinOrderPillActive: {
+    backgroundColor: C.paper,
+    borderColor: C.paper,
+  },
+  pinOrderPillText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: C.text,
+  },
+  pinOrderPillTextActive: {
+    color: INK.onPaper,
+  },
+  pinReorderControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  pinArrowBtn: {
+    width: 24,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.cardRaised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  pinArrowBtnDisabled: {
+    opacity: 0.35,
+  },
+  pinArrowText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: C.text,
+    lineHeight: 16,
   },
   pinnedUnread: {
     position: 'absolute',

@@ -26,7 +26,7 @@ export type Bot = {
   capabilities?: string[];
   tagAuto?: boolean;
   createdBy?: string;
-  permissions?: { crossSpace: boolean; manageCreated: boolean };
+  permissions?: { crossSpace: boolean; manageCreated: boolean; coordinator?: boolean };
   /** A direct iOS binding to a real Cue/Muse account. */
   nativeBinding?: NativeBinding;
 };
@@ -77,6 +77,8 @@ export type Thread = {
   tag?: string;
   preview: string;
   time: string;
+  /** Unix epoch in seconds when the latest message/activity occurred, used for live relative labels. */
+  lastActivityAt?: number;
   unread?: boolean;
   threadModel: string;
   /** Kept at the top of the conversation list. */

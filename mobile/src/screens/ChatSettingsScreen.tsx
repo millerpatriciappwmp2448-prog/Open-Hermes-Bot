@@ -130,6 +130,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
   const readAloud = thread ? chatPreferences[thread.botId]?.readAloud === true : false;
   const crossSpace = bot?.permissions?.crossSpace === true;
   const manageCreated = bot?.permissions?.manageCreated === true;
+  const coordinator = bot?.permissions?.coordinator === true;
   const tagValue = tagDraft ?? bot?.tag ?? thread?.tag ?? '';
   const currentDepartment = normalizeDepartmentName(bot?.section || thread?.section || '');
   const isPrimaryBot = Boolean(bot?.primary || nativeBinding?.isPrimary);
@@ -262,7 +263,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
     );
   }
 
-  async function changePermission(key: 'crossSpace' | 'manageCreated', value: boolean) {
+  async function changePermission(key: 'crossSpace' | 'manageCreated' | 'coordinator', value: boolean) {
     if (!thread || savingPermissions) return;
     void Haptics.selectionAsync().catch(() => undefined);
     setSavingPermissions(true); setPermissionsError('');
@@ -868,6 +869,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
             <View style={styles.section}>
               <View style={styles.card}>
                 <Pressable
+                  testID="chat-settings-advanced-toggle"
                   accessibilityRole="button"
                   accessibilityLabel={t('高级')}
                   accessibilityState={{ expanded: advancedOpen }}
@@ -912,6 +914,23 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                             ios_backgroundColor={C.field2}
                           />
                         </View>
+                        {!bot?.capabilities?.includes('codex-supervisor') ? (
+                          <>
+                            <View style={styles.divider} />
+                            <View style={styles.row}>
+                              <Text style={[styles.rowText, styles.flex]}>{t('设为总协调机器人（最高权限）')}</Text>
+                              <Switch
+                                testID="coordinator-permission-switch"
+                                accessibilityLabel={t('设为总协调机器人（最高权限）')}
+                                value={coordinator}
+                                disabled={savingPermissions || !serverBot || !online}
+                                onValueChange={value => void changePermission('coordinator', value)}
+                                trackColor={{ false: C.field2, true: C.green }}
+                                ios_backgroundColor={C.field2}
+                              />
+                            </View>
+                          </>
+                        ) : null}
                       </>
                     ) : null}
                   </>
@@ -924,7 +943,9 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                   <Text style={styles.metaHint}>
                     {nativeBot
                       ? t('开启后，连接 Hermes 时可自动响应 Hermes 跨空间消息，并支持在对话内 @Hermes名称 跨空间呼叫。')
-                      : t('新对话生效')}
+                      : !bot?.capabilities?.includes('codex-supervisor')
+                        ? t('总协调机器人拥有跨空间调度与管理除主智能体外所有机器人的最高权限，在群聊未 @ 指定成员时由其统筹拆解与汇总（全局唯一）。')
+                        : t('新对话生效')}
                   </Text>
                 )
               ) : null}

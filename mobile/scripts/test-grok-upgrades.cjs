@@ -722,3 +722,75 @@ test('Home long-press department row avoids column flex:1 overlap and Codex bot 
     if (tree) await act(async () => tree.unmount());
   }
 });
+
+test('ConversationsScreen renders dynamic relative times, coordinator badge, and pinned reorder controls', async () => {
+  const React = require('react');
+  const { create, act } = require('react-test-renderer');
+  const { t } = require('../src/i18n');
+  const harness = require('./helpers/native-screen-harness.cjs');
+  const { ConversationsScreen } = require('../src/screens/ConversationsScreen.tsx');
+  const { ChatSettingsScreen } = require('../src/screens/ChatSettingsScreen.tsx');
+
+  const oldEpoch = Math.floor(Date.now() / 1000) - 3600 * 3;
+  const bots = [
+    { id: 'chief', name: '总控', shape: 'cercle', color: '#f59e0b', role: 'Chief', session: 's1', permissions: { crossSpace: true, manageCreated: true, coordinator: true } },
+    { id: 'dev', name: '开发', shape: 'square', color: '#3b82f6', role: 'Dev', session: 's2' },
+  ];
+  const threads = [
+    { id: 'bot:p1', kind: 'bot', botId: 'dev', name: '开发A', preview: '等待指令', time: '刚刚', lastActivityAt: oldEpoch, threadModel: '', pinned: true },
+    { id: 'bot:p2', kind: 'bot', botId: 'dev', name: '开发B', preview: '准备就绪', time: '刚刚', lastActivityAt: oldEpoch, threadModel: '', pinned: true },
+    { id: 'bot:chief', kind: 'bot', botId: 'chief', name: '总控', preview: '已完成汇总', time: '刚刚', lastActivityAt: oldEpoch, threadModel: '', pinned: false },
+  ];
+  let order = ['bot:p1', 'bot:p2'];
+  const permCalls = [];
+  harness.setStore({
+    bots,
+    threads,
+    messages: { 'bot:p1': [], 'bot:p2': [], 'bot:chief': [] },
+    pinnedOrder: order,
+    reorderPinned: async next => { order = next; },
+    botById: id => bots.find(b => b.id === id),
+    threadById: id => threads.find(t => t.id === id),
+    setBotPermissions: async (botId, values) => { permCalls.push([botId, values]); },
+    chatPreferences: {},
+    modelOptions: {},
+    modelPicks: {},
+    connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+    prefs: { connected: true, host: 'https://bridge.local' },
+  });
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(ConversationsScreen), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    const json = JSON.stringify(tree.toJSON());
+    assert.ok(json.includes(t('{0}小时前', { '0': 3 })), 'Row time should dynamically compute 3h ago instead of stale 刚刚');
+    assert.ok(json.includes(t('总协调')), 'Chief coordinator badge should render');
+
+    const toggle = tree.root.findByProps({ testID: 'pinned-reorder-toggle' });
+    await act(async () => { toggle.props.onPress(); });
+    const moveRight = tree.root.findByProps({ testID: 'pin-move-right-bot:p1' });
+    await act(async () => { moveRight.props.onPress(); });
+    assert.deepEqual(order, ['bot:p2', 'bot:p1']);
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+
+  let settingsTree;
+  await act(async () => {
+    settingsTree = create(React.createElement(ChatSettingsScreen, {
+      route: { key: 'settings', name: 'ChatSettings', params: { threadId: 'bot:p1' } },
+      navigation: harness.navigation,
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    const advancedToggle = settingsTree.root.findByProps({ testID: 'chat-settings-advanced-toggle' });
+    await act(async () => { advancedToggle.props.onPress(); });
+    const coordSwitch = settingsTree.root.findByProps({ testID: 'coordinator-permission-switch' });
+    await act(async () => { await coordSwitch.props.onValueChange(true); });
+    assert.deepEqual(permCalls, [['dev', { coordinator: true }]]);
+  } finally {
+    if (settingsTree) await act(async () => settingsTree.unmount());
+  }
+});

@@ -273,3 +273,26 @@ class GroupRoundsTest(unittest.TestCase):
                 closer.join(2)
                 self.assertTrue(exited.is_set())
                 write.assert_not_called()
+
+    def test_coordinator_leads_unmentioned_round_and_summarizes(self):
+        from pathlib import Path
+        from hermes_bridge import profiles
+        self.config.profile_dir = lambda p: Path(self.config.hermes_home) / "profiles" / p
+        (Path(self.config.hermes_home) / "profiles" / "a").mkdir(parents=True, exist_ok=True)
+        profiles.write_meta(self.config, "a", {"permissions": {"crossSpace": True, "manageCreated": True, "coordinator": True}})
+        self.host.outputs = {
+            "a": ["先请 @Beta 核对配置", "已核对完毕，最终结论如下。"],
+            "b": ["配置检查完成，一切正常"],
+        }
+        self.coordinator.start(self.group["id"], "first", "检查整体发布情况")
+        result = self.finish()
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual([row["bot"] for row in self.host.starts], ["a", "b", "a"])
+        self.assertIn("Chief Coordinator", self.host.starts[0]["message"])
+        self.assertIn("wrapping up", self.host.starts[2]["message"])
+        self.assertEqual([row["text"] for row in result["messages"]], [
+            "检查整体发布情况",
+            "先请 @Beta 核对配置",
+            "配置检查完成，一切正常",
+            "已核对完毕，最终结论如下。",
+        ])

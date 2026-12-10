@@ -193,6 +193,7 @@ def read_meta(config: Config, profile: str) -> dict:
         "permissions": {
             "crossSpace": granted.get("crossSpace") is True,
             "manageCreated": granted.get("manageCreated") is True,
+            "coordinator": granted.get("coordinator") is True,
         },
     }
 
@@ -246,6 +247,7 @@ def _write_meta(config: Config, profile: str, fields: dict) -> dict:
         bots["permissions"] = {
             "crossSpace": fields["permissions"].get("crossSpace") is True,
             "manageCreated": fields["permissions"].get("manageCreated") is True,
+            "coordinator": fields["permissions"].get("coordinator") is True,
         }
     if "created_by" in fields and fields["created_by"]:
         bots["created_by"] = str(fields["created_by"])

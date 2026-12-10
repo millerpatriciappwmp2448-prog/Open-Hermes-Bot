@@ -156,18 +156,34 @@ def turn_message(group: dict, speaker: dict, history: list[dict], floor: dict, c
             break
         kept.append(line)
     text = context if context is not None else "\n".join(reversed(kept))
-    cue = f'@{floor["mentionedBy"]} mentioned you by name. You have the floor now.' if floor.get("mentionedBy") else (
-        "The person addressed you directly." if floor.get("addressed") else "The last line is new in the group.")
+    cue = (
+        "You are the Chief Coordinator for this group. The person did not @mention anyone specific. "
+        "Break down what needs to be done: answer directly if simple, or @mention the specific member(s) who should handle each part."
+        if floor.get("coordinatorLead") else
+        "You are the Chief Coordinator wrapping up this round. Review the members' replies above and deliver one clear, unified final answer (avoid extra @mentions unless critical work remains)."
+        if floor.get("coordinatorSummary") else
+        f'@{floor["mentionedBy"]} mentioned you by name. You have the floor now.' if floor.get("mentionedBy") else (
+            "The person addressed the entire group without naming one member. Give a direct, helpful answer from your perspective unless an earlier reply already covered it; do not stay silent by default."
+            if floor.get("openFloor") else
+            ("The person addressed you directly." if floor.get("addressed") else "The last line is new in the group.")
+        )
+    )
     roster = ", ".join("@" + member["name"] for member in group["members"])
-    return f'[Group chat “{group["name"]}” — members: {roster}, and the person (shown as @You).]\n\nConversation so far:\n{text}\n\nYou are @{speaker["name"]}. {cue}\nIt is your turn. Decide: [[silent]] to stay out, a reaction to acknowledge, or a message to the group. If you speak, keep it to what only you would add.'
+    action_hint = (
+        "It is your turn. Decide: a message to the group, a reaction to acknowledge, or [[silent]] ONLY if another member already gave the complete answer."
+        if not (floor.get("coordinatorLead") or floor.get("coordinatorSummary") or floor.get("addressed") or floor.get("mentionedBy"))
+        else "It is your turn. Reply directly with your contribution."
+    )
+    return f'[Group chat “{group["name"]}” — members: {roster}, and the person (shown as @You).]\n\nConversation so far:\n{text}\n\nYou are @{speaker["name"]}. {cue}\n{action_hint}'
 
 
 def instructions(group: dict) -> str:
     roster = ", ".join("@" + member["name"] for member in group["members"])
     return (f'Hermes Bot group chat: you are one member of “{group["name"]}”, talking with {roster} and the person. '
             "Each member answers on their own. You never write another member's words, and you never invent a line from the person. "
-            "Choose one move: reply exactly [[silent]] when you have nothing to add; start with [[react:👍]] for an emoji reaction; "
-            "or write a short message in your own voice without restating others. Silence leaves a tapback automatically. "
+            "Choose one move: write a short, helpful message in your own voice without restating others; "
+            "start with [[react:👍]] for a brief emoji reaction; "
+            "or reply exactly [[silent]] ONLY when another member was specifically addressed or already covered your exact point. "
             "Use @TheirName only when you want that member to answer next, never as decoration. "
             "Do not combine silence and a reaction. Write in the person's language, without preamble or speaking for others.")
 
@@ -253,12 +269,12 @@ class Groups:
         with self.lock:
             return self._find(identity, self._catalog())
 
-    def _catalog(self) -> list[dict]:
+    def _catalog(self, pages: int | None = None) -> list[dict]:
         bots = profiles.list_bots(self.config)
         with ThreadPoolExecutor(max_workers=max(1, min(4, len(bots)))) as pool:
             # Discovery must not silently omit an offline member: a partial
             # roster is unsafe for create/rename/remove. Surface that error.
-            batches = pool.map(lambda bot: self.hermes.sessions(bot["id"], pages=None), bots)
+            batches = pool.map(lambda bot: self.hermes.sessions(bot["id"], pages=pages), bots)
             return [row for batch in batches for row in batch]
 
     @staticmethod
@@ -277,9 +293,9 @@ class Groups:
                  "lastActive": max(member["lastActive"] for member in members.values())}
                 for name, members in found.items()]
 
-    def list(self) -> list[dict]:
+    def list(self, pages: int | None = None) -> list[dict]:
         with self.lock:
-            return sorted(self._groups(self._catalog()), key=lambda group: (-group["lastActive"], group["name"]))
+            return sorted(self._groups(self._catalog(pages=pages)), key=lambda group: (-group["lastActive"], group["name"]))
 
     def _find(self, identity: str, rows: list[dict]) -> dict:
         group = next((group for group in self._groups(rows) if group["id"] == identity), None)

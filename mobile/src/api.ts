@@ -30,7 +30,7 @@ export type BridgeBot = {
   capabilities?: string[];
   tagAuto?: boolean;
   createdBy?: string;
-  permissions?: { crossSpace?: boolean; manageCreated?: boolean };
+  permissions?: { crossSpace?: boolean; manageCreated?: boolean; coordinator?: boolean };
 };
 
 export type BridgeSession = {
@@ -384,7 +384,8 @@ export function createBridgeClient(rawBase: string, token: string) {
         ),
     },
 
-    groups: async (): Promise<BridgeGroup[]> => (await request<{ groups: BridgeGroup[] }>('/v1/groups')).groups,
+    groups: async (pages?: number): Promise<BridgeGroup[]> =>
+      (await request<{ groups: BridgeGroup[] }>(pages ? `/v1/groups?pages=${pages}` : '/v1/groups')).groups,
     groupMessages: async (id: string): Promise<Message[]> =>
       (await request<{ messages: Message[] }>(`/v1/groups/${session(id)}/messages`)).messages,
     createGroup: async (input: { name: string; members: string[] }): Promise<BridgeGroup> =>
@@ -555,7 +556,7 @@ export function createBridgeClient(rawBase: string, token: string) {
     deleteBot: (botId: string) =>
       request<{ ok: boolean }>(`/v1/bots/${bot(botId)}`, { method: 'DELETE' }, 45000),
 
-    setPermissions: async (botId: string, values: { crossSpace?: boolean; manageCreated?: boolean }): Promise<BridgeBot> =>
+    setPermissions: async (botId: string, values: { crossSpace?: boolean; manageCreated?: boolean; coordinator?: boolean }): Promise<BridgeBot> =>
       (
         await request<{ bot: BridgeBot }>(`/v1/bots/${bot(botId)}/permissions`, {
           method: 'PUT',

@@ -47,6 +47,9 @@ import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEn
 import { withNativeSessionQueue } from './nativeSessionQueue';
 import { buildNativeRelayAgents, createNativeRelayLoop, extractCrossSpaceHermesTarget, formatCrossSpacePromptForNative } from './nativeRelay';
 import { normalizeDepartmentName, readLocalBotSections, registerDepartment, writeLocalBotSection } from './departments';
+import { normalizeEpochSec, relativeTime } from './time';
+export { relativeTime };
+import { clearHermesHostSnapshot, readHermesSnapshot, writeHermesSnapshot } from './hermesCache';
 import { normalizePushRelayConfig, readLocalPushRelay, writeLocalPushRelay } from './pushRelay';
 
 
@@ -220,7 +223,7 @@ type Store = {
   removeBot: (id: string) => Promise<void>;
   /** Write what the bot is for into its SOUL.md; it applies from its next session. */
   saveDescription: (botId: string, text: string) => Promise<void>;
-  setBotPermissions: (botId: string, values: { crossSpace?: boolean; manageCreated?: boolean }) => Promise<void>;
+  setBotPermissions: (botId: string, values: { crossSpace?: boolean; manageCreated?: boolean; coordinator?: boolean }) => Promise<void>;
   /** Ask the server to summarise the description into a short role tag. */
   autoTagBot: (botId: string) => Promise<void>;
   loadJobs: (botId: string) => Promise<Schedule[]>;
@@ -249,6 +252,9 @@ type Store = {
 
   setModel: (threadId: string, model: string) => void;
   togglePin: (threadId: string) => Promise<void>;
+  pinnedOrder: string[];
+  reorderPinned: (orderedIds: string[]) => Promise<void>;
+  refreshThreadMessages: (threadId: string) => Promise<void>;
   markRead: (threadId: string) => void;
   markUnread: (threadId: string) => void;
   removeThread: (threadId: string) => Promise<void>;
@@ -279,24 +285,15 @@ function uniqueId(base: string, taken: string[]): string {
   return `${base}-${index}`;
 }
 
-function relativeTime(epoch: number): string {
-  if (!epoch) return '';
-  const seconds = Math.max(0, Math.floor(Date.now() / 1000) - epoch);
-  if (seconds < 60) return t("刚刚");
-  if (seconds < 3600) return t("{0}分钟前", {"0": Math.floor(seconds / 60)});
-  if (seconds < 86400) return t("{0}小时前", {"0": Math.floor(seconds / 3600)});
-  const date = new Date(epoch * 1000);
-  if (seconds < 7 * 86400) {
-    return [t("周日"), t("周一"), t("周二"), t("周三"), t("周四"), t("周五"), t("周六")][date.getDay()];
-  }
-  return date.toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' });
-}
-
-function groupThread(group: BridgeGroup, rows: Message[]): Thread {
+function groupThread(group: BridgeGroup, rows: Message[], existingPinned = false): Thread {
+  const lastActivityAt = normalizeEpochSec(group.lastActive) || undefined;
   return { id: group.id, groupId: group.id, kind: 'group', name: group.name,
     botId: group.members[0]?.bot || '', members: group.members.map(member => member.bot),
     memberSessions: Object.fromEntries(group.members.map(member => [member.bot, member.sessionId])),
-    preview: previewOf(rows, t('暂无会话')), time: relativeTime(group.lastActive), threadModel: '',
+    pinned: existingPinned,
+    preview: previewOf(rows, t('暂无会话')),
+    lastActivityAt,
+    time: relativeTime(lastActivityAt), threadModel: '',
     subtitle: t('{0} 个智能体 · 各自独立会话', { '0': group.members.length }) };
 }
 
@@ -366,6 +363,7 @@ function toBot(raw: BridgeBot): Bot {
     permissions: {
       crossSpace: raw.permissions?.crossSpace === true,
       manageCreated: raw.permissions?.manageCreated === true,
+      coordinator: raw.permissions?.coordinator === true,
     },
   };
 }
@@ -415,6 +413,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [devices, setDevices] = useState<BridgeDevice[]>([]);
   const [modelOptions, setModelOptions] = useState<Record<string, BridgeModels>>({});
   const [modelPicks, setModelPicks] = useState<Record<string, ModelRef>>({});
+  const [pinnedOrder, setPinnedOrder] = useState<string[]>([]);
+  const pinnedOrderRef = useRef<string[]>([]);
+  const localPinnedRef = useRef<Record<string, boolean>>({});
+  const snapshotCacheTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativeBotsLoaded = useRef(false);
   const nativeGroupsRestored = useRef(false);
   const [nativeGroupsHydrated, setNativeGroupsHydrated] = useState(false);
@@ -634,10 +636,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void readNativeProxyConfig().then(applyNativeProxyConfig).catch(() => undefined);
     void autoEnsureBindingsForConnectedAccounts()
       .catch(() => undefined)
-      .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot(), readLocalBotSections()]))
-      .then(([rows, snapshot, localSections]) => {
+      .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot(), readLocalBotSections(), readHermesSnapshot()]))
+      .then(([rows, snapshot, localSections, hermesSnap]) => {
       const canonicalRows = canonicalNativeBindings(rows);
       const groups = canonicalizeNativeGroupBindings(snapshot.threads.map(clearInterruptedGroupTurns), rows);
+      localPinnedRef.current = { ...hermesSnap.localPinned, ...localPinnedRef.current };
+      if (!pinnedOrderRef.current.length && hermesSnap.pinnedOrder.length) {
+        pinnedOrderRef.current = hermesSnap.pinnedOrder;
+        setPinnedOrder(hermesSnap.pinnedOrder);
+      }
       const applyLocalSections = syncedRef.current === null && Object.keys(localSections).length > 0;
       setBots(current => {
         const hydrated = applyLocalSections
@@ -652,26 +659,41 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ? current.map(thread => (thread.kind === 'bot' && localSections[thread.botId] && !thread.section ? { ...thread, section: localSections[thread.botId] } : thread))
           : current;
         const existing = new Set([...hydrated, ...groups].map(thread => thread.id));
-        const additions = canonicalRows.filter(binding => !existing.has(`bot:${binding.id}`)).map(binding => ({
-          id: `bot:${binding.id}`,
-          kind: 'bot' as const,
-          botId: binding.id,
-          name: binding.name,
-          section: binding.section,
-          preview: nativeBindingPreview(binding),
-          time: '',
-          threadModel: '',
-          sessionId: binding.sessionId,
-        }));
+        const additions = canonicalRows.filter(binding => !existing.has(`bot:${binding.id}`)).map(binding => {
+          const cachedMsgs = hermesSnap.messages[`bot:${binding.id}`];
+          const lastCached = cachedMsgs?.length ? cachedMsgs[cachedMsgs.length - 1] : undefined;
+          const cachedEpoch = normalizeEpochSec(lastCached?.createdAt);
+          return {
+            id: `bot:${binding.id}`,
+            kind: 'bot' as const,
+            botId: binding.id,
+            name: binding.name,
+            section: binding.section,
+            pinned: localPinnedRef.current[`bot:${binding.id}`] === true,
+            preview: lastCached?.text ? lastCached.text.replace(/\s+/g, ' ').trim().slice(0, 90) : nativeBindingPreview(binding),
+            lastActivityAt: cachedEpoch || undefined,
+            time: cachedEpoch ? relativeTime(cachedEpoch) : '',
+            threadModel: '',
+            sessionId: binding.sessionId,
+          };
+        });
         const currentIds = new Set(hydrated.map(thread => thread.id));
-        const restoredGroups = groups.filter(group => !currentIds.has(group.id));
+        const restoredGroups = groups
+          .filter(group => !currentIds.has(group.id))
+          .map(group => ({ ...group, pinned: localPinnedRef.current[group.id] ?? group.pinned }));
         const next = [...additions, ...restoredGroups, ...hydrated];
         threadsRef.current = next;
         return next;
       });
-      if (groups.length) setMessages(current => {
+      setMessages(current => {
         const next = { ...current };
         groups.forEach(group => { next[group.id] = snapshot.messages[group.id] || next[group.id] || []; });
+        for (const binding of canonicalRows) {
+          const tid = `bot:${binding.id}`;
+          if ((!next[tid] || !next[tid].length) && hermesSnap.messages[tid]?.length) {
+            next[tid] = hermesSnap.messages[tid];
+          }
+        }
         return next;
       });
       setNativeGroupsHydrated(true);
@@ -726,9 +748,44 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     connectionRef.current = connection;
   }, [connection]);
 
-  const patchNativeThread = useCallback((threadId: string, text: string, finish = true) => {
+  useEffect(() => {
+    pinnedOrderRef.current = pinnedOrder;
+  }, [pinnedOrder]);
+
+  useEffect(() => {
+    const active = client.current;
+    const hostUrl = active?.baseUrl || savedRef.current?.url || '';
+    if (!hostUrl && !bots.some(bot => bot.nativeBinding)) return;
+    if (snapshotCacheTimerRef.current) clearTimeout(snapshotCacheTimerRef.current);
+    snapshotCacheTimerRef.current = setTimeout(() => {
+      const serverBots = active ? botsRef.current.filter(bot => !bot.nativeBinding) : undefined;
+      const serverThreads = active
+        ? threadsRef.current.filter(thread => !thread.localGroup && !botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding)
+        : undefined;
+      void writeHermesSnapshot({
+        ...(active ? { hostUrl, bots: serverBots, threads: serverThreads, modelPicks: picksRef.current, chatPreferences: chatPreferencesRef.current } : {}),
+        messages: messagesRef.current,
+        pinnedOrder: pinnedOrderRef.current,
+        localPinned: localPinnedRef.current,
+      }).catch(() => undefined);
+    }, 350);
+    return () => {
+      if (snapshotCacheTimerRef.current) clearTimeout(snapshotCacheTimerRef.current);
+    };
+  }, [bots, threads, messages, pinnedOrder, modelPicks, chatPreferences]);
+
+  const patchNativeThread = useCallback((threadId: string, text: string, finish = true, activitySec?: number) => {
     const preview = text.replace(/\s+/g, ' ').trim().slice(0, 90);
-    setThreads(current => current.map(thread => thread.id === threadId ? { ...thread, preview, time: t('刚刚'), ...(finish ? { typing: false, tool: undefined, toolHistory: undefined } : {}) } : thread));
+    const cleanEpoch = activitySec ? normalizeEpochSec(activitySec) : 0;
+    setThreads(current => current.map(thread => {
+      if (thread.id !== threadId) return thread;
+      return {
+        ...thread,
+        preview,
+        ...(cleanEpoch ? { lastActivityAt: cleanEpoch, time: relativeTime(cleanEpoch) } : {}),
+        ...(finish ? { typing: false, tool: undefined, toolHistory: undefined } : {}),
+      };
+    }));
   }, []);
 
   useEffect(() => {
@@ -781,7 +838,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const next = { id: pending.assistantId, from: pending.botId, text: parsed.text };
             return { ...current, [pending.threadId]: rows.some(row => row.id === next.id) ? rows.map(row => row.id === next.id ? next : row) : [...rows, next] };
           });
-          patchNativeThread(pending.threadId, parsed.text, false);
+          patchNativeThread(pending.threadId, parsed.text, false, Math.floor(Date.now() / 1000));
         }
         pending.resolve?.(parsed.text);
         delete nativePendingRef.current[pendingKey];
@@ -1044,7 +1101,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         pending.text = Object.values(pending.assistantTexts).filter(Boolean).join('\n\n');
         flushMusePendingText(name !== 'delta.text_append');
         if (['delta.message_done', 'message.assistant', 'agent.status'].includes(name) && pending.text.trim()) {
-          if (pending.threadId) patchNativeThread(pending.threadId, pending.text, false);
+          if (pending.threadId) patchNativeThread(pending.threadId, pending.text, false, Math.floor(Date.now() / 1000));
           if (pending.doneTimer) clearTimeout(pending.doneTimer);
           const settleDelay = name === 'agent.status' ? 350 : 1200;
           pending.doneTimer = setTimeout(() => {
@@ -1165,7 +1222,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       delete watchesRef.current[threadId];
       delete turnsRef.current[threadId];
       upsert(text, failed);
-      patch({ typing: false, tool: undefined, toolHistory: undefined, preview: (text || answer).replace(/\s+/g, ' ').slice(0, 90), time: t('刚刚') });
+      const nowSec = Math.floor(Date.now() / 1000);
+      patch({ typing: false, tool: undefined, toolHistory: undefined, preview: (text || answer).replace(/\s+/g, ' ').slice(0, 90), lastActivityAt: nowSec, time: t('刚刚') });
       if (notify) {
         void replyNotifier.complete({ host: bridge.baseUrl, botId, threadId, sessionId: lastSessionId, requestId,
           name: threadsRef.current.find(row => row.id === threadId)?.name || 'Hermes Bot' });
@@ -1247,7 +1305,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // stop deliberately omits history when Hermes is unavailable.
         if (run.messages.length || !['cancelled', 'interrupted'].includes(run.status)) {
           setMessages(current => ({ ...current, [threadId]: run.messages }));
-          patch({ preview: previewOf(run.messages, t('暂无会话')), time: t('刚刚') });
+          patch({ preview: previewOf(run.messages, t('暂无会话')), lastActivityAt: Math.floor(Date.now() / 1000), time: t('刚刚') });
         }
       },
       done: (_, status) => finish(undefined, status === 'completed'),
@@ -1258,7 +1316,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (AppState.currentState && AppState.currentState !== 'active') watch.pause();
   }, [replyNotifier]);
 
-  const adopt = useCallback((url: string, token: string, device: string): Promise<void> => {
+  const adopt = useCallback((url: string, token: string, device: string, options?: { fullGroups?: boolean }): Promise<void> => {
     const key = `${url}\n${token}`;
     if (syncRef.current?.key === key) return syncRef.current.work;
     const generation = ++syncGeneration.current;
@@ -1269,7 +1327,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // Publish the host-owned agent, but do not put this optional write ahead of
     // the reads needed to render the connected app.
     void bridge.ensureCodexAgent().catch(() => {});
-    const [rawBots, sessions, savedPrefs, nativeSnapshot, nativeBindings, activeTurns, groupsResult, groupRunsResult] = await Promise.all([
+    const [rawBots, sessions, savedPrefs, nativeSnapshot, nativeBindings, activeTurns, cachedSnapshot] = await Promise.all([
       bridge.bots(),
       bridge.sessions(),
       bridge.prefs(),
@@ -1279,22 +1337,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
         return [] as BridgeRun[];
       }),
-      bridge.groups().then(groups => groups.map(group => ({ group }))).catch(error => {
-        if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
-        return undefined;
-      }),
-      bridge.activeGroupRounds().catch(error => {
-        if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
-        return [] as GroupRunRef[];
-      }),
+      readHermesSnapshot(),
     ]);
-    // Older bridges have no group endpoints. A transient group read retains
-    // the last host view rather than erasing it or showing demo conversations.
-    let hostGroups: { group: BridgeGroup; rows?: Message[] }[] | undefined;
-    let groupRuns: GroupRunRef[] = [];
+    const sameCacheHost = cachedSnapshot.hostUrl && normalizeUrl(cachedSnapshot.hostUrl) === bridge.baseUrl;
+    const cachedGroups = sameCacheHost
+      ? cachedSnapshot.threads.filter(row => row.kind === 'group' && row.groupId && !row.localGroup)
+      : [];
     const pending = activeTurns.filter(run => !run.requestId.startsWith('group-'));
-    hostGroups = groupsResult;
-    groupRuns = groupRunsResult;
 
     // A conversation another agent opened is listed in history, never used as the main chat.
     const newest = (botId: string): BridgeSession | undefined =>
@@ -1308,7 +1357,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const latest = running ? sessions.find(row => row.id === running.sessionId && row.bot === raw.id)
           || { id: running.sessionId, bot: raw.id, lastActive: Date.now() / 1000, messageCount: 0 } as BridgeSession : newest(raw.id);
         const threadId = `bot:${raw.id}`;
-        const rows = messagesRef.current[threadId] || [];
+        const memRows = messagesRef.current[threadId];
+        const rows = (memRows && memRows.length) ? memRows : (sameCacheHost ? (cachedSnapshot.messages[threadId] || []) : []);
         const options = optionsRef.current[raw.id];
         const pick = readModelPick(savedPrefs, raw.profile || 'default');
         return { raw, latest, rows, options, pick };
@@ -1327,6 +1377,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // A refresh keeps the task list it already read for the same session.
       const previous = threadsRef.current.find((thread) => thread.id === threadId);
       const todos = previous && previous.sessionId === entry.latest?.id ? previous.todos : undefined;
+      const lastActivityAt = normalizeEpochSec(entry.latest?.lastActive) || undefined;
       return {
         id: threadId,
         kind: 'bot',
@@ -1338,7 +1389,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rows,
           entry.latest ? t("{0} 条消息", {"0": entry.latest.messageCount}) : t("暂无会话"),
         ),
-        time: entry.latest ? relativeTime(entry.latest.lastActive) : '',
+        lastActivityAt,
+        time: lastActivityAt ? relativeTime(lastActivityAt) : '',
         threadModel: entry.pick?.model || entry.options?.current || '',
         sessionId: entry.latest?.id,
         pinned: (savedPrefs.mobilePinnedBots as Record<string, boolean> | undefined)?.[entry.raw.id] === true,
@@ -1351,10 +1403,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     loaded.forEach((entry) => {
       nextMessages[`bot:${entry.raw.id}`] = entry.rows;
     });
-    if (hostGroups) for (const { group } of hostGroups) {
-      const previousMessages = messagesRef.current[group.id] || [];
-      nextThreads.push(groupThread(group, previousMessages));
-      if (previousMessages) nextMessages[group.id] = previousMessages;
+    const savedLocalPins = { ...cachedSnapshot.localPinned, ...localPinnedRef.current };
+    localPinnedRef.current = savedLocalPins;
+    const savedPrefOrder = Array.isArray(savedPrefs.mobilePinnedOrder)
+      ? (savedPrefs.mobilePinnedOrder as unknown[]).filter((id): id is string => typeof id === 'string')
+      : [];
+    const mergedOrder = savedPrefOrder.length
+      ? [...savedPrefOrder, ...pinnedOrderRef.current.filter(id => !savedPrefOrder.includes(id))]
+      : (pinnedOrderRef.current.length ? pinnedOrderRef.current : cachedSnapshot.pinnedOrder);
+    if (mergedOrder.length) {
+      pinnedOrderRef.current = mergedOrder;
+      setPinnedOrder(mergedOrder);
     }
 
     const nextOptions: Record<string, BridgeModels> = {};
@@ -1370,7 +1429,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const provider = primary?.options?.currentProvider || '';
 
     if (generation !== syncGeneration.current) return;
-    const sameHost = client.current?.baseUrl === bridge.baseUrl && client.current?.token === bridge.token;
+    const sameHost = client.current?.baseUrl === bridge.baseUrl && client.current.token === bridge.token;
     if (!sameHost) {
       Object.values(watchesRef.current).forEach(watch => watch.detach());
       watchesRef.current = {}; turnsRef.current = {};
@@ -1407,10 +1466,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         .filter(binding => !nextThreads.some(row => row.id === `bot:${binding.id}`))
         .map(binding => {
           const prior = priorNativeThreads.get(`bot:${binding.id}`);
+          const cachedMsgs = sameCacheHost ? cachedSnapshot.messages[`bot:${binding.id}`] : cachedSnapshot.messages[`bot:${binding.id}`];
+          const lastCached = cachedMsgs?.length ? cachedMsgs[cachedMsgs.length - 1] : undefined;
+          const cachedEpoch = normalizeEpochSec(lastCached?.createdAt);
+          const isPinned = savedLocalPins[`bot:${binding.id}`] ?? prior?.pinned ?? false;
           return prior ? {
             ...prior,
             name: binding.name,
             section: binding.section,
+            pinned: isPinned,
             sessionId: binding.sessionId || prior.sessionId,
           } : {
             id: `bot:${binding.id}`,
@@ -1418,8 +1482,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             botId: binding.id,
             name: binding.name,
             section: binding.section,
-            preview: `${t('已绑定 {0} 原生账号', { '0': binding.provider === 'cue' ? 'Cue' : 'Muse' })}${nativeQuotaLabel(binding.quota) ? ` · ${nativeQuotaLabel(binding.quota)}` : ''}`,
-            time: '',
+            pinned: isPinned,
+            preview: lastCached?.text ? lastCached.text.replace(/\s+/g, ' ').trim().slice(0, 90) : `${t('已绑定 {0} 原生账号', { '0': binding.provider === 'cue' ? 'Cue' : 'Muse' })}${nativeQuotaLabel(binding.quota) ? ` · ${nativeQuotaLabel(binding.quota)}` : ''}`,
+            lastActivityAt: cachedEpoch || undefined,
+            time: cachedEpoch ? relativeTime(cachedEpoch) : '',
             threadModel: '',
             sessionId: binding.sessionId,
           };
@@ -1427,27 +1493,41 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const extraNativeThreads = [...priorNativeThreads.values()].filter(
         thread => !nextThreads.some(row => row.id === thread.id) && !nativeBotThreads.some(row => row.id === thread.id),
       );
+      const retainedHostGroups = current.filter(thread => sameHost && thread.groupId && !thread.localGroup && !nextThreads.some(row => row.id === thread.id));
+      const hydratedCachedGroups = !sameHost ? cachedGroups.filter(group => !current.some(row => row.id === group.id)) : [];
       return [
         ...nextThreads.map(thread => {
           const prior = current.find(row => row.id === thread.id);
           return prior && preserve(thread.id) ? { ...thread, sessionId: prior.sessionId,
-            typing: prior.typing, tool: prior.tool, todos: prior.todos, preview: prior.preview, time: prior.time } : thread;
+            typing: prior.typing, tool: prior.tool, todos: prior.todos, preview: prior.preview, lastActivityAt: prior.lastActivityAt, time: prior.time } : thread;
         }),
+        ...retainedHostGroups,
+        ...hydratedCachedGroups,
         ...nativeBotThreads,
         ...extraNativeThreads,
-        ...savedLocalGroups.filter(thread => !nextThreads.some(row => row.id === thread.id)),
-        ...current.filter(thread => sameHost && (thread.groupId || thread.localGroup) && !nextThreads.some(row => row.id === thread.id) && !savedLocalGroups.some(saved => saved.id === thread.id) &&
-          (thread.localGroup || hostGroups === undefined || preserve(thread.id))),
+        ...savedLocalGroups
+          .filter(thread => !nextThreads.some(row => row.id === thread.id))
+          .map(thread => ({ ...thread, pinned: savedLocalPins[thread.id] ?? thread.pinned })),
+        ...current.filter(thread => sameHost && thread.localGroup && !nextThreads.some(row => row.id === thread.id) && !savedLocalGroups.some(saved => saved.id === thread.id)),
       ];
     });
-    setMessages(current => ({
-      ...Object.fromEntries(Object.entries(current).filter(([id]) => id.startsWith('bot:native:'))),
-      ...Object.fromEntries(savedLocalGroups.map(thread => [thread.id, nativeSnapshot.messages[thread.id] || current[thread.id] || []])),
-      ...Object.fromEntries(Object.entries(current).filter(([id]) =>
-        sameHost && threadsRef.current.some(thread => thread.id === id && (thread.groupId || thread.localGroup)) &&
-        (threadsRef.current.some(thread => thread.id === id && thread.localGroup) || hostGroups === undefined || nextThreads.some(thread => thread.id === id) || preserve(id)))),
-      ...Object.fromEntries(Object.entries(nextMessages).map(([id, rows]) => [id, preserve(id) ? current[id] || rows : rows])),
-    }));
+    setMessages(current => {
+      const merged: Record<string, Message[]> = {
+        ...Object.fromEntries(Object.entries(current).filter(([id]) => id.startsWith('bot:native:'))),
+        ...Object.fromEntries(savedLocalGroups.map(thread => [thread.id, nativeSnapshot.messages[thread.id] || current[thread.id] || []])),
+        ...Object.fromEntries(Object.entries(current).filter(([id]) =>
+          sameHost && threadsRef.current.some(thread => thread.id === id && (thread.groupId || thread.localGroup)))),
+        ...Object.fromEntries(cachedGroups.map(group => [group.id, current[group.id] || cachedSnapshot.messages[group.id] || []])),
+        ...Object.fromEntries(Object.entries(nextMessages).map(([id, rows]) => [id, preserve(id) ? current[id] || rows : rows])),
+      };
+      for (const binding of canonicalBindings) {
+        const tid = `bot:${binding.id}`;
+        if ((!merged[tid] || !merged[tid].length) && cachedSnapshot.messages[tid]?.length) {
+          merged[tid] = cachedSnapshot.messages[tid];
+        }
+      }
+      return merged;
+    });
     setConnection({ status: 'connected', url, device, model, provider });
     syncedRef.current = key;
     setPrefs((current) => ({
@@ -1455,6 +1535,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       host: hostOf(url),
       connected: true,
     }));
+    // Async step 2: load groups (without blocking initial render), active group rounds, devices, health, and models.
+    void Promise.all([
+      bridge.groups(options?.fullGroups ? undefined : 2).then(groups => groups.map(group => ({ group }))).catch(error => {
+        if (error instanceof BridgeError && error.code === 'unauthorized') throw error;
+        return undefined;
+      }),
+      bridge.activeGroupRounds().catch(() => [] as GroupRunRef[]),
+    ]).then(([groupsResult, groupRunsResult]) => {
+      if (generation !== syncGeneration.current || client.current !== bridge) return;
+      if (groupsResult !== undefined) {
+        const groupThreads = groupsResult.map(({ group }) => {
+          const prev = threadsRef.current.find(row => row.id === group.id);
+          const prevMsgs = messagesRef.current[group.id] || cachedSnapshot.messages[group.id] || [];
+          const pinned = savedLocalPins[group.id] ?? prev?.pinned ?? false;
+          return groupThread(group, prevMsgs, pinned);
+        });
+        const activeIds = new Set(groupThreads.map(row => row.id));
+        setThreads(current => {
+          const withoutStaleGroups = current.filter(row => !row.groupId || row.localGroup || preserve(row.id) || activeIds.has(row.id));
+          const existingIds = new Set(withoutStaleGroups.map(row => row.id));
+          const updated = withoutStaleGroups.map(row => {
+            if (!row.groupId || preserve(row.id)) return row;
+            const fresh = groupThreads.find(item => item.id === row.id);
+            return fresh || row;
+          });
+          const added = groupThreads.filter(row => !existingIds.has(row.id));
+          return added.length ? [...updated, ...added] : updated;
+        });
+        void Promise.all(groupsResult.map(async ({ group }) => ({ group, rows: await bridge.groupMessages(group.id).catch(() => undefined) })))
+          .then(results => {
+            if (generation !== syncGeneration.current || client.current !== bridge) return;
+            for (const result of results) {
+              if (!result.rows) continue;
+              setMessages(current => ({ ...current, [result.group.id]: result.rows! }));
+              setThreads(current => current.map(thread => thread.id === result.group.id
+                ? { ...thread, preview: previewOf(result.rows!, t('暂无会话')) } : thread));
+            }
+          }).catch(() => {});
+        groupRunsResult.forEach(run => {
+          const thread = groupThreads.find(row => row.groupId === run.groupId);
+          if (thread && !turnsRef.current[thread.id]) observeGroup(bridge, thread, run.requestId);
+        });
+      }
+    }).catch(() => {});
     void bridge.devices().then(devices => {
       if (generation === syncGeneration.current && client.current === bridge) setDevices(devices);
     }).catch(() => {
@@ -1465,16 +1589,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setConnection(state => ({ ...state, health }));
       }
     }).catch(() => {});
-    if (hostGroups) void Promise.all(hostGroups.map(async ({ group }) => ({ group, rows: await bridge.groupMessages(group.id).catch(() => undefined) })))
-      .then(results => {
-        if (generation !== syncGeneration.current || client.current !== bridge) return;
-        for (const result of results) {
-        if (!result.rows || !nextThreads.some(thread => thread.id === result.group.id)) continue;
-          setMessages(current => ({ ...current, [result.group.id]: result.rows! }));
-          setThreads(current => current.map(thread => thread.id === result.group.id
-            ? { ...thread, preview: previewOf(result.rows!, t('暂无会话')) } : thread));
-        }
-      }).catch(() => {});
     const nowMs = Date.now();
     const botsNeedingModels = rawBots.filter(raw => !sameHost || !optionsRef.current[raw.id] || nowMs - (modelRefreshedAtRef.current[raw.id] || 0) > 5 * 60 * 1000);
     if (botsNeedingModels.length > 0) void Promise.all(botsNeedingModels.map(async raw => ({ botId: raw.id, options: await bridge.models(raw.id).catch(() => undefined) })))
@@ -1497,38 +1611,57 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ? { ...thread, threadModel: refreshed[thread.botId]?.current || '' } : thread));
         }
       }).catch(() => {});
-    void Promise.all(loaded.filter(entry => entry.latest).map(async entry => ({
-      threadId: `bot:${entry.raw.id}`,
-      sessionId: entry.latest!.id,
-      botId: entry.raw.id,
-      rows: await bridge.messages(entry.raw.id, entry.latest!.id, 80).catch(() => undefined),
-    }))).then(results => {
-      if (generation !== syncGeneration.current || client.current !== bridge) return;
-      for (const result of results) {
-        if (!result.rows || threadsRef.current.find(thread => thread.id === result.threadId)?.sessionId !== result.sessionId) continue;
-        const rows = toMessages(result.threadId, result.botId, result.rows);
-        setMessages(current => {
-          const serverIds = new Set(rows.map(message => message.id));
-          const localTurnMessages = (current[result.threadId] || []).filter(message =>
-            (message.from === 'user' && message.id.startsWith('m-') || message.id.startsWith('run:')) &&
-            !serverIds.has(message.id) && !rows.some(serverMessage =>
-              serverMessage.from === message.from && serverMessage.text === message.text));
-          return { ...current, [result.threadId]: [...rows, ...localTurnMessages] };
-        });
-        setThreads(current => current.map(thread => thread.id === result.threadId
-          ? { ...thread, preview: previewOf(rows, t('暂无会话')) } : thread));
+    // Prioritize active/viewing & pinned bots before backgrounding the rest in small batches.
+    const messageEntries = loaded.filter(entry => entry.latest).sort((left, right) => {
+      const leftId = `bot:${left.raw.id}`, rightId = `bot:${right.raw.id}`;
+      const leftView = viewingThreadRef.current === leftId ? 0 : 1;
+      const rightView = viewingThreadRef.current === rightId ? 0 : 1;
+      if (leftView !== rightView) return leftView - rightView;
+      const leftPin = (savedPrefs.mobilePinnedBots as Record<string, boolean> | undefined)?.[left.raw.id] ? 0 : 1;
+      const rightPin = (savedPrefs.mobilePinnedBots as Record<string, boolean> | undefined)?.[right.raw.id] ? 0 : 1;
+      if (leftPin !== rightPin) return leftPin - rightPin;
+      return (right.latest?.lastActive || 0) - (left.latest?.lastActive || 0);
+    });
+    void (async () => {
+      for (let i = 0; i < messageEntries.length; i += 3) {
+        if (generation !== syncGeneration.current || client.current !== bridge) return;
+        const batch = messageEntries.slice(i, i + 3);
+        const results = await Promise.all(batch.map(async entry => ({
+          threadId: `bot:${entry.raw.id}`,
+          sessionId: entry.latest!.id,
+          botId: entry.raw.id,
+          lastActive: entry.latest!.lastActive,
+          rows: await bridge.messages(entry.raw.id, entry.latest!.id, 60).catch(() => undefined),
+        })));
+        if (generation !== syncGeneration.current || client.current !== bridge) return;
+        for (const result of results) {
+          if (!result.rows || threadsRef.current.find(thread => thread.id === result.threadId)?.sessionId !== result.sessionId) continue;
+          const rows = toMessages(result.threadId, result.botId, result.rows);
+          setMessages(current => {
+            const serverIds = new Set(rows.map(message => message.id));
+            const localTurnMessages = (current[result.threadId] || []).filter(message =>
+              (message.from === 'user' && message.id.startsWith('m-') || message.id.startsWith('run:')) &&
+              !serverIds.has(message.id) && !rows.some(serverMessage =>
+                serverMessage.from === message.from && serverMessage.text === message.text));
+            return { ...current, [result.threadId]: [...rows, ...localTurnMessages] };
+          });
+          const activitySec = normalizeEpochSec(result.lastActive) || undefined;
+          setThreads(current => current.map(thread => thread.id === result.threadId
+            ? {
+                ...thread,
+                preview: previewOf(rows, t('暂无会话')),
+                ...(activitySec ? { lastActivityAt: activitySec, time: relativeTime(activitySec) } : {}),
+              }
+            : thread));
+        }
       }
-    }).catch(() => {});
+    })().catch(() => {});
     if (generation !== syncGeneration.current) return;
     pending.forEach(run => {
       const id = `bot:${run.bot}`;
       if (!turnsRef.current[id] && nextThreads.some(thread => thread.id === id)) {
         observeRun(bridge, id, run.bot, run.sessionId, run.requestId);
       }
-    });
-    groupRuns.forEach(run => {
-      const thread = nextThreads.find(row => row.groupId === run.groupId);
-      if (thread && !turnsRef.current[thread.id]) observeGroup(bridge, thread, run.requestId);
     });
     })().catch(error => {
       // Success and failure belong to the same snapshot. An invalidated read
@@ -1579,7 +1712,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const current = connectionRef.current;
     if (!active) return;
     try {
-      await adopt(current.url, active.token, current.device);
+      await adopt(current.url, active.token, current.device, { fullGroups: true });
     } catch (error) {
       const message =
         error instanceof BridgeError ? error.message : t("无法从桥接服务读取数据。");
@@ -1794,6 +1927,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     syncedRef.current = null;
     savedRef.current = null;
     await writeSaved(null);
+    void clearHermesHostSnapshot().catch(() => undefined);
     setConnection({ status: 'offline', url: '', device: '', model: '', provider: '' });
     setDevices([]);
     profilesRef.current = {};
@@ -1803,9 +1937,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setModelPicks({});
     chatPreferencesRef.current = {};
     setChatPreferences({});
-    setBots(demo.current.bots);
-    setThreads(demo.current.threads);
-    setMessages(demo.current.messages);
+    const remainingNativeBots = botsRef.current.filter(bot => bot.nativeBinding);
+    const remainingLocalThreads = threadsRef.current.filter(
+      thread => thread.localGroup || remainingNativeBots.some(bot => bot.id === thread.botId),
+    );
+    if (remainingNativeBots.length || remainingLocalThreads.length) {
+      botsRef.current = remainingNativeBots;
+      threadsRef.current = remainingLocalThreads;
+      setBots(remainingNativeBots);
+      setThreads(remainingLocalThreads);
+      setMessages(current => {
+        const next: Record<string, Message[]> = {};
+        remainingLocalThreads.forEach(thread => {
+          if (current[thread.id]) next[thread.id] = current[thread.id];
+        });
+        return next;
+      });
+    } else {
+      setBots(demo.current.bots);
+      setThreads(demo.current.threads);
+      setMessages(demo.current.messages);
+    }
+    pinnedOrderRef.current = remainingLocalThreads.filter(row => row.pinned).map(row => row.id);
+    setPinnedOrder(pinnedOrderRef.current);
     setPrefs((current) => ({ ...current, connected: false, host: PREFS.host }));
   }, [replySpeaker]);
 
@@ -1820,9 +1974,64 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const saved = await readSaved();
+      const [saved, hermesSnap] = await Promise.all([readSaved(), readHermesSnapshot()]);
       if (!saved || cancelled) return;
       savedRef.current = saved;
+      const sameCacheHost = Boolean(hermesSnap.hostUrl && normalizeUrl(hermesSnap.hostUrl) === normalizeUrl(saved.url));
+      const cachedServerBots = sameCacheHost ? hermesSnap.bots.filter(bot => !bot.nativeBinding) : [];
+      const cachedServerThreads = sameCacheHost
+        ? hermesSnap.threads.filter(thread => !thread.localGroup && !cachedServerBots.some(bot => bot.id === thread.botId && bot.nativeBinding))
+        : [];
+      if (Object.keys(hermesSnap.localPinned).length) {
+        localPinnedRef.current = { ...hermesSnap.localPinned, ...localPinnedRef.current };
+      }
+      if (hermesSnap.pinnedOrder.length) {
+        pinnedOrderRef.current = hermesSnap.pinnedOrder;
+        setPinnedOrder(hermesSnap.pinnedOrder);
+      }
+      if (sameCacheHost) {
+        picksRef.current = hermesSnap.modelPicks;
+        setModelPicks(hermesSnap.modelPicks);
+        chatPreferencesRef.current = hermesSnap.chatPreferences;
+        setChatPreferences(hermesSnap.chatPreferences);
+      }
+      // Replace bundled demo bots immediately once a saved pairing exists,
+      // showing cached real bots/groups/history while the bridge connects.
+      const nativeBots = botsRef.current.filter(bot => bot.nativeBinding);
+      const localThreads = threadsRef.current.filter(
+        thread => thread.localGroup || nativeBots.some(bot => bot.id === thread.botId),
+      );
+      const mergedBots = [...cachedServerBots, ...nativeBots];
+      const serverIds = new Set(cachedServerThreads.map(row => row.id));
+      const mergedThreads = [
+        ...cachedServerThreads.map(row => {
+          const epoch = normalizeEpochSec(row.lastActivityAt);
+          return {
+            ...row,
+            pinned: row.id.startsWith('bot:') && cachedServerBots.some(b => b.id === row.botId)
+              ? row.pinned
+              : (localPinnedRef.current[row.id] ?? row.pinned),
+            ...(epoch ? { lastActivityAt: epoch, time: relativeTime(epoch) } : {}),
+          };
+        }),
+        ...localThreads.filter(row => !serverIds.has(row.id)),
+      ];
+      botsRef.current = mergedBots;
+      threadsRef.current = mergedThreads;
+      setBots(mergedBots);
+      setThreads(mergedThreads);
+      if (sameCacheHost && Object.keys(hermesSnap.messages).length) {
+        setMessages(current => {
+          const next: Record<string, Message[]> = {};
+          for (const row of localThreads) {
+            if (current[row.id]) next[row.id] = current[row.id];
+          }
+          for (const [tid, msgs] of Object.entries(hermesSnap.messages)) {
+            if (!next[tid]?.length && msgs.length) next[tid] = msgs;
+          }
+          return next;
+        });
+      }
       setConnection((state) => ({ ...state, status: 'connecting', url: saved.url, device: saved.device }));
       try {
         await adopt(saved.url, saved.token, saved.device);
@@ -2314,17 +2523,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const active = client.current;
     if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
-    const before = botsRef.current.find(bot => bot.id === botId)?.permissions ?? { crossSpace: false, manageCreated: false };
-    const patch = (permissions: Bot['permissions']) =>
-      setBots((current) => current.map((bot) => (bot.id === botId ? { ...bot, permissions } : bot)));
-    // Show the choice immediately; the server's answer is the final state.
-    patch({ ...before, ...values } as Bot['permissions']);
+    const snapshot = botsRef.current;
+    const before = snapshot.find(bot => bot.id === botId)?.permissions ?? { crossSpace: false, manageCreated: false, coordinator: false };
+    const optimisticNext: Bot['permissions'] = values.coordinator === true
+      ? { ...before, ...values, crossSpace: true, manageCreated: true, coordinator: true }
+      : ({ ...before, ...values } as Bot['permissions']);
+    setBots(current => current.map(bot => {
+      if (bot.id === botId) return { ...bot, permissions: optimisticNext };
+      if (values.coordinator === true && !bot.nativeBinding && bot.permissions?.coordinator) {
+        return { ...bot, permissions: { ...bot.permissions, coordinator: false } };
+      }
+      return bot;
+    }));
     try {
       const raw = await active.setPermissions(botId, values);
       if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
-      patch(toBot(raw).permissions);
+      const serverPerms = toBot(raw).permissions ?? { crossSpace: false, manageCreated: false, coordinator: false };
+      setBots(current => current.map(bot => {
+        if (bot.id === botId) return { ...bot, permissions: serverPerms };
+        if (serverPerms.coordinator && !bot.nativeBinding && bot.permissions?.coordinator) {
+          return { ...bot, permissions: { ...bot.permissions, coordinator: false } };
+        }
+        return bot;
+      }));
     } catch (error) {
-      if (client.current === active) patch(before);
+      if (client.current === active) setBots(snapshot);
       throw error;
     }
   }, []);
@@ -2498,7 +2721,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         [threadId]: mergeNativeHistoryMessages(history, current[threadId] || [], 'cue-history:'),
       }));
       const last = history[history.length - 1];
-      if (last) patchNativeThread(threadId, last.text, !currentThread?.typing);
+      const lastEpoch = normalizeEpochSec(last?.createdAt) || undefined;
+      if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
       return;
     }
     // Pre-warm Muse subscription and VM gateway ticket cache in parallel with history loading.
@@ -2542,7 +2766,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       [threadId]: mergeNativeHistoryMessages(history, current[threadId] || [], 'muse-history:'),
     }));
     const last = history[history.length - 1];
-    if (last) patchNativeThread(threadId, last.text, !currentThread?.typing);
+    const lastEpoch = normalizeEpochSec(last?.createdAt) || undefined;
+    if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
   }, [patchNativeThread, reloadNativeBindings]);
   nativeHistoryLoader.current = loadNativeHistory;
 
@@ -2801,13 +3026,80 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!active) throw new BridgeError(t('请先连接服务器。'));
         await active.pinBot(thread.botId, pinned);
         if (client.current !== active) return;
+      } else {
+        localPinnedRef.current = { ...localPinnedRef.current, [threadId]: pinned };
       }
       revisionsRef.current[threadId] = (revisionsRef.current[threadId] || 0) + 1;
       threadsRef.current = threadsRef.current.map(row => row.id === threadId ? { ...row, pinned } : row);
       setThreads(threadsRef.current);
+      const nextOrder = pinned
+        ? (pinnedOrderRef.current.includes(threadId) ? pinnedOrderRef.current : [...pinnedOrderRef.current, threadId])
+        : pinnedOrderRef.current.filter(id => id !== threadId);
+      pinnedOrderRef.current = nextOrder;
+      setPinnedOrder(nextOrder);
+      void writeHermesSnapshot({ pinnedOrder: nextOrder, localPinned: localPinnedRef.current }).catch(() => undefined);
+      if (active && client.current === active && typeof active.prefs === 'function' && typeof active.savePrefs === 'function') {
+        void active.prefs().then(saved => {
+          if (client.current !== active) return;
+          return active.savePrefs({ ...saved, mobilePinnedOrder: nextOrder });
+        }).catch(() => undefined);
+      }
     });
     modelWrites.current = write;
     await write;
+  }, []);
+
+  const reorderPinned = useCallback<Store['reorderPinned']>(async (orderedIds) => {
+    const deduped: string[] = [];
+    for (const id of orderedIds) {
+      if (id && !deduped.includes(id)) deduped.push(id);
+    }
+    pinnedOrderRef.current = deduped;
+    setPinnedOrder(deduped);
+    await writeHermesSnapshot({ pinnedOrder: deduped, localPinned: localPinnedRef.current }).catch(() => undefined);
+    const active = client.current;
+    if (!active || syncedRef.current === null || typeof active.prefs !== 'function' || typeof active.savePrefs !== 'function') return;
+    const write = modelWrites.current.catch(() => undefined).then(async () => {
+      if (client.current !== active) return;
+      const saved = await active.prefs();
+      if (client.current !== active) return;
+      await active.savePrefs({ ...saved, mobilePinnedOrder: deduped });
+    });
+    modelWrites.current = write;
+    await write.catch(() => undefined);
+  }, []);
+
+  const refreshThreadMessages = useCallback<Store['refreshThreadMessages']>(async (threadId) => {
+    const active = client.current;
+    if (!active || syncedRef.current === null) return;
+    const thread = threadsRef.current.find(row => row.id === threadId);
+    if (!thread) return;
+    const isNativeBot = Boolean(botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding);
+    if (isNativeBot) return;
+    if (thread.kind === 'group' && thread.groupId) {
+      const rows = await active.groupMessages(thread.groupId).catch(() => undefined);
+      if (!rows || client.current !== active) return;
+      setMessages(current => ({ ...current, [threadId]: rows }));
+      setThreads(current => current.map(row => row.id === threadId
+        ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
+      return;
+    }
+    if (thread.kind === 'bot' && thread.sessionId) {
+      const raw = await active.messages(thread.botId, thread.sessionId, 80).catch(() => undefined);
+      if (!raw || client.current !== active) return;
+      if (threadsRef.current.find(row => row.id === threadId)?.sessionId !== thread.sessionId) return;
+      const rows = toMessages(threadId, thread.botId, raw);
+      setMessages(current => {
+        const serverIds = new Set(rows.map(message => message.id));
+        const localTurnMessages = (current[threadId] || []).filter(message =>
+          ((message.from === 'user' && message.id.startsWith('m-')) || message.id.startsWith('run:')) &&
+          !serverIds.has(message.id) &&
+          !rows.some(serverMessage => serverMessage.from === message.from && serverMessage.text === message.text));
+        return { ...current, [threadId]: [...rows, ...localTurnMessages] };
+      });
+      setThreads(current => current.map(row => row.id === threadId
+        ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
+    }
   }, []);
 
   const markRead = useCallback<Store['markRead']>(
@@ -2845,6 +3137,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 tool: undefined,
                 todos: undefined,
                 preview: t("暂无会话"),
+                lastActivityAt: undefined,
                 time: '',
                 unread: false,
               }
@@ -2891,9 +3184,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...current,
         [threadId]: [...(current[threadId] ?? []), userMessage],
       }));
-      patchThread(threadId, { preview: body, unread: false, time: t("刚刚") });
+      const sentEpochSec = Math.floor(Date.now() / 1000);
+      patchThread(threadId, { preview: body, unread: false, lastActivityAt: sentEpochSec, time: relativeTime(sentEpochSec) });
 
-      if ((!online && !nativeOnline && !nativeBot) || !thread) {
+      if (!thread) return;
+      if (!online && !nativeOnline && !nativeBot) {
+        const offlineNotice = thread.kind === 'group'
+          ? t('当前处于离线演示模式或尚未连接到桥接服务，无法在群组中调度成员。请先连接 Hermes 服务，或新建包含直连智能体的群组。')
+          : t('尚未连接到桥接服务，无法发送消息。请先前往设置完成连接。');
+        setMessages(current => ({
+          ...current,
+          [threadId]: [
+            ...(current[threadId] ?? []),
+            { id: `offline:${userMessage.id}`, from: '', text: offlineNotice, notice: true, failed: true },
+          ],
+        }));
+        patchThread(threadId, { preview: offlineNotice });
         return;
       }
       if (payload.kind === 'voice') {
@@ -2947,10 +3253,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 ...current,
                 [threadId]: [
                   ...(current[threadId] || []),
-                  { id: assistantId, from: crossTarget.bot.id, text },
+                  { id: assistantId, from: crossTarget.bot.id, text, createdAt: Date.now() },
                 ],
               }));
-              patchNativeThread(threadId, text);
+              patchNativeThread(threadId, text, true, Math.floor(Date.now() / 1000));
             } catch (error) {
               if (crossStopped) return;
               if (turnsRef.current[threadId] === stopCrossTurn) delete turnsRef.current[threadId];
@@ -3148,10 +3454,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
               if (text) setMessages(current => {
                 const rows = current[threadId] || [];
-                const next = { id: assistantId, from: thread.botId, text };
-                return { ...current, [threadId]: rows.some(row => row.id === assistantId) ? rows.map(row => row.id === assistantId ? next : row) : [...rows, next] };
+                const cleanRows = rows.filter(row => row.id !== assistantId && !row.id.startsWith(`${assistantId}:`));
+                return { ...current, [threadId]: [...cleanRows, { id: assistantId, from: thread.botId, text, createdAt: Date.now() }] };
               });
-              patchNativeThread(threadId, text || t('Muse 已接受消息。'));
+              patchNativeThread(threadId, text || t('Muse 已接受消息。'), true, Math.floor(Date.now() / 1000));
               if (text) refreshNativeQuotaInBackground('muse', nativeBot.accountId);
             }
           } catch (error) {
@@ -3216,11 +3522,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messagesRef.current[group.id] || []])) }).catch(() => undefined);
           };
           const pendingMembers = new Set<string>();
+          const coordinatorId = recipients.find(member => {
+            const memberBot = botsRef.current.find(bot => bot.id === member.id);
+            return memberBot && !memberBot.nativeBinding && memberBot.permissions?.coordinator === true;
+          })?.id;
           outcome = await runNativeGroupRound({
               groupName: thread.name,
               brief: body,
               recipients,
               mode: thread.nativeGroupMode || 'auto',
+              coordinatorId,
               cancelled: () => cancelled,
               onProgress: recipient => {
                 pendingMembers.add(recipient.id);
@@ -3233,8 +3544,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (!text.trim() || cancelled) return;
                   setMessages(current => {
                     const rows = current[threadId] || [];
-                    const next = { id: assistantId, from: recipient.id, text };
-                    return { ...current, [threadId]: rows.some(row => row.id === assistantId) ? rows.map(row => row.id === assistantId ? next : row) : [...rows, next] };
+                    const next: Message = { id: assistantId, from: recipient.id, text, createdAt: Date.now() };
+                    const cleanRows = rows.filter(row => row.id !== assistantId && !row.id.startsWith(`${assistantId}:`));
+                    return { ...current, [threadId]: [...cleanRows, next] };
                   });
                 };
                 const native = nativeById.get(recipient.id);
@@ -3252,7 +3564,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   let activeTurn = true;
                   try {
                     await withGroupMemberTimeout(new Promise<void>((resolve, reject) => {
-                      active.turn({ bot: recipient.id, session: sessionId!, message: prompt }, {
+                      active.turn({ bot: recipient.id, session: sessionId!, message: prompt, ...modelForTurn(picksRef.current[recipient.id], optionsRef.current[recipient.id]) }, {
                         onDelta: delta => { if (activeTurn) { text += delta; displayReply(text); } },
                         onDone: answer => { if (!activeTurn) return; text = answer || text; displayReply(text); resolve(); },
                         onError: message => { if (activeTurn) reject(new Error(message)); },
@@ -3339,8 +3651,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 persistGroupSnapshot({ nativeGroupPendingMembers: [...pendingMembers] });
                 const id = `${roundId}:${turn}:${recipient.id}`;
                 const visible = final && thread.nativeGroupMode !== 'manual' ? `${text}\n\n${t('已完成协作并形成最终答复。')}` : text;
-                setMessages(current => ({ ...current, [threadId]: [...(current[threadId] || []).filter(row => row.id !== id), { id, from: recipient.id, text: visible }] }));
-                patchNativeThread(threadId, text);
+                setMessages(current => ({
+                  ...current,
+                  [threadId]: [
+                    ...(current[threadId] || []).filter(row => row.id !== id && !row.id.startsWith(`${id}:`)),
+                    { id, from: recipient.id, text: visible, createdAt: Date.now() },
+                  ],
+                }));
+                patchNativeThread(threadId, text, false, Math.floor(Date.now() / 1000));
               },
               onHandoff: (recipient, target) => {
                 if (cancelled) return;
@@ -3414,7 +3732,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const upsert = (text: string, failed = false) => {
         setMessages((current) => {
           const rows = current[threadId] ?? [];
-          const next: Message = { id: assistantId, from: botId, text, failed: failed || undefined };
+          const next: Message = { id: assistantId, from: botId, text, createdAt: Date.now(), failed: failed || undefined };
           return {
             ...current,
             [threadId]: rows.some((message) => message.id === assistantId)
@@ -3435,17 +3753,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ...current,
             [threadId]: [
               ...(current[threadId] ?? []),
-              { id: `${assistantId}-error`, from: botId, text, failed: true },
+              { id: `${assistantId}-error`, from: botId, text, createdAt: Date.now(), failed: true },
             ],
           }));
         } else if (text.trim()) {
           upsert(text, failed);
         }
+        const nowSec = Math.floor(Date.now() / 1000);
         patchThread(threadId, {
           typing: false,
           tool: undefined,
           preview: failed ? `⚠︎ ${text}` : text.replace(/\s+/g, ' ').trim().slice(0, 90),
-          time: t("刚刚"),
+          lastActivityAt: nowSec,
+          time: relativeTime(nowSec),
         });
       };
 
@@ -3457,11 +3777,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         delete turnsRef.current[threadId];
         uploadController.abort();
         close?.();
+        const nowSec = Math.floor(Date.now() / 1000);
         patchThread(threadId, {
           typing: false,
           tool: undefined,
           preview: answer.trim() ? answer.replace(/\s+/g, ' ').trim().slice(0, 90) : t("已停止"),
-          time: t("刚刚"),
+          lastActivityAt: nowSec,
+          time: relativeTime(nowSec),
         });
       };
 
@@ -3620,6 +3942,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       leaveGroup,
       setModel,
       togglePin,
+      pinnedOrder,
+      reorderPinned,
+      refreshThreadMessages,
       markRead,
       markUnread,
       removeThread,
@@ -3659,6 +3984,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       threads,
       toggle,
       togglePin,
+      pinnedOrder,
+      reorderPinned,
+      refreshThreadMessages,
       toggles,
       updateBot,
       updateGroup,

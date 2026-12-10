@@ -620,9 +620,9 @@ class Handler(BaseHTTPRequestHandler):
     def _bot_permissions(self, match, query) -> int:
         bot = profiles.get_bot(self.config, param(match, "bot"))
         body = self._json_body()
-        values = {key: body[key] for key in ("crossSpace", "manageCreated") if key in body}
+        values = {key: body[key] for key in ("crossSpace", "manageCreated", "coordinator") if key in body}
         if not values or any(not isinstance(value, bool) for value in values.values()):
-            raise ApiError(400, "bad_permissions", "Send crossSpace or manageCreated as true or false.")
+            raise ApiError(400, "bad_permissions", "Send crossSpace, manageCreated, or coordinator as true or false.")
         granted = self.bridge.permissions.set(profiles.profile_of(bot["id"]), values, self.server.server_address[1])
         return self._json(200, {"permissions": granted, "bot": profiles.get_bot(self.config, bot["id"])})
 
@@ -982,7 +982,8 @@ class Handler(BaseHTTPRequestHandler):
     # ----------------------------------------------------------- groups
 
     def _groups(self, match, query) -> int:
-        return self._json(200, {"groups": self.bridge.groups.list()})
+        pages = self._page_number(query, "pages", 0, 1, 50) if query.get("pages") else None
+        return self._json(200, {"groups": self.bridge.groups.list(pages=pages)})
 
     def _group_create(self, match, query) -> int:
         body = self._json_body()

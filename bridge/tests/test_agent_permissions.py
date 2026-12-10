@@ -88,6 +88,31 @@ class PermissionApiTest(test_bridge.BridgeTest):
         status, _ = self.call("POST", "/v1/bots/nova/tag", {})
         self.assertEqual(status, 400)
 
+    def test_coordinator_exclusive_and_full_nonprimary_management(self):
+        self.call("POST", "/v1/bots", {"name": "worker", "title": "Worker"})
+        status, granted = self.call("PUT", "/v1/bots/default/permissions", {"coordinator": True})
+        self.assertEqual(status, 200, granted)
+        self.assertTrue(granted["permissions"]["coordinator"])
+        self.assertTrue(granted["permissions"]["crossSpace"])
+        self.assertTrue(granted["permissions"]["manageCreated"])
+        status, moved = self.call("PUT", "/v1/bots/nova/permissions", {"coordinator": True})
+        self.assertEqual(status, 200, moved)
+        self.assertTrue(moved["permissions"]["coordinator"])
+        _, bots = self.call("GET", "/v1/bots")
+        default_bot = next(row for row in bots["bots"] if row["id"] == "default")
+        self.assertFalse(default_bot["permissions"]["coordinator"])
+        token = (self.state / "agent-tools" / "nova.token").read_text(encoding="utf-8").strip()
+        status, listed = self.call("POST", "/v1/agents/tool", {"name": "list_created", "arguments": {}}, token=token)
+        self.assertEqual(status, 200, listed)
+        self.assertTrue(any(row["id"] == "worker" for row in listed["result"]["agents"]))
+        status, edited = self.call("POST", "/v1/agents/tool",
+                                   {"name": "update_created", "arguments": {"agent": "worker", "tag": "专家"}}, token=token)
+        self.assertEqual(status, 200, edited)
+        self.assertEqual(edited["result"]["agent"]["tag"], "专家")
+        status, denied = self.call("POST", "/v1/agents/tool",
+                                   {"name": "delete_created", "arguments": {"agent": "default"}}, token=token)
+        self.assertEqual(status, 403, denied)
+
 
 if __name__ == "__main__":
     unittest.main()

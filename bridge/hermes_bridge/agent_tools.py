@@ -39,13 +39,13 @@ TOOLS = {
         False,
     ),
     "list_created": (
-        "List the agents you created.",
+        "List the agents you created (or all manageable agents if you are Chief Coordinator).",
         {},
         [],
         True,
     ),
     "update_created": (
-        "Change the title, description or tag of an agent you created.",
+        "Change the title, description or tag of an agent you manage.",
         {
             "agent": TARGET,
             "title": {"type": "string", "maxLength": 80},
@@ -56,7 +56,7 @@ TOOLS = {
         False,
     ),
     "delete_created": (
-        "Delete an agent you created. Its conversations go with it.",
+        "Delete an agent you manage (except protected primary/system agents). Its conversations go with it.",
         {"agent": TARGET},
         ["agent"],
         False,

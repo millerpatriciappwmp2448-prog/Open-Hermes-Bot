@@ -109,6 +109,7 @@ export function ChatScreen({ route, navigation }: Props) {
     threadById,
     loadTodos,
     loadNativeHistory,
+    refreshThreadMessages,
     refresh,
     connection,
     setViewingThread,
@@ -172,6 +173,16 @@ export function ChatScreen({ route, navigation }: Props) {
       void loadNativeHistory(threadId).catch(() => undefined);
     }
   }, [loadNativeHistory, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind, threadId]);
+
+  const groupId = thread?.groupId;
+  useEffect(() => {
+    if (nativeBotBinding || connection.status !== 'connected') return;
+    if ((thread?.kind === 'bot' && sessionId) || (thread?.kind === 'group' && groupId)) {
+      if (typeof refreshThreadMessages === 'function') {
+        void refreshThreadMessages(threadId).catch(() => undefined);
+      }
+    }
+  }, [connection.status, groupId, nativeBotBinding, refreshThreadMessages, sessionId, thread?.kind, threadId]);
 
   useEffect(() => {
     if (!thread?.typing) {
@@ -282,7 +293,9 @@ export function ChatScreen({ route, navigation }: Props) {
       ? { kind: 'muse' as const, label: 'Muse' }
       : bot?.capabilities?.includes('codex-supervisor')
         ? { kind: 'codex' as const, label: 'Codex' }
-        : null;
+        : bot?.permissions?.coordinator
+          ? { kind: 'hermes' as const, label: t('总协调') }
+          : null;
   const starterPrompts = bot?.capabilities?.includes('codex-supervisor')
     ? [t('查看当前监督进度'), t('总结最近一次改动')]
     : nativeBinding
@@ -337,8 +350,9 @@ export function ChatScreen({ route, navigation }: Props) {
         await loadNativeHistory(threadId).catch(() => undefined);
       } else {
         await Promise.all([
-          refresh().catch(() => undefined),
-          loadTodos(threadId).catch(() => undefined),
+          typeof refreshThreadMessages === 'function' ? refreshThreadMessages(threadId).catch(() => undefined) : Promise.resolve(),
+          typeof refresh === 'function' ? refresh().catch(() => undefined) : Promise.resolve(),
+          typeof loadTodos === 'function' ? loadTodos(threadId).catch(() => undefined) : Promise.resolve(),
         ]);
       }
     } finally {

@@ -14,7 +14,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import prefs
+from . import prefs, profiles
 from .devices import _write_private
 from .groups import instructions as group_instructions, read_turn, transcript, turn_message, wire_context
 from .hermes import HermesError
@@ -84,15 +84,23 @@ class GroupRounds:
                     if not snapshot:
                         raise HermesError(404, "no_group", "That group is no longer on the host.")
                     saved = prefs.read(self.groups.config)
+                    coordinator = ""
                     models = {}
                     for member in snapshot["members"]:
                         bot = member["bot"]
+                        if not coordinator and hasattr(self.groups.config, "profile_dir"):
+                            try:
+                                if profiles.read_meta(self.groups.config, profiles.profile_of(bot))["permissions"].get("coordinator"):
+                                    coordinator = bot
+                            except OSError:
+                                pass
                         pick = next((value for value in (saved.get("picks", {}).get(bot), saved.get("defaults", {}).get(bot))
                                      if isinstance(value, dict) and value.get("model")), {})
                         models[bot] = {"model": str(pick.get("model") or ""), "provider": str(pick.get("provider") or ""),
                                        "instructions": group_instructions(snapshot) + "\n\n" + self.instructions(bot)}
                     row = {"group": snapshot, "requestId": request, "fingerprint": fingerprint,
                            "status": "queued", "createdAt": time.time(), "wave": 0, "models": models,
+                           "coordinator": coordinator, "summaryPending": False, "delegatesSpoke": False,
                            "counts": {}, "spoken": 0, "plan": None, "cancel": False, "failures": []}
                     self.rows[key] = row
                     self.pending[key] = message
@@ -223,8 +231,21 @@ class GroupRounds:
                         row["status"] = "cancelled"; self._save()
                     return
                 with self.lock:
+                    user_text = self.pending.get(key) or ""
+                    user_mentions = set(read_turn(user_text, snapshot["members"])["mentions"]) if user_text else set()
+                    coordinator = row.get("coordinator") or ""
+                    if coordinator and not user_mentions and any(member["bot"] == coordinator for member in snapshot["members"]):
+                        initial_floors = [{"bot": coordinator, "coordinatorLead": True}]
+                        row["summaryPending"] = True
+                    elif user_mentions:
+                        initial_floors = [
+                            {"bot": member["bot"], **({"addressed": True} if member["bot"] in user_mentions else {})}
+                            for member in snapshot["members"]
+                        ]
+                    else:
+                        initial_floors = [{"bot": member["bot"], "openFloor": True} for member in snapshot["members"]]
                     row["plan"] = {"cuts": {bot: len(rows) for bot, rows in histories.items()},
-                                   "floors": [{"bot": member["bot"]} for member in snapshot["members"]]}
+                                   "floors": initial_floors}
                     row["status"] = "running"
                     self._save()
             plan = row["plan"]
@@ -295,6 +316,8 @@ class GroupRounds:
                     parsed = read_turn(result.get("text", ""), snapshot["members"])
                     if parsed["text"] and not parsed["silent"]:
                         row["spoken"] += 1
+                        if row.get("coordinator") and bot != row["coordinator"]:
+                            row["delegatesSpoke"] = True
                         if bot not in row.setdefault("responded", []):
                             row["responded"].append(bot)
                         for target in parsed["mentions"]:
@@ -305,6 +328,11 @@ class GroupRounds:
                 self.pending.pop(key, None)
                 floors = [next_floors[member["bot"]] for member in snapshot["members"]
                           if member["bot"] in next_floors and row["counts"].get(member["bot"], 0) < 2]
+                coordinator = row.get("coordinator") or ""
+                if (not floors and coordinator and row.get("summaryPending") and row.get("delegatesSpoke")
+                        and row["wave"] < 4 and row["spoken"] < 8 and row["counts"].get(coordinator, 0) < 2):
+                    row["summaryPending"] = False
+                    floors = [{"bot": coordinator, "coordinatorSummary": True}]
                 if not floors or row["wave"] >= 4 or row["spoken"] >= 8:
                     row["status"] = "failed" if len(row["failures"]) == len(snapshot["members"]) and row["wave"] == 1 else "completed"
                     row["plan"] = None

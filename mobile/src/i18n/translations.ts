@@ -1321,5 +1321,18 @@ export const english: Readonly<Record<string, string>> = {
   "查看并操控当前电脑会话": "Inspect and control active desktop session",
   "查看消息 / 继续任务": "Inspect / continue task",
   "查看电脑 Codex 项目与会话": "View desktop Codex projects & sessions",
-  "查看进度、发消息或一键继续任务": "View progress, send messages, or resume tasks"
+  "查看进度、发消息或一键继续任务": "View progress, send messages, or resume tasks",
+  "你是本群的总协调机器人，用户本条消息未点名具体成员，请先由你统筹：简单问题直接回答（首行加 [FINAL]），需要分工时用 @精确成员名 或首行 [HANDOFF] [\"成员ID\"] 分派成员处理。": "You are the group's Chief Coordinator. No specific member was mentioned—either answer directly (start with [FINAL]) or delegate via @ExactMemberName or first-line [HANDOFF] [\"member_id\"].",
+  "你是本群的总协调机器人。以上成员已完成分派执行，请综合所有回复向用户给出最终汇总结论，并在首行写 [FINAL]。": "You are the group's Chief Coordinator. Delegated members have replied; synthesize a final conclusion for the user and start your first line with [FINAL].",
+  "总协调": "Chief",
+  "设为总协调机器人（最高权限）": "Set as Chief Coordinator (highest authority)",
+  "总协调机器人拥有跨空间调度与管理除主智能体外所有机器人的最高权限，在群聊未 @ 指定成员时由其统筹拆解与汇总（全局唯一）。": "The Chief Coordinator has top authority to coordinate across workspaces and manage all non-primary bots, leading unmentioned group rounds and wrap-up summaries (only one globally).",
+  "拖动头像或点箭头调整顺序": "Drag avatars or tap arrows to reorder",
+  "完成排序": "Done reordering",
+  "调整置顶顺序": "Reorder pinned",
+  "排序": "Reorder",
+  "左移": "Move left",
+  "右移": "Move right",
+  "当前处于离线演示模式或尚未连接到桥接服务，无法在群组中调度成员。请先连接 Hermes 服务，或新建包含直连智能体的群组。": "Currently offline or in demo mode without a bridge connection, so group members cannot be dispatched. Connect to your Hermes server or create a group with direct mobile agents.",
+  "尚未连接到桥接服务，无法发送消息。请先前往设置完成连接。": "Not connected to the bridge server yet. Connect in Settings before sending messages."
 };
