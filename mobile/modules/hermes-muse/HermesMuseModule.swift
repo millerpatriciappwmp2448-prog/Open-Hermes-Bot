@@ -5,6 +5,7 @@ import Security
 import UIKit
 import WebKit
 import CryptoKit
+import AVFoundation
 
 private enum MuseProxySettings {
   static let enabledKey = "hermes.native.proxy.enabled"
@@ -97,6 +98,8 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   var forwardSignal = 0
   var reloadSignal = 0
   var closePopupSignal = 0
+  var voiceMode = false
+  var autoClickVoice = false
   private var loadedStoreId = ""
   private var requestedSourceUrl = ""
   private var webView: WKWebView?
@@ -109,6 +112,44 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   private var lastForwardSignal = 0
   private var lastReloadSignal = 0
   private var lastClosePopupSignal = 0
+  private var voiceSessionActive = false
+  private var voicePermissionPending = false
+  private var didAttemptAutoClickVoice = false
+
+  override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    if newWindow == nil {
+      deactivateVoiceSessionIfNeeded()
+    }
+  }
+
+  private func activateVoiceSessionIfNeeded() {
+    guard voiceMode, !voiceSessionActive, !voicePermissionPending else { return }
+    voicePermissionPending = true
+    let finish: @Sendable (Bool) -> Void = { [weak self] granted in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.voicePermissionPending = false
+        guard granted, self.voiceMode, !self.voiceSessionActive else { return }
+        self.voiceSessionActive = true
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+        try? session.setActive(true)
+      }
+    }
+    if #available(iOS 17.0, *) {
+      AVAudioApplication.requestRecordPermission(completionHandler: finish)
+    } else {
+      AVAudioSession.sharedInstance().requestRecordPermission(finish)
+    }
+  }
+
+  private func deactivateVoiceSessionIfNeeded() {
+    voicePermissionPending = false
+    guard voiceSessionActive else { return }
+    voiceSessionActive = false
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -149,6 +190,11 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   }
 
   func update() {
+    if voiceMode {
+      activateVoiceSessionIfNeeded()
+    } else {
+      deactivateVoiceSessionIfNeeded()
+    }
     guard !storeId.isEmpty, let identifier = UUID(uuidString: storeId), !sourceUrl.isEmpty else { return }
     if webView == nil || loadedStoreId != storeId {
       for popup in popupViews.values {
@@ -167,6 +213,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
+      configuration.mediaTypesRequiringUserActionForPlayback = []
       let next = WKWebView(frame: bounds, configuration: configuration)
       if #available(iOS 16.4, *) { next.isInspectable = true }
       next.customUserAgent = Self.safariUserAgent()
@@ -183,6 +230,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       activePopup = nil
       loadedStoreId = storeId
       requestedSourceUrl = sourceUrl
+      didAttemptAutoClickVoice = false
       lastBackSignal = backSignal
       lastForwardSignal = forwardSignal
       lastReloadSignal = reloadSignal
@@ -209,6 +257,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
     }
     guard requestedSourceUrl != sourceUrl, let url = URL(string: sourceUrl) else { return }
     requestedSourceUrl = sourceUrl
+    didAttemptAutoClickVoice = false
     webView?.load(URLRequest(url: url))
   }
 
@@ -295,6 +344,21 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
     presenter.present(alert, animated: true)
   }
 
+  @available(iOS 15.0, *)
+  func webView(
+    _ webView: WKWebView,
+    requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+    initiatedByFrame frame: WKFrameInfo,
+    type: WKMediaCaptureType,
+    decisionHandler: @escaping (WKPermissionDecision) -> Void
+  ) {
+    let host = origin.host.lowercased()
+    let trusted = host == "muse.ai" || host.hasSuffix(".muse.ai")
+      || host == "museai.com" || host.hasSuffix(".museai.com")
+      || host == "meta.ai" || host.hasSuffix(".meta.ai")
+    decisionHandler(trusted ? .grant : .prompt)
+  }
+
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView)
@@ -304,6 +368,48 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView)
     onLoadEnd([:])
+    if voiceMode, autoClickVoice, !didAttemptAutoClickVoice,
+       let host = webView.url?.host?.lowercased(), host.contains("muse") {
+      didAttemptAutoClickVoice = true
+      let script = """
+      (function(){
+        var tries = 0;
+        function isClickable(el){
+          if(!el) return false;
+          if(el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+          var r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        }
+        function scan(){
+          tries += 1;
+          var nodes = document.querySelectorAll('button,[role="button"],a[aria-label]');
+          for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (!isClickable(el)) continue;
+            var parts = [
+              (el.getAttribute('aria-label') || '').trim(),
+              (el.getAttribute('title') || '').trim(),
+              (el.innerText || '').trim()
+            ].filter(Boolean);
+            if (!parts.length) continue;
+            var joined = parts.join(' ').toLowerCase();
+            if (/mute|end|hang|close|stop|cancel|dictat|record|setting|menu|attach|upload|语音输入|关闭|结束|静音/.test(joined)) continue;
+            var matched = parts.some(function(p){
+              var s = p.toLowerCase();
+              return /^(通话|语音通话|实时通话|call|voice|talk|start call|voice call|live|speak)$/.test(s);
+            }) || (/voice/.test(joined) && /call|mode|chat|live/.test(joined));
+            if (matched) {
+              el.click();
+              return;
+            }
+          }
+          if (tries < 15) setTimeout(scan, 400);
+        }
+        setTimeout(scan, 400);
+      })();
+      """
+      webView.evaluateJavaScript(script, completionHandler: nil)
+    }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -433,7 +539,30 @@ public final class HermesMuseModule: Module {
       Prop("forwardSignal") { (view, value: Int) in view.forwardSignal = value }
       Prop("reloadSignal") { (view, value: Int) in view.reloadSignal = value }
       Prop("closePopupSignal") { (view, value: Int) in view.closePopupSignal = value }
+      Prop("voiceMode") { (view, value: Bool) in view.voiceMode = value }
+      Prop("autoClickVoice") { (view, value: Bool) in view.autoClickVoice = value }
       OnViewDidUpdateProps { view in view.update() }
+    }
+
+    AsyncFunction("prepareAccountStore") { (accountId: String) async throws -> String in
+      let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
+      await self.cookieMutationGate.acquire()
+      let stored = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId))
+      let storeId: String
+      if let stored, UUID(uuidString: stored) != nil {
+        storeId = stored
+      } else {
+        storeId = UUID().uuidString
+        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(cleanId))
+      }
+      let existing = await self.cookies(storeId: storeId)
+      if !existing.contains(where: { $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+         let saved = self.loadCookieData(cleanId) {
+        await self.restore(saved, storeId: storeId, clearExisting: false)
+      }
+      await self.cookieMutationGate.release()
+      return storeId
     }
 
     AsyncFunction("selectLoginSession") { (storeId: String, accountId: String) async throws -> Void in

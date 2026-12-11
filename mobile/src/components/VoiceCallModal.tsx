@@ -53,6 +53,7 @@ export function VoiceCallModal({
   messages,
   onSend,
   onStop,
+  onSwitchMuseOfficialCall,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -61,6 +62,7 @@ export function VoiceCallModal({
   messages: Message[];
   onSend: (text: string) => void;
   onStop: () => void;
+  onSwitchMuseOfficialCall?: () => void;
 }) {
   useTranslation();
   const insets = useSafeAreaInsets();
@@ -345,7 +347,7 @@ export function VoiceCallModal({
     phase === 'listening'
       ? t('正在聆听…')
       : phase === 'thinking'
-        ? (thread.tool ? t('正在调用工具…') : t('正在思考…'))
+        ? (thread.tool ? thread.tool : t('正在思考…'))
         : phase === 'speaking'
           ? t('正在回复 · 轻点打断')
           : phase === 'muted'
@@ -376,14 +378,34 @@ export function VoiceCallModal({
               <Text style={styles.timerText}>{formatCallDuration(elapsedSec)}</Text>
             </View>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('关闭')}
-            onPress={handleHangUp}
-            style={({ pressed }) => [styles.topCloseBtn, pressed && styles.pressed]}
-          >
-            <CloseIcon size={14} color="#e5e7eb" />
-          </Pressable>
+          <View style={styles.topActions}>
+            {onSwitchMuseOfficialCall ? (
+              <Pressable
+                testID="voice-switch-muse-live"
+                accessibilityRole="button"
+                accessibilityLabel={t('官方实时语音')}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  clearSilenceTimer();
+                  awaitingReplyRef.current = false;
+                  controllerRef.current?.cancel();
+                  void stopReplySpeech().catch(() => undefined);
+                  onSwitchMuseOfficialCall();
+                }}
+                style={({ pressed }) => [styles.switchOfficialBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.switchOfficialText}>{t('官方实时语音')}</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('关闭')}
+              onPress={handleHangUp}
+              style={({ pressed }) => [styles.topCloseBtn, pressed && styles.pressed]}
+            >
+              <CloseIcon size={14} color="#e5e7eb" />
+            </Pressable>
+          </View>
         </View>
 
         {/* Center living orb stage */}
@@ -525,6 +547,27 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  switchOfficialBtn: {
+    height: 32,
+    paddingHorizontal: 11,
+    borderRadius: 16,
+    backgroundColor: 'rgba(52,211,153,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(52,211,153,0.38)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  switchOfficialText: {
+    color: '#6ee7b7',
+    fontSize: 12,
+    fontWeight: '600',
   },
   topCloseBtn: {
     width: 36,

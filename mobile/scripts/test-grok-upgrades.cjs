@@ -794,3 +794,231 @@ test('ConversationsScreen renders dynamic relative times, coordinator badge, and
     if (settingsTree) await act(async () => settingsTree.unmount());
   }
 });
+
+test('Muse live voice call & Chrome-extension panel modal wires into Muse ChatScreen and HermesMuseModule.swift', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const React = require('react');
+  const { create, act } = require('react-test-renderer');
+  const harness = require('./helpers/native-screen-harness.cjs');
+  const { ChatScreen } = require('../src/screens/ChatScreen.tsx');
+  const {
+    buildMuseCallUrl,
+    parseMuseWorkspaceEntries,
+    listMuseWorkspaceFiles,
+    listMuseArtifacts,
+    readMuseWorkspaceFile,
+    fetchMuseWorkspaceOverview,
+  } = require('../src/museNative.ts');
+
+  const swiftSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
+    'utf8',
+  );
+  assert.match(swiftSrc, /import AVFoundation/);
+  assert.match(swiftSrc, /requestMediaCapturePermissionFor/);
+  assert.match(swiftSrc, /mediaTypesRequiringUserActionForPlayback = \[\]/);
+  assert.match(swiftSrc, /AsyncFunction\("prepareAccountStore"\)/);
+  assert.match(swiftSrc, /Prop\("voiceMode"\)/);
+  assert.match(swiftSrc, /Prop\("autoClickVoice"\)/);
+  assert.match(swiftSrc, /voicePermissionPending/);
+  assert.match(swiftSrc, /通话\|语音通话\|实时通话/);
+
+  assert.equal(buildMuseCallUrl('muse:auto'), 'https://muse.ai/');
+  assert.equal(buildMuseCallUrl('sess-123'), 'https://muse.ai/chat/sess-123');
+
+  // Verify Muse workspace/artifacts/overview API helpers
+  const entries = parseMuseWorkspaceEntries({
+    entries: [
+      { path: 'workspace/outputs', type: 'dir' },
+      { path: 'workspace/report.html', size: 1200 },
+    ],
+  });
+  assert.equal(entries[0].isDir, true);
+  assert.equal(entries[1].kind, 'artifact');
+
+  const listedFiles = await listMuseWorkspaceFiles('acc-1', 'workspace', async () => ({
+    status: 200,
+    body: JSON.stringify({ entries: [{ name: 'notes.md', type: 'file', size_bytes: 42 }] }),
+  }));
+  assert.equal(listedFiles[0].path, 'workspace/notes.md');
+  assert.equal(listedFiles[0].kind, 'artifact');
+
+  const listedArtifacts = await listMuseArtifacts('acc-1', async (_acc, reqPath) => {
+    if (reqPath === '/artifacts') {
+      return { status: 200, body: JSON.stringify({ artifacts: [{ path: 'workspace/artifacts/deck.html', name: 'deck.html' }] }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(listedArtifacts[0].name, 'deck.html');
+
+  const readRes = await readMuseWorkspaceFile('acc-1', 'workspace/notes.md', async () => ({
+    status: 200,
+    body: JSON.stringify({ data_base64: Buffer.from('# Hello Muse\n', 'utf8').toString('base64') }),
+  }));
+  assert.equal(readRes.text, '# Hello Muse\n');
+
+  const overview = await fetchMuseWorkspaceOverview('acc-1', {
+    request: async () => ({ status: 200, body: JSON.stringify({ status: 'assigned', vm_id: 'vm-1', vm_type: 'hatch_cvm', endpoint_url: 'wss://vm1.metaaivm.com/' }) }),
+    quotaAction: async () => ({ status: 200, body: '0:{"subscription":{"usage":{"percentUsed":20},"tier":{"name":"Plus"}}}' }),
+    gatewayRequest: async (_acc, reqPath) => {
+      if (reqPath === '/skills') return { status: 200, body: JSON.stringify({ skills: [{ id: 's1', name: 'Browser' }] }) };
+      if (reqPath === '/feed') return { status: 200, body: JSON.stringify({ items: [{ id: 'f1', title: 'Daily digest' }] }) };
+      if (reqPath === '/spaces') return { status: 200, body: JSON.stringify({ spaces: [{ id: 'sp1', name: 'Research' }] }) };
+      return { status: 404, body: '{}' };
+    },
+  });
+  assert.equal(overview.vmType, 'hatch_cvm');
+  assert.equal(overview.endpointHost, 'vm1.metaaivm.com');
+  assert.equal(overview.skills[0].name, 'Browser');
+  assert.equal(overview.feed[0].title, 'Daily digest');
+  assert.equal(overview.spaces[0].name, 'Research');
+
+  const museBot = {
+    id: 'muse-1',
+    name: 'Meta Muse',
+    shape: 'cercle',
+    color: '#2563eb',
+    role: 'Muse',
+    session: 's1',
+    nativeBinding: {
+      id: 'muse-1',
+      provider: 'muse',
+      accountId: 'acc-1',
+      agentId: 'sess-123',
+      sessionId: 'sess-123',
+      name: 'Meta Muse',
+    },
+  };
+  const museThread = {
+    id: 'bot:muse-1',
+    kind: 'bot',
+    botId: 'muse-1',
+    name: 'Meta Muse',
+    preview: '',
+    time: '',
+    threadModel: '',
+    sessionId: 'sess-123',
+  };
+  harness.setStore({
+    bots: [museBot],
+    threads: [museThread],
+    messages: {
+      'bot:muse-1': [
+        {
+          id: 'm-art-1',
+          from: 'muse-1',
+          text: '已生成报告与预览图',
+          artifacts: [
+            { id: 'a1', name: 'summary.html', path: 'workspace/artifacts/summary.html', kind: 'artifact' },
+          ],
+        },
+      ],
+    },
+    chatPreferences: {},
+    modelOptions: {},
+    modelPicks: {},
+    connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+    botById: id => (id === 'muse-1' ? museBot : undefined),
+    threadById: id => (id === 'bot:muse-1' ? museThread : undefined),
+    markRead: () => {},
+    setViewingThread: () => {},
+    loadTodos: async () => {},
+    loadNativeHistory: async () => {},
+    refreshThreadMessages: async () => {},
+    listNativeBotTargets: async () => [{ id: 'sess-123', name: 'Main Thread', sessionId: 'sess-123', isPrimary: true }],
+    refreshNativeBotTargets: async () => {},
+    setNativeBotTarget: async () => {},
+    createNativeBotSession: async () => ({ id: 'sess-2', sessionId: 'sess-2', title: 'Side Chat' }),
+    deleteNativeBotSession: async () => {},
+    send: () => {},
+    stop: () => {},
+  });
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(ChatScreen, {
+      route: { key: 'chat', name: 'Chat', params: { threadId: 'bot:muse-1' } },
+      navigation: harness.navigation,
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    // 1. Native VoiceCallModal opens first from chat-muse-call, and switches cleanly to MuseVoiceCallModal
+    const callBtn = tree.root.findByProps({ testID: 'chat-muse-call' });
+    await act(async () => { callBtn.props.onPress(); });
+    const nativeCallModal = tree.root.findByProps({ testID: 'voice-call-modal' });
+    assert.ok(nativeCallModal, 'Native VoiceCallModal should open first from chat-muse-call button');
+
+    const switchOfficialBtn = tree.root.findByProps({ testID: 'voice-switch-muse-live' });
+    await act(async () => { switchOfficialBtn.props.onPress(); });
+    await act(async () => { await new Promise(r => setTimeout(r, 180)); });
+    const officialModal = tree.root.findByProps({ testID: 'muse-voice-call-modal' });
+    assert.ok(officialModal, 'MuseVoiceCallModal should open after tapping voice-switch-muse-live');
+    assert.equal(tree.root.findAllByProps({ testID: 'muse-mode-panel' }).length, 0, 'Chrome side panel toggle must be removed');
+
+    const closeBtn = tree.root.findByProps({ testID: 'muse-call-close' });
+    await act(async () => { closeBtn.props.onPress(); });
+
+    // 2. Muse Workspace & Artifacts bar, inline artifact chip, and native sheet
+    assert.ok(tree.root.findByProps({ testID: 'muse-workspace-bar' }), 'ChatScreen should render muse-workspace-bar');
+    assert.ok(tree.root.findByProps({ testID: 'message-artifact-row' }), 'ChatScreen should render inline artifact chips under message');
+
+    const filesBtn = tree.root.findByProps({ testID: 'muse-bar-files' });
+    await act(async () => { filesBtn.props.onPress(); });
+    assert.ok(tree.root.findByProps({ testID: 'muse-workspace-sheet' }), 'MuseWorkspaceSheet should open');
+    assert.ok(tree.root.findByProps({ testID: 'muse-tab-artifacts' }));
+    assert.ok(tree.root.findByProps({ testID: 'muse-tab-files' }));
+    assert.ok(tree.root.findByProps({ testID: 'muse-tab-sessions' }));
+    assert.ok(tree.root.findByProps({ testID: 'muse-tab-tasks' }));
+    assert.ok(tree.root.findByProps({ testID: 'muse-tab-more' }));
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('NativeAccountsScreen provides explicit Add Account buttons for both Cue and Muse', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const React = require('react');
+  const { create, act } = require('react-test-renderer');
+  const harness = require('./helpers/native-screen-harness.cjs');
+  const { NativeAccountsScreen } = require('../src/screens/NativeAccountsScreen.tsx');
+
+  const navCalls = [];
+  const origNav = harness.navigation.navigate;
+  harness.navigation.navigate = (screen, params) => navCalls.push([screen, params]);
+  harness.setStore({
+    bots: [],
+    threads: [],
+    messages: {},
+    connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+    prefs: { connected: true, host: 'https://bridge.local' },
+    loadCodexStatus: async () => ({ enabled: false, state: 'stopped' }),
+    loadCodexChats: async () => ({ projects: [], sections: [], threads: [] }),
+    reloadNativeBindings: async () => {},
+  });
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(NativeAccountsScreen, {
+      navigation: harness.navigation,
+      route: { key: 'na', name: 'NativeAccounts', params: {} },
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    const addCue = tree.root.findByProps({ testID: 'add-account-cue' });
+    const addMuse = tree.root.findByProps({ testID: 'add-account-muse' });
+    await act(async () => { addCue.props.onPress(); });
+    await act(async () => { addMuse.props.onPress(); });
+    assert.deepEqual(navCalls[0], ['CueAgents', { accountId: undefined, storeId: undefined, addAccount: true, loginMethod: 'web' }]);
+    assert.deepEqual(navCalls[1], ['MuseAgents', { accountId: undefined, storeId: undefined, addAccount: true, loginMethod: 'web' }]);
+
+    const cueSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'CueAgentsScreen.tsx'), 'utf8');
+    const museSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
+    assert.match(cueSrc, /testID="cue-add-account"/);
+    assert.match(museSrc, /testID="muse-add-account"/);
+  } finally {
+    harness.navigation.navigate = origNav;
+    if (tree) await act(async () => tree.unmount());
+  }
+});

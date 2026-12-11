@@ -522,3 +522,45 @@ test('non-coordinator worker emitting [FINAL] does not drop queued teammates or 
   assert.equal(replies[replies.length - 1][0], 'chief');
   assert.equal(replies[replies.length - 1][2], true);
 });
+
+test('setBotPermissions falls back to crossSpace + manageCreated + mobileCoordinatorBotId on older bridge servers', async () => {
+  const { BridgeError } = require('../src/api.ts');
+  reset();
+  const prevSetPerm = fake.setPermissions;
+  const prevPrefs = fake.prefs;
+  const prevSavePrefs = fake.savePrefs;
+  let savedPrefsDoc = { picks: {} };
+  const permCalls = [];
+  fake.prefs = async () => clone(savedPrefsDoc);
+  fake.savePrefs = async next => { savedPrefsDoc = clone(next); return { ok: true }; };
+  fake.setPermissions = async (botId, values) => {
+    permCalls.push([botId, values]);
+    if ('coordinator' in values) {
+      throw new BridgeError('Send crossSpace or manageCreated as true or false.', 'bad_permissions');
+    }
+    return {
+      id: botId,
+      profile: botId,
+      name: 'Alpha',
+      primary: true,
+      permissions: { crossSpace: Boolean(values.crossSpace), manageCreated: Boolean(values.manageCreated) },
+    };
+  };
+  const tree = await mount();
+  try {
+    await act(async () => {
+      await latest.setBotPermissions('a', { coordinator: true });
+    });
+    assert.equal(permCalls.length, 2);
+    assert.deepEqual(permCalls[1], ['a', { crossSpace: true, manageCreated: true }]);
+    assert.equal(savedPrefsDoc.mobileCoordinatorBotId, 'a');
+    assert.equal(latest.botById('a').permissions.coordinator, true);
+    assert.equal(latest.botById('a').permissions.crossSpace, true);
+    assert.equal(latest.botById('a').permissions.manageCreated, true);
+  } finally {
+    fake.setPermissions = prevSetPerm;
+    fake.prefs = prevPrefs;
+    fake.savePrefs = prevSavePrefs;
+    await act(async () => tree.unmount());
+  }
+});

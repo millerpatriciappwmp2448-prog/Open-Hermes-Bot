@@ -46,6 +46,17 @@ export type Attachment = {
   file?: Blob;
 };
 
+export type MessageArtifact = {
+  id: string;
+  name: string;
+  path?: string;
+  kind: 'image' | 'file' | 'artifact' | 'widget';
+  mimeType?: string;
+  sizeBytes?: number;
+  url?: string;
+  dataBase64?: string;
+};
+
 export type Message = {
   id: string;
   /** 'user', or the id of the bot that said it. */
@@ -53,6 +64,8 @@ export type Message = {
   text: string;
   kind?: MessageKind;
   attachment?: Attachment;
+  /** Structured workspace files/images/artifacts produced or referenced in this message. */
+  artifacts?: MessageArtifact[];
   /** A voice note carries how long it ran. */
   duration?: string;
   reaction?: Reaction;

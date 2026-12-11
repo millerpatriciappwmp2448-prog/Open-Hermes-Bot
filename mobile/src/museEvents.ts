@@ -1,3 +1,5 @@
+import type { MessageArtifact } from './data';
+
 export function museEventName(value: Record<string, any>): string {
   return String(value.event || value.event_name || value.name || '');
 }
@@ -229,6 +231,155 @@ export function museEventText(name: string, payload: Record<string, any>): strin
     return text.replace(/\[\[hatch_widget:[^\]]+\]\]/g, '').trim();
   }
   return '';
+}
+
+const IMAGE_NAME_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp)$/i;
+const ARTIFACT_NAME_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|md|markdown|json|svg)$/i;
+const ARTIFACT_PART_TYPES = new Set(['image', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
+
+function inferArtifactKind(rawType: string, name: string, mimeType?: string): MessageArtifact['kind'] {
+  const cleanMime = String(mimeType || '').toLowerCase();
+  if (rawType === 'image' || cleanMime.startsWith('image/') || IMAGE_NAME_RE.test(name)) return 'image';
+  if (rawType === 'widget' || rawType === 'hatch_widget') return 'widget';
+  if (rawType === 'artifact' || rawType === 'sandbox_file' || rawType === 'output_file' || ARTIFACT_NAME_RE.test(name)) {
+    return 'artifact';
+  }
+  return 'file';
+}
+
+function artifactFromRecord(raw: unknown, indexHint: number): MessageArtifact | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Record<string, any>;
+  const nested = (row.artifact && typeof row.artifact === 'object' ? row.artifact : row.file && typeof row.file === 'object' ? row.file : row) as Record<string, any>;
+  const rawType = String(row.type || nested.type || '').trim().toLowerCase();
+  const path = String(
+    nested.path || nested.file_path || nested.filePath || row.path || row.file_path || row.filePath || '',
+  ).trim();
+  const url = String(
+    nested.url || nested.preview_url || nested.previewUrl || nested.image_url || nested.imageUrl || row.url || '',
+  ).trim();
+  const dataBase64 = String(nested.data_base64 || nested.dataBase64 || row.data_base64 || row.dataBase64 || '').trim();
+  const mimeType = String(nested.mime_type || nested.mimeType || row.mime_type || row.mimeType || '').trim();
+  const rawName = String(
+    nested.filename || nested.name || nested.title || nested.label || row.filename || row.name || row.title || (path ? path.split('/').pop() : ''),
+  ).trim();
+  const name = rawName || (url ? url.split('?')[0].split('/').pop() || 'artifact' : '');
+  const looksLikeArtifact = ARTIFACT_PART_TYPES.has(rawType) || Boolean(path || dataBase64 || nested.artifact_id || nested.artifactId);
+  if (!looksLikeArtifact || (!name && !path && !url)) return null;
+  const sizeVal = Number(nested.size_bytes ?? nested.sizeBytes ?? nested.size ?? row.size_bytes ?? row.size);
+  const id = String(nested.id || nested.artifact_id || nested.artifactId || row.id || path || url || `${name}:${indexHint}`);
+  const finalName = name || path.split('/').pop() || 'artifact';
+  return {
+    id,
+    name: finalName,
+    ...(path ? { path } : {}),
+    kind: inferArtifactKind(rawType, finalName, mimeType),
+    ...(mimeType ? { mimeType } : {}),
+    ...(Number.isFinite(sizeVal) && sizeVal > 0 ? { sizeBytes: sizeVal } : {}),
+    ...(url ? { url } : {}),
+    ...(dataBase64 ? { dataBase64 } : {}),
+  };
+}
+
+export function museEventArtifacts(value: Record<string, any>): MessageArtifact[] {
+  const payload = museEventPayload(value);
+  const message = payload.message && typeof payload.message === 'object' ? payload.message as Record<string, any> : {};
+  const transcript = payload.transcript && typeof payload.transcript === 'object' ? payload.transcript as Record<string, any> : {};
+  const found: MessageArtifact[] = [];
+  const push = (item: MessageArtifact | null) => {
+    if (item) found.push(item);
+  };
+
+  const inspectParts = (parts: unknown) => {
+    if (!Array.isArray(parts)) return;
+    parts.forEach((part, idx) => push(artifactFromRecord(part, idx)));
+  };
+
+  if (Array.isArray(transcript.messages)) {
+    for (const msg of transcript.messages) {
+      if (msg && typeof msg === 'object') {
+        inspectParts(msg.content);
+        inspectParts(msg.artifacts);
+        inspectParts(msg.files);
+      }
+    }
+  }
+  inspectParts(payload.content);
+  inspectParts(message.content);
+  inspectParts(payload.items);
+  inspectParts(payload.artifacts);
+  inspectParts(message.artifacts);
+  inspectParts(payload.files);
+  inspectParts(message.files);
+  inspectParts(payload.attachments);
+  inspectParts(message.attachments);
+
+  if (payload.tool_result && typeof payload.tool_result === 'object') {
+    push(artifactFromRecord(payload.tool_result, found.length));
+    inspectParts(payload.tool_result.files);
+    inspectParts(payload.tool_result.artifacts);
+  }
+  push(artifactFromRecord(payload.artifact, found.length));
+  push(artifactFromRecord(payload.sandbox_file, found.length));
+
+  const rawTextCandidates = [
+    payload.display_text,
+    payload.markdown,
+    payload.text,
+    message.text,
+    ...(Array.isArray(payload.content) ? payload.content.map((p: any) => p?.text || p?.markdown || '') : []),
+    ...(Array.isArray(message.content) ? message.content.map((p: any) => p?.text || p?.markdown || '') : []),
+  ];
+  const widgetRe = /\[\[hatch_widget:([^\]]+)\]\]/g;
+  for (const raw of rawTextCandidates) {
+    if (typeof raw !== 'string' || !raw.includes('[[hatch_widget:')) continue;
+    let m: RegExpExecArray | null;
+    while ((m = widgetRe.exec(raw)) !== null) {
+      const inner = m[1].trim();
+      let parsedName = '';
+      let parsedPath = '';
+      let parsedId = '';
+      if (inner.startsWith('{')) {
+        try {
+          const obj = JSON.parse(inner) as Record<string, unknown>;
+          parsedName = String(obj.filename || obj.name || obj.title || '').trim();
+          parsedPath = String(obj.path || obj.file_path || '').trim();
+          parsedId = String(obj.id || obj.widget_id || '').trim();
+        } catch { /* ignore malformed widget json */ }
+      }
+      if (!parsedName && !parsedPath) {
+        const kv = /([^\s|:]+(?:\.[A-Za-z0-9]{1,8}))/.exec(inner);
+        if (kv) parsedPath = kv[1];
+        parsedName = parsedPath.split('/').pop() || inner.split(/[|:]/)[0].trim() || 'Muse Artifact';
+      }
+      found.push({
+        id: parsedId || parsedPath || `widget:${parsedName}:${found.length}`,
+        name: parsedName || parsedPath.split('/').pop() || 'Muse Artifact',
+        ...(parsedPath ? { path: parsedPath } : {}),
+        kind: parsedPath ? inferArtifactKind('artifact', parsedPath) : 'widget',
+      });
+    }
+  }
+
+  const dedup = new Map<string, MessageArtifact>();
+  for (const item of found) {
+    const key = (item.path || item.url || item.name).toLowerCase();
+    const prev = dedup.get(key);
+    if (!prev) {
+      dedup.set(key, item);
+    } else {
+      dedup.set(key, {
+        ...prev,
+        ...item,
+        path: item.path || prev.path,
+        url: item.url || prev.url,
+        dataBase64: item.dataBase64 || prev.dataBase64,
+        sizeBytes: item.sizeBytes ?? prev.sizeBytes,
+        mimeType: item.mimeType || prev.mimeType,
+      });
+    }
+  }
+  return Array.from(dedup.values());
 }
 
 export function museStreamAck(body: string): Record<string, any> | null {

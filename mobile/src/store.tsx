@@ -32,6 +32,7 @@ import {
   type Attachment,
   type Bot,
   type Message,
+  type MessageArtifact,
   type MessageKind,
   type Prefs,
   type Thread,
@@ -41,7 +42,7 @@ import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canon
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, runMuseSchedule, museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, type MuseChatItem } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, runMuseSchedule, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, type MuseChatItem } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { withNativeSessionQueue } from './nativeSessionQueue';
@@ -456,6 +457,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     acknowledged?: boolean;
     messageIds?: Record<string, string>;
     assistantTexts?: Record<string, string>;
+    assistantArtifacts?: Record<string, MessageArtifact[]>;
     doneIds?: Set<string>;
     seenEventKeys?: Set<string>;
     lastEventSequence?: number;
@@ -993,11 +995,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const assistantKey = eventMessageId || '__default__';
         pending.messageIds ||= {};
         pending.assistantTexts ||= {};
+        pending.assistantArtifacts ||= {};
         pending.doneIds ||= new Set<string>();
         const targetId = pending.messageIds[assistantKey] ||= eventMessageId && Object.keys(pending.messageIds).length > 0
           ? `${pending.assistantId}:${eventMessageId}`
           : pending.assistantId;
         const eventText = museEventText(name, { ...row, ...payload } as Record<string, any>);
+        const eventArtifacts = museEventArtifacts({ ...row, ...payload } as Record<string, any>);
+        if (eventArtifacts.length) {
+          const prevList = pending.assistantArtifacts[targetId] || [];
+          const mergedArtifacts = new Map<string, MessageArtifact>();
+          for (const item of [...prevList, ...eventArtifacts]) {
+            const key = (item.path || item.url || item.name).toLowerCase();
+            const existing = mergedArtifacts.get(key);
+            mergedArtifacts.set(key, existing ? { ...existing, ...item } : item);
+          }
+          pending.assistantArtifacts[targetId] = Array.from(mergedArtifacts.values());
+        }
         const flushMusePendingText = (immediate: boolean) => {
           if (!pending.threadId) return;
           const commit = () => {
@@ -1008,7 +1022,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             pending.lastRenderAt = Date.now();
             setMessages(current => {
               const rows = current[pending.threadId] || [];
-              const nextRows = Object.entries(pending.assistantTexts || {}).filter(([, text]) => text).map(([id, text]) => ({ id, from: pending.botId, text }));
+              const nextIds = new Set<string>([
+                ...Object.keys(pending.assistantTexts || {}),
+                ...Object.keys(pending.assistantArtifacts || {}),
+              ]);
+              const nextRows = Array.from(nextIds).map(id => {
+                const text = pending.assistantTexts?.[id] || '';
+                const artifacts = pending.assistantArtifacts?.[id];
+                if (!text && (!artifacts || !artifacts.length)) return null;
+                return {
+                  id,
+                  from: pending.botId,
+                  text: text || artifacts!.map(a => a.name).join(', '),
+                  ...(artifacts && artifacts.length ? { artifacts } : {}),
+                };
+              }).filter(Boolean) as Message[];
               if (!nextRows.length) return current;
               const ids = new Set(nextRows.map(item => item.id));
               return { ...current, [pending.threadId]: [...rows.filter(item => !ids.has(item.id)), ...nextRows] };
@@ -1069,10 +1097,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             setThreads(current => current.map(thread => thread.id === pending.threadId && thread.tool ? { ...thread, tool: undefined } : thread));
           }
         }
-        else if ((name === 'delta.message_done' || name === 'message.assistant') && eventText) {
+        else if ((name === 'delta.message_done' || name === 'message.assistant') && (eventText || eventArtifacts.length)) {
           pending.lastDeltaAt = Date.now();
           if (pending.fallbackTimer) { clearTimeout(pending.fallbackTimer); pending.fallbackTimer = undefined; }
-          pending.assistantTexts[targetId] = eventText;
+          if (eventText) {
+            pending.assistantTexts[targetId] = eventText;
+          } else if (!pending.assistantTexts[targetId] && eventArtifacts.length) {
+            pending.assistantTexts[targetId] = eventArtifacts.map(a => a.name).join(', ');
+          }
           pending.doneIds.add(targetId);
           if (pending.toolHistory?.some(step => step.status === 'running')) {
             pending.toolHistory = pending.toolHistory.map(step => ({ ...step, status: 'done' as const }));
@@ -1370,7 +1402,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const clean = normalizeDepartmentName(departmentAssignments?.[botId]);
       return clean || undefined;
     };
-    const nextBots = loaded.map((entry) => ({ ...toBot(entry.raw), section: sectionForServerBot(entry.raw.id) }));
+    const prefCoordinatorId = typeof savedPrefs.mobileCoordinatorBotId === 'string' ? savedPrefs.mobileCoordinatorBotId : '';
+    const serverHasCoordinator = loaded.some(entry => entry.raw.permissions?.coordinator === true);
+    const nextBots = loaded.map((entry) => {
+      const baseBot = toBot(entry.raw);
+      const permissions = !serverHasCoordinator && prefCoordinatorId && entry.raw.id === prefCoordinatorId
+        ? {
+            crossSpace: baseBot.permissions?.crossSpace === true,
+            manageCreated: baseBot.permissions?.manageCreated === true,
+            coordinator: true,
+          }
+        : baseBot.permissions;
+      return { ...baseBot, permissions, section: sectionForServerBot(entry.raw.id) };
+    });
     const nextThreads: Thread[] = loaded.map((entry) => {
       const threadId = `bot:${entry.raw.id}`;
       const rows = entry.rows;
@@ -2558,7 +2602,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         return bot;
       }));
+      if (values.coordinator !== undefined && typeof active.prefs === 'function' && typeof active.savePrefs === 'function') {
+        void active.prefs().then(saved => {
+          if (client.current !== active) return;
+          const currentPrefId = typeof saved.mobileCoordinatorBotId === 'string' ? saved.mobileCoordinatorBotId : '';
+          const nextPrefId = serverPerms.coordinator ? botId : (currentPrefId === botId ? '' : currentPrefId);
+          if (nextPrefId === currentPrefId) return;
+          return active.savePrefs({ ...saved, mobileCoordinatorBotId: nextPrefId });
+        }).catch(() => undefined);
+      }
     } catch (error) {
+      const coordinatorUnsupported =
+        values.coordinator !== undefined &&
+        error instanceof BridgeError &&
+        (error.code === 'bad_permissions' || /bad_permissions|crossSpace|manageCreated/i.test(error.message));
+      if (coordinatorUnsupported && client.current === active) {
+        const nextCoordinator = Boolean(values.coordinator);
+        try {
+          let fallbackPerms: Bot['permissions'] = {
+            crossSpace: nextCoordinator ? true : before.crossSpace === true,
+            manageCreated: nextCoordinator ? true : before.manageCreated === true,
+            coordinator: nextCoordinator,
+          };
+          if (nextCoordinator) {
+            const fallbackRaw = await active.setPermissions(botId, { crossSpace: true, manageCreated: true });
+            if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+            const basePerms = toBot(fallbackRaw).permissions;
+            fallbackPerms = {
+              crossSpace: basePerms?.crossSpace ?? true,
+              manageCreated: basePerms?.manageCreated ?? true,
+              coordinator: true,
+            };
+          }
+          if (typeof active.prefs === 'function' && typeof active.savePrefs === 'function') {
+            try {
+              const saved = await active.prefs();
+              if (client.current === active) {
+                const currentPrefId = typeof saved.mobileCoordinatorBotId === 'string' ? saved.mobileCoordinatorBotId : '';
+                const nextPrefId = nextCoordinator ? botId : (currentPrefId === botId ? '' : currentPrefId);
+                await active.savePrefs({ ...saved, mobileCoordinatorBotId: nextPrefId });
+              }
+            } catch { /* ignore prefs persistence errors */ }
+          }
+          if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
+          setBots(current => current.map(bot => {
+            if (bot.id === botId) return { ...bot, permissions: fallbackPerms };
+            if (nextCoordinator && !bot.nativeBinding && bot.permissions?.coordinator) {
+              return { ...bot, permissions: { ...bot.permissions, coordinator: false } };
+            }
+            return bot;
+          }));
+          return;
+        } catch (fallbackError) {
+          if (client.current === active) setBots(snapshot);
+          throw fallbackError;
+        }
+      }
       if (client.current === active) setBots(snapshot);
       throw error;
     }
@@ -2761,12 +2860,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (name !== 'message.user' && name !== 'message.assistant' && name !== 'delta.message_done') continue;
       const payload = museEventPayload(event);
       const content = museEventText(name, { ...event, ...payload });
-      if (!content) continue;
+      const artifacts = museEventArtifacts({ ...event, ...payload });
+      if (!content && !artifacts.length) continue;
       const createdAt = museEventTimestampMs(event);
       history.push({
         id: `muse-history:${museEventMessageId(event) || index}`,
         from: name === 'message.user' ? 'user' : binding.id,
-        text: content,
+        text: content || artifacts.map(a => a.name).join(', '),
+        ...(artifacts.length ? { artifacts } : {}),
         ...(createdAt ? { createdAt } : {}),
       });
     }

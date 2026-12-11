@@ -798,12 +798,13 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               </View>
             </View>
             <Pressable
+              testID={`add-account-${provider}`}
               accessibilityRole="button"
               accessibilityLabel={t(rows.length ? '添加 {0} 账号' : '登录 {0} 账号', { '0': label })}
               onPress={() => openProvider(provider, undefined, undefined, true, 'web')}
               style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 5.5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
             >
-              <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>+ {t('网页登录')}</Text>
+              <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>+ {t('添加账号')}</Text>
             </Pressable>
           </View>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
@@ -838,7 +839,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             ...cardShadow,
           }}
         >
-          {rows.length ? rows.map((account, index) => {
+          {rows.length ? (<>{rows.map((account, index) => {
             const rowKey = `${provider}:${account.accountId}`;
             const connected = isNativeAccountConnected(account);
             const count = provider === 'cue' ? account.agents?.length || 0 : account.sessions?.length || 0;
@@ -1225,7 +1226,29 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                 </View>
               </View>
             );
-          }) : (
+          })}
+          <Pressable
+            testID={`add-account-row-${provider}`}
+            accessibilityRole="button"
+            accessibilityLabel={t('添加 {0} 账号', { '0': label })}
+            onPress={() => openProvider(provider, undefined, undefined, true, 'web')}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingHorizontal: 14,
+              paddingVertical: 12,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: C.line,
+              opacity: pressed ? 0.72 : 1,
+            })}
+          >
+            <Text style={{ color: bluePillInk, fontSize: 13, fontWeight: '600' }}>
+              + {t('添加 {0} 账号', { '0': label })}
+            </Text>
+            <Text style={{ color: bluePillInk, fontSize: 16 }}>›</Text>
+          </Pressable>
+          </>) : (
             <Pressable
               accessibilityRole="button"
               onPress={() => openProvider(provider, undefined, undefined, true, 'web')}

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
-const { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } = require('../src/museEvents.ts');
+const { museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } = require('../src/museEvents.ts');
 
 assert.equal(museEventName({ type: 'event', event: 'delta.text_append' }), 'delta.text_append');
 assert.equal(museEventName({ type: 'event', event_name: 'message.assistant' }), 'message.assistant');
@@ -88,5 +88,25 @@ assert.equal(museEventTimestampMs({ payload: { created_at: '2026-01-02T03:04:05Z
     ],
     'mergeNativeHistoryMessages must deduplicate cloud-synced turns without dropping errors or unsynced drafts',
   );
+}
+{
+  const artifacts = museEventArtifacts({
+    event: 'delta.message_done',
+    payload: {
+      message: {
+        content: [
+          { type: 'image', filename: 'chart.png', url: 'https://muse.ai/files/chart.png', mime_type: 'image/png' },
+          { type: 'file_ref', path: 'workspace/artifacts/report.html', size_bytes: 2048 },
+        ],
+      },
+      display_text: 'Report ready [[hatch_widget:{"id":"w1","filename":"dashboard.html","path":"workspace/outputs/dashboard.html"}]]',
+    },
+  });
+  assert.equal(artifacts.length, 3);
+  assert.equal(artifacts[0].kind, 'image');
+  assert.equal(artifacts[1].path, 'workspace/artifacts/report.html');
+  assert.equal(artifacts[1].kind, 'artifact');
+  assert.equal(artifacts[2].path, 'workspace/outputs/dashboard.html');
+  assert.equal(artifacts[2].name, 'dashboard.html');
 }
 console.log('PASS: Muse streaming event names and assistant transcript extraction');

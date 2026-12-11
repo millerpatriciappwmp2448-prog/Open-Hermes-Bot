@@ -3,8 +3,9 @@ import { EventEmitter, requireNativeModule } from 'expo-modules-core';
 import type { BridgeSession } from './api';
 import type { Attachment } from './data';
 import { t } from './i18n';
+import { parseMuseQuota } from './museQuota';
 import { sortSchedules, type Schedule } from './schedules';
-export { museEventName, museEventText, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
+export { museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck } from './museEvents';
 
 type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
 type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };
@@ -25,6 +26,7 @@ type MuseModule = {
   gatewayStream(accountId: string, path: string, method: string, body: string | null, requestId: string): Promise<{ status: number; body: string }>;
   startChatSubscription(accountId: string, subscriptionId: string): Promise<void>;
   stopChatSubscription(subscriptionId: string): Promise<void>;
+  prepareAccountStore(accountId: string): Promise<string>;
   captureAccount(accountId: string, storeId: string): Promise<void>;
   commitStagedAccount(accountId: string, storeId: string): Promise<void>;
   discardStagedAccount(accountId: string): Promise<void>;
@@ -41,6 +43,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   gatewayStream: unavailable as MuseModule['gatewayStream'],
   startChatSubscription: unavailable as MuseModule['startChatSubscription'],
   stopChatSubscription: unavailable as MuseModule['stopChatSubscription'],
+  prepareAccountStore: unavailable as MuseModule['prepareAccountStore'],
   activateAccount: unavailable as MuseModule['activateAccount'], signOut: unavailable as MuseModule['signOut'],
 };
 
@@ -116,6 +119,13 @@ export const MUSE_LAZY_SESSION_ID = 'muse:auto';
 
 export function isMuseLazySessionId(sessionId?: string | null): boolean {
   return !sessionId || sessionId === MUSE_LAZY_SESSION_ID;
+}
+
+/** Build the authenticated Muse official live voice call URL. */
+export function buildMuseCallUrl(sessionId?: string | null): string {
+  return sessionId && !isMuseLazySessionId(sessionId)
+    ? `https://muse.ai/chat/${encodeURIComponent(sessionId)}`
+    : 'https://muse.ai/';
 }
 
 /** Stable per-account client device identifier sent with Muse /chat/stream requests. */
@@ -602,4 +612,449 @@ export async function prepareMuseAttachmentItem(
     filename,
     mime_type: mime,
   };
+}
+
+export type MuseWorkspaceFile = {
+  path: string;
+  name: string;
+  isDir: boolean;
+  sizeBytes?: number;
+  modifiedAtMs?: number;
+  mimeType?: string;
+  kind: 'dir' | 'image' | 'file' | 'artifact';
+  source?: 'workspace' | 'artifact' | 'chat';
+  url?: string;
+};
+
+export type MuseSkillSummary = {
+  id: string;
+  name: string;
+  description?: string;
+  enabled?: boolean;
+};
+
+export type MuseFeedItem = {
+  id: string;
+  title: string;
+  summary?: string;
+  createdAtMs?: number;
+};
+
+export type MuseSpaceSummary = {
+  id: string;
+  name: string;
+  slug?: string;
+};
+
+export type MuseOverviewSnapshot = {
+  vmId?: string;
+  vmType?: string;
+  vmState?: string;
+  status?: string;
+  endpointHost?: string;
+  quota?: Record<string, any> | null;
+  skills: MuseSkillSummary[];
+  feed: MuseFeedItem[];
+  spaces: MuseSpaceSummary[];
+};
+
+const WORKSPACE_IMAGE_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp)$/i;
+const WORKSPACE_ARTIFACT_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|md|markdown|json)$/i;
+
+function joinWorkspacePath(base: string | undefined, child: string): string {
+  const cleanChild = child.replace(/^\/+/, '');
+  if (!base || cleanChild.includes('/')) return cleanChild || base || '';
+  const cleanBase = base.replace(/\/+$/, '');
+  return cleanBase ? `${cleanBase}/${cleanChild}` : cleanChild;
+}
+
+export function parseMuseWorkspaceEntries(
+  raw: unknown,
+  basePath?: string,
+  source: MuseWorkspaceFile['source'] = 'workspace',
+): MuseWorkspaceFile[] {
+  let root: unknown = typeof raw === 'string' ? museJson(raw) : raw;
+  for (let depth = 0; depth < 3 && root && typeof root === 'object' && !Array.isArray(root); depth++) {
+    const obj = root as Record<string, any>;
+    if (obj.ok === false || obj.success === false) return [];
+    if ('result' in obj && obj.result !== undefined) { root = obj.result; continue; }
+    if ('data' in obj && obj.data !== undefined && !Array.isArray(obj.entries) && !Array.isArray(obj.files) && !Array.isArray(obj.artifacts) && !Array.isArray(obj.items)) {
+      root = obj.data;
+      continue;
+    }
+    break;
+  }
+  const container = root && typeof root === 'object' && !Array.isArray(root) ? root as Record<string, any> : {};
+  const list = Array.isArray(root)
+    ? root
+    : Array.isArray(container.entries)
+      ? container.entries
+      : Array.isArray(container.files)
+        ? container.files
+        : Array.isArray(container.artifacts)
+          ? container.artifacts
+          : Array.isArray(container.items)
+            ? container.items
+            : Array.isArray(container.results)
+              ? container.results
+              : Array.isArray(container.children)
+                ? container.children
+                : [];
+  const entries: MuseWorkspaceFile[] = [];
+  for (const item of list) {
+    if (typeof item === 'string') {
+      const clean = item.trim();
+      if (!clean) continue;
+      const isDir = clean.endsWith('/');
+      const normalized = clean.replace(/\/+$/, '');
+      const fullPath = joinWorkspacePath(basePath, normalized);
+      const name = normalized.split('/').pop() || normalized;
+      const kind: MuseWorkspaceFile['kind'] = isDir
+        ? 'dir'
+        : WORKSPACE_IMAGE_RE.test(name)
+          ? 'image'
+          : WORKSPACE_ARTIFACT_RE.test(name) || source === 'artifact'
+            ? 'artifact'
+            : 'file';
+      entries.push({ path: fullPath, name, isDir, kind, source });
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, any>;
+    const rawPath = String(row.path || row.file_path || row.filePath || row.relative_path || '').trim();
+    const rawName = String(row.name || row.filename || row.title || (rawPath ? rawPath.split('/').pop() : '')).trim();
+    if (!rawPath && !rawName) continue;
+    const fullPath = rawPath ? joinWorkspacePath(undefined, rawPath) : joinWorkspacePath(basePath, rawName);
+    const name = rawName || fullPath.split('/').pop() || fullPath;
+    const typeLower = String(row.type || row.kind || '').trim().toLowerCase();
+    const isDir = row.is_dir === true || row.isDir === true || typeLower === 'dir' || typeLower === 'directory' || typeLower === 'folder';
+    const sizeVal = Number(row.size_bytes ?? row.sizeBytes ?? row.size);
+    const modifiedAtMs = museEpochMs(row.modified_at_ms ?? row.updated_at_ms ?? row.mtime_ms ?? row.modified_at ?? row.updated_at ?? row.created_at) || undefined;
+    const mimeType = String(row.mime_type || row.mimeType || '').trim() || undefined;
+    const url = String(row.url || row.preview_url || row.previewUrl || '').trim() || undefined;
+    const kind: MuseWorkspaceFile['kind'] = isDir
+      ? 'dir'
+      : (mimeType?.startsWith('image/') || WORKSPACE_IMAGE_RE.test(name))
+        ? 'image'
+        : (source === 'artifact' || WORKSPACE_ARTIFACT_RE.test(name))
+          ? 'artifact'
+          : 'file';
+    entries.push({
+      path: fullPath,
+      name,
+      isDir,
+      ...(Number.isFinite(sizeVal) && sizeVal >= 0 ? { sizeBytes: sizeVal } : {}),
+      ...(modifiedAtMs ? { modifiedAtMs } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(url ? { url } : {}),
+      kind,
+      source,
+    });
+  }
+  const dedup = new Map<string, MuseWorkspaceFile>();
+  for (const entry of entries) {
+    const key = entry.path.toLowerCase();
+    if (!dedup.has(key)) dedup.set(key, entry);
+  }
+  return Array.from(dedup.values()).sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    if ((b.modifiedAtMs || 0) !== (a.modifiedAtMs || 0)) return (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0);
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function base64ToUint8(base64: string): Uint8Array {
+  const clean = String(base64 || '').replace(/[^A-Za-z0-9+/=]/g, '');
+  if (!clean) return new Uint8Array(0);
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const lookup = new Int16Array(256).fill(-1);
+  for (let i = 0; i < alphabet.length; i++) lookup[alphabet.charCodeAt(i)] = i;
+  const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const byteLen = Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+  const out = new Uint8Array(byteLen);
+  let outIdx = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = lookup[clean.charCodeAt(i)] ?? 0;
+    const c1 = lookup[clean.charCodeAt(i + 1)] ?? 0;
+    const c2 = lookup[clean.charCodeAt(i + 2)];
+    const c3 = lookup[clean.charCodeAt(i + 3)];
+    const n = (c0 << 18) | (c1 << 12) | ((c2 >= 0 ? c2 : 0) << 6) | (c3 >= 0 ? c3 : 0);
+    if (outIdx < byteLen) out[outIdx++] = (n >> 16) & 255;
+    if (c2 >= 0 && outIdx < byteLen) out[outIdx++] = (n >> 8) & 255;
+    if (c3 >= 0 && outIdx < byteLen) out[outIdx++] = n & 255;
+  }
+  return out;
+}
+
+function decodeUtf8Bytes(bytes: Uint8Array): string {
+  if (!bytes.length) return '';
+  if (typeof TextDecoder === 'function') {
+    try { return new TextDecoder('utf-8', { fatal: false }).decode(bytes); } catch { /* fallback below */ }
+  }
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b < 0x80) s += String.fromCharCode(b);
+    else if ((b & 0xe0) === 0xc0 && i + 1 < bytes.length) {
+      s += String.fromCharCode(((b & 0x1f) << 6) | (bytes[++i] & 0x3f));
+    } else if ((b & 0xf0) === 0xe0 && i + 2 < bytes.length) {
+      s += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[++i] & 0x3f) << 6) | (bytes[++i] & 0x3f));
+    } else {
+      s += '\ufffd';
+    }
+  }
+  return s;
+}
+
+function looksTextReadable(name: string, mimeType: string): boolean {
+  const m = mimeType.toLowerCase();
+  if (m.startsWith('text/') || m.includes('json') || m.includes('xml') || m.includes('javascript') || m.includes('typescript') || m.includes('yaml')) {
+    return true;
+  }
+  return /\.(txt|md|markdown|json|jsonl|html?|css|js|jsx|ts|tsx|py|swift|sh|yaml|yml|toml|csv|log|sql|xml|svg|env)$/i.test(name);
+}
+
+export async function listMuseWorkspaceFiles(
+  accountId: string,
+  dirPath = 'workspace',
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseWorkspaceFile[]> {
+  const cleanDir = dirPath.trim() || 'workspace';
+  const encoded = encodeURIComponent(cleanDir);
+  const candidates: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { path: '/fs/list', method: 'POST', body: JSON.stringify({ path: cleanDir }) },
+    { path: `/fs/list?path=${encoded}`, method: 'GET', body: null },
+    { path: '/api/fs/list', method: 'POST', body: JSON.stringify({ path: cleanDir }) },
+    { path: `/api/files?path=${encoded}`, method: 'GET', body: null },
+  ];
+  let lastStatus = 0;
+  let lastSnippet = '';
+  for (const candidate of candidates) {
+    const res = await gatewayRequest(accountId, candidate.path, candidate.method, candidate.body);
+    lastStatus = res.status;
+    lastSnippet = (res.body || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    if (res.status >= 200 && res.status < 300) {
+      const parsed = museJson(res.body);
+      if (parsed.ok === false || parsed.success === false) continue;
+      return parseMuseWorkspaceEntries(parsed, cleanDir, 'workspace');
+    }
+    if (![400, 404, 405, 501].includes(res.status)) break;
+  }
+  throw new Error(t('读取工作区文件失败（HTTP {0}）。', { '0': `${lastStatus || 0}${lastSnippet ? ` · ${lastSnippet}` : ''}` }));
+}
+
+export async function listMuseArtifacts(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseWorkspaceFile[]> {
+  const artifactRoutes: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { path: '/artifacts', method: 'GET', body: null },
+    { path: '/artifacts/list', method: 'POST', body: '{}' },
+    { path: '/api/artifacts', method: 'GET', body: null },
+  ];
+  const probeDirs = ['workspace/artifacts', 'workspace/outputs', 'workspace/user/files', 'workspace'];
+
+  const [routeResults, dirResults] = await Promise.all([
+    Promise.allSettled(artifactRoutes.map(r => gatewayRequest(accountId, r.path, r.method, r.body))),
+    Promise.allSettled(probeDirs.map(dir => listMuseWorkspaceFiles(accountId, dir, gatewayRequest))),
+  ]);
+
+  const merged = new Map<string, MuseWorkspaceFile>();
+  const add = (row: MuseWorkspaceFile) => {
+    if (row.isDir) return;
+    const key = row.path.toLowerCase();
+    const prev = merged.get(key);
+    if (!prev) {
+      merged.set(key, { ...row, source: row.source || 'artifact' });
+    } else if (row.kind === 'artifact' && prev.kind !== 'artifact') {
+      merged.set(key, { ...prev, ...row, source: 'artifact' });
+    }
+  };
+
+  for (const res of routeResults) {
+    if (res.status !== 'fulfilled' || res.value.status < 200 || res.value.status >= 300) continue;
+    for (const item of parseMuseWorkspaceEntries(res.value.body, 'workspace/artifacts', 'artifact')) {
+      add(item);
+    }
+  }
+  for (let i = 0; i < dirResults.length; i++) {
+    const res = dirResults[i];
+    if (res.status !== 'fulfilled') continue;
+    const fromDedicatedDir = probeDirs[i] !== 'workspace';
+    for (const item of res.value) {
+      if (item.isDir) continue;
+      if (fromDedicatedDir || item.kind === 'image' || item.kind === 'artifact') {
+        add({ ...item, source: fromDedicatedDir ? 'artifact' : item.source });
+      }
+    }
+  }
+
+  return Array.from(merged.values()).sort((a, b) => {
+    if ((b.modifiedAtMs || 0) !== (a.modifiedAtMs || 0)) return (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0);
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export async function readMuseWorkspaceFile(
+  accountId: string,
+  filePath: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ path: string; name: string; mimeType: string; text?: string; dataBase64?: string; sizeBytes?: number }> {
+  const cleanPath = filePath.trim();
+  if (!cleanPath) throw new Error(t('文件路径为空。'));
+  const encoded = encodeURIComponent(cleanPath);
+  const candidates: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { path: '/fs/read', method: 'POST', body: JSON.stringify({ path: cleanPath }) },
+    { path: `/fs/read?path=${encoded}`, method: 'GET', body: null },
+    { path: '/api/fs/read', method: 'POST', body: JSON.stringify({ path: cleanPath }) },
+  ];
+  let lastStatus = 0;
+  for (const candidate of candidates) {
+    const res = await gatewayRequest(accountId, candidate.path, candidate.method, candidate.body);
+    lastStatus = res.status;
+    if (res.status < 200 || res.status >= 300) {
+      if ([400, 404, 405, 501].includes(res.status)) continue;
+      break;
+    }
+    const parsed = museJson(res.body);
+    if (parsed.ok === false || parsed.success === false) continue;
+    const root = (parsed.result && typeof parsed.result === 'object'
+      ? parsed.result
+      : parsed.data && typeof parsed.data === 'object'
+        ? parsed.data
+        : parsed) as Record<string, any>;
+    const name = cleanPath.split('/').pop() || cleanPath;
+    const mimeType = String(root.mime_type || root.mimeType || inferMuseAttachmentMime({ name, mimeType: '' }));
+    const dataBase64 = typeof root.data_base64 === 'string'
+      ? root.data_base64
+      : typeof root.base64 === 'string'
+        ? root.base64
+        : undefined;
+    let text = typeof root.text === 'string'
+      ? root.text
+      : typeof root.content === 'string'
+        ? root.content
+        : undefined;
+    const rawBytes = dataBase64 ? base64ToUint8(dataBase64) : undefined;
+    if (text === undefined && rawBytes && looksTextReadable(name, mimeType)) {
+      text = decodeUtf8Bytes(rawBytes);
+    }
+    const sizeVal = Number(root.size_bytes ?? root.sizeBytes ?? root.size ?? rawBytes?.byteLength ?? (text ? text.length : 0));
+    return {
+      path: cleanPath,
+      name,
+      mimeType,
+      ...(text !== undefined ? { text } : {}),
+      ...(dataBase64 ? { dataBase64 } : {}),
+      ...(Number.isFinite(sizeVal) && sizeVal > 0 ? { sizeBytes: sizeVal } : {}),
+    };
+  }
+  throw new Error(t('读取文件内容失败（HTTP {0}）。', { '0': lastStatus || 0 }));
+}
+
+function unwrapMuseCollection(raw: unknown, keys: string[]): Record<string, any>[] {
+  let payload: unknown = typeof raw === 'string' ? museJson(raw) : raw;
+  for (let depth = 0; depth < 3 && payload && typeof payload === 'object' && !Array.isArray(payload); depth++) {
+    const obj = payload as Record<string, any>;
+    if (obj.ok === false || obj.success === false) return [];
+    if ('result' in obj && obj.result !== undefined) { payload = obj.result; continue; }
+    if ('data' in obj && obj.data !== undefined && !keys.some(k => Array.isArray(obj[k]))) { payload = obj.data; continue; }
+    break;
+  }
+  if (Array.isArray(payload)) return payload.filter(item => item && typeof item === 'object') as Record<string, any>[];
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, any>;
+    for (const key of keys) {
+      if (Array.isArray(obj[key])) return obj[key].filter((item: unknown) => item && typeof item === 'object') as Record<string, any>[];
+    }
+  }
+  return [];
+}
+
+async function queryMuseFirstOk(
+  accountId: string,
+  routes: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }>,
+  gatewayRequest: MuseModule['gatewayRequest'],
+): Promise<unknown> {
+  for (const r of routes) {
+    try {
+      const res = await gatewayRequest(accountId, r.path, r.method, r.body);
+      if (res.status >= 200 && res.status < 300) return museJson(res.body);
+      if (![400, 404, 405, 501].includes(res.status)) return null;
+    } catch { /* ignore unsupported VM routes */ }
+  }
+  return null;
+}
+
+export async function fetchMuseWorkspaceOverview(
+  accountId: string,
+  deps?: {
+    request?: MuseModule['request'];
+    gatewayRequest?: MuseModule['gatewayRequest'];
+    quotaAction?: MuseModule['quotaAction'];
+  },
+): Promise<MuseOverviewSnapshot> {
+  const req = deps?.request ?? museNative.request;
+  const gwReq = deps?.gatewayRequest ?? museNative.gatewayRequest;
+  const quotaFn = deps?.quotaAction ?? museNative.quotaAction;
+
+  const [sessionRes, quotaRes, skillsRaw, feedRaw, spacesRaw] = await Promise.allSettled([
+    req(accountId, '/api/session?vm_state=live', 'GET', null),
+    quotaFn(accountId),
+    queryMuseFirstOk(accountId, [{ path: '/skills', method: 'GET', body: null }, { path: '/skills/list', method: 'POST', body: '{}' }], gwReq),
+    queryMuseFirstOk(accountId, [{ path: '/feed', method: 'GET', body: null }, { path: '/feed/list', method: 'POST', body: '{}' }], gwReq),
+    queryMuseFirstOk(accountId, [{ path: '/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
+  ]);
+
+  let vmId: string | undefined;
+  let vmType: string | undefined;
+  let vmState: string | undefined;
+  let status: string | undefined;
+  let endpointHost: string | undefined;
+  if (sessionRes.status === 'fulfilled' && sessionRes.value.status >= 200 && sessionRes.value.status < 300) {
+    const sess = museJson(sessionRes.value.body);
+    const vms = Array.isArray(sess.vms) ? sess.vms : [];
+    const preferred = vms.find((v: any) => v?.is_preferred) || vms[0] || sess;
+    vmId = String(preferred?.vm_id || sess.vm_id || preferred?.id || '').trim() || undefined;
+    vmType = String(preferred?.vm_type || sess.vm_type || '').trim() || undefined;
+    vmState = String(preferred?.vm_state || sess.vm_state || '').trim() || undefined;
+    status = String(sess.status || '').trim() || undefined;
+    const ep = String(preferred?.endpoint_url || sess.endpoint_url || '').trim();
+    if (ep) {
+      try { endpointHost = new URL(ep.replace(/^wss:/i, 'https:')).host; } catch { endpointHost = ep; }
+    }
+  }
+
+  let quota: Record<string, any> | null = null;
+  if (quotaRes.status === 'fulfilled' && quotaRes.value.status >= 200 && quotaRes.value.status < 300) {
+    quota = parseMuseQuota(quotaRes.value.body);
+  }
+
+  const skills: MuseSkillSummary[] = skillsRaw.status === 'fulfilled' && skillsRaw.value
+    ? unwrapMuseCollection(skillsRaw.value, ['skills', 'items', 'results']).map((row, idx) => ({
+        id: String(row.id || row.skill_id || row.name || idx),
+        name: String(row.name || row.title || row.id || 'Skill').trim(),
+        ...(row.description || row.summary ? { description: String(row.description || row.summary).trim() } : {}),
+        ...(row.enabled !== undefined ? { enabled: Boolean(row.enabled) } : {}),
+      })).filter(item => item.name)
+    : [];
+
+  const feed: MuseFeedItem[] = feedRaw.status === 'fulfilled' && feedRaw.value
+    ? unwrapMuseCollection(feedRaw.value, ['feed', 'entries', 'items', 'editions', 'results']).map((row, idx) => ({
+        id: String(row.id || row.edition_id || idx),
+        title: String(row.title || row.headline || row.name || t('Muse 动态')).trim(),
+        ...(row.summary || row.subtitle || row.preview ? { summary: String(row.summary || row.subtitle || row.preview).trim() } : {}),
+        ...(museEpochMs(row.created_at_ms ?? row.published_at_ms ?? row.created_at ?? row.updated_at) ? { createdAtMs: museEpochMs(row.created_at_ms ?? row.published_at_ms ?? row.created_at ?? row.updated_at) } : {}),
+      }))
+    : [];
+
+  const spaces: MuseSpaceSummary[] = spacesRaw.status === 'fulfilled' && spacesRaw.value
+    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'items', 'results']).map((row, idx) => ({
+        id: String(row.id || row.space_id || row.slug || idx),
+        name: String(row.name || row.title || row.slug || 'Space').trim(),
+        ...(row.slug ? { slug: String(row.slug).trim() } : {}),
+      }))
+    : [];
+
+  return { vmId, vmType, vmState, status, endpointHost, quota, skills, feed, spaces };
 }

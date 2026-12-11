@@ -26,7 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
-import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon } from '../components/Icons';
+import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, VoiceWaveIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
@@ -34,11 +34,15 @@ import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
+import { MuseVoiceCallModal } from '../components/MuseVoiceCallModal';
+import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
+import { readMuseWorkspaceFile } from '../museNative';
+import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
 import { BotSheet } from './BotSheet';
 import { GroupDetailsSheet } from './GroupDetailsSheet';
 import { MessageSheet } from './MessageSheet';
-import { CHAT_EVENTS, type Attachment, type Bot, type Message } from '../data';
+import { CHAT_EVENTS, type Attachment, type Bot, type Message, type MessageArtifact } from '../data';
 import { playReceiveFeedback, playSendFeedback } from '../soundEffects';
 import { useStore } from '../store';
 import type { RootStackParamList } from '../nav';
@@ -120,6 +124,10 @@ export function ChatScreen({ route, navigation }: Props) {
   const [codexSheetOpen, setCodexSheetOpen] = useState(false);
   const [codexSheetInitial, setCodexSheetInitial] = useState<CodexChat | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [museOfficialCallOpen, setMuseOfficialCallOpen] = useState(false);
+  const [museSheetOpen, setMuseSheetOpen] = useState(false);
+  const [museSheetTab, setMuseSheetTab] = useState<MuseWorkspaceTab>('artifacts');
+  const [museInitialFile, setMuseInitialFile] = useState<MusePreviewFileInput | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
@@ -287,6 +295,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const sameAccountCueCount = nativeBinding?.provider === 'cue'
     ? bots.filter(item => item.nativeBinding?.provider === 'cue' && item.nativeBinding.accountId === nativeBinding.accountId).length
     : 0;
+  const isMuseBot = !isGroup && nativeBinding?.provider === 'muse' && Boolean(nativeBinding.accountId);
   const headerBadge = nativeBinding?.provider === 'cue'
     ? { kind: 'cue' as const, label: nativeBinding.isPrimary && sameAccountCueCount > 1 ? t('Cue · 主') : 'Cue' }
     : nativeBinding?.provider === 'muse'
@@ -360,6 +369,43 @@ export function ChatScreen({ route, navigation }: Props) {
     }
   }
 
+  function openArtifactItem(art: MessageArtifact) {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (art.kind === 'image') {
+      if (art.url && !art.url.startsWith('workspace')) {
+        setPreviewImage({ url: art.url, title: art.name });
+        return;
+      }
+      if (art.dataBase64) {
+        setPreviewImage({ url: `data:${art.mimeType || 'image/png'};base64,${art.dataBase64}`, title: art.name });
+        return;
+      }
+      if (isMuseBot && nativeBinding?.accountId && art.path) {
+        void readMuseWorkspaceFile(nativeBinding.accountId, art.path)
+          .then(res => {
+            if (res.dataBase64) {
+              setPreviewImage({ url: `data:${res.mimeType || 'image/png'};base64,${res.dataBase64}`, title: res.name });
+            } else {
+              setMuseInitialFile(art);
+              setMuseSheetTab('artifacts');
+              setMuseSheetOpen(true);
+            }
+          })
+          .catch(() => {
+            setMuseInitialFile(art);
+            setMuseSheetTab('artifacts');
+            setMuseSheetOpen(true);
+          });
+        return;
+      }
+    }
+    if (isMuseBot) {
+      setMuseInitialFile(art);
+      setMuseSheetTab('artifacts');
+      setMuseSheetOpen(true);
+    }
+  }
+
   function renderMessage(message: Message, index: number) {
     const prevMessage = index > 0 ? turns[index - 1] : undefined;
     const nextMessage = index < turns.length - 1 ? turns[index + 1] : undefined;
@@ -415,6 +461,7 @@ export function ChatScreen({ route, navigation }: Props) {
       !nextShowsDivider &&
       withinCluster(message, nextMessage) &&
       !(message.reaction && tapbacks) &&
+      !(message.artifacts && message.artifacts.length > 0) &&
       handoffTargets.length === 0;
 
     const isFreshBubble = Boolean(knownMessageIdsRef.current && !knownMessageIdsRef.current.has(message.id));
@@ -548,6 +595,24 @@ export function ChatScreen({ route, navigation }: Props) {
               </Pressable>
             ) : null}
 
+            {message.artifacts && message.artifacts.length > 0 ? (
+              <View testID="message-artifact-row" style={styles.artifactRow}>
+                {message.artifacts.map(art => (
+                  <Pressable
+                    key={art.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={art.name}
+                    onPress={() => openArtifactItem(art)}
+                    style={({ pressed }) => [styles.artifactChip, pressed && styles.navPressed]}
+                  >
+                    {art.kind === 'image' ? <PhotoIcon size={13} color={C.blue} /> : <FileIcon size={13} color={C.text} />}
+                    <Text numberOfLines={1} style={styles.artifactChipText}>{art.name}</Text>
+                    <ChevronIcon size={10} color={C.text2} />
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
             {handoffTargets.length > 0 ? (
               <View style={styles.handoffRow}>
                 {handoffTargets.map(target => {
@@ -642,6 +707,23 @@ export function ChatScreen({ route, navigation }: Props) {
           <View style={styles.navRight}>
             {!isGroup ? (
               <View style={styles.navRightCapsule}>
+                {isMuseBot ? (
+                  <>
+                    <Pressable
+                      testID="chat-muse-call"
+                      style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
+                      onPress={() => {
+                        void Haptics.selectionAsync?.().catch(() => undefined);
+                        setVoiceCallOpen(true);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('Muse 实时通话')}
+                    >
+                      <VoiceWaveIcon size={16} color={C.text} />
+                    </Pressable>
+                    <View style={styles.navCapsuleSep} />
+                  </>
+                ) : null}
                 <Pressable
                   testID="chat-computer-viewer"
                   style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
@@ -702,6 +784,77 @@ export function ChatScreen({ route, navigation }: Props) {
                 <Text style={styles.codexBarPillText}>{t('查看')} ▾</Text>
               </View>
             </Pressable>
+          </View>
+        ) : null}
+
+        {isMuseBot && nativeBinding ? (
+          <View style={styles.codexBarWrap}>
+            <View testID="muse-workspace-bar" style={styles.codexBar}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('Muse 工作区与产物')}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  setMuseInitialFile(null);
+                  setMuseSheetTab('artifacts');
+                  setMuseSheetOpen(true);
+                }}
+                style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }, pressed && styles.navPressed]}
+              >
+                <View style={styles.museBarIcon}>
+                  <FolderIcon size={14} color={C.blue} />
+                </View>
+                <View style={styles.codexBarCopy}>
+                  <Text style={styles.codexBarTitle} numberOfLines={1}>
+                    {t('Muse 工作区与产物')}
+                  </Text>
+                  <Text style={styles.codexBarSub} numberOfLines={1}>
+                    {nativeQuotaLabel(nativeBinding.quota) || nativeBinding.accountEmail || nativeBinding.accountName || t('查看文件、产物、分会话与定时')}
+                  </Text>
+                </View>
+              </Pressable>
+              <View style={styles.museQuickPills}>
+                <Pressable
+                  testID="muse-bar-artifacts"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setMuseInitialFile(null);
+                    setMuseSheetTab('artifacts');
+                    setMuseSheetOpen(true);
+                  }}
+                  style={({ pressed }) => [styles.museQuickPill, pressed && styles.navPressed]}
+                >
+                  <Text style={styles.museQuickPillText}>{t('产物')}</Text>
+                </Pressable>
+                <Pressable
+                  testID="muse-bar-files"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setMuseInitialFile(null);
+                    setMuseSheetTab('files');
+                    setMuseSheetOpen(true);
+                  }}
+                  style={({ pressed }) => [styles.museQuickPill, pressed && styles.navPressed]}
+                >
+                  <Text style={styles.museQuickPillText}>{t('文件')}</Text>
+                </Pressable>
+                <Pressable
+                  testID="muse-bar-more"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setMuseInitialFile(null);
+                    setMuseSheetTab('more');
+                    setMuseSheetOpen(true);
+                  }}
+                  style={({ pressed }) => [styles.museQuickPill, pressed && styles.navPressed]}
+                >
+                  <Text style={styles.museQuickPillText}>{t('更多')}</Text>
+                </Pressable>
+              </View>
+            </View>
           </View>
         ) : null}
 
@@ -941,7 +1094,52 @@ export function ChatScreen({ route, navigation }: Props) {
         messages={turns}
         onSend={text => delivery({ text })}
         onStop={() => stop(thread.id)}
+        onSwitchMuseOfficialCall={
+          isMuseBot
+            ? () => {
+                setVoiceCallOpen(false);
+                setTimeout(() => setMuseOfficialCallOpen(true), 120);
+              }
+            : undefined
+        }
       />
+
+      {isMuseBot && nativeBinding ? (
+        <MuseVoiceCallModal
+          visible={museOfficialCallOpen}
+          onClose={() => setMuseOfficialCallOpen(false)}
+          onFallbackLocalVoice={() => {
+            setMuseOfficialCallOpen(false);
+            setTimeout(() => setVoiceCallOpen(true), 120);
+          }}
+          accountId={nativeBinding.accountId}
+          sessionId={nativeBinding.sessionId}
+          botName={thread.name}
+        />
+      ) : null}
+
+      {isMuseBot && nativeBinding ? (
+        <MuseWorkspaceSheet
+          visible={museSheetOpen}
+          onClose={() => {
+            setMuseSheetOpen(false);
+            setMuseInitialFile(null);
+          }}
+          bot={bot}
+          thread={thread}
+          messages={turns}
+          initialTab={museSheetTab}
+          initialFile={museInitialFile}
+          onSendPrompt={prompt => delivery({ text: prompt })}
+          onPreviewImage={(url, title) => setPreviewImage({ url, title })}
+          onStartCall={() => {
+            setMuseSheetOpen(false);
+            setTimeout(() => setVoiceCallOpen(true), 120);
+          }}
+          onOpenComputer={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+          onOpenAutomations={() => navigation.navigate('Automations')}
+        />
+      ) : null}
 
       {isCodexBot && bot ? (
         <CodexDesktopSheet
@@ -1391,6 +1589,43 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.selected,
   },
   codexBarPillText: { color: C.green, fontSize: 11.5, fontWeight: '700' },
+  museBarIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.field,
+  },
+  museQuickPills: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
+  museQuickPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  museQuickPillText: { color: C.text, fontSize: 11, fontWeight: '600' },
+  artifactRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  artifactChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: '92%',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  artifactChipText: { color: C.text, fontSize: 11.5, fontWeight: '600', maxWidth: 190 },
 }), false);
 /** Friendly label for the tool or live status a bot is running, without raw MCP names. */
 function toolLabel(tool: string): string {
