@@ -108,6 +108,7 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
   }));
   if (!queue.length) return 'no-recipient';
   const queuedRecipientIds = new Set(queue.map(item => item.recipient.id));
+  const completedRecipientIds = new Set<string>();
   const replies: NativeGroupReply[] = [];
   let receivedReply = false;
   let delegateSpoke = false;
@@ -123,8 +124,17 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
       const reply = readGroupReply(await runTurn(recipient, prompt, turn));
       if (cancelled?.()) return 'cancelled';
       if (!reply.text) throw new Error('智能体未返回可用于协作的文本。');
-      onReply(recipient, reply.text, turn, reply.final);
-      if (reply.final && mode === 'auto') {
+      completedRecipientIds.add(recipient.id);
+      const hasExplicitPendingWork = userMentioned.length > 0 || queue.some(item => item.assignments.length > 0);
+      const isNonCoordinatorWorker = Boolean(coordinatorLed && coordinator && recipient.id !== coordinator.id);
+      const effectiveFinal = Boolean(
+        reply.final &&
+        mode === 'auto' &&
+        !isNonCoordinatorWorker &&
+        (!queue.length || !hasExplicitPendingWork),
+      );
+      onReply(recipient, reply.text, turn, effectiveFinal);
+      if (effectiveFinal) {
         queue.length = 0;
         return 'complete';
       }
@@ -136,6 +146,7 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
         ? reply.targetIds.map(id => teammates.find(member => member.id === id)).filter((member): member is T => member !== undefined)
         : mentionedNativeGroupRecipients(reply.text, teammates);
       if (mode === 'auto') for (const target of targets) {
+        if (!reply.targetIds.length && completedRecipientIds.has(target.id)) continue;
         onHandoff(recipient, target, reply.text);
         const queued = queue.find(item => item.recipient.id === target.id);
         if (queued) queued.assignments.push(publicReply);
@@ -219,8 +230,12 @@ export function buildNativeGroupPrompt(groupName: string, agentName: string, use
     : collaboration?.coordinatorRole === 'summary'
       ? '你是本群的总协调机器人。以上成员已完成分派执行，请综合所有回复向用户给出最终汇总结论，并在首行写 [FINAL]。'
       : '';
+  const teammatesCount = collaboration?.teammates.length || 0;
+  const finalHint = collaboration?.coordinatorRole === 'summary' || collaboration?.coordinatorRole === 'lead' || teammatesCount === 0
+    ? '如已完成并交付最终结果，首行写 [FINAL]，下一行给出结论。'
+    : '请只回答你负责的部分；若群内还有其他成员待回复或另有汇总安排，请不要在首行写 [FINAL]。只有当你确定全部讨论都已结束且无需其他成员继续时才写 [FINAL]。';
   const rules = collaboration?.mode === 'auto'
-    ? `${coordinatorNote ? `${coordinatorNote} ` : ''}用户面向全群或直接向你提问时，请从你的职责出发给出具体回答；只有确实需要另一位成员接手时才交接。回复正文提及 @精确成员名会自动将已完成的任务交给该成员；也可在首行写 [HANDOFF] 后跟该成员 ID 的 JSON 数组，下一行写明要执行的任务。仅用于派单的开头 @成员 指令不一定触发交接；汇报结果、引用内容、致谢、代码块、链接与网址中的提及不会交接。被交接成员会看到当前任务和你的公开回复。可交接成员：${roster.join('、') || '无'}。成员 ID：${JSON.stringify(collaboration.teammates.map(member => [member.name, member.id]))}。如已完成并交付最终结果，首行写 [FINAL]，下一行给出结论。`
+    ? `${coordinatorNote ? `${coordinatorNote} ` : ''}用户面向全群或直接向你提问时，请从你的职责出发给出具体回答；只有确实需要另一位成员接手时才交接。回复正文提及 @精确成员名会自动将已完成的任务交给该成员；也可在首行写 [HANDOFF] 后跟该成员 ID 的 JSON 数组，下一行写明要执行的任务。仅用于派单的开头 @成员 指令不一定触发交接；汇报结果、引用内容、致谢、代码块、链接与网址中的提及不会交接。被交接成员会看到当前任务和你的公开回复。可交接成员：${roster.join('、') || '无'}。成员 ID：${JSON.stringify(collaboration.teammates.map(member => [member.name, member.id]))}。${finalHint}`
     : `只回复用户，不交接。可交接成员：${roster.join('、') || '无'}。`;
   return `你是协作群「${groupName}」中的智能体「${agentName}」。只处理当前轮次，不读取其他成员私聊历史。仅依据用户要求和下列群内公开内容，不分享私聊或凭据。${rules}\n\n用户消息：\n${userMessage.trim()}${shared ? `\n\n群内此前智能体公开回复：\n${shared}` : ''}${assignments ? `\n\n分配给你的任务：\n${assignments}` : ''}`;
 }

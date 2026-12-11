@@ -477,3 +477,48 @@ test('coordinator leads unmentioned local group round and relativeTime formats d
     await act(async () => tree.unmount());
   }
 });
+
+test('non-coordinator worker emitting [FINAL] does not drop queued teammates or trigger duplicate replies', async () => {
+  const { runNativeGroupRound } = require('../src/nativeGroup.ts');
+  const spoke = [];
+  const replies = [];
+  const recipients = [
+    { id: 'chief', name: 'Hermes' },
+    { id: 'w1', name: 'WorkerOne' },
+    { id: 'w2', name: 'WorkerTwo' },
+    { id: 'w3', name: 'MuseMember' },
+  ];
+  const outcome = await runNativeGroupRound({
+    groupName: 'Atlas',
+    brief: '请各位依次回复确认通道正常',
+    recipients,
+    mode: 'auto',
+    coordinatorId: 'chief',
+    cancelled: () => false,
+    runTurn: async (recipient, _prompt, turn) => {
+      spoke.push([recipient.id, turn]);
+      if (recipient.id === 'chief' && turn === 1) {
+        return '[HANDOFF] ["w1", "w2", "w3"]\n请 w1 w2 w3 回复确认。';
+      }
+      if (recipient.id === 'w1') {
+        return '[FINAL]\n已收到 WorkerOne，通道正常。';
+      }
+      if (recipient.id === 'w2') {
+        return '@WorkerOne 也好，已收到 WorkerTwo，通道正常。';
+      }
+      if (recipient.id === 'w3') {
+        return '[FINAL]\n已收到 MuseMember，通道正常。';
+      }
+      return '[FINAL]\n汇总：全部 3 位成员均已完成确认。';
+    },
+    onReply: (recipient, text, turn, final) => replies.push([recipient.id, turn, final, text]),
+    onHandoff: () => {},
+    onFailure: () => {},
+  });
+  assert.equal(outcome, 'complete');
+  assert.deepEqual(spoke.map(item => item[0]), ['chief', 'w1', 'w2', 'w3', 'chief']);
+  assert.equal(replies.find(r => r[0] === 'w1')[2], false, 'First worker [FINAL] must not end round or mark final while teammates wait');
+  assert.equal(replies.find(r => r[0] === 'w3')[2], false, 'Non-coordinator worker must not steal final badge before coordinator summary');
+  assert.equal(replies[replies.length - 1][0], 'chief');
+  assert.equal(replies[replies.length - 1][2], true);
+});

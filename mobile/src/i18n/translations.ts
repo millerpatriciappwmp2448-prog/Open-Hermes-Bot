@@ -1334,5 +1334,7 @@ export const english: Readonly<Record<string, string>> = {
   "左移": "Move left",
   "右移": "Move right",
   "当前处于离线演示模式或尚未连接到桥接服务，无法在群组中调度成员。请先连接 Hermes 服务，或新建包含直连智能体的群组。": "Currently offline or in demo mode without a bridge connection, so group members cannot be dispatched. Connect to your Hermes server or create a group with direct mobile agents.",
-  "尚未连接到桥接服务，无法发送消息。请先前往设置完成连接。": "Not connected to the bridge server yet. Connect in Settings before sending messages."
+  "尚未连接到桥接服务，无法发送消息。请先前往设置完成连接。": "Not connected to the bridge server yet. Connect in Settings before sending messages.",
+  "如已完成并交付最终结果，首行写 [FINAL]，下一行给出结论。": "If you are ready to deliver the final result, start the first line with [FINAL] followed by your conclusion.",
+  "请只回答你负责的部分；若群内还有其他成员待回复或另有汇总安排，请不要在首行写 [FINAL]。只有当你确定全部讨论都已结束且无需其他成员继续时才写 [FINAL]。": "Only answer your part; do not start with [FINAL] while other members still need to respond or a summary step follows. Only write [FINAL] if all discussion is truly finished."
 };

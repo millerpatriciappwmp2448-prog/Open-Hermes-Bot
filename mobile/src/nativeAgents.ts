@@ -470,9 +470,11 @@ export async function createMuseBindingSession(bindingId: string): Promise<Nativ
     const rows = await readNativeBindings();
     const binding = rows.find(row => row.id === bindingId && row.provider === 'muse');
     if (!binding) return null;
-    const { createMuseAccountSession, museNative } = await import('./museNative');
-    const sessionId = await createMuseAccountSession(binding.accountId, museNative.gatewayRequest);
-    await cacheMuseSessions(binding.accountId, [{ id: sessionId, title: 'Muse session' }]);
+    const { createMuseAccountSession, isMuseLazySessionId, MUSE_LAZY_SESSION_ID, museNative } = await import('./museNative');
+    const sessionId = await createMuseAccountSession(binding.accountId, museNative.gatewayRequest).catch(() => MUSE_LAZY_SESSION_ID);
+    if (!isMuseLazySessionId(sessionId)) {
+      await cacheMuseSessions(binding.accountId, [{ id: sessionId, title: 'Muse session' }]);
+    }
     const nextBinding = { ...binding, agentId: sessionId, sessionId };
     await writeNativeBindings(rows.map(row => row.id === bindingId ? nextBinding : row));
     await syncNativePresentation(nextBinding);

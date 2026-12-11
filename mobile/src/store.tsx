@@ -829,7 +829,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
-      if (!pending.echoed) return;
+      if (!pending.echoed && !pending.sent) return;
       if (parsed.kind === 'message') {
         pending.text = parsed.text;
         if (pending.threadId) {
@@ -2118,14 +2118,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } else if (binding.provider === 'muse') {
       const initialSessionId = await readCrossSpaceMuseSessionId(binding.accountId);
       replyText = await withNativeSessionQueue(binding.accountId, initialSessionId || `cross-space:${binding.accountId}`, async () => {
+        const { createMuseAccountSession, isMuseLazySessionId, MUSE_LAZY_SESSION_ID, museNative: museGateway } = await import('./museNative');
         let sessionId = await readCrossSpaceMuseSessionId(binding.accountId);
         if (!sessionId) {
-          const { createMuseAccountSession, museNative: museGateway } = await import('./museNative');
-          sessionId = await createMuseAccountSession(binding.accountId, museGateway.gatewayRequest);
-          if (!sessionId || sessionId === binding.accountId) {
-            throw new Error('Muse 没有返回有效的跨空间会话 ID。');
+          const created = await createMuseAccountSession(binding.accountId, museGateway.gatewayRequest).catch(() => '');
+          if (created && created !== binding.accountId && !isMuseLazySessionId(created)) {
+            sessionId = created;
+            await saveCrossSpaceMuseSessionId(binding.accountId, sessionId);
           }
-          await saveCrossSpaceMuseSessionId(binding.accountId, sessionId);
         }
         const requestId = `muse-relay-${request.requestId}`;
         const subscriptionId = await ensureMuseSubscription(binding.accountId);
@@ -2140,17 +2140,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             assistantId: relayAssistantId,
             text: '',
             accountId: binding.accountId,
-            sessionId,
+            sessionId: sessionId || MUSE_LAZY_SESSION_ID,
             resolve: value => { clearTimeout(timer); resolve(value); },
             reject: error => { clearTimeout(timer); reject(error); },
           };
         });
         try {
+          const relayPayload: Record<string, unknown> = {
+            ...(sessionId && !isMuseLazySessionId(sessionId) ? { session_id: sessionId } : {}),
+            node_id: museNodeId(binding.accountId),
+            items: [{ type: 'text', text: prompt }],
+            capabilities: MUSE_CHAT_CAPABILITIES,
+          };
           const result = await museNative.gatewayStream(
             binding.accountId,
             '/chat/stream',
             'POST',
-            JSON.stringify({ session_id: sessionId, node_id: museNodeId(binding.accountId), items: [{ type: 'text', text: prompt }], capabilities: MUSE_CHAT_CAPABILITIES }),
+            JSON.stringify(relayPayload),
             requestId,
           );
           if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
@@ -2158,15 +2164,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (ackError) throw new Error(ackError);
           const ack = museStreamAck(result.body) || museJson(result.body);
           const ackResult = ack.result && typeof ack.result === 'object' ? ack.result as Record<string, any> : {};
+          const ackSessionId = String(ack.session_id || ack.sessionId || ackResult.session_id || ackResult.sessionId || '').trim();
+          if ((!sessionId || isMuseLazySessionId(sessionId)) && ackSessionId && ackSessionId !== binding.accountId) {
+            sessionId = ackSessionId;
+            await saveCrossSpaceMuseSessionId(binding.accountId, ackSessionId);
+          }
           const pending = musePendingRef.current[requestId];
           if (pending) {
+            if (sessionId) pending.sessionId = sessionId;
             pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
             pending.acknowledged = true;
             const earlyEvents = pending.earlyEvents || [];
             pending.earlyEvents = [];
             for (const event of earlyEvents) museEventHandlerRef.current(event);
           }
-          if (pending?.userMessageId && !pending.text.trim()) {
+          if (pending?.userMessageId && !pending.text.trim() && sessionId && !isMuseLazySessionId(sessionId)) {
             scheduleMuseHistoryBackfill(requestId, binding.accountId, sessionId, pending.userMessageId, 4000);
           }
           return await reply;
@@ -3574,7 +3586,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   return text;
                 }
                 if (native.provider === 'cue' && native.sessionId) {
-                  if (!museByMember[native.id] && !native.id.startsWith('native:')) throw new Error(`${native.name} 不是已绑定账号 Bot，无法在群组中安全派发。`);
+                  if (!native.accountId) throw new Error(`${native.name} 不是已绑定账号 Bot，无法在群组中安全派发。`);
                   return withNativeSessionQueue(native.accountId, native.sessionId, async () => {
                   if (cancelled) throw new Error(t('已停止'));
                   await cueNative.startSocket(native.accountId, native.sessionId!);
@@ -3602,39 +3614,52 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 }
                 if (native.provider === 'muse' && native.sessionId) return withNativeSessionQueue(native.accountId, nativeGroupMuseSessionId(museByMember, native.id) || `group:${threadId}:${native.id}`, async () => {
                   if (cancelled) throw new Error(t('已停止'));
-                  let sessionId = museByMember[native.id];
-                  if (!sessionId) {
-                    const { createMuseAccountSession, museNative: museGateway } = await import('./museNative');
-                    sessionId = await createMuseAccountSession(native.accountId, museGateway.gatewayRequest);
-                    if (!sessionId || sessionId === native.accountId) throw new Error('Muse 没有返回有效的群组会话 ID。');
-                    museByMember[native.id] = sessionId;
-                    await persistGroupSnapshot({ nativeGroupMuseSessions: { ...museByMember } });
+                  const { createMuseAccountSession, MUSE_LAZY_SESSION_ID, museNative: museGateway } = await import('./museNative');
+                  let groupSessionId = nativeGroupMuseSessionId(museByMember, native.id) || '';
+                  if (!groupSessionId) {
+                    const created = await createMuseAccountSession(native.accountId, museGateway.gatewayRequest).catch(() => '');
+                    if (created && created !== native.accountId && !isMuseLazySessionId(created)) {
+                      groupSessionId = created;
+                      museByMember[native.id] = created;
+                      await persistGroupSnapshot({ nativeGroupMuseSessions: { ...museByMember } });
+                    }
                   }
-                  const groupSessionId = nativeGroupMuseSessionId(museByMember, native.id);
-                  if (!groupSessionId) throw new Error('无法确认 Muse 群组会话，已停止派发以避免写入私聊。');
                   const requestId = `muse-${roundId}-${turn}-${native.id}`;
                   const subscriptionId = await ensureMuseSubscription(native.accountId);
                   if (cancelled) throw new Error(t('已停止'));
                   const reply = new Promise<string>((resolve, reject) => {
                     const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${recipient.name} 回复超时。`)); }, 120_000);
-                    musePendingRef.current[requestId] = { threadId, botId: native.id, assistantId, text: '', accountId: native.accountId, sessionId: groupSessionId, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
+                    musePendingRef.current[requestId] = { threadId, botId: native.id, assistantId, text: '', accountId: native.accountId, sessionId: groupSessionId || MUSE_LAZY_SESSION_ID, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
                   });
                   try {
-                    const result = await museNative.gatewayStream(native.accountId, '/chat/stream', 'POST', JSON.stringify({ session_id: groupSessionId, node_id: museNodeId(native.accountId), items: [{ type: 'text', text: prompt }], capabilities: MUSE_CHAT_CAPABILITIES }), requestId);
+                    const groupStreamPayload: Record<string, unknown> = {
+                      ...(groupSessionId && !isMuseLazySessionId(groupSessionId) ? { session_id: groupSessionId } : {}),
+                      node_id: museNodeId(native.accountId),
+                      items: [{ type: 'text', text: prompt }],
+                      capabilities: MUSE_CHAT_CAPABILITIES,
+                    };
+                    const result = await museNative.gatewayStream(native.accountId, '/chat/stream', 'POST', JSON.stringify(groupStreamPayload), requestId);
                     if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
                     const ackError = museStreamAckError(result.body);
                     if (ackError) throw new Error(ackError);
                     const ack = museStreamAck(result.body) || museJson(result.body);
                     const ackResult = ack.result && typeof ack.result === 'object' ? ack.result as Record<string, any> : {};
+                    const ackSessionId = String(ack.session_id || ack.sessionId || ackResult.session_id || ackResult.sessionId || '').trim();
+                    if ((!groupSessionId || isMuseLazySessionId(groupSessionId)) && ackSessionId && ackSessionId !== native.accountId) {
+                      groupSessionId = ackSessionId;
+                      museByMember[native.id] = ackSessionId;
+                      void persistGroupSnapshot({ nativeGroupMuseSessions: { ...museByMember } });
+                    }
                     const pending = musePendingRef.current[requestId];
                     if (pending) {
+                      if (groupSessionId) pending.sessionId = groupSessionId;
                       pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
                       pending.acknowledged = true;
                       const earlyEvents = pending.earlyEvents || [];
                       pending.earlyEvents = [];
                       for (const event of earlyEvents) museEventHandlerRef.current(event);
                     }
-                    if (pending?.userMessageId && !pending.text.trim()) {
+                    if (pending?.userMessageId && !pending.text.trim() && groupSessionId && !isMuseLazySessionId(groupSessionId)) {
                       scheduleMuseHistoryBackfill(requestId, native.accountId, groupSessionId, pending.userMessageId, 4000);
                     }
                     const text = await reply;
