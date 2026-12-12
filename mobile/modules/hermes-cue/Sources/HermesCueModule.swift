@@ -109,7 +109,7 @@ public final class HermesCueModule: Module {
         guard let removed else { return }
         removed.cancel(with: .abnormalClosure, reason: nil)
         self.handleSocketDidClose(removed, closeCode: .abnormalClosure)
-        self.lock.withLock {
+        _ = self.lock.withLock {
           self.socketSessions.removeValue(forKey: ObjectIdentifier(removed))
         }
       }
@@ -305,7 +305,7 @@ public final class HermesCueModule: Module {
     }
 
     AsyncFunction("removeLoginStore") { (storeId: String) async -> Void in
-      self.lock.withLock {
+      _ = self.lock.withLock {
         self.directSessionTokens.removeValue(forKey: storeId)
       }
       guard let identifier = UUID(uuidString: storeId) else { return }
@@ -630,7 +630,7 @@ public final class HermesCueModule: Module {
       }
       let callId = (json["callId"] as? String) ?? ""
       let storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanAccountId))
-      await MainActor.run {
+      _ = await MainActor.run {
         Task { @MainActor in
           await CueOfficialVoiceEngine.shared.start(
             accountId: cleanAccountId,

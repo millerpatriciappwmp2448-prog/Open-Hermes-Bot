@@ -95,6 +95,7 @@ for (const modName of ['hermes-core', 'hermes-muse', 'hermes-cue']) {
     const src = fs.readFileSync(filePath, 'utf8');
     assert.doesNotMatch(src, /\btry!/, `${label} must not use try!`);
     assert.doesNotMatch(src, /URL\(string:[^\n]*\)!/, `${label} must not force-unwrap URL(string:)`);
+    assert.doesNotMatch(src, /(@[A-Za-z_][A-Za-z0-9_]*)[ \t]*\r?\n[ \t]*\1\b/, `${label} must not repeat identical global actor/compiler attributes`);
     assert.doesNotMatch(src, /URLSession\.shared/, `${label} must not use URLSession.shared`);
     assert.doesNotMatch(src, /Dictionary\(uniqueKeysWithValues:/, `${label} must not use Dictionary(uniqueKeysWithValues:)`);
     assert.doesNotMatch(src, /mode:\s*\.voiceChat[^;\n]*\.allowBluetoothA2DP/, `${label} must not combine .allowBluetoothA2DP with .voiceChat`);

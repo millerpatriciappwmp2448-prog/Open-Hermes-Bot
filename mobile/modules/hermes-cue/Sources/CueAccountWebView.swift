@@ -38,7 +38,6 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   @MainActor
-  @MainActor
   static func safariUserAgent() -> String {
     HermesWebKitUtils.safariUserAgent()
   }
