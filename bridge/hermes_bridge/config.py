@@ -44,8 +44,8 @@ class Config:
     request_timeout: float = 30.0
     # Silence is the signal: a turn whose upstream says nothing for this long
     # is treated as dead, and the phone is told rather than left waiting.
-    turn_silence: float = 45.0
-    turn_limit: float = 5 * 60.0
+    turn_silence: float = 90.0
+    turn_limit: float = 10 * 60.0
     connector_origin: str = ''
 
     @property
@@ -96,24 +96,38 @@ def load(path: Path | None = None) -> Config:
         connector_origin = raw.get('connector_origin', '')
         known = {
             key: raw[key]
-            for key in ("host", "port", "hermes_url", "max_upload_bytes", "request_timeout")
+            for key in (
+                "host",
+                "port",
+                "hermes_url",
+                "max_upload_bytes",
+                "pairing_ttl",
+                "request_timeout",
+                "turn_silence",
+                "turn_limit",
+            )
             if key in raw
         }
-        if "port" in known:
-            try:
-                known["port"] = int(known["port"])
-            except (TypeError, ValueError):
-                known.pop("port")
-        if "max_upload_bytes" in known:
-            try:
-                known["max_upload_bytes"] = int(known["max_upload_bytes"])
-            except (TypeError, ValueError):
-                known.pop("max_upload_bytes")
-        if "request_timeout" in known:
-            try:
-                known["request_timeout"] = float(known["request_timeout"])
-            except (TypeError, ValueError):
-                known.pop("request_timeout")
+        for int_key in ("port", "max_upload_bytes", "pairing_ttl"):
+            if int_key in known:
+                try:
+                    parsed = int(known[int_key])
+                    if parsed <= 0:
+                        known.pop(int_key)
+                    else:
+                        known[int_key] = parsed
+                except (TypeError, ValueError):
+                    known.pop(int_key)
+        for float_key in ("request_timeout", "turn_silence", "turn_limit"):
+            if float_key in known:
+                try:
+                    parsed_f = float(known[float_key])
+                    if parsed_f <= 0:
+                        known.pop(float_key)
+                    else:
+                        known[float_key] = parsed_f
+                except (TypeError, ValueError):
+                    known.pop(float_key)
         if isinstance(raw.get("hermes_home"), str) and raw["hermes_home"]:
             known["hermes_home"] = Path(os.path.expanduser(raw["hermes_home"]))
         config = replace(config, **known)
@@ -131,6 +145,31 @@ def load(path: Path | None = None) -> Config:
             pass
     if hermes_url:
         config = replace(config, hermes_url=hermes_url)
+    for env_name, field_name in (
+        ("HERMES_BRIDGE_MAX_UPLOAD_BYTES", "max_upload_bytes"),
+        ("HERMES_BRIDGE_PAIRING_TTL", "pairing_ttl"),
+    ):
+        raw_env = os.environ.get(env_name)
+        if raw_env:
+            try:
+                parsed = int(raw_env)
+                if parsed > 0:
+                    config = replace(config, **{field_name: parsed})
+            except ValueError:
+                pass
+    for env_name, field_name in (
+        ("HERMES_BRIDGE_REQUEST_TIMEOUT", "request_timeout"),
+        ("HERMES_BRIDGE_TURN_SILENCE", "turn_silence"),
+        ("HERMES_BRIDGE_TURN_LIMIT", "turn_limit"),
+    ):
+        raw_env = os.environ.get(env_name)
+        if raw_env:
+            try:
+                parsed_f = float(raw_env)
+                if parsed_f > 0:
+                    config = replace(config, **{field_name: parsed_f})
+            except ValueError:
+                pass
     connector_origin = os.environ.get('HERMES_BRIDGE_CONNECTOR_ORIGIN', connector_origin)
     if connector_origin:
         if not isinstance(connector_origin, str) or not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?', connector_origin):

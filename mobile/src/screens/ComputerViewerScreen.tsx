@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   KeyboardAvoidingView,
   Linking,
@@ -10,6 +11,7 @@ import {
   ScrollView,
   Share,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -26,10 +28,14 @@ import {
   saveComputerViewerUrl,
 } from '../computerViewer';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
-import { cueNative } from '../cueNative';
+import { cueNative, hardRestartCueSandbox, startCueSandbox } from '../cueNative';
 import {
+  closeMuseBrowserTask,
+  fetchMuseBrowserPreview,
   fetchMuseWorkspaceOverview,
-  isMuseLazySessionId,
+  getMuseBrowserTask,
+  heartbeatMuseBrowserTakeover,
+  leaseMuseCloudBrowser,
   listMuseArtifacts,
   listMuseBrowserTasks,
   listMusePermissionsAndConnectors,
@@ -39,9 +45,11 @@ import {
   readAttachmentBase64,
   readMuseWorkspaceFile,
   releaseMuseBrowserTask,
+  resizeMuseBrowserViewer,
   takeoverMuseBrowserTask,
   uploadMuseWorkspaceFile,
   wakeMuseVm,
+  type MuseBrowserTaskDetail,
   type MuseBrowserTaskSummary,
   type MuseConnectorItem,
   type MuseOverviewSnapshot,
@@ -69,11 +77,13 @@ type NativeAccountWebViewProps = {
   onError?: (event: { nativeEvent?: { message?: string } }) => void;
 };
 
-type MuseAccountWebViewProps = NativeAccountWebViewProps & {
-  browserMode?: boolean;
-  browserTaskId?: string;
-  focusViewport?: boolean;
-  onBrowserState?: (event: { nativeEvent?: { state?: string; hasVideo?: boolean; title?: string } }) => void;
+type MuseCloudBrowserViewProps = {
+  style?: object;
+  accountId: string;
+  taskId: string;
+  viewOnly?: boolean;
+  reloadSignal?: number;
+  onBrowserState?: (event: { nativeEvent?: { state?: string; hasVideo?: boolean; width?: number; height?: number; message?: string } }) => void;
 };
 
 const CueAccountWebView = Platform.OS === 'ios'
@@ -86,26 +96,15 @@ const CueAccountWebView = Platform.OS === 'ios'
     })()
   : null;
 
-const MuseAccountWebView = Platform.OS === 'ios'
+const MuseCloudBrowserView = Platform.OS === 'ios'
   ? (() => {
       try {
-        return requireNativeViewManager<MuseAccountWebViewProps>('HermesMuse', 'AccountWebView');
+        return requireNativeViewManager<MuseCloudBrowserViewProps>('HermesMuse', 'MuseCloudBrowserView');
       } catch {
         return null;
       }
     })()
   : null;
-
-const MUSE_BROWSER_HOSTS = [
-  'muse.ai',
-  'www.muse.ai',
-  'metaaivm.com',
-  'cloudflare.com',
-  'challenges.cloudflare.com',
-  'google.com',
-  'googleusercontent.com',
-  'gstatic.com',
-];
 
 function getWebViewComponent(): React.ComponentType<any> | null {
   if (Platform.OS === 'web') return null;
@@ -170,7 +169,7 @@ const CUE_VIEWER_HOSTS = [
 
 export function ComputerViewerScreen({ route, navigation }: Props) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, INK } = useStyles();
   const insets = useSafeAreaInsets();
   const { threadById, botById, connection } = useStore();
   const thread = threadById(route.params.threadId);
@@ -186,6 +185,8 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   const [backSignal, setBackSignal] = useState(0);
   const [forwardSignal, setForwardSignal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [cueWaking, setCueWaking] = useState(false);
+  const [cueRestarting, setCueRestarting] = useState(false);
   const [error, setError] = useState('');
 
   // Native Muse cloud console & live browser state
@@ -199,12 +200,14 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   const [museConnectors, setMuseConnectors] = useState<MuseConnectorItem[]>([]);
   const [museBrowserTasks, setMuseBrowserTasks] = useState<MuseBrowserTaskSummary[]>([]);
   const [activeBrowserTaskId, setActiveBrowserTaskId] = useState('');
+  const [museTaskDetail, setMuseTaskDetail] = useState<MuseBrowserTaskDetail | null>(null);
+  const [museBrowserPreviewUri, setMuseBrowserPreviewUri] = useState<string | null>(null);
   const [museTakeoverId, setMuseTakeoverId] = useState('');
   const [museTakeoverBusy, setMuseTakeoverBusy] = useState(false);
-  const [museBrowserFocus, setMuseBrowserFocus] = useState(true);
-  const [museBrowserState, setMuseBrowserState] = useState<{ state: string; hasVideo?: boolean; title?: string }>({ state: 'connecting' });
-  const [museStoreId, setMuseStoreId] = useState('');
-  const [museStoreReady, setMuseStoreReady] = useState(false);
+  const [museLaunchingBrowser, setMuseLaunchingBrowser] = useState(false);
+  const [museClosingBrowser, setMuseClosingBrowser] = useState(false);
+  const [museBrowserTextDraft, setMuseBrowserTextDraft] = useState('');
+  const [museBrowserState, setMuseBrowserState] = useState<{ state: string; hasVideo?: boolean; width?: number; height?: number; message?: string }>({ state: 'idle' });
   const [museWaking, setMuseWaking] = useState(false);
   const [museUploading, setMuseUploading] = useState(false);
   const [museReader, setMuseReader] = useState<MuseReaderState | null>(null);
@@ -218,8 +221,19 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   const [editingUrl, setEditingUrl] = useState(false);
   const [savingUrl, setSavingUrl] = useState(false);
 
+  const mountedRef = useRef(true);
+  const museConsoleScopeRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadNativeMuseConsole = async (targetDir = museDirPath) => {
     if (!museAccountId) return;
+    const scope = ++museConsoleScopeRef.current;
     setMuseLoading(true);
     setError('');
     try {
@@ -230,6 +244,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         listMusePermissionsAndConnectors(museAccountId),
         listMuseBrowserTasks(museAccountId, nativeBinding?.sessionId),
       ]);
+      if (!mountedRef.current || scope !== museConsoleScopeRef.current) return;
       if (ovRes.status === 'fulfilled') setMuseOverview(ovRes.value);
       if (artRes.status === 'fulfilled') setMuseArtifacts(artRes.value);
       if (filesRes.status === 'fulfilled') setMuseFiles(filesRes.value);
@@ -239,29 +254,30 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
       }
       if (taskRes.status === 'fulfilled') {
         setMuseBrowserTasks(taskRes.value);
-        setActiveBrowserTaskId(prev => prev || taskRes.value[0]?.taskId || '');
+        setActiveBrowserTaskId(prev => (prev && taskRes.value.some(item => item.taskId === prev)) ? prev : (taskRes.value[0]?.taskId || ''));
+      }
+      const settled = [ovRes, artRes, filesRes, permRes, taskRes];
+      if (settled.every(r => r.status === 'rejected')) {
+        const firstErr = (settled.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined)?.reason;
+        setError(firstErr instanceof Error ? firstErr.message : t('无法读取 Muse 云端主机状态。'));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('无法读取 Muse 云端主机状态。'));
+      if (mountedRef.current && scope === museConsoleScopeRef.current) {
+        setError(err instanceof Error ? err.message : t('无法读取 Muse 云端主机状态。'));
+      }
     } finally {
-      setMuseLoading(false);
+      if (mountedRef.current && scope === museConsoleScopeRef.current) {
+        setMuseLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     let active = true;
+    const scope = ++museConsoleScopeRef.current;
     setError('');
     if (provider === 'muse') {
       if (museAccountId) {
-        setMuseStoreReady(false);
-        void (async () => {
-          const savedStoreId = await readNativeAccountStoreId('muse', museAccountId).catch(() => null);
-          const resolvedStoreId = savedStoreId || createNativeLoginStoreId();
-          await museNative.selectLoginSession(resolvedStoreId, museAccountId).catch(() => undefined);
-          if (!active) return;
-          setMuseStoreId(resolvedStoreId);
-          setMuseStoreReady(true);
-        })();
         void (async () => {
           setMuseLoading(true);
           try {
@@ -272,7 +288,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
               listMusePermissionsAndConnectors(museAccountId),
               listMuseBrowserTasks(museAccountId, nativeBinding?.sessionId),
             ]);
-            if (!active) return;
+            if (!active || !mountedRef.current || scope !== museConsoleScopeRef.current) return;
             if (ovRes.status === 'fulfilled') setMuseOverview(ovRes.value);
             if (artRes.status === 'fulfilled') setMuseArtifacts(artRes.value);
             if (filesRes.status === 'fulfilled') setMuseFiles(filesRes.value);
@@ -282,10 +298,17 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
             }
             if (taskRes.status === 'fulfilled') {
               setMuseBrowserTasks(taskRes.value);
-              setActiveBrowserTaskId(prev => prev || taskRes.value[0]?.taskId || '');
+              setActiveBrowserTaskId(prev => (prev && taskRes.value.some(item => item.taskId === prev)) ? prev : (taskRes.value[0]?.taskId || ''));
+            }
+            const settled = [ovRes, artRes, filesRes, permRes, taskRes];
+            if (settled.every(r => r.status === 'rejected')) {
+              const firstErr = (settled.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined)?.reason;
+              setError(firstErr instanceof Error ? firstErr.message : t('无法读取 Muse 云端主机状态。'));
             }
           } finally {
-            if (active) setMuseLoading(false);
+            if (active && mountedRef.current && scope === museConsoleScopeRef.current) {
+              setMuseLoading(false);
+            }
           }
         })();
       }
@@ -321,6 +344,61 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
     return () => { active = false; };
   }, [bot?.id, connection.url, museAccountId, nativeBinding?.accountId, provider]);
 
+  const activeBrowserTask = useMemo(
+    () => museBrowserTasks.find(item => item.taskId === activeBrowserTaskId) || museBrowserTasks[0],
+    [museBrowserTasks, activeBrowserTaskId],
+  );
+
+  // Sync active cloud browser presentation, metadata snapshot, and static preview fallback
+  useEffect(() => {
+    if (provider !== 'muse' || !museAccountId || !activeBrowserTaskId) {
+      setMuseTaskDetail(null);
+      setMuseBrowserPreviewUri(null);
+      setMuseTakeoverId('');
+      setMuseBrowserState({ state: 'idle' });
+      return;
+    }
+    let active = true;
+    void presentMuseBrowserTask(museAccountId, activeBrowserTaskId).catch(() => undefined);
+    void resizeMuseBrowserViewer(museAccountId, activeBrowserTaskId, 1280, 800, 2).catch(() => undefined);
+    void getMuseBrowserTask(museAccountId, activeBrowserTaskId)
+      .then(detail => {
+        if (!active || !mountedRef.current || !detail) return;
+        setMuseTaskDetail(detail);
+        if (detail.controlOwner === 'user' && detail.takeoverId) {
+          setMuseTakeoverId(detail.takeoverId);
+        } else {
+          setMuseTakeoverId('');
+        }
+      })
+      .catch(() => undefined);
+    if (activeBrowserTask?.latestScreenshotSha256 || activeBrowserTask?.latestActionId) {
+      void fetchMuseBrowserPreview(museAccountId, {
+        taskId: activeBrowserTaskId,
+        sha256: activeBrowserTask?.latestScreenshotSha256,
+        actionId: activeBrowserTask?.latestActionId,
+      })
+        .then(uri => {
+          if (active && mountedRef.current && uri) setMuseBrowserPreviewUri(uri);
+        })
+        .catch(() => undefined);
+    } else {
+      setMuseBrowserPreviewUri(null);
+    }
+    return () => { active = false; };
+  }, [provider, museAccountId, activeBrowserTaskId, reloadSignal, activeBrowserTask?.latestScreenshotSha256, activeBrowserTask?.latestActionId]);
+
+  // Keep user takeover lease alive every 20s while controlling the cloud browser
+  useEffect(() => {
+    if (provider !== 'muse' || !museAccountId || !activeBrowserTaskId || !museTakeoverId) return;
+    const timer = setInterval(() => {
+      void heartbeatMuseBrowserTakeover(museAccountId, activeBrowserTaskId).catch(() => undefined);
+    }, 20_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [provider, museAccountId, activeBrowserTaskId, museTakeoverId]);
+
   const cueUrl = useMemo(() => {
     const sid = nativeBinding?.sessionId?.trim();
     if (cueViewMode === 'session' && sid && !sid.includes('/')) {
@@ -328,14 +406,6 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
     }
     return 'https://cue.im/';
   }, [cueViewMode, nativeBinding?.sessionId]);
-
-  const museBrowserUrl = useMemo(() => {
-    const sid = nativeBinding?.sessionId?.trim();
-    if (sid && !isMuseLazySessionId(sid) && !sid.includes('/')) {
-      return `https://muse.ai/chat/${encodeURIComponent(sid)}`;
-    }
-    return 'https://muse.ai/';
-  }, [nativeBinding?.sessionId]);
 
   async function toggleMuseBrowserTakeover() {
     if (!museAccountId || !activeBrowserTaskId || museTakeoverBusy) return;
@@ -349,13 +419,63 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         await presentMuseBrowserTask(museAccountId, activeBrowserTaskId).catch(() => undefined);
         const res = await takeoverMuseBrowserTask(museAccountId, activeBrowserTaskId);
         setMuseTakeoverId(res.takeoverId || 'active');
-        setMuseBrowserFocus(false);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('切换 Muse 云端浏览器控制权失败。'));
     } finally {
       setMuseTakeoverBusy(false);
     }
+  }
+
+  async function handleLaunchMuseBrowser() {
+    if (!museAccountId || museLaunchingBrowser) return;
+    setMuseLaunchingBrowser(true);
+    setError('');
+    try {
+      const leased = await leaseMuseCloudBrowser(museAccountId);
+      const tasks = await listMuseBrowserTasks(museAccountId, nativeBinding?.sessionId);
+      if (!mountedRef.current) return;
+      setMuseBrowserTasks(tasks);
+      const chosenId = leased.taskId || tasks[0]?.taskId || '';
+      if (chosenId) {
+        setActiveBrowserTaskId(chosenId);
+        await presentMuseBrowserTask(museAccountId, chosenId).catch(() => undefined);
+      }
+      setReloadSignal(n => n + 1);
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : t('启动 Muse 云端浏览器失败（HTTP {0}）。', { '0': 503 }));
+      }
+    } finally {
+      if (mountedRef.current) setMuseLaunchingBrowser(false);
+    }
+  }
+
+  async function handleCloseActiveBrowser() {
+    if (!museAccountId || !activeBrowserTaskId || museClosingBrowser) return;
+    setMuseClosingBrowser(true);
+    setError('');
+    try {
+      await closeMuseBrowserTask(museAccountId, activeBrowserTaskId);
+      setMuseTakeoverId('');
+      const tasks = await listMuseBrowserTasks(museAccountId, nativeBinding?.sessionId);
+      if (!mountedRef.current) return;
+      setMuseBrowserTasks(tasks);
+      setActiveBrowserTaskId(tasks[0]?.taskId || '');
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : t('关闭 Muse 云端浏览器失败（HTTP {0}）。', { '0': 503 }));
+      }
+    } finally {
+      if (mountedRef.current) setMuseClosingBrowser(false);
+    }
+  }
+
+  async function handleSendCloudBrowserText() {
+    const clean = museBrowserTextDraft.trim();
+    if (!clean || !activeBrowserTaskId || !museTakeoverId) return;
+    setMuseBrowserTextDraft('');
+    await museNative.sendCloudBrowserText?.(activeBrowserTaskId, clean).catch(() => undefined);
   }
 
   const activeExternalUrl =
@@ -366,17 +486,23 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         : hermesUrl;
 
   async function openMuseEntry(entry: MuseWorkspaceFile) {
+    const scope = museConsoleScopeRef.current;
     if (entry.isDir) {
       setMuseDirPath(entry.path);
       setMuseReader(null);
       setMuseLoading(true);
       try {
         const rows = await listMuseWorkspaceFiles(museAccountId, entry.path);
+        if (!mountedRef.current || scope !== museConsoleScopeRef.current) return;
         setMuseFiles(rows);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('无法读取目录内容。'));
+        if (mountedRef.current && scope === museConsoleScopeRef.current) {
+          setError(err instanceof Error ? err.message : t('无法读取目录内容。'));
+        }
       } finally {
-        setMuseLoading(false);
+        if (mountedRef.current && scope === museConsoleScopeRef.current) {
+          setMuseLoading(false);
+        }
       }
       return;
     }
@@ -385,6 +511,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
     setMuseReader({ path: entry.path, name: entry.name, loading: true });
     try {
       const loaded = await readMuseWorkspaceFile(museAccountId, entry.path);
+      if (!mountedRef.current || scope !== museConsoleScopeRef.current) return;
       if (isMuseImageCandidate(loaded.name, loaded.mimeType) && loaded.dataBase64) {
         setMuseReader(null);
         setMusePreviewImage({ url: `data:${loaded.mimeType || 'image/png'};base64,${loaded.dataBase64}`, title: loaded.name });
@@ -398,12 +525,14 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         ...(!loaded.text ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。') } : {}),
       });
     } catch (err) {
-      setMuseReader({
-        path: entry.path,
-        name: entry.name,
-        loading: false,
-        error: err instanceof Error ? err.message : t('无法读取文件内容。'),
-      });
+      if (mountedRef.current && scope === museConsoleScopeRef.current) {
+        setMuseReader({
+          path: entry.path,
+          name: entry.name,
+          loading: false,
+          error: err instanceof Error ? err.message : t('无法读取文件内容。'),
+        });
+      }
     }
   }
 
@@ -474,6 +603,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         : t('Hermes 远程桌面');
 
   return (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
         <Pressable
@@ -576,6 +706,59 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
               {cueViewMode === 'session' ? t('切到 Cue 主页') : t('切到当前会话')}
             </Text>
           </Pressable>
+          <Pressable
+            testID="cue-wake-sandbox-pill"
+            accessibilityRole="button"
+            disabled={cueWaking || !nativeBinding?.accountId}
+            onPress={() => {
+              if (!nativeBinding?.accountId || cueWaking) return;
+              setCueWaking(true);
+              setError('');
+              void startCueSandbox(nativeBinding.accountId, nativeBinding.sessionId)
+                .then(() => {
+                  setLoading(true);
+                  setReloadSignal(n => n + 1);
+                })
+                .catch(err => setError(err instanceof Error ? err.message : t('唤醒 Cue 云端沙箱失败。')))
+                .finally(() => setCueWaking(false));
+            }}
+            style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+          >
+            <Text style={styles.subPillText}>{cueWaking ? t('唤醒中…') : t('唤醒沙箱')}</Text>
+          </Pressable>
+          <Pressable
+            testID="cue-restart-sandbox-pill"
+            accessibilityRole="button"
+            disabled={cueRestarting || !nativeBinding?.accountId}
+            onPress={() => {
+              if (!nativeBinding?.accountId || cueRestarting) return;
+              Alert.alert(
+                t('重启云端沙箱'),
+                t('将强行重启当前 Cue 云端沙箱环境，正在运行的临时进程会中断。确认继续吗？'),
+                [
+                  { text: t('取消'), style: 'cancel' },
+                  {
+                    text: t('重启'),
+                    style: 'destructive',
+                    onPress: () => {
+                      setCueRestarting(true);
+                      setError('');
+                      void hardRestartCueSandbox(nativeBinding.accountId)
+                        .then(() => {
+                          setLoading(true);
+                          setReloadSignal(n => n + 1);
+                        })
+                        .catch(err => setError(err instanceof Error ? err.message : t('重启 Cue 云端沙箱失败。')))
+                        .finally(() => setCueRestarting(false));
+                    },
+                  },
+                ],
+              );
+            }}
+            style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+          >
+            <Text style={styles.subPillText}>{cueRestarting ? t('重启中…') : t('重启沙箱')}</Text>
+          </Pressable>
           <Text numberOfLines={1} style={styles.subBarHint}>
             {t('已复用该账号独立登录态，可在页内展开沙箱电脑画面')}
           </Text>
@@ -585,21 +768,36 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
       {error ? (
         <View style={styles.errorBanner}>
           <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text>
-          {(provider === 'cue' || provider === 'muse') && nativeBinding?.accountId ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                if (provider === 'cue') {
-                  navigation.navigate('CueAgents', { accountId: nativeBinding.accountId });
-                } else {
-                  navigation.navigate('MuseAgents', { accountId: nativeBinding.accountId });
-                }
-              }}
-              style={({ pressed }) => [styles.reauthPill, pressed && styles.pressed]}
-            >
-              <Text style={styles.reauthPillText}>{t('重新验证账号')}</Text>
-            </Pressable>
-          ) : null}
+          <View style={styles.errorActionsRow}>
+            {provider === 'muse' ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setError('');
+                  void loadNativeMuseConsole(museDirPath);
+                  if (museTab === 'browser') setReloadSignal(n => n + 1);
+                }}
+                style={({ pressed }) => [styles.reauthPill, pressed && styles.pressed]}
+              >
+                <Text style={styles.reauthPillText}>{t('重试')}</Text>
+              </Pressable>
+            ) : null}
+            {(provider === 'cue' || provider === 'muse') && nativeBinding?.accountId ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (provider === 'cue') {
+                    navigation.navigate('CueAgents', { accountId: nativeBinding.accountId });
+                  } else {
+                    navigation.navigate('MuseAgents', { accountId: nativeBinding.accountId });
+                  }
+                }}
+                style={({ pressed }) => [styles.reauthPill, pressed && styles.pressed]}
+              >
+                <Text style={styles.reauthPillText}>{t('重新验证账号')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
       ) : null}
 
@@ -786,43 +984,52 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                           ? '#f59e0b'
                           : museBrowserState.hasVideo
                             ? '#10b981'
-                            : C.blue,
+                            : museBrowserState.state === 'error'
+                              ? C.red
+                              : C.blue,
                       },
                     ]}
                   />
                   <Text numberOfLines={1} style={styles.museBrowserStatusText}>
                     {museTakeoverId
-                      ? t('已接管操作')
-                      : museBrowserState.hasVideo
-                        ? t('实时浏览器画面')
-                        : museBrowserTasks.length
-                          ? `${museBrowserTasks[0].title}`
-                          : t('Muse 云端浏览器')}
+                      ? `${t('已接管操作')}${museTaskDetail?.activeTabUrl || activeBrowserTask?.currentSite ? ` · ${museTaskDetail?.activeTabUrl || activeBrowserTask?.currentSite}` : ''}`
+                      : museTaskDetail?.activeTabUrl || activeBrowserTask?.url || activeBrowserTask?.currentSite || activeBrowserTask?.title || t('Muse 云端浏览器')}
                   </Text>
                 </View>
                 <View style={styles.museBrowserControls}>
                   <Pressable
-                    testID="muse-browser-focus-toggle"
-                    onPress={() => setMuseBrowserFocus(v => !v)}
+                    disabled={museLaunchingBrowser || !museAccountId}
+                    onPress={() => void handleLaunchMuseBrowser()}
                     style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
                   >
-                    <Text style={styles.subPillText}>{museBrowserFocus ? t('完整页面') : t('聚焦画面')}</Text>
+                    <Text style={styles.subPillText}>{museLaunchingBrowser ? t('正在启动…') : t('新建')}</Text>
                   </Pressable>
                   {activeBrowserTaskId ? (
-                    <Pressable
-                      testID="muse-browser-takeover-btn"
-                      disabled={museTakeoverBusy}
-                      onPress={() => void toggleMuseBrowserTakeover()}
-                      style={({ pressed }) => [
-                        styles.subPill,
-                        Boolean(museTakeoverId) && { borderColor: '#f59e0b' },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text style={styles.subPillText}>
-                        {museTakeoverBusy ? t('处理中…') : museTakeoverId ? t('交还 Muse') : t('接管操作')}
-                      </Text>
-                    </Pressable>
+                    <>
+                      <Pressable
+                        testID="muse-browser-takeover-btn"
+                        disabled={museTakeoverBusy}
+                        onPress={() => void toggleMuseBrowserTakeover()}
+                        style={({ pressed }) => [
+                          styles.subPill,
+                          Boolean(museTakeoverId) && { borderColor: '#f59e0b' },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.subPillText}>
+                          {museTakeoverBusy ? t('处理中…') : museTakeoverId ? t('交还 Muse') : t('接管操作')}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={museClosingBrowser}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('关闭浏览器')}
+                        onPress={() => void handleCloseActiveBrowser()}
+                        style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                      >
+                        <CloseIcon size={11} color={INK.quiet} />
+                      </Pressable>
+                    </>
                   ) : null}
                 </View>
               </View>
@@ -835,12 +1042,14 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                       <Pressable
                         key={task.taskId}
                         onPress={() => {
+                          setMuseTakeoverId('');
                           setActiveBrowserTaskId(task.taskId);
-                          if (museAccountId) void presentMuseBrowserTask(museAccountId, task.taskId).catch(() => undefined);
                         }}
                         style={[styles.subPill, selected && { borderColor: C.blue }]}
                       >
-                        <Text numberOfLines={1} style={styles.subPillText}>{task.title}</Text>
+                        <Text numberOfLines={1} style={styles.subPillText}>
+                          {task.currentSite || task.title}
+                        </Text>
                       </Pressable>
                     );
                   })}
@@ -848,50 +1057,123 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
               ) : null}
 
               <View style={styles.museBrowserViewport}>
-                {Platform.OS === 'ios' && MuseAccountWebView ? (
-                  museStoreReady && museStoreId ? (
-                    <MuseAccountWebView
-                      key={`${museStoreId}:${museBrowserUrl}`}
-                      style={styles.webview}
-                      storeId={museStoreId}
-                      sourceUrl={museBrowserUrl}
-                      allowedHosts={MUSE_BROWSER_HOSTS}
-                      browserMode
-                      browserTaskId={activeBrowserTaskId}
-                      focusViewport={museBrowserFocus}
-                      reloadSignal={reloadSignal}
-                      onBrowserState={event => {
-                        if (event?.nativeEvent) {
+                {activeBrowserTaskId ? (
+                  Platform.OS === 'ios' && MuseCloudBrowserView ? (
+                    <>
+                      {museBrowserPreviewUri && !museBrowserState.hasVideo ? (
+                        <Image source={{ uri: museBrowserPreviewUri }} style={styles.webview} resizeMode="contain" />
+                      ) : null}
+                      <MuseCloudBrowserView
+                        key={`${museAccountId}:${activeBrowserTaskId}`}
+                        style={styles.webview}
+                        accountId={museAccountId}
+                        taskId={activeBrowserTaskId}
+                        viewOnly={!museTakeoverId}
+                        reloadSignal={reloadSignal}
+                        onBrowserState={event => {
+                          const ev = event?.nativeEvent;
+                          if (!ev) return;
                           setMuseBrowserState({
-                            state: event.nativeEvent.state || 'idle',
-                            hasVideo: Boolean(event.nativeEvent.hasVideo),
-                            title: event.nativeEvent.title,
+                            state: ev.state || 'idle',
+                            hasVideo: Boolean(ev.hasVideo),
+                            width: ev.width,
+                            height: ev.height,
+                            message: ev.message,
                           });
-                        }
-                      }}
-                      onLoadEnd={() => setLoading(false)}
-                      onError={event => {
-                        setLoading(false);
-                        setError(event.nativeEvent?.message || t('Muse 云端浏览器加载失败。'));
-                      }}
-                    />
+                          if (ev.state === 'error' && ev.message) {
+                            setError(ev.message);
+                          } else if (ev.state === 'streaming') {
+                            setError('');
+                          }
+                        }}
+                      />
+                      {museBrowserState.state === 'connecting' && !museBrowserState.hasVideo ? (
+                        <View style={styles.loadingPill}>
+                          <ActivityIndicator size="small" color={C.blue} />
+                          <Text style={styles.loadingText}>{t('正在接入 Muse 云端浏览器…')}</Text>
+                        </View>
+                      ) : museBrowserState.state === 'connecting' && museBrowserState.hasVideo ? (
+                        <View style={styles.loadingPill}>
+                          <ActivityIndicator size="small" color={C.blue} />
+                          <Text style={styles.loadingText}>{t('网络波动，正在自动重连画面…')}</Text>
+                        </View>
+                      ) : null}
+                    </>
                   ) : (
                     <View style={styles.centerBox}>
-                      <ActivityIndicator color={C.blue} />
-                      <Text style={styles.centerText}>{t('正在接入 Muse 云端浏览器…')}</Text>
+                      {museBrowserPreviewUri ? (
+                        <Image source={{ uri: museBrowserPreviewUri }} style={styles.previewThumb} resizeMode="contain" />
+                      ) : (
+                        <MonitorIcon size={34} color={C.text2} />
+                      )}
+                      <Text style={styles.centerTitle}>{activeBrowserTask?.currentSite || activeBrowserTask?.title || t('Muse 云端浏览器')}</Text>
+                      <Text style={styles.centerText}>
+                        {t('iPhone 端会直接复用当前 Muse 账号会话接入实时云端浏览器画面，并支持一键接管操作。')}
+                      </Text>
+                      <PrimaryButton label={t('刷新浏览器任务')} onPress={() => void loadNativeMuseConsole(museDirPath)} />
                     </View>
                   )
                 ) : (
                   <View style={styles.centerBox}>
                     <MonitorIcon size={34} color={C.text2} />
-                    <Text style={styles.centerTitle}>{t('Muse 云端浏览器')}</Text>
+                    <Text style={styles.centerTitle}>{t('Muse 当前没有运行中的云端浏览器')}</Text>
                     <Text style={styles.centerText}>
-                      {t('iPhone 端会直接复用当前 Muse 账号会话接入实时云端浏览器画面，并支持一键接管操作。')}
+                      {t('当 Muse 打开网页任务或你手动启动云端浏览器后，这里会直接显示云端 Chrome 实时画面（非 Muse 网页），并支持接管点选与输入。')}
                     </Text>
-                    <PrimaryButton label={t('刷新浏览器任务')} onPress={() => void loadNativeMuseConsole(museDirPath)} />
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <Pressable
+                        testID="muse-browser-launch-btn"
+                        disabled={museLaunchingBrowser || !museAccountId}
+                        onPress={() => void handleLaunchMuseBrowser()}
+                        style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.primaryPillText}>
+                          {museLaunchingBrowser ? t('正在启动…') : t('启动云端浏览器')}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => void loadNativeMuseConsole(museDirPath)}
+                        style={({ pressed }) => [styles.pillBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.pillBtnText}>{t('刷新浏览器任务')}</Text>
+                      </Pressable>
+                    </View>
                   </View>
                 )}
               </View>
+
+              {activeBrowserTaskId && museTakeoverId ? (
+                <View style={styles.browserInputBar}>
+                  <TextInput
+                    testID="muse-browser-keyboard-input"
+                    value={museBrowserTextDraft}
+                    onChangeText={setMuseBrowserTextDraft}
+                    placeholder={t('输入文字到云端浏览器…')}
+                    placeholderTextColor={INK.meta}
+                    style={styles.browserTextInput}
+                    returnKeyType="send"
+                    onSubmitEditing={() => void handleSendCloudBrowserText()}
+                  />
+                  <Pressable
+                    onPress={() => void handleSendCloudBrowserText()}
+                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.subPillText}>{t('发送')}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff08).catch(() => undefined)}
+                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.subPillText}>{t('退格')}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff0d).catch(() => undefined)}
+                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.subPillText}>{t('回车')}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
           ) : (
             <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.museConsoleBody}>
@@ -1195,6 +1477,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         </KeyboardAvoidingView>
       )}
     </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -1270,6 +1553,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     gap: 8,
   },
   errorText: { color: C.red, fontSize: 12, lineHeight: 17 },
+  errorActionsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   reauthPill: {
     alignSelf: 'flex-start',
     paddingHorizontal: 11,
@@ -1398,7 +1682,35 @@ const useStyles = themedStyles(({ C, INK }) => ({
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: C.line,
+    backgroundColor: '#0b0f17',
+    position: 'relative',
+  },
+  previewThumb: { width: '100%', height: 150, borderRadius: 10 },
+  primaryPillBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 99,
+    backgroundColor: C.paper,
+  },
+  primaryPillText: { color: INK.onPaper, fontSize: 12.5, fontWeight: '600' },
+  browserInputBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 12,
     backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  browserTextInput: {
+    flex: 1,
+    minWidth: 0,
+    color: C.text,
+    fontSize: 12.5,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
   },
   museMetricGrid: { flexDirection: 'row', gap: 8 },
   museMetricCard: {

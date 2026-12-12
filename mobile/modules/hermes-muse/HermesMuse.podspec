@@ -10,7 +10,8 @@ Pod::Spec.new do |s|
   s.source         = { :path => '.' }
   s.source_files   = '*.swift'
   s.swift_version  = '5.9'
-  s.frameworks     = 'AVFoundation', 'CryptoKit', 'Security', 'UIKit', 'WebKit'
+  s.frameworks     = 'AudioToolbox', 'AVFoundation', 'CoreGraphics', 'CryptoKit', 'Network', 'Security', 'UIKit', 'WebKit'
+  s.libraries      = 'z'
   s.resource_bundles = { 'HermesMuseResources' => ['Resources/*'] }
   s.dependency 'ExpoModulesCore'
 end

@@ -325,7 +325,10 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       const defaultName = provider === 'cue'
         ? (target?.name && target.name !== 'Cue Agent' ? target.name : (account.displayName || 'Cue'))
         : (account.displayName || 'Muse');
-      const resolvedAvatarStyle: BotAvatarStyle = current?.avatarStyle || existing?.avatarStyle || target?.avatarStyle || 'bloub';
+      const rawAvatarStyle = current?.avatarStyle || existing?.avatarStyle || target?.avatarStyle;
+      const resolvedAvatarStyle: BotAvatarStyle = provider === 'muse'
+        ? (rawAvatarStyle === 'bloub' ? 'bloub' : 'muse-live')
+        : (rawAvatarStyle || 'bloub');
       const binding: NativeBinding = existing ? {
         ...existing,
         ...(target ? { agentId: target.id, sessionId: target.sessionId } : {}),
@@ -664,13 +667,13 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             <Pressable
               testID="bot-avatar-style-muse-live"
               accessibilityRole="button"
-              accessibilityLabel={t('Muse 会动形象')}
+              accessibilityLabel={t('Muse 形象')}
               accessibilityState={{ selected: currentDraft.avatarStyle === 'muse-live' }}
               disabled={savingDraft}
               onPress={() => setDraft(current => current ? { ...current, avatarStyle: 'muse-live' } : current)}
               style={{
                 flexGrow: 1,
-                minWidth: '30%',
+                minWidth: '45%',
                 flexDirection: 'row',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -685,37 +688,38 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             >
               <MuseLiveAvatar accountId={currentDraft.accountId} size={20} animated={false} ringColor={surface} />
               <Text style={{ color: currentDraft.avatarStyle === 'muse-live' ? bluePillInk : C.text2, fontSize: 12, fontWeight: currentDraft.avatarStyle === 'muse-live' ? '700' : '500' }}>
-                {t('Muse 会动形象')}
+                {t('Muse 形象')}
               </Text>
             </Pressable>
-          ) : null}
-          <Pressable
-            testID="bot-avatar-style-brand"
-            accessibilityRole="button"
-            accessibilityLabel={t('使用平台默认头像')}
-            accessibilityState={{ selected: currentDraft.avatarStyle === 'brand' }}
-            disabled={savingDraft}
-            onPress={() => setDraft(current => current ? { ...current, avatarStyle: 'brand' } : current)}
-            style={{
-              flexGrow: 1,
-              minWidth: '30%',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 6,
-              paddingVertical: 8,
-              paddingHorizontal: 10,
-              borderRadius: 11,
-              backgroundColor: currentDraft.avatarStyle === 'brand' ? bluePillBg : surface,
-              borderWidth: 1,
-              borderColor: currentDraft.avatarStyle === 'brand' ? bluePillInk : C.line,
-            }}
-          >
-            <PlatformIconTile kind={currentDraft.provider} size={20} ringColor={surface} />
-            <Text style={{ color: currentDraft.avatarStyle === 'brand' ? bluePillInk : C.text2, fontSize: 12, fontWeight: currentDraft.avatarStyle === 'brand' ? '700' : '500' }}>
-              {t(currentDraft.provider === 'cue' ? 'Cue 默认头像' : 'Muse 默认头像')}
-            </Text>
-          </Pressable>
+          ) : (
+            <Pressable
+              testID="bot-avatar-style-brand"
+              accessibilityRole="button"
+              accessibilityLabel={t('使用平台默认头像')}
+              accessibilityState={{ selected: currentDraft.avatarStyle === 'brand' }}
+              disabled={savingDraft}
+              onPress={() => setDraft(current => current ? { ...current, avatarStyle: 'brand' } : current)}
+              style={{
+                flexGrow: 1,
+                minWidth: '45%',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                paddingVertical: 8,
+                paddingHorizontal: 10,
+                borderRadius: 11,
+                backgroundColor: currentDraft.avatarStyle === 'brand' ? bluePillBg : surface,
+                borderWidth: 1,
+                borderColor: currentDraft.avatarStyle === 'brand' ? bluePillInk : C.line,
+              }}
+            >
+              <PlatformIconTile kind={currentDraft.provider} size={20} ringColor={surface} />
+              <Text style={{ color: currentDraft.avatarStyle === 'brand' ? bluePillInk : C.text2, fontSize: 12, fontWeight: currentDraft.avatarStyle === 'brand' ? '700' : '500' }}>
+                {t('Cue 默认头像')}
+              </Text>
+            </Pressable>
+          )}
           <Pressable
             testID="bot-avatar-style-bloub"
             accessibilityRole="button"
@@ -948,7 +952,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const unboundCueCount = cueAgentRows.filter(item => !item.binding || !hasNativeSession(item.binding)).length;
             const museBotShape = primaryBot?.shape || binding?.avatarShape || 'cercle';
             const museBotColor = primaryBot?.color || binding?.avatarColor || '#1d4ed8';
-            const museBotAvatarStyle: BotAvatarStyle = primaryBot?.avatarStyle || binding?.avatarStyle || 'bloub';
+            const museBotAvatarStyle: BotAvatarStyle = (primaryBot?.avatarStyle || binding?.avatarStyle) === 'bloub' ? 'bloub' : 'muse-live';
             const hasBotRow = (provider === 'cue' && cueAgentRows.length > 0) || (provider === 'muse' && Boolean(binding && bindingId));
             const accountHeading = accountEmail || (baseTitle && baseTitle !== label && baseTitle !== 'Meta Muse' ? baseTitle : domain);
 
@@ -1018,7 +1022,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                       >
                         <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('打开 Bot')}</Text>
                       </Pressable>
-                    ) : canCreateBot ? (
+                    ) : !canOpenBot && canCreateBot ? (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={t('为 {0} 创建 Bot', { '0': account.displayName || label })}

@@ -80,12 +80,14 @@ export function speakCallReply(
     pitch?: number;
     accountId?: string;
     voiceId?: string;
+    allowLocalFallback?: boolean;
   },
 ) {
   const language = options?.language ?? detectSpeechLanguage(text);
   const loudspeaker = options?.loudspeaker ?? true;
   const rate = options?.rate ?? 1.02;
   const pitch = options?.pitch ?? 1.0;
+  const allowLocalFallback = options?.allowLocalFallback !== false;
 
   if (Platform.OS === 'ios' && (typeof museNative.speakMuseCloudVoice === 'function' || typeof museNative.speakVoice === 'function')) {
     const utteranceId = `mv-${++voiceUtteranceSeq}`;
@@ -108,6 +110,10 @@ export function speakCallReply(
 
     const fallbackLocalVoice = () => {
       if (settled) return;
+      if (!allowLocalFallback) {
+        finishOnce('error', new Error('Muse cloud voice unavailable'));
+        return;
+      }
       if (typeof museNative.speakVoice === 'function') {
         void museNative.speakVoice(utteranceId, text, language, rate, pitch, loudspeaker).catch(() => {
           if (settled) return;
@@ -135,13 +141,24 @@ export function speakCallReply(
     if (options?.accountId && typeof museNative.speakMuseCloudVoice === 'function') {
       void museNative.speakMuseCloudVoice(options.accountId, utteranceId, text, options.voiceId ?? null, loudspeaker)
         .then(ok => {
-          if (!ok) fallbackLocalVoice();
+          if (ok !== true) {
+            if (!allowLocalFallback) finishOnce('error', new Error('Muse cloud voice unavailable'));
+            else fallbackLocalVoice();
+          }
         })
-        .catch(() => fallbackLocalVoice());
+        .catch(() => {
+          if (!allowLocalFallback) finishOnce('error', new Error('Muse cloud voice unavailable'));
+          else fallbackLocalVoice();
+        });
       return;
     }
 
     fallbackLocalVoice();
+    return;
+  }
+
+  if (!allowLocalFallback) {
+    callbacks.onError(new Error('Muse cloud voice unavailable'));
     return;
   }
 

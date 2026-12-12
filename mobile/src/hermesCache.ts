@@ -2,9 +2,12 @@ import { File, Paths } from 'expo-file-system';
 import type { ChatPreferences } from './chatPreferences';
 import type { Bot, Message, Thread } from './data';
 import type { ModelRef } from './modelSelection';
+import { museNative } from './museNative';
 
 const FILE_NAME = 'hermes-snapshot-v1.json';
-const MAX_CACHED_MESSAGES_PER_THREAD = 30;
+const MAX_CACHED_MESSAGES_PER_THREAD = 50;
+export const KEEP_RECENT_THREADS_ON_CLEAN = 8;
+export const KEEP_RECENT_MESSAGES_ON_CLEAN = 20;
 let storageQueue: Promise<unknown> = Promise.resolve();
 
 export type HermesSnapshot = {
@@ -110,4 +113,115 @@ export async function clearHermesHostSnapshot(): Promise<void> {
     modelPicks: {},
     chatPreferences: {},
   });
+}
+
+function utf8ByteLength(text: string): number {
+  if (!text) return 0;
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length;
+  return text.length;
+}
+
+export function formatCacheSize(bytes: number): string {
+  const safe = Number.isFinite(bytes) ? Math.max(0, bytes) : 0;
+  if (safe < 1024) return '0 KB';
+  if (safe < 1024 * 1024) return `${Math.max(1, Math.round(safe / 1024))} KB`;
+  return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export async function getLocalCacheBytes(): Promise<number> {
+  let snapshotBytes = 0;
+  try {
+    const target = file();
+    if (target.exists) {
+      snapshotBytes = utf8ByteLength(await target.text());
+    }
+  } catch {
+    snapshotBytes = 0;
+  }
+  let mediaBytes = 0;
+  try {
+    const raw = await museNative.getMediaCacheBytes?.();
+    if (typeof raw === 'number' && Number.isFinite(raw)) mediaBytes = Math.max(0, raw);
+  } catch {
+    mediaBytes = 0;
+  }
+  return snapshotBytes + mediaBytes;
+}
+
+export function selectRecentProtectedThreadIds(
+  threads: readonly Thread[],
+  pinnedOrder: readonly string[],
+  localPinned: Record<string, boolean>,
+  fallbackIds: readonly string[] = [],
+  limit = KEEP_RECENT_THREADS_ON_CLEAN,
+): string[] {
+  const orderMap = new Map(pinnedOrder.map((id, index) => [id, index]));
+  const isPinned = (thread: Thread) => Boolean(localPinned[thread.id] || thread.pinned || orderMap.has(thread.id));
+  const sorted = [...threads].sort((a, b) => {
+    const aPin = isPinned(a);
+    const bPin = isPinned(b);
+    if (aPin !== bPin) return aPin ? -1 : 1;
+    if (aPin && bPin) {
+      const aOrd = orderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const bOrd = orderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      if (aOrd !== bOrd) return aOrd - bOrd;
+    }
+    const diff = (b.lastActivityAt || 0) - (a.lastActivityAt || 0);
+    if (diff !== 0) return diff;
+    return 0;
+  });
+  const kept: string[] = [];
+  for (const thread of sorted) {
+    if (thread.id && !kept.includes(thread.id)) {
+      kept.push(thread.id);
+      if (kept.length >= limit) return kept;
+    }
+  }
+  for (const id of fallbackIds) {
+    if (id && !kept.includes(id)) {
+      kept.push(id);
+      if (kept.length >= limit) break;
+    }
+  }
+  return kept;
+}
+
+export async function pruneLocalCacheKeepingRecent(
+  threads: readonly Thread[],
+  pinnedOrder: readonly string[],
+  localPinned: Record<string, boolean>,
+): Promise<{
+  freedBytes: number;
+  remainingBytes: number;
+  keptThreadIds: string[];
+  keptMessages: Record<string, Message[]>;
+}> {
+  const beforeBytes = await getLocalCacheBytes();
+  const previous = await readHermesSnapshot();
+  const keptThreadIds = selectRecentProtectedThreadIds(
+    threads,
+    pinnedOrder,
+    localPinned,
+    Object.keys(previous.messages || {}),
+    KEEP_RECENT_THREADS_ON_CLEAN,
+  );
+  const keptSet = new Set(keptThreadIds);
+  const keptMessages: Record<string, Message[]> = {};
+  for (const [threadId, rows] of Object.entries(previous.messages || {})) {
+    if (!keptSet.has(threadId) || !Array.isArray(rows) || !rows.length) continue;
+    keptMessages[threadId] = rows.slice(-KEEP_RECENT_MESSAGES_ON_CLEAN);
+  }
+  await writeHermesSnapshot({ messages: keptMessages });
+  try {
+    await museNative.clearMediaCache?.();
+  } catch {
+    // Ignore optional native media cache clear errors
+  }
+  const remainingBytes = await getLocalCacheBytes();
+  return {
+    freedBytes: Math.max(0, beforeBytes - remainingBytes),
+    remainingBytes,
+    keptThreadIds,
+    keptMessages,
+  };
 }

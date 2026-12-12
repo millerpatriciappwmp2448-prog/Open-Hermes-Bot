@@ -623,7 +623,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         <SectionLabel>{t('Muse 原生会话')}</SectionLabel>
         {account ? <Pressable testID="muse-screen-new-session" accessibilityRole="button" disabled={busy} onPress={() => void createAccountSideSession()} style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 99, backgroundColor: bluePillBg, opacity: busy ? 0.5 : pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{busy ? t('正在创建…') : `+ ${t('新建 Muse 分会话')}`}</Text></Pressable> : null}
       </View>
-      <Card>{(account?.sessions || []).map(row => <Row key={row.id} name={row.displayName || row.title || t('Muse 会话')} meta={row.preview || row.id} />)}</Card>
+      <Card>{(account?.sessions || []).map(row => <Row key={row.id} name={row.title || row.displayName || t('Muse 会话')} meta={row.preview || row.id} />)}</Card>
       {account?.quotaError ? <Text style={{ color: C.text2 }}>{account.quotaError}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: C.red }}>{error}</Text> : null}
     </ScrollView> : <View testID="muse-fullscreen-login" style={{ flex: 1, minHeight: 0 }}>

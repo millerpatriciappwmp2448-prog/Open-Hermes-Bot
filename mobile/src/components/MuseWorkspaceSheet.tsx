@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Linking,
   Pressable,
   ScrollView,
   Share,
@@ -13,16 +14,24 @@ import * as Haptics from 'expo-haptics';
 import type { Bot, Message, MessageArtifact, Thread } from '../data';
 import { t, useTranslation } from '../i18n';
 import {
+  connectMuseConnectorApiKey,
+  connectMuseConnectorConsent,
   consolidateMuseMemory,
   createMuseWorkspaceFolder,
   decideMuseApproval,
   deleteMuseSchedule,
   deleteMuseWorkspaceEntry,
+  disconnectMuseConnector,
   fetchMuseActiveVoice,
   fetchMuseWorkspaceOverview,
+  getMuseConnectorConnectInfo,
+  getMuseConnectorDetail,
+  getMuseConnectorPermissions,
   listMuseApprovals,
   listMuseArtifacts,
   listMuseAvailableVoices,
+  listMuseConnectors,
+  listMuseCredentials,
   listMuseFeed,
   listMuseIdeas,
   listMusePermissionsAndConnectors,
@@ -34,19 +43,25 @@ import {
   pauseMuseSchedule,
   readAttachmentBase64,
   readMuseWorkspaceFile,
+  reconnectMuseConnector,
   renameMuseSession,
   renameMuseWorkspaceEntry,
+  resetMuseConnectorPermissions,
   resumeMuseSchedule,
   revokeMusePermission,
   runMuseSchedule,
   searchMuseWorkspace,
   setMuseActiveVoice,
   toggleMuseSkill,
+  updateMuseConnectorPermission,
   uploadMuseWorkspaceFile,
   wakeMuseVm,
   writeMuseWorkspaceTextFile,
   type MuseApprovalItem,
   type MuseConnectorItem,
+  type MuseConnectorPermissionMode,
+  type MuseConnectorPermissions,
+  type MuseCredentialEntry,
   type MuseFeedItem,
   type MuseIdeaCard,
   type MuseOverviewSnapshot,
@@ -88,7 +103,6 @@ import {
   SparklesIcon,
 } from './Icons';
 import { useMuseLiveAvatarAsset } from './MuseLiveAvatar';
-import { PlatformIconTile } from './PlatformIcons';
 import { Sheet } from './Sheet';
 
 export type MuseWorkspaceTab = 'artifacts' | 'files' | 'ideas' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more';
@@ -109,6 +123,7 @@ type ReaderState = {
   text?: string;
   error?: string;
   sizeBytes?: number;
+  isBinary?: boolean;
 };
 
 function formatFileSize(bytes?: number): string {
@@ -211,6 +226,8 @@ export function MuseWorkspaceSheet({
   const nativeBinding = bot?.nativeBinding;
   const accountId = nativeBinding?.provider === 'muse' ? nativeBinding.accountId : '';
   const botId = bot?.id || '';
+  const rawSessionId = thread?.sessionId || nativeBinding?.sessionId || '';
+  const sessionId = rawSessionId && rawSessionId !== 'muse:auto' ? rawSessionId : undefined;
 
   const [tab, setTab] = useState<MuseWorkspaceTab>(initialTab);
   const [overview, setOverview] = useState<MuseOverviewSnapshot | null>(null);
@@ -246,9 +263,20 @@ export function MuseWorkspaceSheet({
   const [approvals, setApprovals] = useState<MuseApprovalItem[]>([]);
   const [permissions, setPermissions] = useState<MusePermissionItem[]>([]);
   const [connectors, setConnectors] = useState<MuseConnectorItem[]>([]);
+  const [credentialsList, setCredentialsList] = useState<MuseCredentialEntry[]>([]);
   const [permissionsLoading, setPermissionsLoading] = useState(false);
   const [permissionsError, setPermissionsError] = useState('');
   const [permBusyId, setPermBusyId] = useState('');
+  const [connectorFilter, setConnectorFilter] = useState<'all' | 'connected'>('all');
+  const [connectorSearch, setConnectorSearch] = useState('');
+  const [connectorSearching, setConnectorSearching] = useState(false);
+  const [connectorBusyId, setConnectorBusyId] = useState('');
+  const [pendingOAuthConnector, setPendingOAuthConnector] = useState<{ id: string; name: string } | null>(null);
+  const [apiKeyPrompt, setApiKeyPrompt] = useState<{ id: string; provider: string; name: string } | null>(null);
+  const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [expandedPermConnectorId, setExpandedPermConnectorId] = useState('');
+  const [connectorPermsMap, setConnectorPermsMap] = useState<Record<string, MuseConnectorPermissions>>({});
+  const [connectorPermBusyKey, setConnectorPermBusyKey] = useState('');
 
   const [sharedAgents, setSharedAgents] = useState<MuseSharedAgentSummary[]>([]);
   const [podcasts, setPodcasts] = useState<MusePodcastEpisode[]>([]);
@@ -289,6 +317,21 @@ export function MuseWorkspaceSheet({
   const liveAvatarAsset = useMuseLiveAvatarAsset(accountId);
 
   const scopeRef = useRef(0);
+
+  const renderErrorBanner = (message: string, onRetry?: () => void) => (
+    <View style={styles.errorCard}>
+      <Text accessibilityRole="alert" style={[styles.errorText, { flex: 1 }]}>{message}</Text>
+      {onRetry ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={onRetry}
+          style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.smallPillText}>{t('重试')}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
 
   const chatArtifacts = useMemo<MuseWorkspaceFile[]>(() => {
     const map = new Map<string, MuseWorkspaceFile>();
@@ -398,14 +441,16 @@ export function MuseWorkspaceSheet({
     setPermissionsLoading(true);
     setPermissionsError('');
     try {
-      const [data, pending] = await Promise.all([
+      const [data, pending, creds] = await Promise.all([
         listMusePermissionsAndConnectors(accountId),
         listMuseApprovals(accountId).catch(() => []),
+        listMuseCredentials(accountId).catch(() => []),
       ]);
       if (scopeRef.current === token) {
         setPermissions(data.permissions);
         setConnectors(data.connectors);
         setApprovals(pending);
+        setCredentialsList(creds);
       }
     } catch (err) {
       if (scopeRef.current === token) {
@@ -415,6 +460,166 @@ export function MuseWorkspaceSheet({
       if (scopeRef.current === token) setPermissionsLoading(false);
     }
   }, [accountId]);
+
+  const handleSearchConnectors = useCallback(async (queryText: string) => {
+    if (!accountId) return;
+    setConnectorSearching(true);
+    setPermissionsError('');
+    try {
+      const rows = await listMuseConnectors(accountId, queryText.trim() ? { q: queryText.trim(), limit: 50 } : { surface: 'settings' });
+      setConnectors(rows);
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('搜索 Muse 连接器失败。'));
+    } finally {
+      setConnectorSearching(false);
+    }
+  }, [accountId]);
+
+  const handleConnectConnector = useCallback(async (conn: MuseConnectorItem) => {
+    if (!accountId || connectorBusyId) return;
+    setConnectorBusyId(conn.id);
+    setPermissionsError('');
+    setApiKeyPrompt(null);
+    setApiKeyDraft('');
+    try {
+      const action = await getMuseConnectorConnectInfo(accountId, conn.id, sessionId);
+      if (action.type === 'oauth' || action.type === 'foa_auth') {
+        if (action.url) {
+          setPendingOAuthConnector({ id: conn.id, name: conn.name });
+          await Linking.openURL(action.url);
+        } else {
+          Alert.alert(t('需要网页授权'), t('请在 muse.ai 设置中完成「{0}」授权。', { '0': conn.name }));
+        }
+        return;
+      }
+      if (action.type === 'api_key') {
+        setApiKeyPrompt({ id: conn.id, provider: action.provider || conn.id, name: conn.name });
+        return;
+      }
+      if (action.type === 'consent_only') {
+        await connectMuseConnectorConsent(accountId, conn.id, sessionId);
+        await loadPermissions();
+        return;
+      }
+      if (action.url) {
+        setPendingOAuthConnector({ id: conn.id, name: conn.name });
+        await Linking.openURL(action.url);
+        return;
+      }
+      Alert.alert(t('暂不支持一键授权'), t('该连接器（{0}）暂需在网页端配置后同步。', { '0': conn.name }));
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('发起连接器授权失败。'));
+    } finally {
+      setConnectorBusyId('');
+    }
+  }, [accountId, connectorBusyId, loadPermissions, sessionId]);
+
+  const handleReconnectConnector = useCallback(async (conn: MuseConnectorItem) => {
+    if (!accountId || connectorBusyId) return;
+    setConnectorBusyId(conn.id);
+    setPermissionsError('');
+    try {
+      const { linkUrl } = await reconnectMuseConnector(accountId, conn.id, sessionId);
+      if (linkUrl) {
+        setPendingOAuthConnector({ id: conn.id, name: conn.name });
+        await Linking.openURL(linkUrl);
+      } else {
+        await handleConnectConnector(conn);
+      }
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('重新授权连接器失败。'));
+    } finally {
+      setConnectorBusyId('');
+    }
+  }, [accountId, connectorBusyId, handleConnectConnector, sessionId]);
+
+  const handleDisconnectConnector = useCallback((conn: MuseConnectorItem) => {
+    if (!accountId || connectorBusyId) return;
+    Alert.alert(
+      t('断开连接器'),
+      t('确定要断开「{0}」连接器授权吗？', { '0': conn.name }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('断开'),
+          style: 'destructive',
+          onPress: () => {
+            setConnectorBusyId(conn.id);
+            setPermissionsError('');
+            void disconnectMuseConnector(accountId, conn.id, sessionId)
+              .then(async () => {
+                if (expandedPermConnectorId === conn.id) setExpandedPermConnectorId('');
+                await loadPermissions();
+              })
+              .catch(err => setPermissionsError(err instanceof Error ? err.message : t('断开 Muse 连接器失败。')))
+              .finally(() => setConnectorBusyId(''));
+          },
+        },
+      ],
+    );
+  }, [accountId, connectorBusyId, expandedPermConnectorId, loadPermissions, sessionId]);
+
+  const handleToggleConnectorPerms = useCallback(async (conn: MuseConnectorItem) => {
+    if (!accountId) return;
+    if (expandedPermConnectorId === conn.id) {
+      setExpandedPermConnectorId('');
+      return;
+    }
+    setExpandedPermConnectorId(conn.id);
+    setConnectorBusyId(conn.id);
+    setPermissionsError('');
+    try {
+      const perms = await getMuseConnectorPermissions(accountId, conn.id);
+      setConnectorPermsMap(prev => ({ ...prev, [conn.id]: perms }));
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('读取连接器权限失败。'));
+    } finally {
+      setConnectorBusyId('');
+    }
+  }, [accountId, expandedPermConnectorId]);
+
+  const handleChangeConnectorPermMode = useCallback(async (connectorId: string, methodKey: string, mode: MuseConnectorPermissionMode) => {
+    if (!accountId) return;
+    const busyKey = `${connectorId}:${methodKey}:${mode}`;
+    setConnectorPermBusyKey(busyKey);
+    setPermissionsError('');
+    try {
+      const updated = await updateMuseConnectorPermission(accountId, connectorId, methodKey, mode);
+      setConnectorPermsMap(prev => ({ ...prev, [connectorId]: updated.sections.length > 0 ? updated : prev[connectorId] }));
+      if (updated.sections.length === 0) {
+        const refreshed = await getMuseConnectorPermissions(accountId, connectorId);
+        setConnectorPermsMap(prev => ({ ...prev, [connectorId]: refreshed }));
+      }
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('更新连接器权限失败。'));
+    } finally {
+      setConnectorPermBusyKey('');
+    }
+  }, [accountId]);
+
+  const handleResetConnectorPerms = useCallback(async (connectorId: string) => {
+    if (!accountId) return;
+    setConnectorBusyId(connectorId);
+    setPermissionsError('');
+    try {
+      await resetMuseConnectorPermissions(accountId, connectorId);
+      const refreshed = await getMuseConnectorPermissions(accountId, connectorId);
+      setConnectorPermsMap(prev => ({ ...prev, [connectorId]: refreshed }));
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('重置连接器权限失败。'));
+    } finally {
+      setConnectorBusyId('');
+    }
+  }, [accountId]);
+
+  const filteredConnectors = useMemo(() => {
+    const q = connectorSearch.trim().toLowerCase();
+    return connectors.filter(conn => {
+      if (connectorFilter === 'connected' && !conn.connected && !conn.needsReauth) return false;
+      if (!q) return true;
+      return `${conn.name} ${conn.category || ''} ${conn.kind || ''} ${conn.description || ''}`.toLowerCase().includes(q);
+    });
+  }, [connectorFilter, connectorSearch, connectors]);
 
   const loadMoreDetails = useCallback(async () => {
     if (!accountId) return;
@@ -570,7 +775,7 @@ export function MuseWorkspaceSheet({
         loading: false,
         text: loaded.text,
         sizeBytes: loaded.sizeBytes,
-        ...(!loaded.text && loaded.sizeBytes ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。') } : {}),
+        ...(!loaded.text && loaded.sizeBytes ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。'), isBinary: true } : {}),
       });
     } catch (err) {
       if (scopeRef.current === token) {
@@ -596,6 +801,10 @@ export function MuseWorkspaceSheet({
       setRenameEntryTarget(null);
       setRenameSessionId('');
       setCopiedNotice(false);
+      setPendingOAuthConnector(null);
+      setApiKeyPrompt(null);
+      setApiKeyDraft('');
+      setExpandedPermConnectorId('');
       return;
     }
     setTab(initialTab);
@@ -609,6 +818,10 @@ export function MuseWorkspaceSheet({
     setRenameSessionId('');
     setMemoryNotice('');
     setCopiedNotice(false);
+    setPendingOAuthConnector(null);
+    setApiKeyPrompt(null);
+    setApiKeyDraft('');
+    setExpandedPermConnectorId('');
     void loadOverview();
     if (initialTab === 'artifacts') void loadArtifacts();
     else if (initialTab === 'files') void loadFilesDir(dirPath);
@@ -798,7 +1011,7 @@ export function MuseWorkspaceSheet({
             color={bot?.color ?? '#2563eb'}
             provider="muse"
             accountId={accountId}
-            avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || 'muse-live'}
+            avatarStyle={(bot?.avatarStyle || nativeBinding?.avatarStyle) === 'bloub' ? 'bloub' : 'muse-live'}
             size={44}
             animated
             ringColor={C.cardRaised}
@@ -994,7 +1207,7 @@ export function MuseWorkspaceSheet({
               </View>
               <Text numberOfLines={1} style={styles.readerPath}>{reader.path}</Text>
             </View>
-            {saveError ? <Text style={styles.errorText}>{saveError}</Text> : null}
+            {saveError ? renderErrorBanner(saveError) : null}
             {reader.loading ? (
               <View style={styles.emptyCard}>
                 <ActivityIndicator size="small" color={C.text} />
@@ -1002,7 +1215,16 @@ export function MuseWorkspaceSheet({
               </View>
             ) : reader.error ? (
               <View style={styles.emptyCard}>
-                <Text style={styles.errorText}>{reader.error}</Text>
+                <Text accessibilityRole="alert" style={styles.errorText}>{reader.error}</Text>
+                {reader.path && !reader.isBinary ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void openFilePreview({ path: reader.path, name: reader.name, mimeType: reader.mimeType })}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillText}>{t('重试')}</Text>
+                  </Pressable>
+                ) : null}
               </View>
             ) : editingFile ? (
               <TextInput
@@ -1123,7 +1345,7 @@ export function MuseWorkspaceSheet({
                 <Text style={styles.mutedText}>{t('正在检索对话、文件与长期记忆…')}</Text>
               </View>
             ) : searchError ? (
-              <Text style={styles.errorText}>{searchError}</Text>
+              renderErrorBanner(searchError, () => void runGlobalSearch())
             ) : searchResults && searchResults.files.length === 0 && searchResults.chats.length === 0 && searchResults.memories.length === 0 ? (
               <View style={styles.emptyCard}>
                 <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.files}16` }]}>
@@ -1225,7 +1447,7 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.mutedText}>{t('正在扫描 Muse 产物…')}</Text>
                   </View>
                 ) : null}
-                {artifactsError ? <Text style={styles.errorText}>{artifactsError}</Text> : null}
+                {artifactsError ? renderErrorBanner(artifactsError, () => void loadArtifacts()) : null}
                 {!artifactsLoading && combinedArtifacts.length === 0 ? (
                   <View style={styles.emptyCard}>
                     <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.artifacts}18` }]}>
@@ -1403,7 +1625,7 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.mutedText}>{t('正在读取目录…')}</Text>
                   </View>
                 ) : filesError ? (
-                  <Text style={styles.errorText}>{filesError}</Text>
+                  renderErrorBanner(filesError, () => void loadFilesDir(dirPath))
                 ) : files.length === 0 ? (
                   <View style={styles.emptyCard}>
                     <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.files}18` }]}>
@@ -1479,7 +1701,7 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.mutedText}>{t('正在加载 Muse 点子灵感…')}</Text>
                   </View>
                 ) : ideasError ? (
-                  <Text style={styles.errorText}>{ideasError}</Text>
+                  renderErrorBanner(ideasError, () => void loadIdeas())
                 ) : ideas.length === 0 ? (
                   <View style={styles.emptyCard}>
                     <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.ideas}18` }]}>
@@ -1544,7 +1766,7 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.mutedText}>{t('正在加载 Muse 动态…')}</Text>
                   </View>
                 ) : feedError ? (
-                  <Text style={styles.errorText}>{feedError}</Text>
+                  renderErrorBanner(feedError, () => void loadFeed())
                 ) : feedItems.length === 0 ? (
                   <View style={styles.emptyCard}>
                     <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.feed}18` }]}>
@@ -1596,7 +1818,7 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.mutedText}>{t('正在检查权限与连接器…')}</Text>
                   </View>
                 ) : permissionsError ? (
-                  <Text style={styles.errorText}>{permissionsError}</Text>
+                  renderErrorBanner(permissionsError, () => void loadPermissions())
                 ) : (
                   <>
                     {approvals.length > 0 ? (
@@ -1689,36 +1911,298 @@ export function MuseWorkspaceSheet({
                       ))
                     )}
 
-                    <View style={[styles.sectionTitleGroup, { marginTop: 6 }]}>
-                      <Text style={styles.sectionLabel}>{t('自定义连接器')}</Text>
-                      <View style={styles.countPill}><Text style={styles.countPillText}>{connectors.length}</Text></View>
-                    </View>
-                    {connectors.length === 0 ? (
-                      <View style={styles.emptyInlineCard}>
-                        <Text style={styles.mutedText}>{t('暂未配置自定义连接器。')}</Text>
+                    <View testID="muse-connectors-panel" style={{ gap: 8, marginTop: 6 }}>
+                      <View style={styles.sectionBar}>
+                        <View style={styles.sectionTitleGroup}>
+                          <Text style={styles.sectionLabel}>{t('连接器')}</Text>
+                          <View style={styles.countPill}><Text style={styles.countPillText}>{filteredConnectors.length}</Text></View>
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          <Pressable
+                            onPress={() => setConnectorFilter('all')}
+                            style={({ pressed }) => [styles.tinyBtn, connectorFilter === 'all' && styles.tinyBtnOn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('全部连接器')}</Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => setConnectorFilter('connected')}
+                            style={({ pressed }) => [styles.tinyBtn, connectorFilter === 'connected' && styles.tinyBtnOn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('已连接')}</Text>
+                          </Pressable>
+                        </View>
                       </View>
-                    ) : (
-                      connectors.map(conn => (
-                        <View key={conn.id} style={styles.itemRow}>
-                          <View style={[styles.itemIcon, { backgroundColor: conn.connected ? '#10b98118' : C.field }]}>
-                            <SparklesIcon size={15} color={conn.connected ? '#10b981' : INK.quiet} />
-                          </View>
-                          <View style={styles.itemCopy}>
-                            <Text numberOfLines={1} style={styles.itemTitle}>{conn.name}</Text>
-                            {conn.description || conn.kind ? (
-                              <Text numberOfLines={1} style={styles.itemSub}>
-                                {[conn.kind, conn.description].filter(Boolean).join(' · ')}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <View style={[styles.kindBadge, conn.connected && { backgroundColor: '#10b98118' }]}>
-                            <Text style={[styles.kindBadgeText, conn.connected && { color: '#10b981' }]}>
-                              {conn.connected ? t('已连接') : t('未连接')}
-                            </Text>
+
+                      <View style={styles.searchBarRow}>
+                        <SearchIcon size={14} color={INK.quiet} />
+                        <TextInput
+                          testID="muse-connector-search"
+                          value={connectorSearch}
+                          onChangeText={setConnectorSearch}
+                          placeholder={t('搜索连接器（如 Gmail、GitHub、Notion）')}
+                          placeholderTextColor={INK.meta}
+                          returnKeyType="search"
+                          onSubmitEditing={() => void handleSearchConnectors(connectorSearch)}
+                          style={styles.searchInput}
+                        />
+                        {connectorSearch.trim() ? (
+                          <Pressable
+                            onPress={() => {
+                              setConnectorSearch('');
+                              void handleSearchConnectors('');
+                            }}
+                            style={styles.searchClearBtn}
+                          >
+                            <Text style={{ color: INK.quiet, fontSize: 11 }}>✕</Text>
+                          </Pressable>
+                        ) : null}
+                        <Pressable
+                          disabled={connectorSearching}
+                          onPress={() => void handleSearchConnectors(connectorSearch)}
+                          style={({ pressed }) => [styles.searchGoBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.searchGoText}>{connectorSearching ? t('搜索中…') : t('搜索')}</Text>
+                        </Pressable>
+                      </View>
+
+                      {pendingOAuthConnector ? (
+                        <View testID="muse-connector-oauth-banner" style={styles.approvalCard}>
+                          <Text style={styles.itemTitle}>
+                            {t('正在网页完成「{0}」授权', { '0': pendingOAuthConnector.name })}
+                          </Text>
+                          <Text style={styles.itemSub}>
+                            {t('请在打开的授权页确认登录并返回 App 后点击下方刷新。')}
+                          </Text>
+                          <View style={styles.taskBtns}>
+                            <Pressable
+                              onPress={() => setPendingOAuthConnector(null)}
+                              style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.tinyBtnText}>{t('关闭')}</Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() => {
+                                const targetId = pendingOAuthConnector.id;
+                                setPendingOAuthConnector(null);
+                                void getMuseConnectorDetail(accountId, targetId, sessionId).finally(() => void loadPermissions());
+                              }}
+                              style={({ pressed }) => [styles.approvePillBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.approvePillText}>{t('已完成授权，刷新状态')}</Text>
+                            </Pressable>
                           </View>
                         </View>
-                      ))
-                    )}
+                      ) : null}
+
+                      {apiKeyPrompt ? (
+                        <View testID="muse-connector-apikey-box" style={styles.taskCard}>
+                          <Text style={styles.itemTitle}>
+                            {t('配置「{0}」API Key', { '0': apiKeyPrompt.name })}
+                          </Text>
+                          <TextInput
+                            value={apiKeyDraft}
+                            onChangeText={setApiKeyDraft}
+                            placeholder={t('粘贴该服务的 API Key 或访问令牌')}
+                            placeholderTextColor={INK.meta}
+                            secureTextEntry
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                          />
+                          <View style={styles.taskBtns}>
+                            <Pressable
+                              onPress={() => {
+                                setApiKeyPrompt(null);
+                                setApiKeyDraft('');
+                              }}
+                              style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.tinyBtnText}>{t('取消')}</Text>
+                            </Pressable>
+                            <Pressable
+                              disabled={connectorBusyId === apiKeyPrompt.id}
+                              onPress={() => {
+                                const target = apiKeyPrompt;
+                                setConnectorBusyId(target.id);
+                                void connectMuseConnectorApiKey(accountId, target.provider, apiKeyDraft, sessionId)
+                                  .then(async () => {
+                                    setApiKeyPrompt(null);
+                                    setApiKeyDraft('');
+                                    await loadPermissions();
+                                  })
+                                  .catch(err => setPermissionsError(err instanceof Error ? err.message : t('提交 API Key 失败。')))
+                                  .finally(() => setConnectorBusyId(''));
+                              }}
+                              style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.primaryPillText}>{t('保存连接')}</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      ) : null}
+
+                      {filteredConnectors.length === 0 ? (
+                        <View style={styles.emptyInlineCard}>
+                          <Text style={styles.mutedText}>
+                            {connectorFilter === 'connected' ? t('暂无已连接的 Muse 连接器，可切换至「全部连接器」进行授权。') : t('暂无匹配的 Muse 连接器。')}
+                          </Text>
+                        </View>
+                      ) : (
+                        filteredConnectors.map(conn => {
+                          const isBusy = connectorBusyId === conn.id;
+                          const isPermsExpanded = expandedPermConnectorId === conn.id;
+                          const permsData = connectorPermsMap[conn.id];
+                          const statusBadgeBg = conn.needsReauth ? '#f59e0b18' : conn.connected ? '#10b98118' : C.field;
+                          const statusBadgeColor = conn.needsReauth ? '#d97706' : conn.connected ? '#10b981' : INK.quiet;
+                          const statusLabel = conn.state === 'coming_soon'
+                            ? t('即将推出')
+                            : conn.needsReauth
+                              ? t('需重新授权')
+                              : conn.connected
+                                ? t('已连接')
+                                : t('未连接');
+                          return (
+                            <View key={conn.id} style={styles.taskCard}>
+                              <View style={styles.subItemRow}>
+                                <View style={[styles.itemIcon, { backgroundColor: statusBadgeBg }]}>
+                                  <SparklesIcon size={15} color={statusBadgeColor} />
+                                </View>
+                                <View style={styles.itemCopy}>
+                                  <Text numberOfLines={1} style={styles.itemTitle}>{conn.name}</Text>
+                                  {conn.category || conn.kind || conn.description ? (
+                                    <Text numberOfLines={2} style={styles.itemSub}>
+                                      {[conn.category, conn.kind, conn.description].filter(Boolean).join(' · ')}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                <View style={[styles.kindBadge, { backgroundColor: statusBadgeBg }]}>
+                                  <Text style={[styles.kindBadgeText, { color: statusBadgeColor }]}>{statusLabel}</Text>
+                                </View>
+                              </View>
+                              <View style={styles.taskBtns}>
+                                {conn.needsReauth ? (
+                                  <Pressable
+                                    testID={`muse-connector-reconnect-${conn.id}`}
+                                    disabled={isBusy}
+                                    onPress={() => void handleReconnectConnector(conn)}
+                                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                                  >
+                                    <Text style={styles.smallPillText}>{t('重新授权')}</Text>
+                                  </Pressable>
+                                ) : !conn.connected && conn.state !== 'coming_soon' ? (
+                                  <Pressable
+                                    testID={`muse-connector-connect-${conn.id}`}
+                                    disabled={isBusy}
+                                    onPress={() => void handleConnectConnector(conn)}
+                                    style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                                  >
+                                    <Text style={styles.primaryPillText}>{isBusy ? t('连接中…') : t('连接')}</Text>
+                                  </Pressable>
+                                ) : null}
+                                {conn.connected ? (
+                                  <>
+                                    <Pressable
+                                      testID={`muse-connector-perms-${conn.id}`}
+                                      disabled={isBusy}
+                                      onPress={() => void handleToggleConnectorPerms(conn)}
+                                      style={({ pressed }) => [styles.tinyBtn, isPermsExpanded && styles.tinyBtnOn, pressed && styles.pressed]}
+                                    >
+                                      <Text style={styles.tinyBtnText}>{isPermsExpanded ? t('收起权限') : t('权限')}</Text>
+                                    </Pressable>
+                                    {conn.managementKind !== 'policy_only' ? (
+                                      <Pressable
+                                        testID={`muse-connector-disconnect-${conn.id}`}
+                                        disabled={isBusy}
+                                        onPress={() => handleDisconnectConnector(conn)}
+                                        style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
+                                      >
+                                        <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('断开')}</Text>
+                                      </Pressable>
+                                    ) : null}
+                                  </>
+                                ) : null}
+                              </View>
+                              {isPermsExpanded ? (
+                                <View style={[styles.promptBox, { gap: 8 }]}>
+                                  {!permsData ? (
+                                    <ActivityIndicator size="small" color={TAB_ACCENTS.permissions} />
+                                  ) : permsData.sections.length === 0 ? (
+                                    <Text style={styles.mutedText}>{t('该连接器暂无可单独配置的方法级权限。')}</Text>
+                                  ) : (
+                                    <>
+                                      {permsData.sections.map((sec, sIdx) => (
+                                        <View key={`${conn.id}:sec:${sIdx}`} style={{ gap: 6 }}>
+                                          {sec.label ? <Text style={styles.sectionLabel}>{sec.label}</Text> : null}
+                                          {sec.groups.map((grp, gIdx) => (
+                                            <View key={`${conn.id}:grp:${gIdx}`} style={{ gap: 4 }}>
+                                              {grp.label ? <Text style={styles.itemSub}>{grp.label}</Text> : null}
+                                              {grp.methods.map(mtd => (
+                                                <View key={mtd.key} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingVertical: 2 }}>
+                                                  <Text numberOfLines={2} style={[styles.itemSub, { flex: 1, color: C.text }]}>{mtd.label}</Text>
+                                                  <View style={{ flexDirection: 'row', gap: 4 }}>
+                                                    {(['allow', 'ask', 'deny'] as MuseConnectorPermissionMode[]).map(mode => {
+                                                      const active = mtd.mode === mode;
+                                                      const busy = connectorPermBusyKey === `${conn.id}:${mtd.key}:${mode}`;
+                                                      const modeText = mode === 'allow' ? t('允许') : mode === 'ask' ? t('请求') : t('拒绝');
+                                                      return (
+                                                        <Pressable
+                                                          key={mode}
+                                                          disabled={busy}
+                                                          onPress={() => void handleChangeConnectorPermMode(conn.id, mtd.key, mode)}
+                                                          style={({ pressed }) => [styles.tinyBtn, active && styles.tinyBtnOn, pressed && styles.pressed]}
+                                                        >
+                                                          <Text style={[styles.tinyBtnText, active && { color: '#10b981', fontWeight: '700' }]}>
+                                                            {modeText}
+                                                          </Text>
+                                                        </Pressable>
+                                                      );
+                                                    })}
+                                                  </View>
+                                                </View>
+                                              ))}
+                                            </View>
+                                          ))}
+                                        </View>
+                                      ))}
+                                      <View style={styles.taskBtns}>
+                                        <Pressable
+                                          onPress={() => void handleResetConnectorPerms(conn.id)}
+                                          style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                                        >
+                                          <Text style={styles.tinyBtnText}>{t('重置为默认')}</Text>
+                                        </Pressable>
+                                      </View>
+                                    </>
+                                  )}
+                                </View>
+                              ) : null}
+                            </View>
+                          );
+                        })
+                      )}
+
+                      {credentialsList.length > 0 ? (
+                        <View style={{ gap: 6, marginTop: 4 }}>
+                          <View style={styles.sectionTitleGroup}>
+                            <Text style={styles.sectionLabel}>{t('安全存储凭据')}</Text>
+                            <View style={styles.countPill}><Text style={styles.countPillText}>{credentialsList.length}</Text></View>
+                          </View>
+                          {credentialsList.map((cred, idx) => (
+                            <View key={`${cred.name}:${idx}`} style={styles.itemRow}>
+                              <View style={[styles.itemIcon, { backgroundColor: `${TAB_ACCENTS.permissions}18` }]}>
+                                <ShieldIcon size={14} color={TAB_ACCENTS.permissions} />
+                              </View>
+                              <View style={styles.itemCopy}>
+                                <Text numberOfLines={1} style={styles.itemTitle}>{cred.name}</Text>
+                                {cred.domains.length > 0 ? (
+                                  <Text numberOfLines={1} style={styles.itemSub}>{cred.domains.join(', ')}</Text>
+                                ) : null}
+                              </View>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
+                    </View>
                     <View style={[styles.taskBtns, { marginTop: 4 }]}>
                       <Pressable
                         onPress={() => void loadPermissions()}
@@ -1767,7 +2251,7 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.smallPillText}>{t('新建分会话')}</Text>
                   </Pressable>
                 </View>
-                {sessionsError ? <Text style={styles.errorText}>{sessionsError}</Text> : null}
+                {sessionsError ? renderErrorBanner(sessionsError, () => void loadSessions(true)) : null}
                 {renameSessionId ? (
                   <View style={styles.inlineFormRow}>
                     <TextInput
@@ -1908,7 +2392,7 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.mutedText}>{t('正在读取 Muse 定时任务…')}</Text>
                   </View>
                 ) : tasksError ? (
-                  <Text style={styles.errorText}>{tasksError}</Text>
+                  renderErrorBanner(tasksError, () => void loadTasks())
                 ) : (
                   <>
                     <View style={styles.sectionBar}>
@@ -2050,7 +2534,8 @@ export function MuseWorkspaceSheet({
             {tab === 'more' ? (
               <>
                 {bot && nativeBinding ? (() => {
-                  const currentAvatarStyle = bot.avatarStyle || nativeBinding.avatarStyle || 'muse-live';
+                  const rawAvatarStyle = bot.avatarStyle || nativeBinding.avatarStyle;
+                  const currentAvatarStyle: 'muse-live' | 'bloub' = rawAvatarStyle === 'bloub' ? 'bloub' : 'muse-live';
                   return (
                   <View style={styles.detailCard} testID="muse-avatar-style-card">
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -2068,8 +2553,8 @@ export function MuseWorkspaceSheet({
                         <Text style={styles.itemTitle}>{t('Muse 形象显示')}</Text>
                         <Text style={styles.itemSub}>
                           {liveAvatarAsset.hasCustomAvatar
-                            ? t('已同步网页自定义会动形象，可随时切换图标或 Bloub。')
-                            : t('使用官方原版会动卡通形象，可随时切换图标或 Bloub。')}
+                            ? t('已同步网页自定义 Muse 形象，可随时切换为 Bloub。')
+                            : t('使用官方原版 Muse 形象，可随时切换为 Bloub。')}
                         </Text>
                       </View>
                     </View>
@@ -2086,23 +2571,7 @@ export function MuseWorkspaceSheet({
                         ]}
                       >
                         <Text style={[styles.avatarToggleText, currentAvatarStyle === 'muse-live' && styles.avatarToggleTextOn]}>
-                          {t('会动卡通形象')}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        testID="muse-sheet-avatar-brand"
-                        onPress={() => {
-                          void Haptics.selectionAsync?.().catch(() => undefined);
-                          if (typeof updateBot === 'function') void updateBot(bot.id, { avatarStyle: 'brand' });
-                        }}
-                        style={[
-                          styles.avatarToggleBtn,
-                          currentAvatarStyle === 'brand' && styles.avatarToggleBtnOn,
-                        ]}
-                      >
-                        <PlatformIconTile kind="muse" size={14} ringColor={C.field} />
-                        <Text style={[styles.avatarToggleText, currentAvatarStyle === 'brand' && styles.avatarToggleTextOn]}>
-                          {t('Muse 图标')}
+                          {t('Muse 形象')}
                         </Text>
                       </Pressable>
                       <Pressable
@@ -2606,6 +3075,18 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   mutedText: { color: INK.quiet, fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
   errorText: { color: C.red, fontSize: 12, lineHeight: 17 },
+  errorCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: `${C.red}12`,
+    borderWidth: 1,
+    borderColor: `${C.red}38`,
+  },
   itemRow: {
     flexDirection: 'row',
     alignItems: 'center',

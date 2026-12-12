@@ -52,3 +52,33 @@ test('group reply taps open only the matching host-owned member session', async 
   await tap({ ...group, botId: 'removed', requestId: 'removed' });
   assert.equal(calls.length, 1);
 });
+
+test('native Muse and Cue reply notifications navigate to chat even while Hermes bridge is offline', async () => {
+  const calls = [];
+  const museNotice = {
+    kind: 'hermes-reply',
+    host: 'native:muse',
+    botId: 'native:muse:acc1',
+    threadId: 'bot:native:muse:acc1',
+    sessionId: 'muse-sess-1',
+    requestId: 'req-muse-1',
+    name: 'Muse',
+  };
+  harness.setStore({
+    connection: { status: 'offline', url: '' },
+    threads: [{ id: 'bot:native:muse:acc1', kind: 'bot', botId: 'native:muse:acc1', sessionId: 'muse-sess-1', name: 'Muse' }],
+  });
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(ReplyNotificationRouter, {
+      navigation: { isReady: () => true, navigate: (...args) => calls.push(args) },
+      ready: true,
+    }));
+  });
+  trees.add(tree);
+  await act(async () => harness.notificationCalls.listener({
+    actionIdentifier: 'default',
+    notification: { request: { content: { data: museNotice } } },
+  }));
+  assert.deepEqual(calls, [['Chat', { threadId: 'bot:native:muse:acc1' }]]);
+});

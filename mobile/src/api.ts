@@ -309,22 +309,51 @@ export function createBridgeClient(rawBase: string, token: string) {
   const auth = { Authorization: `Bearer ${token}` };
 
   async function request<T>(path: string, init: RequestInit = {}, timeout = 30000): Promise<T> {
-    return withTimeout(async (signal) => {
-      let response: Response;
+    const method = (init.method || 'GET').toUpperCase();
+    const retryable = method === 'GET' && !path.startsWith('/v1/native-relay/poll');
+    const maxAttempts = retryable ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let shouldRetry = false;
+      let retryWait = false;
       try {
-        response = await fetch(`${root}${path}`, {
-          ...init,
-          signal,
-          headers: { Accept: 'application/json', ...auth, ...(init.headers ?? {}) },
-        });
+        return await withTimeout(async (signal) => {
+          let response: Response;
+          try {
+            response = await fetch(`${root}${path}`, {
+              ...init,
+              signal,
+              headers: { Accept: 'application/json', ...auth, ...(init.headers ?? {}) },
+            });
+          } catch (error) {
+            if (error instanceof BridgeError) throw error;
+            if ((error as Error)?.name === 'AbortError') throw error;
+            if (attempt + 1 < maxAttempts) {
+              shouldRetry = true;
+              retryWait = true;
+            }
+            throw new BridgeError(t("桥接服务未响应。"), 'unreachable');
+          }
+          if (!response.ok) {
+            if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt + 1 < maxAttempts) {
+              shouldRetry = true;
+              retryWait = true;
+            }
+            throw await readError(response, t("桥接服务返回 HTTP {0}", {"0": response.status}));
+          }
+          if (response.status === 204) return {} as T;
+          return (await response.json()) as T;
+        }, timeout);
       } catch (error) {
-        if (error instanceof BridgeError) throw error;
-        throw new BridgeError(t("桥接服务未响应。"), 'unreachable');
+        if (shouldRetry && attempt + 1 < maxAttempts) {
+          if (retryWait) {
+            await new Promise(resolve => setTimeout(resolve, 400));
+          }
+          continue;
+        }
+        throw error;
       }
-      if (!response.ok) throw await readError(response, t("桥接服务返回 HTTP {0}", {"0": response.status}));
-      if (response.status === 204) return {} as T;
-      return (await response.json()) as T;
-    }, timeout);
+    }
+    throw new BridgeError(t("桥接服务未响应。"), 'unreachable');
   }
 
   const bot = (id: string) => encodeURIComponent(id);

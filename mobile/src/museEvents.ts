@@ -167,7 +167,7 @@ function normalizeNativeCompareText(text: string): string {
  * messages already sent/replied in the current session, while preserving local errors,
  * notices, and unsynced in-flight turns.
  */
-export function mergeNativeHistoryMessages<T extends { id: string; from: string; text: string; failed?: boolean; notice?: boolean; kind?: string; attachment?: { name?: string } }>(
+export function mergeNativeHistoryMessages<T extends { id: string; from: string; text: string; failed?: boolean; notice?: boolean; kind?: string; createdAt?: number; attachment?: { name?: string } }>(
   history: T[],
   existing: T[],
   historyPrefix: 'muse-history:' | 'cue-history:',
@@ -177,11 +177,24 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
   // Build multiset counts from the tail of cloud history so repeated identical prompts
   // (e.g., two separate "ok" messages) only deduplicate as many times as history contains them.
   const counts = new Map<string, number>();
+  let lastHistoryAssistantCreatedAt = 0;
   for (const row of history) {
+    if (row.from !== 'user' && !row.failed && !row.notice && typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)) {
+      if (row.createdAt > lastHistoryAssistantCreatedAt) lastHistoryAssistantCreatedAt = row.createdAt;
+    }
     const norm = normalizeNativeCompareText(row.text);
     if (!norm) continue;
     const key = `${row.from}::${norm}`;
     counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  let lastLiveSuccessIdx = -1;
+  let lastFailedIdx = -1;
+  for (let i = 0; i < live.length; i += 1) {
+    const item = live[i];
+    if (item.failed) lastFailedIdx = i;
+    else if (item.from !== 'user' && !item.notice && normalizeNativeCompareText(item.text).length > 0) {
+      lastLiveSuccessIdx = i;
+    }
   }
   const remainingLive: T[] = [];
   const recentHistoryByFrom = new Map<string, string[]>();
@@ -192,8 +205,25 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
     list.push(hNorm);
     recentHistoryByFrom.set(h.from, list);
   }
-  for (const row of live) {
-    if (row.notice || row.failed) {
+  for (let i = 0; i < live.length; i += 1) {
+    const row = live[i];
+    if (row.notice) {
+      remainingLive.push(row);
+      continue;
+    }
+    if (row.failed) {
+      // Drop stale failure bubbles once a newer successful reply exists (locally or in cloud history),
+      // and collapse multiple stacked error cards down to the single latest failure.
+      if (lastLiveSuccessIdx > i) continue;
+      if (
+        lastHistoryAssistantCreatedAt > 0 &&
+        typeof row.createdAt === 'number' &&
+        Number.isFinite(row.createdAt) &&
+        row.createdAt < lastHistoryAssistantCreatedAt
+      ) {
+        continue;
+      }
+      if (i < lastFailedIdx) continue;
       remainingLive.push(row);
       continue;
     }
@@ -521,7 +551,8 @@ export type MuseOptionsPrompt = {
   hostMessageId?: string;
   widgetId?: string;
   title?: string;
-  options: Array<{ label: string; value: string }>;
+  subtitle?: string;
+  options: Array<{ label: string; value: string; description?: string }>;
   customInputPlaceholder?: string;
 };
 
@@ -715,11 +746,13 @@ export function museEventInteractivePrompts(
             if (!opt || typeof opt !== 'object') return null;
             const label = String(opt.label || opt.title || opt.text || opt.value || opt.caption || '').trim();
             const val = String(opt.value || opt.text || opt.label || opt.title || '').trim();
-            return label ? { label, value: val || label } : null;
+            const description = String(opt.description || opt.subtitle || opt.detail || '').trim() || undefined;
+            return label ? { label, value: val || label, ...(description ? { description } : {}) } : null;
           })
-          .filter(Boolean) as Array<{ label: string; value: string }>;
+          .filter(Boolean) as Array<{ label: string; value: string; description?: string }>;
         if (!options.length) continue;
         const customObj = nestedObject(data.custom_input);
+        const subtitle = String(data.subtitle || data.description || data.prompt || '').trim() || undefined;
         out.push({
           kind: 'options',
           id: `widget:${widgetId}`,
@@ -728,6 +761,7 @@ export function museEventInteractivePrompts(
           ...(hostMessageId ? { hostMessageId } : {}),
           widgetId,
           ...(typeof data.title === 'string' && data.title.trim() ? { title: data.title.trim() } : {}),
+          ...(subtitle ? { subtitle } : {}),
           options,
           ...(typeof customObj.placeholder === 'string' && customObj.placeholder.trim() ? { customInputPlaceholder: customObj.placeholder.trim() } : {}),
         });
@@ -746,6 +780,14 @@ export type MuseBrowserTaskSummary = {
   url?: string;
   previewAvailable?: boolean;
   activityThreadId?: string;
+  sessionId?: string;
+  currentSite?: string;
+  latestActionId?: string;
+  latestScreenshotSha256?: string;
+  controlOwner?: string;
+  ownerKind?: string;
+  nodeId?: string;
+  updatedAtMs?: number;
 };
 
 export function museEventBrowserTasks(value: Record<string, any>): MuseBrowserTaskSummary[] {
@@ -758,6 +800,7 @@ export function museEventBrowserTasks(value: Record<string, any>): MuseBrowserTa
   const candidates = [
     ...(Array.isArray(row.browser_tasks) ? row.browser_tasks : []),
     ...(Array.isArray(row.tasks) ? row.tasks : []),
+    ...(Array.isArray(value.tasks) ? value.tasks : []),
     ...(Array.isArray(row.widgets) ? row.widgets : []),
     ...(Array.isArray(presRow.widgets) ? presRow.widgets : []),
     ...(Array.isArray(message.widgets) ? message.widgets : []),
@@ -776,11 +819,26 @@ export function museEventBrowserTasks(value: Record<string, any>): MuseBrowserTa
     ).trim();
     if (!taskId) continue;
     const status = String(data.status || item.status || 'running').trim();
-    const displayStatus = String(data.display_status || data.displayStatus || item.display_status || '').trim() || undefined;
-    const url = String(data.url || data.current_url || data.page_url || item.url || '').trim() || undefined;
-    const title = String(data.title || data.label || displayStatus || url || taskId).trim();
+    const displayStatus = String(data.display_status || data.displayStatus || data.activity_title || item.display_status || '').trim() || undefined;
+    const latestTab = nestedObject(data.latest_tab || data.active_tab || item.latest_tab || item.active_tab);
+    const currentSiteObj = nestedObject(data.current_site || item.current_site);
+    const latestShot = data.latest_screenshot ?? item.latest_screenshot;
+    const leaseObj = nestedObject(data.lease || item.lease);
+    const url = String(latestTab.url || data.url || data.current_url || data.page_url || item.url || '').trim() || undefined;
+    const currentSite = String(currentSiteObj.domain || '').trim() || undefined;
+    const title = String(latestTab.title || data.title || data.activity_title || data.label || displayStatus || currentSite || url || taskId).trim();
     const activityThreadId = String(data.activity_thread_id || data.activityThreadId || '').trim() || undefined;
     const previewAvailable = data.preview_available !== undefined ? Boolean(data.preview_available) : undefined;
+    const sessionId = String(data.session_id || data.sessionId || item.session_id || '').trim() || undefined;
+    const latestActionId = String(data.latest_action_id || data.latestActionId || item.latest_action_id || '').trim() || undefined;
+    const latestScreenshotSha256 = (typeof latestShot === 'string'
+      ? latestShot
+      : String(latestShot?.sha256 || latestShot?.hash || '')).trim() || undefined;
+    const controlOwner = String(data.control_owner || leaseObj.control_owner || item.control_owner || '').trim() || undefined;
+    const ownerKind = String(data.owner_kind || item.owner_kind || '').trim() || undefined;
+    const nodeId = String(data.node_id || item.node_id || '').trim() || undefined;
+    const rawUpdated = Number(data.updated_at_ms ?? data.updatedAtMs ?? item.updated_at_ms);
+    const updatedAtMs = Number.isFinite(rawUpdated) && rawUpdated > 0 ? rawUpdated : undefined;
     byId.set(taskId, {
       taskId,
       title,
@@ -789,6 +847,14 @@ export function museEventBrowserTasks(value: Record<string, any>): MuseBrowserTa
       ...(url ? { url } : {}),
       ...(previewAvailable !== undefined ? { previewAvailable } : {}),
       ...(activityThreadId ? { activityThreadId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(currentSite ? { currentSite } : {}),
+      ...(latestActionId ? { latestActionId } : {}),
+      ...(latestScreenshotSha256 ? { latestScreenshotSha256 } : {}),
+      ...(controlOwner ? { controlOwner } : {}),
+      ...(ownerKind ? { ownerKind } : {}),
+      ...(nodeId ? { nodeId } : {}),
+      ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
     });
   }
   return Array.from(byId.values());

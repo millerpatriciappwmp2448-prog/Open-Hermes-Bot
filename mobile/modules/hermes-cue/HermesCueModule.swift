@@ -6,7 +6,7 @@ import Security
 import UIKit
 import WebKit
 
-private enum CueProxySettings {
+enum CueProxySettings {
   static let enabledKey = "hermes.native.proxy.enabled"
   static let schemeKey = "hermes.native.proxy.scheme"
   static let hostKey = "hermes.native.proxy.host"
@@ -50,7 +50,7 @@ private enum CueProxySettings {
 }
 
 @MainActor
-private enum CueWebsiteDataStoreRegistry {
+enum CueWebsiteDataStoreRegistry {
   private static var cache: [UUID: WKWebsiteDataStore] = [:]
 
   static func store(for identifier: UUID) -> WKWebsiteDataStore {
@@ -444,28 +444,47 @@ public final class HermesCueModule: Module {
   private var socketSessions: [ObjectIdentifier: String] = [:]
   private var socketTokens: [ObjectIdentifier: String] = [:]
   private var socketReady: Set<String> = []
+  private var foregroundObserver: NSObjectProtocol?
+  private var pathMonitor: NWPathMonitor?
+  private let pathMonitorQueue = DispatchQueue(label: "hermes.cue.network.path")
+  private var lastNetworkSignature: String?
+  private var networkProbeWorkItem: DispatchWorkItem?
+  deinit {
+    if let observer = foregroundObserver {
+      NotificationCenter.default.removeObserver(observer)
+      foregroundObserver = nil
+    }
+    networkProbeWorkItem?.cancel()
+    networkProbeWorkItem = nil
+    pathMonitor?.cancel()
+    pathMonitor = nil
+  }
   private lazy var socketDelegate: CueWebSocketDelegate = {
     let delegate = CueWebSocketDelegate()
     delegate.onOpen = { [weak self] task in self?.handleSocketDidOpen(task) }
     delegate.onClose = { [weak self] task, closeCode in self?.handleSocketDidClose(task, closeCode: closeCode) }
     return delegate
   }()
+  private static func configureEphemeralTransport(_ configuration: URLSessionConfiguration) {
+    configuration.waitsForConnectivity = false
+    configuration.timeoutIntervalForRequest = 30
+    configuration.multipathServiceType = .handover
+    if #available(iOS 17.0, *) {
+      configuration.proxyConfigurations = CueProxySettings.configurations()
+    }
+  }
   private lazy var accountSession: URLSession = {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
-    if #available(iOS 17.0, *) {
-      configuration.proxyConfigurations = CueProxySettings.configurations()
-    }
+    Self.configureEphemeralTransport(configuration)
     return URLSession(configuration: configuration)
   }()
   private lazy var socketSession: URLSession = {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
-    if #available(iOS 17.0, *) {
-      configuration.proxyConfigurations = CueProxySettings.configurations()
-    }
+    Self.configureEphemeralTransport(configuration)
     return URLSession(configuration: configuration, delegate: socketDelegate, delegateQueue: nil)
   }()
 
@@ -474,9 +493,7 @@ public final class HermesCueModule: Module {
     let accountConfig = URLSessionConfiguration.ephemeral
     accountConfig.httpCookieStorage = nil
     accountConfig.httpShouldSetCookies = false
-    if #available(iOS 17.0, *) {
-      accountConfig.proxyConfigurations = CueProxySettings.configurations()
-    }
+    Self.configureEphemeralTransport(accountConfig)
     let oldAccount = accountSession
     accountSession = URLSession(configuration: accountConfig)
     oldAccount.finishTasksAndInvalidate()
@@ -484,17 +501,89 @@ public final class HermesCueModule: Module {
     let socketConfig = URLSessionConfiguration.ephemeral
     socketConfig.httpCookieStorage = nil
     socketConfig.httpShouldSetCookies = false
-    if #available(iOS 17.0, *) {
-      socketConfig.proxyConfigurations = CueProxySettings.configurations()
-    }
+    Self.configureEphemeralTransport(socketConfig)
     let oldSocket = socketSession
     socketSession = URLSession(configuration: socketConfig, delegate: socketDelegate, delegateQueue: nil)
     oldSocket.finishTasksAndInvalidate()
   }
 
+  private static func networkSignature(for path: NWPath) -> String {
+    var iface: [String] = []
+    if path.usesInterfaceType(.wifi) { iface.append("wifi") }
+    if path.usesInterfaceType(.cellular) { iface.append("cell") }
+    if path.usesInterfaceType(.wiredEthernet) { iface.append("eth") }
+    if path.usesInterfaceType(.other) { iface.append("other") }
+    return "\(path.status):\(iface.joined(separator: "+")):exp=\(path.isExpensive):con=\(path.isConstrained)"
+  }
+
+  private func startNetworkPathMonitor() {
+    guard pathMonitor == nil else { return }
+    let monitor = NWPathMonitor()
+    monitor.pathUpdateHandler = { [weak self] path in
+      guard let self else { return }
+      let sig = Self.networkSignature(for: path)
+      let prev = self.lastNetworkSignature
+      self.lastNetworkSignature = sig
+      guard prev != nil, sig != prev, path.status == .satisfied else { return }
+      self.networkProbeWorkItem?.cancel()
+      let item = DispatchWorkItem { [weak self] in
+        self?.probeActiveSockets()
+      }
+      self.networkProbeWorkItem = item
+      self.pathMonitorQueue.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+    monitor.start(queue: pathMonitorQueue)
+    pathMonitor = monitor
+  }
+
+  private func stopNetworkPathMonitor() {
+    networkProbeWorkItem?.cancel()
+    networkProbeWorkItem = nil
+    pathMonitor?.cancel()
+    pathMonitor = nil
+    lastNetworkSignature = nil
+  }
+
+  private func probeActiveSockets() {
+    let snapshot: [(sessionKey: String, task: URLSessionWebSocketTask)] = lock.withLock {
+      sockets.map { ($0.key, $0.value) }
+    }
+    for (sessionKey, task) in snapshot {
+      task.sendPing { [weak self] error in
+        guard let self, error != nil else { return }
+        let removed = self.lock.withLock { () -> URLSessionWebSocketTask? in
+          guard self.sockets[sessionKey] === task else { return nil }
+          self.sockets.removeValue(forKey: sessionKey)
+          self.socketTokens.removeValue(forKey: ObjectIdentifier(task))
+          self.socketReady.remove(sessionKey)
+          return task
+        }
+        guard let removed else { return }
+        removed.cancel(with: .abnormalClosure, reason: nil)
+        self.handleSocketDidClose(removed, closeCode: .abnormalClosure)
+        self.lock.withLock {
+          self.socketSessions.removeValue(forKey: ObjectIdentifier(removed))
+        }
+      }
+    }
+  }
+
   public func definition() -> ModuleDefinition {
     Name("HermesCue")
-    Events("onCueSocketEvent")
+    Events("onCueSocketEvent", "onCueOfficialVoiceEvent")
+
+    OnCreate {
+      if self.foregroundObserver == nil {
+        self.foregroundObserver = NotificationCenter.default.addObserver(
+          forName: UIApplication.willEnterForegroundNotification,
+          object: nil,
+          queue: nil
+        ) { [weak self] _ in
+          self?.probeActiveSockets()
+        }
+      }
+      self.startNetworkPathMonitor()
+    }
 
     View(CueAccountWebView.self) {
       ViewName("AccountWebView")
@@ -938,7 +1027,157 @@ public final class HermesCueModule: Module {
       self.deleteCookieHeader(accountId: accountId)
     }
 
+    AsyncFunction("startOfficialVoiceCall") { (accountId: String, sessionId: String, agentDisplayName: String?, language: String?) async throws -> Void in
+      let cleanAccountId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanAccountId.isEmpty, !cleanSessionId.isEmpty else {
+        throw self.error("Missing Cue account or session id", code: 400)
+      }
+      guard let cookieHeader = await self.accountCookieHeader(accountId: cleanAccountId, host: "api.manus.im", path: "/api/chat/voiceCall/start"),
+            !cookieHeader.isEmpty else {
+        throw NSError(domain: "HermesCue", code: 401, userInfo: [NSLocalizedDescriptionKey: "No Cue website session found. Sign in first."])
+      }
+      guard let startUrl = URL(string: "https://api.manus.im/api/chat/voiceCall/start") else {
+        throw self.error("Invalid Cue voice call URL", code: 400)
+      }
+      var request = URLRequest(url: startUrl)
+      if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
+      request.httpMethod = "POST"
+      request.timeoutInterval = 20
+      request.setValue("application/json", forHTTPHeaderField: "Accept")
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue("https://cue.im", forHTTPHeaderField: "Origin")
+      request.setValue("https://cue.im/", forHTTPHeaderField: "Referer")
+      request.setValue("ios", forHTTPHeaderField: "x-client-type")
+      request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
+      request.setValue("manus-agents", forHTTPHeaderField: "x-product-name")
+      request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+      if let sessionCookie = Self.sessionToken(in: cookieHeader) {
+        request.setValue("Bearer \(sessionCookie)", forHTTPHeaderField: "Authorization")
+        request.setValue(sessionCookie, forHTTPHeaderField: "X-Api-Key")
+      }
+      var payload: [String: Any] = [
+        "sessionId": cleanSessionId,
+        "language": (language?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? (language ?? "zh-CN") : "zh-CN",
+      ]
+      if let displayName = agentDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines), !displayName.isEmpty {
+        payload["agentDisplayName"] = displayName
+      }
+      request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+      let (data, response) = try await self.accountSession.data(for: request)
+      if let http = response as? HTTPURLResponse {
+        await self.persistResponseCookies(http, accountId: cleanAccountId)
+      }
+      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+      guard status >= 200 && status < 300 else {
+        let rawBody = String(data: data, encoding: .utf8) ?? ""
+        let parsedErr = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let nested = (parsedErr?["error"] as? [String: Any])?["message"] as? String ?? parsedErr?["message"] as? String
+        throw self.error(nested ?? (rawBody.isEmpty ? "Cue voice call start failed (HTTP \(status))" : rawBody), code: status > 0 ? status : 500)
+      }
+      guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let livekitUrl = json["livekitUrl"] as? String, !livekitUrl.isEmpty,
+            let participantToken = json["participantToken"] as? String, !participantToken.isEmpty else {
+        throw self.error("Cue server did not return LiveKit call credentials.", code: 502)
+      }
+      let callId = (json["callId"] as? String) ?? ""
+      let storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanAccountId))
+      await MainActor.run {
+        Task { @MainActor in
+          await CueOfficialVoiceEngine.shared.start(
+            accountId: cleanAccountId,
+            sessionId: cleanSessionId,
+            callId: callId,
+            livekitUrl: livekitUrl,
+            participantToken: participantToken,
+            storeId: storeId,
+            onEvent: { [weak self] eventPayload in
+              self?.sendEvent("onCueOfficialVoiceEvent", eventPayload)
+            },
+            onEndCall: { [weak self] endedSessionId, endedCallId in
+              guard let self else { return }
+              Task {
+                await self.endOfficialVoiceCallRequest(accountId: cleanAccountId, sessionId: endedSessionId, callId: endedCallId)
+              }
+            }
+          )
+        }
+      }
+    }
+
+    AsyncFunction("setOfficialVoiceMuted") { (muted: Bool) async -> Void in
+      await MainActor.run {
+        CueOfficialVoiceEngine.shared.setMuted(muted)
+      }
+    }
+
+    AsyncFunction("setOfficialVoiceSpeaker") { (enabled: Bool) async -> Void in
+      await MainActor.run {
+        CueOfficialVoiceEngine.shared.setSpeaker(enabled)
+      }
+    }
+
+    AsyncFunction("stopOfficialVoiceCall") { () async -> Void in
+      await MainActor.run {
+        CueOfficialVoiceEngine.shared.stop()
+      }
+    }
+
+    AsyncFunction("uploadPresignedFile") { (uploadUrl: String, fileUri: String, contentType: String) async throws -> [String: Any] in
+      let cleanUrl = uploadUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let url = URL(string: cleanUrl), let scheme = url.scheme?.lowercased(), scheme == "https" else {
+        throw self.error("Invalid Cue upload URL", code: 400)
+      }
+      let resolvedFileUrl: URL
+      if let parsed = URL(string: fileUri), parsed.isFileURL {
+        resolvedFileUrl = parsed
+      } else {
+        resolvedFileUrl = URL(fileURLWithPath: fileUri)
+      }
+      let fileData = try Data(contentsOf: resolvedFileUrl)
+      guard !fileData.isEmpty else { throw self.error("Selected file is empty", code: 400) }
+      guard fileData.count <= 25 * 1024 * 1024 else { throw self.error("File exceeds 25 MB limit", code: 413) }
+      var request = URLRequest(url: url)
+      if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
+      request.httpMethod = "PUT"
+      request.timeoutInterval = 60
+      let cleanMime = contentType.trimmingCharacters(in: .whitespacesAndNewlines)
+      request.setValue(cleanMime.isEmpty ? "application/octet-stream" : cleanMime, forHTTPHeaderField: "Content-Type")
+      request.httpBody = fileData
+      let (_, response) = try await self.accountSession.data(for: request)
+      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+      return ["status": status, "ok": status >= 200 && status < 300]
+    }
+
+    AsyncFunction("sendMessageWithAttachments") { (accountId: String, sessionId: String, text: String, attachments: [[String: Any]]) async throws -> Void in
+      let socketKey = self.key(accountId, sessionId)
+      let (task, isReady) = self.lock.withLock { (self.sockets[socketKey], self.socketReady.contains(socketKey)) }
+      guard let task else { throw self.error("Cue socket is not connected", code: 404) }
+      if !isReady {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+          try await Task.sleep(nanoseconds: 25_000_000)
+          let (stillConnected, ready) = self.lock.withLock { (self.sockets[socketKey] === task, self.socketReady.contains(socketKey)) }
+          guard stillConnected else { throw self.error("Cue socket closed before it became ready", code: 503) }
+          if ready {
+            self.sendUserMessage(task, accountId: accountId, sessionId: sessionId, text: text, attachments: attachments)
+            return
+          }
+        }
+        throw self.error("Cue socket did not become ready in time", code: 408)
+      }
+      self.sendUserMessage(task, accountId: accountId, sessionId: sessionId, text: text, attachments: attachments)
+    }
+
     OnDestroy {
+      Task { @MainActor in
+        CueOfficialVoiceEngine.shared.stop()
+      }
+      if let observer = self.foregroundObserver {
+        NotificationCenter.default.removeObserver(observer)
+        self.foregroundObserver = nil
+      }
+      self.stopNetworkPathMonitor()
       let tasks = self.lock.withLock {
         let tasks = Array(self.sockets.values)
         self.sockets.removeAll()
@@ -1595,8 +1834,35 @@ public final class HermesCueModule: Module {
     return socketTokens[ObjectIdentifier(task)] ?? ""
   }
 
-  private func sendUserMessage(_ task: URLSessionWebSocketTask, accountId: String, sessionId: String, text: String) {
-    let packet: [Any] = ["message", ["id": eventId(), "timestamp": Int(Date().timeIntervalSince1970 * 1000), "type": "user_message", "sessionId": sessionId, "messageType": "text", "taskMode": "standard", "content": text, "attachments": [], "deliveryMode": "interrupt"]]
+  private func endOfficialVoiceCallRequest(accountId: String, sessionId: String, callId: String) async {
+    guard !accountId.isEmpty, !sessionId.isEmpty, !callId.isEmpty,
+          let cookieHeader = await self.accountCookieHeader(accountId: accountId, host: "api.manus.im", path: "/api/chat/voiceCall/end"),
+          !cookieHeader.isEmpty,
+          let endUrl = URL(string: "https://api.manus.im/api/chat/voiceCall/end") else {
+      return
+    }
+    var request = URLRequest(url: endUrl)
+    if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
+    request.httpMethod = "POST"
+    request.timeoutInterval = 10
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("https://cue.im", forHTTPHeaderField: "Origin")
+    request.setValue("https://cue.im/", forHTTPHeaderField: "Referer")
+    request.setValue("ios", forHTTPHeaderField: "x-client-type")
+    request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
+    request.setValue("manus-agents", forHTTPHeaderField: "x-product-name")
+    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+    if let sessionCookie = Self.sessionToken(in: cookieHeader) {
+      request.setValue("Bearer \(sessionCookie)", forHTTPHeaderField: "Authorization")
+      request.setValue(sessionCookie, forHTTPHeaderField: "X-Api-Key")
+    }
+    request.httpBody = try? JSONSerialization.data(withJSONObject: ["sessionId": sessionId, "callId": callId])
+    _ = try? await self.accountSession.data(for: request)
+  }
+
+  private func sendUserMessage(_ task: URLSessionWebSocketTask, accountId: String, sessionId: String, text: String, attachments: [[String: Any]] = []) {
+    let packet: [Any] = ["message", ["id": eventId(), "timestamp": Int(Date().timeIntervalSince1970 * 1000), "type": "user_message", "sessionId": sessionId, "messageType": "text", "taskMode": "standard", "content": text, "attachments": attachments, "deliveryMode": "interrupt"]]
     guard let data = try? JSONSerialization.data(withJSONObject: packet), let json = String(data: data, encoding: .utf8) else { return }
     task.send(.string("42\(json)")) { [weak self] error in
       if let error { self?.sendEvent("onCueSocketEvent", ["accountId": accountId, "sessionId": sessionId, "type": "error", "error": error.localizedDescription]) }

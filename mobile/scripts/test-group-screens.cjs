@@ -234,7 +234,7 @@ test('account center shows emails, lists every Cue agent as its own bot, support
   }
 });
 
-test('connected Muse account with 0 sessions still creates a Muse bot with brand avatar', async () => {
+test('connected Muse account with 0 sessions still creates a Muse bot with Muse 形象 avatar', async () => {
   const bindingKey = 'hermes.native.agent-bindings';
   const museKey = 'hermes.muse.accounts';
   harness.savedPreferences.set(bindingKey, JSON.stringify([]));
@@ -260,12 +260,13 @@ test('connected Muse account with 0 sessions still creates a Muse bot with brand
   try {
     await act(async () => new Promise(resolve => setTimeout(resolve, 25)));
     await act(async () => button(tree, t('为 {0} 创建 Bot', { '0': 'Muse Fresh' })).props.onPress());
-    await act(async () => tree.root.findByProps({ testID: 'bot-avatar-style-brand' }).props.onPress());
+    assert.equal(tree.root.findAllByProps({ testID: 'bot-avatar-style-brand' }).length, 0, 'Muse bots must not offer brand icon avatar option');
+    await act(async () => tree.root.findByProps({ testID: 'bot-avatar-style-muse-live' }).props.onPress());
     await act(async () => button(tree, t('创建 Bot')).props.onPress());
     assert.equal(createdBindings.length, 1);
     assert.deepEqual(
       [createdBindings[0].provider, createdBindings[0].accountId, createdBindings[0].sessionId, createdBindings[0].avatarStyle],
-      ['muse', 'muse-empty-1', 'muse:auto', 'brand'],
+      ['muse', 'muse-empty-1', 'muse:auto', 'muse-live'],
     );
   } finally {
     await act(async () => tree.unmount());

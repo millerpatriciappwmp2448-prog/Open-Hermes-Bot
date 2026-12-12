@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import { t, useTranslation, type LanguagePreference } from "../i18n";
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Bloub } from '../components/Bloub';
+import { clearMuseAvatarMemoryCache } from '../components/MuseLiveAvatar';
 import { PlatformIconTile } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon } from '../components/Icons';
 import { Toggle } from '../components/Toggle';
@@ -14,7 +15,8 @@ import { useAppNavigation } from '../nav';
 import { themedStyles } from '../theme';
 import { readLastError } from '../components/CrashGuard';
 import { readDepartments } from '../departments';
-import { readLocalPushRelay } from '../pushRelay';
+import { formatCacheSize, getLocalCacheBytes, KEEP_RECENT_THREADS_ON_CLEAN } from '../hermesCache';
+import { notificationAccess, presentTestNotification, type NotificationAccess } from '../notificationDevice';
 
 /**
  * Where the host, the conversation and the app are set. Every row opens the
@@ -35,11 +37,13 @@ export function SettingsScreen() {
   const [languagePopup, setLanguagePopup] = useState<{ left: number; top: number } | null>(null);
   const navigation = useAppNavigation();
   const focused = useIsFocused();
-  const { bots = [], toggles, toggle, prefs, connection } = useStore();
+  const { bots = [], toggles, toggle, prefs, connection, clearLocalCache } = useStore();
   const nativeBotCount = bots.filter(bot => Boolean(bot.nativeBinding)).length;
   const relayReadyCount = bots.filter(bot => bot.nativeBinding && bot.nativeBinding.crossSpace !== false).length;
   const [departmentCount, setDepartmentCount] = useState(0);
-  const [pushEnabled, setPushEnabled] = useState(false);
+  const [notifAccess, setNotifAccess] = useState<NotificationAccess>('undetermined');
+  const [cacheBytes, setCacheBytes] = useState(0);
+  const [clearingCache, setClearingCache] = useState(false);
   const [lastError, setLastError] = useState('');
   const [errorOpen, setErrorOpen] = useState(false);
 
@@ -55,8 +59,11 @@ export function SettingsScreen() {
     void readDepartments(bots)
       .then(list => { if (mounted) setDepartmentCount(list.length); })
       .catch(() => undefined);
-    void readLocalPushRelay()
-      .then(relay => { if (mounted) setPushEnabled(relay.enabled); })
+    void notificationAccess(false)
+      .then(status => { if (mounted) setNotifAccess(status); })
+      .catch(() => undefined);
+    void getLocalCacheBytes()
+      .then(bytes => { if (mounted) setCacheBytes(bytes); })
       .catch(() => undefined);
     return () => { mounted = false; };
   }, [bots, focused]);
@@ -177,7 +184,7 @@ export function SettingsScreen() {
           <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
           <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
           <Row name={t('工具与插件')} value={t('MCP 与技能')} line onPress={() => navigation.navigate('Tools')} />
-          <Row name={t('自动化与离线推送')} value={pushEnabled ? t('已开启') : t('定时任务 / 推送')} line onPress={() => navigation.navigate('Automations')} />
+          <Row name={t('定时任务与自动化')} value={t('定时任务与运行记录')} line onPress={() => navigation.navigate('Automations')} />
           <Row name={t('部门管理')} value={departmentCount > 0 ? t('{0} 个部门', { '0': departmentCount }) : t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
           <Row
             name={t("连接")}
@@ -203,6 +210,79 @@ export function SettingsScreen() {
             valueColor={C.green}
             line
             onPress={() => navigation.navigate('Updates')}
+          />
+        </View>
+
+        <Text style={styles.groupLabel}>{t('通知与存储')}</Text>
+        <View style={styles.group}>
+          <Row
+            testID="settings-notifications-row"
+            name={t('消息弹窗通知')}
+            value={
+              notifAccess === 'allowed'
+                ? t('已开启')
+                : notifAccess === 'denied'
+                  ? t('去系统设置开启')
+                  : t('点击开启')
+            }
+            valueColor={notifAccess === 'allowed' ? C.green : undefined}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => undefined);
+              if (notifAccess === 'denied') {
+                void Linking.openSettings?.().catch(() => undefined);
+                return;
+              }
+              if (notifAccess === 'allowed') {
+                void presentTestNotification().catch(() => undefined);
+                return;
+              }
+              void notificationAccess(true).then(next => {
+                setNotifAccess(next);
+                if (next === 'allowed') {
+                  void presentTestNotification().catch(() => undefined);
+                }
+              }).catch(() => undefined);
+            }}
+          />
+          <Row
+            testID="settings-clear-cache-row"
+            name={t('清理缓存')}
+            line
+            value={clearingCache ? t('正在清理…') : formatCacheSize(cacheBytes)}
+            onPress={() => {
+              if (clearingCache) return;
+              void Haptics.selectionAsync().catch(() => undefined);
+              Alert.alert(
+                t('清理缓存'),
+                t('将清理旧消息缓存与临时媒体缓存（当前约 {0}），并自动保留最近 {1} 个活跃会话的最新消息，不会影响账号登录和设置。', {
+                  '0': formatCacheSize(cacheBytes),
+                  '1': String(KEEP_RECENT_THREADS_ON_CLEAN),
+                }),
+                [
+                  { text: t('取消'), style: 'cancel' },
+                  {
+                    text: t('立即清理'),
+                    style: 'destructive',
+                    onPress: () => {
+                      setClearingCache(true);
+                      void Promise.resolve(clearLocalCache?.())
+                        .then(async res => {
+                          clearMuseAvatarMemoryCache();
+                          const latest = await getLocalCacheBytes().catch(() => res?.remainingBytes ?? 0);
+                          setCacheBytes(latest);
+                          const keptCount = res?.keptCount ?? KEEP_RECENT_THREADS_ON_CLEAN;
+                          Alert.alert(
+                            t('清理完成'),
+                            t('缓存已清理，已保留最近 {0} 个活跃会话的最新消息。', { '0': String(keptCount) }),
+                          );
+                        })
+                        .catch(() => undefined)
+                        .finally(() => setClearingCache(false));
+                    },
+                  },
+                ],
+              );
+            }}
           />
         </View>
 
@@ -310,6 +390,7 @@ export function SettingsScreen() {
 }
 
 function Row({
+  testID,
   name,
   value,
   line,
@@ -317,6 +398,7 @@ function Row({
   onPress,
   chevron = true,
 }: {
+  testID?: string;
   name: string;
   value: string;
   line?: boolean;
@@ -327,6 +409,7 @@ function Row({
   const { styles } = useStyles();
   return (
     <Pressable
+      testID={testID}
       style={({ pressed }) => [styles.row, line && styles.line, pressed && onPress && styles.rowPressed]}
       onPress={onPress}
       disabled={!onPress}

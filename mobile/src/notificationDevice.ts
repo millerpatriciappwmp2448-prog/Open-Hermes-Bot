@@ -32,11 +32,28 @@ export async function notificationAccess(request = false): Promise<NotificationA
 export function installReplyNotificationHandler(visible: (notice: ReplyNotification) => boolean) {
   if (!notificationsSupported) return () => {};
   Notifications.setNotificationHandler({ handleNotification: async notification => {
-    const notice = notificationTarget(notification.request.content.data);
+    const data = notification.request.content.data as Record<string, unknown> | undefined;
+    if (data?.kind === 'hermes-test') {
+      return { shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false };
+    }
+    const notice = notificationTarget(data);
     const show = Boolean(notice && visible(notice));
     return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   } });
   return () => Notifications.setNotificationHandler(null);
+}
+
+export async function presentTestNotification() {
+  return Notifications.scheduleNotificationAsync({
+    identifier: `hermes-test-${Date.now()}`,
+    content: {
+      title: 'Hermes Bot',
+      body: t('本机系统通知已就绪，智能体回复时将弹窗提醒。'),
+      sound: 'default',
+      data: { kind: 'hermes-test' },
+    },
+    trigger: Platform.OS === 'android' ? { channelId: 'replies' } : null,
+  });
 }
 
 export async function presentReplyNotification(notice: ReplyNotification) {

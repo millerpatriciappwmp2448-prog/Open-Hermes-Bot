@@ -40,6 +40,10 @@ export type MuseLiveAvatarAsset = {
 const avatarCache = new Map<string, MuseLiveAvatarAsset>();
 const inFlight = new Map<string, Promise<MuseLiveAvatarAsset>>();
 
+export function clearMuseAvatarMemoryCache(): void {
+  avatarCache.clear();
+}
+
 export async function resolveMuseLiveAvatarAsset(accountId?: string): Promise<MuseLiveAvatarAsset> {
   const cleanId = (accountId || '').trim();
   const fallback: MuseLiveAvatarAsset = {
@@ -69,7 +73,9 @@ export async function resolveMuseLiveAvatarAsset(accountId?: string): Promise<Mu
         ...(typeof res?.accentColor === 'string' && res.accentColor ? { accentColor: res.accentColor } : {}),
         hasCustomAvatar: Boolean(res?.hasCustomAvatar),
       };
-      avatarCache.set(cleanId, asset);
+      if (asset.videoUri || asset.hasCustomAvatar || (asset.posterUri && asset.posterUri !== MUSE_DEFAULT_AVATAR_POSTER_DATA_URI)) {
+        avatarCache.set(cleanId, asset);
+      }
       return asset;
     } catch {
       return fallback;
@@ -139,6 +145,11 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
     ? (active ? (asset.darkWorkingVideoUri || asset.workingVideoUri || asset.darkVideoUri || asset.videoUri) : (asset.darkVideoUri || asset.videoUri))
     : (active ? (asset.workingVideoUri || asset.videoUri) : asset.videoUri);
   const selectedPosterUri = (isDark ? asset.darkImageUri : undefined) || asset.posterUri || MUSE_DEFAULT_AVATAR_POSTER_DATA_URI;
+  const [posterFailed, setPosterFailed] = useState(false);
+  useEffect(() => {
+    setPosterFailed(false);
+  }, [selectedPosterUri]);
+  const effectivePosterUri = posterFailed ? MUSE_DEFAULT_AVATAR_POSTER_DATA_URI : selectedPosterUri;
   const rawId = useId();
   const haloId = `muse-live-halo-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const haloSpin = useRef(new Animated.Value(0)).current;
@@ -226,23 +237,25 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
           height: size,
           borderRadius: size / 2,
           overflow: 'hidden',
-          backgroundColor: isDark ? '#000000' : '#f8fafc',
+          backgroundColor: isDark ? '#000000' : '#f1ebe0',
           ...(ringColor ? { borderWidth: Math.max(1, Math.min(2, size * 0.04)), borderColor: ringColor } : {}),
         }}
       >
-        {Platform.OS === 'ios' && (typeof MuseAvatarNativeView === 'function' || typeof MuseAvatarNativeView === 'string') ? (
-          <MuseAvatarNativeView
-            videoUri={selectedVideoUri}
-            posterUri={selectedPosterUri}
-            playing={moving}
-            cornerRadius={size / 2}
-            style={{ width: size, height: size }}
-          />
-        ) : Image ? (
+        {Image ? (
           <Image
-            source={{ uri: selectedPosterUri }}
+            source={{ uri: effectivePosterUri }}
+            onError={() => setPosterFailed(true)}
             style={{ width: size, height: size, borderRadius: size / 2 }}
             resizeMode="cover"
+          />
+        ) : null}
+        {Platform.OS === 'ios' && moving && (typeof MuseAvatarNativeView === 'function' || typeof MuseAvatarNativeView === 'string') ? (
+          <MuseAvatarNativeView
+            videoUri={selectedVideoUri}
+            posterUri={effectivePosterUri}
+            playing={moving}
+            cornerRadius={size / 2}
+            style={{ position: 'absolute', top: 0, left: 0, width: size, height: size }}
           />
         ) : null}
       </View>

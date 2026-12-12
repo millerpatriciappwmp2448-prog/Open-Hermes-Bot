@@ -43,7 +43,14 @@ export function BotSheet({
   const [section, setSection] = useState(bot?.section ?? '');
   const [shape, setShape] = useState<BloubShape>(bot?.shape ?? 'cercle');
   const [color, setColor] = useState(bot?.color ?? COLORS[0]);
-  const [avatarStyle, setAvatarStyle] = useState<BotAvatarStyle>(bot?.avatarStyle ?? bot?.nativeBinding?.avatarStyle ?? 'bloub');
+  const resolveInitialAvatarStyle = (targetBot?: typeof bot): BotAvatarStyle => {
+    const raw = targetBot?.avatarStyle ?? targetBot?.nativeBinding?.avatarStyle;
+    if (targetBot?.nativeBinding?.provider === 'muse') {
+      return raw === 'bloub' ? 'bloub' : 'muse-live';
+    }
+    return raw ?? 'bloub';
+  };
+  const [avatarStyle, setAvatarStyle] = useState<BotAvatarStyle>(() => resolveInitialAvatarStyle(bot));
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
@@ -63,7 +70,7 @@ export function BotSheet({
     setSection(bot.section ?? '');
     setShape(bot.shape);
     setColor(bot.color);
-    setAvatarStyle(bot.avatarStyle ?? bot.nativeBinding?.avatarStyle ?? 'bloub');
+    setAvatarStyle(resolveInitialAvatarStyle(bot));
     // A question asked about another bot is not asked about this one.
     setConfirming(false);
     setDeleteError('');
@@ -238,7 +245,20 @@ export function BotSheet({
         ) : null}
         {nativeBinding ? <View style={styles.nativeCard}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <PlatformIconTile kind={nativeBinding.provider} size={42} status="online" ringColor={C.cardRaised} />
+            {nativeBinding.provider === 'muse' && avatarStyle === 'muse-live' ? (
+              <BotAvatar
+                shape={shape}
+                color={color}
+                provider="muse"
+                accountId={nativeBinding.accountId}
+                avatarStyle="muse-live"
+                size={42}
+                animated={false}
+                ringColor={C.cardRaised}
+              />
+            ) : (
+              <PlatformIconTile kind={nativeBinding.provider} size={42} status="online" ringColor={C.cardRaised} />
+            )}
             <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Text numberOfLines={1} style={[styles.nativeTitle, { flexShrink: 1 }]}>
@@ -328,23 +348,24 @@ export function BotSheet({
                 >
                   <MuseLiveAvatar accountId={nativeBinding.accountId} size={22} animated={false} ringColor={C.card} />
                   <Text style={[styles.avatarStyleText, avatarStyle === 'muse-live' && styles.avatarStyleTextOn]} numberOfLines={1}>
-                    {t('Muse 会动形象')}
+                    {t('Muse 形象')}
                   </Text>
                 </Pressable>
-              ) : null}
-              <Pressable
-                testID="botsheet-avatar-brand"
-                accessibilityRole="button"
-                accessibilityState={{ selected: avatarStyle === 'brand' }}
-                disabled={busy}
-                onPress={() => setAvatarStyle('brand')}
-                style={[styles.avatarStyleOption, avatarStyle === 'brand' && styles.avatarStyleOn]}
-              >
-                <PlatformIconTile kind={nativeBinding.provider} size={22} ringColor={C.card} />
-                <Text style={[styles.avatarStyleText, avatarStyle === 'brand' && styles.avatarStyleTextOn]} numberOfLines={1}>
-                  {t(nativeBinding.provider === 'cue' ? 'Cue 默认头像' : 'Muse 图标')}
-                </Text>
-              </Pressable>
+              ) : (
+                <Pressable
+                  testID="botsheet-avatar-brand"
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: avatarStyle === 'brand' }}
+                  disabled={busy}
+                  onPress={() => setAvatarStyle('brand')}
+                  style={[styles.avatarStyleOption, avatarStyle === 'brand' && styles.avatarStyleOn]}
+                >
+                  <PlatformIconTile kind={nativeBinding.provider} size={22} ringColor={C.card} />
+                  <Text style={[styles.avatarStyleText, avatarStyle === 'brand' && styles.avatarStyleTextOn]} numberOfLines={1}>
+                    {t('Cue 默认头像')}
+                  </Text>
+                </Pressable>
+              )}
               <Pressable
                 testID="botsheet-avatar-bloub"
                 accessibilityRole="button"

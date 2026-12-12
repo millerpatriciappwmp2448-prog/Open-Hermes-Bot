@@ -255,5 +255,38 @@ const { persistNativeBinding, preserveMuseSessionPresentation, readNativeBinding
   assert.equal(upgraded.sessionId, 'real-muse-sess-99');
   assert.equal((await readNativeBindings()).find(row => row.id === ensuredMuse[0].id).sessionId, 'real-muse-sess-99');
   assert.equal(JSON.parse(storage.get('hermes.muse.accounts'))[0].sessions[0].id, 'real-muse-sess-99');
+
+  // Switching into or renaming a Muse Bot must preserve each Muse side-session's own title
+  storage.set('hermes.native.agent-bindings', JSON.stringify([{
+    id: 'native:muse:acc-side',
+    provider: 'muse',
+    accountId: 'acc-side',
+    agentId: 's-default',
+    sessionId: 's-default',
+    name: 'Muse (moon)',
+  }]));
+  storage.set('hermes.muse.accounts', JSON.stringify([{
+    accountId: 'acc-side',
+    displayName: 'Muse (moon)',
+    sessions: [
+      { id: 's-default', title: '默认会话' },
+      { id: 's-report', title: '周报整理' },
+    ],
+  }]));
+  await updateNativeBindingTarget('native:muse:acc-side', 's-report');
+  await updateNativeBotPresentation('native:muse:acc-side', { name: 'Muse Renamed' });
+  const sideTargets = await readNativeAccountTargets('muse', 'acc-side');
+  assert.deepEqual(
+    sideTargets.map(row => [row.id, row.name]),
+    [['s-default', '默认会话'], ['s-report', '周报整理']],
+    'Entering or renaming a Muse Bot must never overwrite side-session titles',
+  );
+  const preferTitleTargets = require('../src/nativeAgents.ts').nativeAccountTargets('muse', {
+    accountId: 'acc-side',
+    displayName: 'Muse (moon)',
+    sessions: [{ id: 's-old', title: '项目排期', displayName: 'Muse (moon)' }],
+  });
+  assert.equal(preferTitleTargets[0].name, '项目排期', 'nativeAccountTargets must prefer session title over previously polluted displayName');
+
   console.log('PASS: native agent presentation persists to group picker and account registry');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { Module._load = originalLoad; });

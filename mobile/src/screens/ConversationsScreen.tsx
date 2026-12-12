@@ -199,8 +199,31 @@ export function ConversationsScreen() {
     [threads, workspaceFilter, bots],
   );
 
+  const activityEpochOf = (thread: Thread): number => {
+    const threadEpochRaw = thread.lastActivityAt || 0;
+    const threadEpoch = threadEpochRaw > 1e12 ? Math.floor(threadEpochRaw / 1000) : threadEpochRaw;
+    const threadMsgs = messages?.[thread.id];
+    let msgEpoch = 0;
+    if (Array.isArray(threadMsgs) && threadMsgs.length > 0) {
+      for (let i = threadMsgs.length - 1; i >= 0; i -= 1) {
+        const ts = threadMsgs[i]?.createdAt;
+        if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+          msgEpoch = ts > 1e12 ? Math.floor(ts / 1000) : Math.floor(ts);
+          break;
+        }
+      }
+    }
+    return Math.max(threadEpoch, msgEpoch);
+  };
+
   // A pinned conversation is on the strip above: it is not said twice.
-  const unpinned = useMemo(() => visibleThreads.filter((thread) => !thread.pinned), [visibleThreads]);
+  const unpinned = useMemo(() => {
+    const list = visibleThreads.filter((thread) => !thread.pinned);
+    return list
+      .map((thread, index) => ({ thread, index, epoch: activityEpochOf(thread) }))
+      .sort((a, b) => (b.epoch !== a.epoch ? b.epoch - a.epoch : a.index - b.index))
+      .map(entry => entry.thread);
+  }, [visibleThreads, messages]);
   const recent = useMemo(
     () =>
       needle
@@ -292,8 +315,10 @@ export function ConversationsScreen() {
     }).panHandlers;
   }
 
-  const threadTimeLabel = (thread: Thread) =>
-    thread.lastActivityAt ? relativeTime(thread.lastActivityAt, nowSec) : thread.time;
+  const threadTimeLabel = (thread: Thread) => {
+    const epoch = activityEpochOf(thread);
+    return epoch ? relativeTime(epoch, nowSec) : thread.time;
+  };
 
   const sectionOf = (thread: Thread): string =>
     normalizeDepartmentName(thread.section || (thread.kind === 'bot' ? botById(thread.botId)?.section : ''));
@@ -566,8 +591,8 @@ export function ConversationsScreen() {
                           </View>
                         ) : null}
                       </View>
-                      <Text style={[styles.pinnedName, styles.pinnedShowcaseName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
-                        {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
+                      <Text style={[styles.pinnedName, styles.pinnedShowcaseName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1} ellipsizeMode="tail">
+                        {thread.name}
                       </Text>
                     </Pressable>
                     {pinEditMode ? (
@@ -629,8 +654,8 @@ export function ConversationsScreen() {
                           </View>
                         ) : null}
                       </View>
-                      <Text style={[styles.pinnedName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1}>
-                        {thread.kind === 'group' ? thread.name : thread.name.split(' ')[0]}
+                      <Text style={[styles.pinnedName, (thread.unread || thread.typing) && styles.pinnedNameActive]} numberOfLines={1} ellipsizeMode="tail">
+                        {thread.name}
                       </Text>
                     </Pressable>
                     {pinEditMode ? (
@@ -1438,7 +1463,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'center',
   },
   pressed: { opacity: 0.6 },
-  pinnedName: { color: INK.quiet, fontSize: 10.5, fontWeight: '500', textAlign: 'center' },
+  pinnedName: { color: INK.quiet, fontSize: 11, fontWeight: '500', textAlign: 'center' },
   pinnedNameActive: { color: C.text, fontWeight: '600' },
 
   recent: { flex: 1 },

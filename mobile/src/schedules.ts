@@ -46,7 +46,7 @@ export type Schedule = {
   noAgent: boolean;
   completed: number;
   /** Origin of this schedule so UI shows platform-appropriate controls. */
-  source?: 'hermes' | 'muse';
+  source?: 'hermes' | 'muse' | 'cue';
 };
 
 function word(value: unknown): string {

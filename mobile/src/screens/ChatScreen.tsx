@@ -35,6 +35,7 @@ import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
 import { MusePromptModal } from '../components/MusePromptModal';
+import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
 import { readMuseWorkspaceFile } from '../museNative';
 import { nativeQuotaLabel } from '../nativeAgents';
@@ -128,8 +129,18 @@ export function ChatScreen({ route, navigation }: Props) {
   const [codexSheetOpen, setCodexSheetOpen] = useState(false);
   const [codexSheetInitial, setCodexSheetInitial] = useState<CodexChat | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [voiceExpandNonce, setVoiceExpandNonce] = useState(0);
   const [museSheetOpen, setMuseSheetOpen] = useState(false);
+  const openOrExpandVoiceCall = () => {
+    if (voiceCallOpen) {
+      setVoiceExpandNonce(n => n + 1);
+    } else {
+      setVoiceCallOpen(true);
+    }
+  };
   const [museSheetTab, setMuseSheetTab] = useState<MuseWorkspaceTab>('artifacts');
+  const [cueSheetOpen, setCueSheetOpen] = useState(false);
+  const [cueSheetTab, setCueSheetTab] = useState<CueWorkspaceTab>('files');
   const [museInitialFile, setMuseInitialFile] = useState<MusePreviewFileInput | null>(null);
   const [musePromptModalId, setMusePromptModalId] = useState<string | null>(null);
   const seenMusePromptIdsRef = useRef<Set<string>>(new Set());
@@ -329,6 +340,7 @@ export function ChatScreen({ route, navigation }: Props) {
     ? bots.filter(item => item.nativeBinding?.provider === 'cue' && item.nativeBinding.accountId === nativeBinding.accountId).length
     : 0;
   const isMuseBot = !isGroup && nativeBinding?.provider === 'muse' && Boolean(nativeBinding.accountId);
+  const isCueBot = !isGroup && nativeBinding?.provider === 'cue' && Boolean(nativeBinding.accountId);
   const headerBadge = nativeBinding?.provider === 'cue'
     ? { kind: 'cue' as const, label: nativeBinding.isPrimary && sameAccountCueCount > 1 ? t('Cue · 主') : 'Cue' }
     : nativeBinding?.provider === 'muse'
@@ -571,7 +583,31 @@ export function ChatScreen({ route, navigation }: Props) {
               ]}
               accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
             >
-              {failed ? <Text style={styles.failedLabel}>{t("回复失败")}</Text> : null}
+              {failed ? (
+                <View style={styles.failedHeader}>
+                  <Text style={styles.failedLabel}>{t("回复失败")}</Text>
+                  {!thread?.typing && index < turns.length - 1 && (() => {
+                    const retryPrompt = [...turns.slice(0, index)]
+                      .reverse()
+                      .find(item => item.from === 'user' && item.text.trim())?.text || lastUserPrompt;
+                    if (!retryPrompt?.trim()) return null;
+                    return (
+                      <Pressable
+                        testID="chat-failed-retry-btn"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('重试')}
+                        onPress={() => {
+                          void Haptics.selectionAsync?.().catch(() => undefined);
+                          delivery({ text: retryPrompt });
+                        }}
+                        style={({ pressed }) => [styles.failedRetryChip, pressed && styles.navPressed]}
+                      >
+                        <Text style={styles.failedRetryText}>{t('重试')}</Text>
+                      </Pressable>
+                    );
+                  })()}
+                </View>
+              ) : null}
               {message.kind === 'attachment' && message.attachment ? (
                 attachmentIsImage && NativeImage ? (
                   <Pressable
@@ -780,6 +816,23 @@ export function ChatScreen({ route, navigation }: Props) {
                     </Pressable>
                     <View style={styles.navCapsuleSep} />
                   </>
+                ) : isCueBot && nativeBinding ? (
+                  <>
+                    <Pressable
+                      testID="cue-drawer-btn"
+                      style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
+                      onPress={() => {
+                        void Haptics.selectionAsync?.().catch(() => undefined);
+                        setCueSheetTab('files');
+                        setCueSheetOpen(true);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('Cue 工作台')}
+                    >
+                      <GridIcon size={16} color={C.text} />
+                    </Pressable>
+                    <View style={styles.navCapsuleSep} />
+                  </>
                 ) : null}
                 <Pressable
                   testID="chat-computer-viewer"
@@ -873,7 +926,24 @@ export function ChatScreen({ route, navigation }: Props) {
             </>
           ) : null}
 
-          {isCodexBot && bot ? (
+          {isCueBot && nativeBinding ? (
+        <CueWorkspaceSheet
+          visible={cueSheetOpen}
+          onClose={() => setCueSheetOpen(false)}
+          bot={bot}
+          thread={thread}
+          initialTab={cueSheetTab}
+          onPreviewImage={(url, title) => setPreviewImage({ url, title })}
+          onStartCall={() => {
+            setCueSheetOpen(false);
+            setTimeout(() => openOrExpandVoiceCall(), 120);
+          }}
+          onOpenComputer={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+          onOpenAutomations={() => navigation.navigate('Automations')}
+        />
+      ) : null}
+
+      {isCodexBot && bot ? (
             <SupervisorChatStatus
               botId={bot.id}
               onDetails={() => navigation.navigate('CodexSupervisor')}
@@ -936,7 +1006,7 @@ export function ChatScreen({ route, navigation }: Props) {
                       }}
                       style={({ pressed }) => [styles.museEnableLivePill, pressed && styles.navPressed]}
                     >
-                      <Text style={styles.museEnableLiveText}>{t('切换为 Muse 会动卡通形象')}</Text>
+                      <Text style={styles.museEnableLiveText}>{t('切换为 Muse 形象')}</Text>
                     </Pressable>
                   ) : null}
                   <Pressable
@@ -958,9 +1028,11 @@ export function ChatScreen({ route, navigation }: Props) {
                 {bot?.capabilities?.includes('codex-supervisor')
                   ? t('告诉我需要监督的 Codex 会话和目标，我会持续跟进、自动续做并检查工作。')
                   : isMuseBot
-                    ? t('直接开始对话，或通过左上角菜单打开 Muse 产物、文件、点子与定时任务。')
-                    : nativeBinding
-                      ? t('已绑定手机独立原生会话，直接发送任务即可开始协作。')
+                    ? t('直接开始对话，或通过右上角工作台打开 Muse 产物、文件、点子与定时任务。')
+                    : isCueBot
+                      ? t('直接开始对话，或通过右上角工作台查看 Cue 文件、定时任务、技能与语音音色。')
+                      : nativeBinding
+                        ? t('已绑定手机独立原生会话，直接发送任务即可开始协作。')
                       : t("还没有消息，发送第一条消息开始聊天。智能体的记忆保存在服务器上。")}
               </Text>
               <View style={styles.starterList}>
@@ -1147,16 +1219,18 @@ export function ChatScreen({ route, navigation }: Props) {
           bottomInset={keyboardVisible ? 0 : insets.bottom}
           replyTarget={replyTarget}
           onClearReply={() => setReplyTarget(null)}
-          onStartVoiceCall={() => setVoiceCallOpen(true)}
+          onStartVoiceCall={openOrExpandVoiceCall}
           isMuse={isMuseBot}
+          isCue={isCueBot}
         />
       </View>
 
       <VoiceCallModal
         visible={voiceCallOpen}
+        expandNonce={voiceExpandNonce}
         onClose={() => setVoiceCallOpen(false)}
         onCallEnded={() => {
-          if (isMuseBot && nativeBinding?.accountId) {
+          if ((isMuseBot || isCueBot) && nativeBinding?.accountId) {
             void loadNativeHistory(threadId).catch(() => undefined);
           }
         }}
@@ -1198,7 +1272,24 @@ export function ChatScreen({ route, navigation }: Props) {
           onPreviewImage={(url, title) => setPreviewImage({ url, title })}
           onStartCall={() => {
             setMuseSheetOpen(false);
-            setTimeout(() => setVoiceCallOpen(true), 120);
+            setTimeout(() => openOrExpandVoiceCall(), 120);
+          }}
+          onOpenComputer={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+          onOpenAutomations={() => navigation.navigate('Automations')}
+        />
+      ) : null}
+
+      {isCueBot && nativeBinding ? (
+        <CueWorkspaceSheet
+          visible={cueSheetOpen}
+          onClose={() => setCueSheetOpen(false)}
+          bot={bot}
+          thread={thread}
+          initialTab={cueSheetTab}
+          onPreviewImage={(url, title) => setPreviewImage({ url, title })}
+          onStartCall={() => {
+            setCueSheetOpen(false);
+            setTimeout(() => openOrExpandVoiceCall(), 120);
           }}
           onOpenComputer={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
           onOpenAutomations={() => navigation.navigate('Automations')}
@@ -1341,8 +1432,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
     minHeight: 64,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
+    gap: 6,
+    paddingHorizontal: 14,
     paddingVertical: 10,
     backgroundColor: C.bg,
   },
@@ -1385,7 +1476,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     shadowOffset: { width: 0, height: 3 },
   },
   navCapsuleBtn: {
-    width: 36,
+    width: 33,
     height: 38,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1537,7 +1628,23 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bubbleUserText: { color: C.bg, fontSize: 16, lineHeight: 23 },
   bubbleFailed: { borderWidth: 1, borderColor: C.border, backgroundColor: C.recording },
   bubbleFailedText: { color: C.recordingInk, fontSize: 16, lineHeight: 23 },
-  failedLabel: { marginBottom: 2, color: C.recordingInk, fontSize: 12, fontWeight: '600' },
+  failedHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 4,
+  },
+  failedLabel: { color: C.recordingInk, fontSize: 12, fontWeight: '600' },
+  failedRetryChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  failedRetryText: { color: C.text, fontSize: 11, fontWeight: '600' },
   inlineRetryPill: {
     marginTop: 6,
     paddingHorizontal: 11,

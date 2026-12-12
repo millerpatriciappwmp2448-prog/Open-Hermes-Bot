@@ -40,7 +40,14 @@ import {
 import type { BloubShape } from './bloubFrames';
 import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canonicalizeNativeBindings, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, readNativeAccount, readNativeAccountTargets, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingTarget, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
-import { cueNative } from './cueNative';
+import {
+  cueNative,
+  deleteCueSchedule,
+  listCueSchedules,
+  prepareCueAttachment,
+  toggleCueSchedule,
+  type CueUploadedAttachment,
+} from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
 import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseApprovals, listMuseSchedules, listMuseTaskRuns, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, runMuseSchedule, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, type MuseChatItem, type MuseInteractivePrompt } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
@@ -50,7 +57,7 @@ import { buildNativeRelayAgents, createNativeRelayLoop, extractCrossSpaceHermesT
 import { normalizeDepartmentName, readLocalBotSections, registerDepartment, writeLocalBotSection } from './departments';
 import { normalizeEpochSec, relativeTime } from './time';
 export { relativeTime };
-import { clearHermesHostSnapshot, readHermesSnapshot, writeHermesSnapshot } from './hermesCache';
+import { clearHermesHostSnapshot, KEEP_RECENT_MESSAGES_ON_CLEAN, pruneLocalCacheKeepingRecent, readHermesSnapshot, writeHermesSnapshot } from './hermesCache';
 import { normalizePushRelayConfig, readLocalPushRelay, writeLocalPushRelay } from './pushRelay';
 
 
@@ -78,6 +85,40 @@ function withGroupMemberTimeout<T>(promise: Promise<T>, memberName: string, onTi
     const timer = setTimeout(() => { onTimeout?.(); reject(new Error(`${memberName} 回复超时。`)); }, 120_000);
     promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
   });
+}
+
+function createLivenessWatchdog(
+  getLastActivityAt: () => number,
+  onTimeout: () => void,
+  idleMs: number,
+  maxMs = 300_000,
+): () => void {
+  const startedAt = Date.now();
+  let stopped = false;
+  const interval = setInterval(() => {
+    if (stopped) return;
+    const now = Date.now();
+    const last = Math.max(startedAt, getLastActivityAt() || startedAt);
+    if (now - last >= idleMs || now - startedAt >= maxMs) {
+      stopped = true;
+      clearInterval(interval);
+      onTimeout();
+    }
+  }, 10_000);
+  if (typeof interval === 'object' && interval && typeof (interval as { unref?: () => void }).unref === 'function') {
+    (interval as { unref: () => void }).unref();
+  }
+  return () => {
+    stopped = true;
+    clearInterval(interval);
+  };
+}
+
+function isTransientMuseGatewayError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  if (!msg) return false;
+  if (/401|403|412|owner_rv|cvm_disabled|重新登录|登录已过期|已停止|abort/i.test(msg)) return false;
+  return /socket|websocket|connection|reset|closed|broken|timeout|timed out|超时|通道已关闭|通道已断开|重置|连接等待已取消|HTTP 50[234]|gateway/i.test(msg);
 }
 
 function cuePendingKey(accountId: string, sessionId: string): string {
@@ -269,6 +310,7 @@ type Store = {
   musePromptsForAccount: (accountId: string) => MuseInteractivePrompt[];
   dismissMusePrompt: (accountId: string, promptId: string) => void;
   refreshMusePrompts: (accountId: string) => Promise<void>;
+  clearLocalCache?: () => Promise<{ freedBytes: number; remainingBytes: number; keptCount: number }>;
 };
 
 const StoreContext = createContext<Store | null>(null);
@@ -448,7 +490,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const botsRef = useRef<Bot[]>(bots);
   const modelRefreshedAtRef = useRef<Record<string, number>>({});
   const pendingBotCreatesRef = useRef<Record<string, Promise<{ botId: string; sessionId?: string } | undefined>>>({});
-  const nativePendingRef = useRef<Record<string, { threadId: string; botId: string; prompt: string; sent?: boolean; echoed: boolean; assistantId: string; text: string; resolve?: (text: string) => void; reject?: (error: Error) => void }>>({});
+  const nativePendingRef = useRef<Record<string, { threadId: string; botId: string; prompt: string; sent?: boolean; echoed: boolean; assistantId: string; text: string; lastDeltaAt?: number; resolve?: (text: string) => void; reject?: (error: Error) => void }>>({});
   const musePendingRef = useRef<Record<string, {
     threadId: string;
     botId: string;
@@ -765,11 +807,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /** The pairing this phone last synced with; a later failed refresh keeps it usable. */
   const syncedRef = useRef<string | null>(null);
   const currentReply = useCallback((reply: Pick<ReplyNotice, 'host' | 'threadId' | 'botId' | 'sessionId'>) => {
-    if (client.current?.baseUrl !== reply.host) return false;
+    const isNativeHost = reply.host === 'native:muse' || reply.host === 'native:cue';
+    if (!isNativeHost && client.current?.baseUrl !== reply.host) return false;
     const thread = threadsRef.current.find(row => row.id === reply.threadId);
-    return !!thread && (thread.kind === 'group'
+    if (!thread) return false;
+    if (isNativeHost) return thread.kind !== 'group' && thread.botId === reply.botId;
+    return thread.kind === 'group'
       ? thread.members?.includes(reply.botId) === true && thread.memberSessions?.[reply.botId] === reply.sessionId
-      : thread.botId === reply.botId && thread.sessionId === reply.sessionId);
+      : thread.botId === reply.botId && thread.sessionId === reply.sessionId;
   }, []);
   const [replySpeaker] = useState(() => createReplySpeaker({
     state: reply => ({ host: client.current?.baseUrl,
@@ -837,13 +882,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const patchNativeThread = useCallback((threadId: string, text: string, finish = true, activitySec?: number) => {
     const preview = text.replace(/\s+/g, ' ').trim().slice(0, 90);
-    const cleanEpoch = activitySec ? normalizeEpochSec(activitySec) : 0;
+    const cleanEpoch = activitySec ? normalizeEpochSec(activitySec) : (finish ? Math.floor(Date.now() / 1000) : 0);
     setThreads(current => current.map(thread => {
       if (thread.id !== threadId) return thread;
+      const nextEpoch = cleanEpoch ? Math.max(thread.lastActivityAt || 0, cleanEpoch) : (thread.lastActivityAt || 0);
       return {
         ...thread,
         preview,
-        ...(cleanEpoch ? { lastActivityAt: cleanEpoch, time: relativeTime(cleanEpoch) } : {}),
+        ...(nextEpoch ? { lastActivityAt: nextEpoch, time: relativeTime(nextEpoch) } : {}),
         ...(finish ? { typing: false, tool: undefined, toolHistory: undefined } : {}),
       };
     }));
@@ -863,7 +909,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (event.sessionId && event.type === 'sent') {
         const key = cuePendingKey(event.accountId || '', event.sessionId);
         const pending = nativePendingRef.current[key];
-        if (pending) pending.sent = true;
+        if (pending) {
+          pending.sent = true;
+          pending.lastDeltaAt = Date.now();
+        }
         return;
       }
       if (event.type !== 'packet' || !event.data || !event.sessionId) return;
@@ -873,18 +922,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parsed = parseCueSocketEvent(event.data, event.sessionId);
       if (!parsed) return;
       if (parsed.kind === 'user-message') {
-        if (parsed.text.trim() === pending.prompt.trim()) pending.echoed = true;
+        if (parsed.text.trim() === pending.prompt.trim()) {
+          pending.echoed = true;
+          pending.lastDeltaAt = Date.now();
+        }
         return;
       }
       if (parsed.kind === 'delta') {
         if (!pending.echoed && !pending.sent) return;
         pending.echoed = true;
+        pending.lastDeltaAt = Date.now();
         pending.text += parsed.text;
         if (pending.threadId) {
           setMessages(current => {
             const rows = current[pending.threadId] || [];
             const previous = rows.find(row => row.id === pending.assistantId);
-            const next = { id: pending.assistantId, from: pending.botId, text: `${previous?.text || ''}${parsed.text}` };
+            const next = { id: pending.assistantId, from: pending.botId, text: `${previous?.text || ''}${parsed.text}`, createdAt: previous?.createdAt || Date.now() };
             return { ...current, [pending.threadId]: rows.some(row => row.id === next.id) ? rows.map(row => row.id === next.id ? next : row) : [...rows, next] };
           });
         }
@@ -892,11 +945,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       if (!pending.echoed && !pending.sent) return;
       if (parsed.kind === 'message') {
+        pending.lastDeltaAt = Date.now();
         pending.text = parsed.text;
         if (pending.threadId) {
           setMessages(current => {
             const rows = current[pending.threadId] || [];
-            const next = { id: pending.assistantId, from: pending.botId, text: parsed.text };
+            const previous = rows.find(row => row.id === pending.assistantId);
+            const next = { id: pending.assistantId, from: pending.botId, text: parsed.text, createdAt: previous?.createdAt || Date.now() };
             return { ...current, [pending.threadId]: rows.some(row => row.id === next.id) ? rows.map(row => row.id === next.id ? next : row) : [...rows, next] };
           });
           patchNativeThread(pending.threadId, parsed.text, false, Math.floor(Date.now() / 1000));
@@ -923,6 +978,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => () => {
     for (const subscriptionId of museSubscriptionsRef.current) void museNative.stopChatSubscription(subscriptionId).catch(() => undefined);
     museSubscriptionsRef.current.clear();
+    for (const key of Object.keys(nativePendingRef.current)) {
+      const pending = nativePendingRef.current[key];
+      delete nativePendingRef.current[key];
+      pending?.resolve?.(pending.text || '');
+    }
+    for (const key of Object.keys(musePendingRef.current)) {
+      const pending = musePendingRef.current[key];
+      if (pending?.doneTimer) clearTimeout(pending.doneTimer);
+      if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer);
+      if (pending?.flushTimer) clearTimeout(pending.flushTimer);
+      delete musePendingRef.current[key];
+      pending?.resolve?.(pending.text || '');
+    }
+    for (const key of Object.keys(museIdleSyncTimersRef.current)) {
+      clearTimeout(museIdleSyncTimersRef.current[key]);
+      delete museIdleSyncTimersRef.current[key];
+    }
   }, []);
 
   const ensureMuseSubscription = useCallback(async (accountId: string): Promise<string> => {
@@ -940,6 +1012,110 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     museSubscriptionInFlightRef.current[subscriptionId] = work;
     return work;
+  }, []);
+
+  const sendMuseStreamWithRetry = useCallback(async (opts: {
+    requestId: string;
+    accountId: string;
+    payload: Record<string, unknown>;
+    isCancelled?: () => boolean;
+  }) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await ensureMuseSubscription(opts.accountId);
+      if (opts.isCancelled?.()) throw new Error(t('已停止'));
+      try {
+        const result = await museNative.gatewayStream(
+          opts.accountId,
+          '/chat/stream',
+          'POST',
+          JSON.stringify(opts.payload),
+          opts.requestId,
+        );
+        if (attempt === 0 && (result.status === 502 || result.status === 503 || result.status === 504) && !opts.isCancelled?.()) {
+          const pending = musePendingRef.current[opts.requestId];
+          if (pending && !pending.acknowledged) pending.earlyEvents = [];
+          continue;
+        }
+        return result;
+      } catch (error) {
+        const pending = musePendingRef.current[opts.requestId];
+        if (attempt === 0 && !opts.isCancelled?.() && !pending?.acknowledged && isTransientMuseGatewayError(error)) {
+          if (pending) pending.earlyEvents = [];
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new Error(t('Muse 请求失败'));
+  }, [ensureMuseSubscription]);
+
+  const sendCueMessageWithWatchdog = useCallback(async (opts: {
+    accountId: string;
+    sessionId: string;
+    threadId: string;
+    botId: string;
+    prompt: string;
+    assistantId: string;
+    label: string;
+    idleMs: number;
+    attachments?: CueUploadedAttachment[];
+    isCancelled?: () => boolean;
+  }): Promise<string> => {
+    const key = cuePendingKey(opts.accountId, opts.sessionId);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (opts.isCancelled?.()) throw new Error(t('已停止'));
+      await cueNative.startSocket(opts.accountId, opts.sessionId);
+      if (opts.isCancelled?.()) return '';
+      let stopWatchdog: () => void = () => undefined;
+      const reply = new Promise<string>((resolve, reject) => {
+        stopWatchdog = createLivenessWatchdog(
+          () => nativePendingRef.current[key]?.lastDeltaAt || 0,
+          () => {
+            if (nativePendingRef.current[key]?.assistantId === opts.assistantId) {
+              delete nativePendingRef.current[key];
+            }
+            reject(new Error(`${opts.label} 回复超时。`));
+          },
+          opts.idleMs,
+          300_000,
+        );
+        nativePendingRef.current[key] = {
+          threadId: opts.threadId,
+          botId: opts.botId,
+          prompt: opts.prompt,
+          echoed: false,
+          assistantId: opts.assistantId,
+          text: '',
+          lastDeltaAt: Date.now(),
+          resolve: value => { stopWatchdog(); resolve(value); },
+          reject: error => { stopWatchdog(); reject(error); },
+        };
+      });
+      void reply.catch(() => undefined);
+      try {
+        if (opts.attachments && opts.attachments.length > 0 && typeof cueNative.sendMessageWithAttachments === 'function') {
+          await cueNative.sendMessageWithAttachments(opts.accountId, opts.sessionId, opts.prompt, opts.attachments);
+        } else {
+          await cueNative.sendMessage(opts.accountId, opts.sessionId, opts.prompt);
+        }
+        const sentPending = nativePendingRef.current[key];
+        if (sentPending?.assistantId === opts.assistantId) {
+          sentPending.sent = true;
+          sentPending.lastDeltaAt = Date.now();
+        }
+        return await reply;
+      } catch (error) {
+        stopWatchdog();
+        const currentPending = nativePendingRef.current[key];
+        const wasSent = currentPending?.assistantId === opts.assistantId && Boolean(currentPending.sent);
+        if (currentPending?.assistantId === opts.assistantId) delete nativePendingRef.current[key];
+        if (attempt === 0 && !wasSent && !opts.isCancelled?.()) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new Error(`${opts.label} 回复超时。`);
   }, []);
 
   const scheduleMuseHistoryBackfill = useCallback((
@@ -980,8 +1156,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ? museHistoryTurnStatus(history.body, targetUserMessageId)
             : { reply: '', hasFinal: false, busy: false };
           const recovered = turnStatus.reply;
+          if (turnStatus.busy) {
+            pendingAfter.lastDeltaAt = Date.now();
+          }
           if (recovered) {
             if (!pendingAfter.text.trim() || recovered.length > pendingAfter.text.length) {
+              pendingAfter.lastDeltaAt = Date.now();
               pendingAfter.text = recovered;
               pendingAfter.lastBackfillReply = recovered;
               pendingAfter.backfillStableCount = 0;
@@ -1147,6 +1327,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             pending.lastRenderAt = Date.now();
             setMessages(current => {
               const rows = current[pending.threadId] || [];
+              const existingById = new Map(rows.map(item => [item.id, item]));
               const nextIds = new Set<string>([
                 ...Object.keys(pending.assistantTexts || {}),
                 ...Object.keys(pending.assistantArtifacts || {}),
@@ -1159,6 +1340,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   id,
                   from: pending.botId,
                   text: text || artifacts!.map(a => a.name).join(', '),
+                  createdAt: existingById.get(id)?.createdAt || Date.now(),
                   ...(artifacts && artifacts.length ? { artifacts } : {}),
                 };
               }).filter(Boolean) as Message[];
@@ -1246,6 +1428,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const busy = museActivityBusy(status, payload.busy);
           pending.lastActivity = busy ? status || 'working' : status;
           if (busy) {
+            pending.lastDeltaAt = Date.now();
             if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
             const hasRunningTool = Boolean(pending.toolHistory?.some(step => step.status === 'running'));
             const activityKey = museActivityLabelKey(status);
@@ -2249,10 +2432,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setAppActive(state === 'active');
       if (state !== 'active') replySpeaker.cancel();
       Object.values(watchesRef.current).forEach(watch => state === 'active' ? watch.resume() : watch.pause());
-      if (state === 'active' && savedRef.current) void retry();
+      if (state === 'active') {
+        if (savedRef.current) void retry();
+        const activeSubIds = Array.from(museSubscriptionsRef.current);
+        if (activeSubIds.length) {
+          setTimeout(() => {
+            if (AppState.currentState && AppState.currentState !== 'active') return;
+            for (const subId of activeSubIds) {
+              const accId = subId.startsWith('muse-sub:') ? subId.slice('muse-sub:'.length) : '';
+              if (accId) void ensureMuseSubscription(accId).catch(() => undefined);
+            }
+          }, 250);
+        }
+      }
     });
     return () => subscription.remove();
-  }, [retry, replySpeaker]);
+  }, [retry, replySpeaker, ensureMuseSubscription]);
 
   const executeRelayedNativeRequest = useCallback(async (request: NativeRelayRequest): Promise<string> => {
     const bot = botsRef.current.find(row => row.id === request.agentId);
@@ -2267,35 +2462,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const relayAssistantId = `relay:${request.requestId}`;
     let replyText = '';
     if (binding.provider === 'cue') {
-      replyText = await withNativeSessionQueue(binding.accountId, binding.sessionId, async () => {
-        await cueNative.startSocket(binding.accountId, binding.sessionId!);
-        const key = cuePendingKey(binding.accountId, binding.sessionId!);
-        let timer: ReturnType<typeof setTimeout>;
-        const reply = new Promise<string>((resolve, reject) => {
-          timer = setTimeout(() => {
-            if (nativePendingRef.current[key]?.assistantId === relayAssistantId) delete nativePendingRef.current[key];
-            reject(new Error(`${binding.name} 回复超时。`));
-          }, 110_000);
-          nativePendingRef.current[key] = {
-            threadId: '',
-            botId: binding.id,
-            prompt,
-            echoed: false,
-            assistantId: relayAssistantId,
-            text: '',
-            resolve: value => { clearTimeout(timer); resolve(value); },
-            reject: error => { clearTimeout(timer); reject(error); },
-          };
-        });
-        try {
-          await cueNative.sendMessage(binding.accountId, binding.sessionId!, prompt);
-          return await reply;
-        } catch (error) {
-          clearTimeout(timer!);
-          if (nativePendingRef.current[key]?.assistantId === relayAssistantId) delete nativePendingRef.current[key];
-          throw error;
-        }
-      });
+      replyText = await withNativeSessionQueue(binding.accountId, binding.sessionId, () =>
+        sendCueMessageWithWatchdog({
+          accountId: binding.accountId,
+          sessionId: binding.sessionId!,
+          threadId: '',
+          botId: binding.id,
+          prompt,
+          assistantId: relayAssistantId,
+          label: binding.name,
+          idleMs: 110_000,
+        }),
+      );
       if (replyText.trim()) refreshNativeQuotaInBackground('cue', binding.accountId);
     } else if (binding.provider === 'muse') {
       const initialSessionId = await readCrossSpaceMuseSessionId(binding.accountId);
@@ -2310,12 +2488,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
         }
         const requestId = `muse-relay-${request.requestId}`;
-        const subscriptionId = await ensureMuseSubscription(binding.accountId);
+        let stopWatchdog: () => void = () => undefined;
         const reply = new Promise<string>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            delete musePendingRef.current[requestId];
-            reject(new Error(`${binding.name} 回复超时。`));
-          }, 110_000);
+          stopWatchdog = createLivenessWatchdog(
+            () => musePendingRef.current[requestId]?.lastDeltaAt || 0,
+            () => {
+              delete musePendingRef.current[requestId];
+              reject(new Error(`${binding.name} 回复超时。`));
+            },
+            110_000,
+            300_000,
+          );
           musePendingRef.current[requestId] = {
             threadId: '',
             botId: binding.id,
@@ -2323,10 +2506,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             text: '',
             accountId: binding.accountId,
             sessionId: sessionId || MUSE_LAZY_SESSION_ID,
-            resolve: value => { clearTimeout(timer); resolve(value); },
-            reject: error => { clearTimeout(timer); reject(error); },
+            lastDeltaAt: Date.now(),
+            resolve: value => { stopWatchdog(); resolve(value); },
+            reject: error => { stopWatchdog(); reject(error); },
           };
         });
+        void reply.catch(() => undefined);
         try {
           const relayPayload: Record<string, unknown> = {
             ...(sessionId && !isMuseLazySessionId(sessionId) ? { session_id: sessionId } : {}),
@@ -2334,13 +2519,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             items: [{ type: 'text', text: prompt }],
             capabilities: MUSE_CHAT_CAPABILITIES,
           };
-          const result = await museNative.gatewayStream(
-            binding.accountId,
-            '/chat/stream',
-            'POST',
-            JSON.stringify(relayPayload),
+          const result = await sendMuseStreamWithRetry({
             requestId,
-          );
+            accountId: binding.accountId,
+            payload: relayPayload,
+          });
           if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
           const ackError = museStreamAckError(result.body);
           if (ackError) throw new Error(ackError);
@@ -2365,11 +2548,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           return await reply;
         } finally {
+          stopWatchdog();
           const pending = musePendingRef.current[requestId];
           if (pending?.doneTimer) clearTimeout(pending.doneTimer);
           if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer);
           delete musePendingRef.current[requestId];
-          void subscriptionId;
         }
       });
       if (replyText.trim()) refreshNativeQuotaInBackground('muse', binding.accountId);
@@ -2817,7 +3000,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return listMuseSchedules(bot.nativeBinding.accountId);
     }
     if (bot?.nativeBinding?.provider === 'cue') {
-      return [];
+      return listCueSchedules(bot.nativeBinding.accountId);
     }
     const active = client.current;
     if (!active) throw new BridgeError(t('请先连接服务器。'));
@@ -2842,6 +3025,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
       throw new Error(t('Muse 定时任务暂不支持暂停/恢复，可在对话中让 Muse 修改或直接删除。'));
+    }
+    if (bot?.nativeBinding?.provider === 'cue') {
+      if (action === 'pause' || action === 'resume') {
+        await toggleCueSchedule(bot.nativeBinding.accountId, jobId, action === 'resume');
+        return;
+      }
+      if (action === 'delete') {
+        await deleteCueSchedule(bot.nativeBinding.accountId, jobId);
+        return;
+      }
+      throw new Error(t('Cue 定时任务暂不支持从手机端立即手动触发。'));
     }
     if (action === 'delete') {
       throw new BridgeError(t('请通过对话或服务器管理删除 Hermes 定时任务。'));
@@ -3020,12 +3214,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const currentThread = threadsRef.current.find(row => row.id === threadId);
     const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
     if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'muse' || currentBinding.accountId !== expectedAccountId || (currentBinding.sessionId !== expectedSessionId && currentBinding.sessionId !== museSessionId) || !history.length) return;
+    const existingRows = messagesRef.current[threadId] || [];
+    const existingLastCreatedAt = existingRows.length ? existingRows[existingRows.length - 1]?.createdAt : undefined;
     setMessages(current => ({
       ...current,
       [threadId]: mergeNativeHistoryMessages(history, current[threadId] || [], 'muse-history:'),
     }));
     const last = history[history.length - 1];
-    const lastEpoch = normalizeEpochSec(last?.createdAt) || undefined;
+    const lastEpoch = normalizeEpochSec(last?.createdAt) || normalizeEpochSec(existingLastCreatedAt) || currentThread?.lastActivityAt || undefined;
     if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
   }, [patchNativeThread, refreshMusePrompts, reloadNativeBindings, upsertMusePrompts]);
   nativeHistoryLoader.current = loadNativeHistory;
@@ -3328,6 +3524,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await write.catch(() => undefined);
   }, []);
 
+  const clearLocalCache = useCallback(async () => {
+    const result = await pruneLocalCacheKeepingRecent(threadsRef.current, pinnedOrderRef.current, localPinnedRef.current);
+    const keptSet = new Set(result.keptThreadIds);
+    setMessages(current => {
+      const next: Record<string, Message[]> = {};
+      for (const [tid, rows] of Object.entries(current)) {
+        const isTyping = threadsRef.current.some(row => row.id === tid && row.typing);
+        if (isTyping) {
+          next[tid] = rows;
+          continue;
+        }
+        if (keptSet.has(tid) && Array.isArray(rows) && rows.length) {
+          next[tid] = rows.slice(-KEEP_RECENT_MESSAGES_ON_CLEAN);
+        }
+      }
+      return next;
+    });
+    return {
+      freedBytes: result.freedBytes,
+      remainingBytes: result.remainingBytes,
+      keptCount: result.keptThreadIds.length,
+    };
+  }, []);
+
   const refreshThreadMessages = useCallback<Store['refreshThreadMessages']>(async (threadId) => {
     const active = client.current;
     if (!active || syncedRef.current === null) return;
@@ -3468,7 +3688,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const active = client.current;
       if (thread.kind === 'bot' && nativeBot) {
-        if (payload.kind === 'attachment' && nativeBot.provider !== 'muse') {
+        if (payload.kind === 'attachment' && nativeBot.provider !== 'muse' && nativeBot.provider !== 'cue') {
           const noticeText = t('当前 Cue 直连会话暂不支持发送图片或文件附件，请改为粘贴文本或使用 Hermes / Muse 智能体。');
           setMessages(current => ({
             ...current,
@@ -3565,7 +3785,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
               if (pending.flushTimer) clearTimeout(pending.flushTimer);
               if (pending.assistantTexts && Object.values(pending.assistantTexts).some(Boolean)) {
-                const finalRows = Object.entries(pending.assistantTexts).filter(([, text]) => text).map(([id, text]) => ({ id, from: pending.botId, text }));
+                const nowMs = Date.now();
+                const finalRows = Object.entries(pending.assistantTexts).filter(([, text]) => text).map(([id, text]) => ({ id, from: pending.botId, text, createdAt: nowMs }));
                 const ids = new Set(finalRows.map(item => item.id));
                 setMessages(current => ({
                   ...current,
@@ -3585,7 +3806,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }
           }
           const preview = partialText.replace(/\s+/g, ' ').trim().slice(0, 90) || t('已停止');
-          patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview, time: t('刚刚') });
+          const stopEpoch = Math.floor(Date.now() / 1000);
+          patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview, lastActivityAt: stopEpoch, time: t('刚刚') });
         };
         turnsRef.current[threadId] = stopNativeTurn;
         patchThread(threadId, {
@@ -3596,35 +3818,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         void (async () => {
           try {
             if (nativeBot.provider === 'cue' && nativeBot.sessionId) {
-              const prompt = body;
+              const prompt = payload.kind === 'attachment' ? (payload.attachment?.name || body) : body;
               const text = await withNativeSessionQueue(nativeBot.accountId, nativeBot.sessionId, async () => {
-                if (nativeStopped) return '';
-                await cueNative.startSocket(nativeBot.accountId, nativeBot.sessionId!);
-                if (nativeStopped) return '';
-                let timer: ReturnType<typeof setTimeout>;
-                const reply = new Promise<string>((resolve, reject) => {
-                  timer = setTimeout(() => { delete nativePendingRef.current[cuePendingKey(nativeBot.accountId, nativeBot.sessionId!)]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 120_000);
-                  nativePendingRef.current[cuePendingKey(nativeBot.accountId, nativeBot.sessionId!)] = {
-                    threadId, botId: thread.botId, prompt, echoed: false, assistantId, text: '',
-                    resolve: value => { clearTimeout(timer); resolve(value); },
-                    reject: error => { clearTimeout(timer); reject(error); },
-                  };
-                });
-                try {
-                  await cueNative.sendMessage(nativeBot.accountId, nativeBot.sessionId!, prompt);
-                  const sentPending = nativePendingRef.current[cuePendingKey(nativeBot.accountId, nativeBot.sessionId!)];
-                  if (sentPending?.assistantId === assistantId) sentPending.sent = true;
-                  return await reply;
-                } catch (error) {
-                  clearTimeout(timer!);
-                  const key = cuePendingKey(nativeBot.accountId, nativeBot.sessionId!);
-                  if (nativePendingRef.current[key]?.assistantId === assistantId) delete nativePendingRef.current[key];
-                  throw error;
+                let cueAttachments: CueUploadedAttachment[] | undefined;
+                if (payload.kind === 'attachment' && payload.attachment) {
+                  patchThread(threadId, { tool: t('正在上传附件到 Cue…') });
+                  const uploaded = await prepareCueAttachment(nativeBot.accountId, payload.attachment);
+                  cueAttachments = [uploaded];
+                  patchThread(threadId, { tool: undefined });
                 }
+                return sendCueMessageWithWatchdog({
+                  accountId: nativeBot.accountId,
+                  sessionId: nativeBot.sessionId!,
+                  threadId,
+                  botId: thread.botId,
+                  prompt,
+                  assistantId,
+                  label: nativeBot.name,
+                  idleMs: 120_000,
+                  attachments: cueAttachments,
+                  isCancelled: () => nativeStopped,
+                });
               }, { signal: queueAbort.signal });
               if (nativeStopped) return;
               if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
+              setMessages(current => ({
+                ...current,
+                [threadId]: (current[threadId] || []).filter(row => !row.failed),
+              }));
               patchNativeThread(threadId, text);
+              void replyNotifier.complete({
+                host: 'native:cue',
+                botId: thread.botId,
+                threadId,
+                sessionId: nativeBot.sessionId,
+                requestId: assistantId,
+                name: thread.name || nativeBot.name,
+              });
               refreshNativeQuotaInBackground('cue', nativeBot.accountId);
             } else if (nativeBot.provider === 'muse' && nativeBot.sessionId) {
               const queueKey = isMuseLazySessionId(nativeBot.sessionId) ? `lazy:${nativeBot.accountId}` : nativeBot.sessionId;
@@ -3645,12 +3875,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 }
                 if (nativeStopped) return '';
                 const requestId = museRequestId;
-                const subscriptionId = await ensureMuseSubscription(nativeBot.accountId);
-                if (nativeStopped) return '';
+                let stopWatchdog: () => void = () => undefined;
                 const reply = new Promise<string>((resolve, reject) => {
-                  const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 90_000);
-                  musePendingRef.current[requestId] = { threadId, botId: thread.botId, assistantId, text: '', accountId: nativeBot.accountId, sessionId: activeSessionId, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
+                  stopWatchdog = createLivenessWatchdog(
+                    () => musePendingRef.current[requestId]?.lastDeltaAt || 0,
+                    () => {
+                      delete musePendingRef.current[requestId];
+                      reject(new Error(`${nativeBot.name} 回复超时。`));
+                    },
+                    90_000,
+                    300_000,
+                  );
+                  musePendingRef.current[requestId] = {
+                    threadId,
+                    botId: thread.botId,
+                    assistantId,
+                    text: '',
+                    accountId: nativeBot.accountId,
+                    sessionId: activeSessionId,
+                    lastDeltaAt: Date.now(),
+                    resolve: value => { stopWatchdog(); resolve(value); },
+                    reject: error => { stopWatchdog(); reject(error); },
+                  };
                 });
+                void reply.catch(() => undefined);
                 try {
                   const chatItems: MuseChatItem[] = [];
                   if (payload.kind === 'attachment' && payload.attachment) {
@@ -3671,7 +3919,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     items: chatItems,
                     capabilities: MUSE_CHAT_CAPABILITIES,
                   };
-                  const result = await museNative.gatewayStream(nativeBot.accountId, '/chat/stream', 'POST', JSON.stringify(streamPayload), requestId);
+                  const result = await sendMuseStreamWithRetry({
+                    requestId,
+                    accountId: nativeBot.accountId,
+                    payload: streamPayload,
+                    isCancelled: () => nativeStopped,
+                  });
                   if (nativeStopped) {
                     const lateAck = museStreamAck(result.body) || museJson(result.body);
                     const lateResult = lateAck.result && typeof lateAck.result === 'object' ? lateAck.result as Record<string, any> : {};
@@ -3709,17 +3962,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     scheduleMuseHistoryBackfill(requestId, nativeBot.accountId, activeSessionId, pending.userMessageId, 4000);
                   }
                   return await reply;
-                } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
+                } finally { stopWatchdog(); const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; }
               }, { signal: queueAbort.signal });
               if (nativeStopped) return;
               if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
               if (text) setMessages(current => {
                 const rows = current[threadId] || [];
-                const cleanRows = rows.filter(row => row.id !== assistantId && !row.id.startsWith(`${assistantId}:`));
+                const cleanRows = rows.filter(row => !row.failed && row.id !== assistantId && !row.id.startsWith(`${assistantId}:`));
                 return { ...current, [threadId]: [...cleanRows, { id: assistantId, from: thread.botId, text, createdAt: Date.now() }] };
               });
               patchNativeThread(threadId, text || t('Muse 已接受消息。'), true, Math.floor(Date.now() / 1000));
-              if (text) refreshNativeQuotaInBackground('muse', nativeBot.accountId);
+              if (text) {
+                void replyNotifier.complete({
+                  host: 'native:muse',
+                  botId: thread.botId,
+                  threadId,
+                  sessionId: activeMuseSessionId || nativeBot.sessionId || 'muse:auto',
+                  requestId: assistantId,
+                  name: thread.name || nativeBot.name,
+                });
+                refreshNativeQuotaInBackground('muse', nativeBot.accountId);
+              }
               setTimeout(() => {
                 if (!turnsRef.current[threadId]) {
                   void nativeHistoryLoader.current(threadId).catch(() => undefined);
@@ -3730,8 +3993,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (nativeStopped) return;
             if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
             const text = error instanceof Error ? error.message : t('无法连接智能体。');
-            setMessages(current => ({ ...current, [threadId]: [...(current[threadId] || []), { id: `${assistantId}:error`, from: thread.botId, text, failed: true }] }));
-            patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview: text });
+            const errEpoch = Math.floor(Date.now() / 1000);
+            setMessages(current => ({
+              ...current,
+              [threadId]: [
+                ...(current[threadId] || []).filter(row => !row.failed),
+                { id: `${assistantId}:error`, from: thread.botId, text, createdAt: errEpoch * 1000, failed: true },
+              ],
+            }));
+            patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined, preview: text, lastActivityAt: errEpoch, time: relativeTime(errEpoch) });
           }
         })();
         return;
@@ -3842,28 +4112,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 if (native.provider === 'cue' && native.sessionId) {
                   if (!native.accountId) throw new Error(`${native.name} 不是已绑定账号 Bot，无法在群组中安全派发。`);
                   return withNativeSessionQueue(native.accountId, native.sessionId, async () => {
-                  if (cancelled) throw new Error(t('已停止'));
-                  await cueNative.startSocket(native.accountId, native.sessionId!);
-                  if (cancelled) throw new Error(t('已停止'));
-                  const key = cuePendingKey(native.accountId, native.sessionId!);
-                  let timer: ReturnType<typeof setTimeout>;
-                  const reply = new Promise<string>((resolve, reject) => {
-                    timer = setTimeout(() => { delete nativePendingRef.current[key]; reject(new Error(`${recipient.name} 回复超时。`)); }, 120_000);
-                    nativePendingRef.current[key] = { threadId, botId: native.id, prompt, echoed: false, assistantId, text: '', resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
-                  });
-                  try {
-                    await cueNative.sendMessage(native.accountId, native.sessionId!, prompt);
-                    const sentPending = nativePendingRef.current[key];
-                    if (sentPending?.assistantId === assistantId) sentPending.sent = true;
-                    const text = await reply;
+                    const text = await sendCueMessageWithWatchdog({
+                      accountId: native.accountId,
+                      sessionId: native.sessionId!,
+                      threadId,
+                      botId: native.id,
+                      prompt,
+                      assistantId,
+                      label: recipient.name,
+                      idleMs: 120_000,
+                      isCancelled: () => cancelled,
+                    });
                     if (text) refreshNativeQuotaInBackground('cue', native.accountId);
                     displayReply(text);
                     return text;
-                  } catch (error) {
-                    clearTimeout(timer!);
-                    if (nativePendingRef.current[key]?.assistantId === assistantId) delete nativePendingRef.current[key];
-                    throw error;
-                  }
                   });
                 }
                 if (native.provider === 'muse' && native.sessionId) return withNativeSessionQueue(native.accountId, nativeGroupMuseSessionId(museByMember, native.id) || `group:${threadId}:${native.id}`, async () => {
@@ -3879,12 +4141,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     }
                   }
                   const requestId = `muse-${roundId}-${turn}-${native.id}`;
-                  const subscriptionId = await ensureMuseSubscription(native.accountId);
-                  if (cancelled) throw new Error(t('已停止'));
+                  let stopWatchdog: () => void = () => undefined;
                   const reply = new Promise<string>((resolve, reject) => {
-                    const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${recipient.name} 回复超时。`)); }, 120_000);
-                    musePendingRef.current[requestId] = { threadId, botId: native.id, assistantId, text: '', accountId: native.accountId, sessionId: groupSessionId || MUSE_LAZY_SESSION_ID, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
+                    stopWatchdog = createLivenessWatchdog(
+                      () => musePendingRef.current[requestId]?.lastDeltaAt || 0,
+                      () => {
+                        delete musePendingRef.current[requestId];
+                        reject(new Error(`${recipient.name} 回复超时。`));
+                      },
+                      120_000,
+                      300_000,
+                    );
+                    musePendingRef.current[requestId] = {
+                      threadId,
+                      botId: native.id,
+                      assistantId,
+                      text: '',
+                      accountId: native.accountId,
+                      sessionId: groupSessionId || MUSE_LAZY_SESSION_ID,
+                      lastDeltaAt: Date.now(),
+                      resolve: value => { stopWatchdog(); resolve(value); },
+                      reject: error => { stopWatchdog(); reject(error); },
+                    };
                   });
+                  void reply.catch(() => undefined);
                   try {
                     const groupStreamPayload: Record<string, unknown> = {
                       ...(groupSessionId && !isMuseLazySessionId(groupSessionId) ? { session_id: groupSessionId } : {}),
@@ -3892,7 +4172,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                       items: [{ type: 'text', text: prompt }],
                       capabilities: MUSE_CHAT_CAPABILITIES,
                     };
-                    const result = await museNative.gatewayStream(native.accountId, '/chat/stream', 'POST', JSON.stringify(groupStreamPayload), requestId);
+                    const result = await sendMuseStreamWithRetry({
+                      requestId,
+                      accountId: native.accountId,
+                      payload: groupStreamPayload,
+                      isCancelled: () => cancelled,
+                    });
                     if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
                     const ackError = museStreamAckError(result.body);
                     if (ackError) throw new Error(ackError);
@@ -3920,7 +4205,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     if (text) refreshNativeQuotaInBackground('muse', native.accountId);
                     displayReply(text);
                     return text;
-                  } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
+                  } finally { stopWatchdog(); const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; }
                 });
                 throw new Error(`${native.name} 没有已绑定的可用会话。`);
               },
@@ -4272,6 +4557,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       musePromptsForAccount,
       dismissMusePrompt,
       refreshMusePrompts,
+      clearLocalCache,
     }),
     [
       display,
@@ -4353,6 +4639,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       musePromptsForAccount,
       dismissMusePrompt,
       refreshMusePrompts,
+      clearLocalCache,
     ],
   );
 

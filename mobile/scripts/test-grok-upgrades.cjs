@@ -153,7 +153,7 @@ test('ToolsScreen lists MCP servers and skills and toggles MCP state via bridge 
   }
 });
 
-test('PushRelay normalizes URLs and AutomationsScreen loads jobs and saves push relay', async () => {
+test('AutomationsScreen loads jobs without Bark/PushRelay UI and SettingsScreen exposes native notification toggle', async () => {
   harness.savedPreferences.clear();
   const normalized = normalizePushRelayConfig({ enabled: true, kind: 'bark', url: 'api.day.app/abc123/' });
   assert.equal(normalized.url, 'https://api.day.app/abc123/');
@@ -162,16 +162,14 @@ test('PushRelay normalizes URLs and AutomationsScreen loads jobs and saves push 
   await writeLocalPushRelay(normalized);
   assert.equal((await readLocalPushRelay()).url, 'https://api.day.app/abc123/');
 
-  const savedRelays = [];
   harness.setStore({
     bots: [{ id: 'default', name: 'Hermes', shape: 'cercle', color: '#8b5cf6', role: '默认', session: '', primary: true }],
     connection: { status: 'connected', url: 'https://host.ts.net', device: 'iPhone', model: '', provider: '' },
+    prefs: { host: 'https://host.ts.net' },
+    toggles: {},
     loadJobs: async () => [{ id: 'job-1', name: 'Daily digest', schedule: '0 8 * * *', state: 'active' }],
     jobAction: async () => {},
     loadRuns: async () => [],
-    loadPushRelay: async () => normalized,
-    savePushRelay: async value => { savedRelays.push(value); return value; },
-    testPushRelay: async () => ({ ok: true, status: 200 }),
   });
 
   let tree;
@@ -181,8 +179,25 @@ test('PushRelay normalizes URLs and AutomationsScreen loads jobs and saves push 
   try {
     const texts = tree.root.findAllByType('Text').map(node => node.props.children).flat();
     assert.ok(texts.includes('Daily digest'), 'AutomationsScreen should render scheduled jobs across bots');
+    assert.equal(texts.some(txt => String(txt).includes('Bark')), false, 'AutomationsScreen must not show Bark push relay UI');
+    assert.equal(texts.some(txt => String(txt).includes('离线推送')), false, 'AutomationsScreen must not show external push relay UI');
   } finally {
     if (tree) await act(async () => tree.unmount());
+  }
+
+  const { SettingsScreen } = require('../src/screens/SettingsScreen.tsx');
+  let settingsTree;
+  await act(async () => {
+    settingsTree = create(React.createElement(SettingsScreen));
+  });
+  try {
+    assert.ok(settingsTree.root.findByProps({ testID: 'settings-notifications-row' }), 'SettingsScreen should expose native system notification status row');
+    assert.ok(settingsTree.root.findByProps({ testID: 'settings-clear-cache-row' }), 'SettingsScreen should expose smart clear-cache row');
+    const settingsTexts = settingsTree.root.findAllByType('Text').map(node => String(node.props.children ?? ''));
+    assert.ok(settingsTexts.includes(t('通知与存储')), 'SettingsScreen should organize notifications & cache cleanup under 通知与存储');
+    assert.equal(settingsTexts.some(txt => txt.includes('离线推送')), false, 'SettingsScreen must not mention external offline push relay');
+  } finally {
+    if (settingsTree) await act(async () => settingsTree.unmount());
   }
 });
 
@@ -488,7 +503,7 @@ test('1-on-1 Muse/Cue stop cancellation, live tool updates, stream coalescing, a
   assert.match(storeSrc, /const stopNativeTurn = \(\) => \{[\s\S]*?'\/chat\/cancel'[\s\S]*?turnsRef\.current\[threadId\] = stopNativeTurn;/, '1-on-1 Muse/Cue turns must register turnsRef stop handler and send /chat/cancel for Muse');
   assert.match(storeSrc, /const toolInfo = museEventToolInfo\(name,/, 'Muse gateway event handler must surface live tool call updates');
   assert.match(storeSrc, /const scheduleStreamUpsert = \(\) => \{[\s\S]*?50/, 'Hermes observeRun must coalesce rapid streaming token bursts');
-  assert.match(storeSrc, /if \(payload\.kind === 'attachment' && nativeBot\.provider !== 'muse'\)[\s\S]*?native-attach-unsupported/, '1-on-1 Cue bots must reject unsupported file attachments honestly while Muse uploads them natively');
+  assert.match(storeSrc, /if \(payload\.kind === 'attachment' && nativeBot\.provider !== 'muse' && nativeBot\.provider !== 'cue'\)[\s\S]*?native-attach-unsupported/, 'Muse and Cue upload attachments natively while other unsupported native providers reject gracefully');
 
   const museScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
   assert.match(museScreenSrc, /withSyncTimeout\(listMuseAccountSessions\(accountId\), 35_000/, 'Muse sync timeout must accommodate cold VM wake + Noise handshake');
@@ -508,7 +523,8 @@ test('1-on-1 Muse/Cue stop cancellation, live tool updates, stream coalescing, a
 
 test('History dedup, ComputerViewer Muse hosts, Cue 16MiB socket, drafts store, Muse attachments & schedule creator work cleanly', async () => {
   const viewerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
-  assert.match(viewerSrc, /MuseAccountWebView[\s\S]*?browserMode/, 'ComputerViewerScreen wires MuseAccountWebView with browserMode for live Cloud Browser streaming');
+  assert.match(viewerSrc, /MuseCloudBrowserView/, 'ComputerViewerScreen must use native MuseCloudBrowserView for live Cloud Browser RFB streaming');
+  assert.equal(/https:\/\/muse\.ai/i.test(viewerSrc), false, 'ComputerViewerScreen must NOT open the muse.ai webpage inside the Cloud Browser view');
   assert.match(viewerSrc, /testID="computer-viewer-muse-native"/, 'ComputerViewerScreen must render native Muse Cloud VM Console');
 
   const museLoginSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
@@ -582,7 +598,7 @@ test('History dedup, ComputerViewer Muse hosts, Cue 16MiB socket, drafts store, 
 
 test('Muse live /api/session VM discovery, quota rediscovery, side-chat create/delete, and quota parser work cleanly', async () => {
   const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
-  assert.match(museSwift, /for sessionPath in \["\/api\/session\?vm_state=live", "\/api\/session"\]/, 'Muse VM discovery must query GET /api/session?vm_state=live first');
+  assert.match(museSwift, /for sessionPath in \["\/api\/session", "\/api\/session\?vm_state=live"\]/, 'Muse VM discovery must query GET /api/session first with ?vm_state=live fallback');
   assert.match(museSwift, /"endpoint_url", "endpointUrl"/, 'Muse VM discovery must parse endpoint_url from /api/session response');
   assert.match(museSwift, /let isInvalidVmType = snippetStr\.lowercased\(\)\.contains\("invalid vmtype"\)/, 'Muse lease-vm fallback must not let Invalid vmType overwrite earlier real errors');
   assert.match(museSwift, /looksLikeSubscriptionPayload/, 'Muse quotaAction must validate subscription payload before returning fast-path 200');
@@ -1257,7 +1273,7 @@ test('Muse PhoneIcon parity, MuseWorkspaceSheet vector icons & layout, and Voice
   // 1. ChatScreen places GridIcon Workspace button in top-right capsule; Composer & MuseWorkspaceSheet use PhoneIcon
   assert.match(chatSrc, /testID="muse-drawer-btn"[\s\S]*?<GridIcon\b/);
   assert.doesNotMatch(chatSrc, /testID="chat-muse-call"/);
-  assert.match(composerSrc, /isMuse\s*\?\s*<PhoneIcon\b/);
+  assert.match(composerSrc, /(?:isMuse|usePhoneIcon)\s*\?\s*<PhoneIcon\b/);
   assert.match(sheetSrc, /<PhoneIcon\b/);
 
   // 2. MuseWorkspaceSheet uses vector SVG icons in 4x2 grid and explicit Sheet padding & bodyHeight
@@ -1805,7 +1821,7 @@ test('Muse live mascot supports /identity darkmode & working variants and Accoun
   assert.match(liveAvatarSrc, /useTheme/);
   assert.match(liveAvatarSrc, /darkWorkingVideoUri/);
   assert.match(liveAvatarSrc, /workingVideoUri/);
-  assert.match(liveAvatarSrc, /backgroundColor:\s*isDark\s*\?\s*'#000000'\s*:\s*'#f8fafc'/);
+  assert.match(liveAvatarSrc, /backgroundColor:\s*isDark\s*\?\s*'#000000'\s*:\s*'#f1ebe0'/);
 
   // 3. NativeAccountsScreen exposes muse-live picker and passes accountId to BotAvatar
   assert.match(accountsSrc, /testID="bot-avatar-style-muse-live"/);
@@ -1897,50 +1913,74 @@ test('Muse live cloud browser streaming, browser_task takeover RPCs, and top-rig
     listMuseBrowserTasks,
     presentMuseBrowserTask,
     takeoverMuseBrowserTask,
+    getMuseBrowserTask,
+    leaseMuseCloudBrowser,
+    resizeMuseBrowserViewer,
+    heartbeatMuseBrowserTakeover,
+    closeMuseBrowserTask,
     releaseMuseBrowserTask,
     stopMuseBrowserTask,
   } = require('../src/museNative.ts');
 
-  // 1. Swift MuseAccountWebView supports isolated browserMode, focusViewport, and museBrowserBridge
+  // 1. Swift HermesMuseModule + MuseCloudBrowserView support native bidirectional RFB websockify stream (zero webpage wrapper, zero try!)
   const swiftSrc = fs.readFileSync(
     path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
     'utf8',
   );
-  assert.match(swiftSrc, /Prop\("browserMode"\)/);
-  assert.match(swiftSrc, /Prop\("browserTaskId"\)/);
-  assert.match(swiftSrc, /Prop\("focusViewport"\)/);
-  assert.match(swiftSrc, /"onBrowserState"/);
-  assert.match(swiftSrc, /museBrowserBridge/);
+  const vncSwiftSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'MuseCloudBrowserView.swift'),
+    'utf8',
+  );
+  assert.match(swiftSrc, /ViewName\("MuseCloudBrowserView"\)/);
+  assert.match(swiftSrc, /openBidirectionalStream/);
+  assert.match(swiftSrc, /sendStreamChunk/);
+  assert.match(swiftSrc, /AsyncFunction\("gatewayBinaryBase64"\)/);
+  assert.match(swiftSrc, /AsyncFunction\("sendCloudBrowserText"\)/);
+  assert.match(swiftSrc, /AsyncFunction\("sendCloudBrowserKey"\)/);
+  assert.match(vncSwiftSrc, /import zlib/);
+  assert.match(vncSwiftSrc, /MuseRfbClient/);
+  assert.match(vncSwiftSrc, /MuseZlibInflateStream/);
   assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
+  assert.equal(/\btry!/.test(vncSwiftSrc), false, 'MuseCloudBrowserView.swift must not contain try!');
 
-  // 2. browser_task widget extraction and RPCs
+  // 2. computer.context & browser_task metadata extraction and RPCs
   const tasks = museEventBrowserTasks({
-    widgets: [
+    tasks: [
       {
-        widgetId: 'bw-1',
-        kind: 'browser_task',
-        data: {
-          browser_task_id: 'btask-1',
-          title: 'Browsing documentation',
-          status: 'running',
-          url: 'https://example.com/docs',
-          preview_available: true,
-        },
+        browser_task_id: 'btask-1',
+        activity_title: 'Browsing documentation',
+        status: 'running',
+        current_site: { domain: 'example.com' },
+        latest_tab: { title: 'Docs', url: 'https://example.com/docs' },
+        latest_action_id: 'act-1',
+        latest_screenshot: { sha256: 'abc123' },
+        control_owner: 'agent',
+        preview_available: true,
+        updated_at_ms: 1700000001000,
       },
     ],
   });
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].taskId, 'btask-1');
   assert.equal(tasks[0].url, 'https://example.com/docs');
+  assert.equal(tasks[0].currentSite, 'example.com');
+  assert.equal(tasks[0].latestActionId, 'act-1');
+  assert.equal(tasks[0].latestScreenshotSha256, 'abc123');
 
   const calls = [];
   const mockGateway = async (_acc, reqPath, method = 'GET', bodyJson = null) => {
     calls.push({ reqPath, method, body: bodyJson ? JSON.parse(bodyJson) : null });
-    if (reqPath === '/api/browser-task') {
-      return { status: 200, body: JSON.stringify({ browser_tasks: [{ browser_task_id: 'btask-2', status: 'running', title: 'Live Task' }] }) };
+    if (reqPath === '/api/computer/context') {
+      return { status: 200, body: JSON.stringify({ tasks: [{ browser_task_id: 'btask-2', status: 'running', title: 'Live Task', current_site: { domain: 'news.ycombinator.com' } }] }) };
+    }
+    if (reqPath === '/api/browser-task/btask-2' && method === 'GET') {
+      return { status: 200, body: JSON.stringify({ task_id: 'btask-2', active_tab: { url: 'https://news.ycombinator.com', title: 'HN' }, lease: { control_owner: 'agent' } }) };
+    }
+    if (reqPath === '/api/browser/lease') {
+      return { status: 200, body: JSON.stringify({ browser_task_id: 'btask-leased-1' }) };
     }
     if (reqPath === '/api/browser-task/btask-2/takeover') {
-      return { status: 200, body: JSON.stringify({ takeover_id: 'tk-100' }) };
+      return { status: 200, body: JSON.stringify({ lease: { takeover_id: 'tk-100', control_owner: 'user' } }) };
     }
     return { status: 200, body: JSON.stringify({ ok: true }) };
   };
@@ -1948,19 +1988,32 @@ test('Muse live cloud browser streaming, browser_task takeover RPCs, and top-rig
   const listed = await listMuseBrowserTasks('acc-b', 'sess-b', mockGateway);
   assert.equal(listed.length, 1);
   assert.equal(listed[0].taskId, 'btask-2');
+  assert.equal(listed[0].currentSite, 'news.ycombinator.com');
 
+  const detail = await getMuseBrowserTask('acc-b', 'btask-2', mockGateway);
+  assert.equal(detail?.activeTabUrl, 'https://news.ycombinator.com');
+  const leased = await leaseMuseCloudBrowser('acc-b', mockGateway);
+  assert.equal(leased.taskId, 'btask-leased-1');
   await presentMuseBrowserTask('acc-b', 'btask-2', mockGateway);
+  await resizeMuseBrowserViewer('acc-b', 'btask-2', 1280, 800, 2, mockGateway);
   const tk = await takeoverMuseBrowserTask('acc-b', 'btask-2', mockGateway);
   assert.equal(tk.takeoverId, 'tk-100');
+  await heartbeatMuseBrowserTakeover('acc-b', 'btask-2', mockGateway);
   await releaseMuseBrowserTask('acc-b', 'btask-2', 'tk-100', mockGateway);
+  await closeMuseBrowserTask('acc-b', 'btask-2', mockGateway);
   await stopMuseBrowserTask('acc-b', 'btask-2', mockGateway);
 
+  assert.ok(calls.some(c => c.reqPath === '/api/computer/context' && c.method === 'GET'));
+  assert.ok(calls.some(c => c.reqPath === '/api/browser/lease' && c.method === 'POST'));
+  assert.ok(calls.some(c => c.reqPath === '/api/browser-task/btask-2/viewer' && c.method === 'PATCH'));
+  assert.ok(calls.some(c => c.reqPath === '/api/browser-task/btask-2/heartbeat' && c.method === 'POST'));
+  assert.ok(calls.some(c => c.reqPath === '/api/browser-task/btask-2/close' && c.method === 'POST'));
   assert.ok(calls.some(c => c.reqPath === '/api/browser-task/btask-2/present' && c.method === 'POST'));
   assert.ok(calls.some(c => c.reqPath === '/api/browser-task/btask-2/takeover' && c.method === 'POST'));
   assert.ok(calls.some(c => c.reqPath === '/api/browser-task/btask-2/release' && c.body?.takeover_id === 'tk-100'));
   assert.ok(calls.some(c => c.reqPath === '/api/browser-task/btask-2/stop' && c.method === 'POST'));
 
-  // 3. ComputerViewerScreen renders Browser tab & stage by default for Muse bots
+  // 3. ComputerViewerScreen renders native Cloud Browser console & launch button without muse.ai webpage
   const museBot = {
     id: 'muse-cv-1',
     name: 'Meta Muse',
@@ -1989,7 +2042,7 @@ test('Muse live cloud browser streaming, browser_task takeover RPCs, and top-rig
     assert.ok(cvTree.root.findByProps({ testID: 'computer-viewer-muse-native' }));
     assert.ok(cvTree.root.findByProps({ testID: 'muse-console-tab-browser' }));
     assert.ok(cvTree.root.findByProps({ testID: 'muse-live-browser-stage' }));
-    assert.ok(cvTree.root.findByProps({ testID: 'muse-browser-focus-toggle' }));
+    assert.ok(cvTree.root.findByProps({ testID: 'muse-browser-launch-btn' }));
   } finally {
     if (cvTree) await act(async () => cvTree.unmount());
   }
@@ -2197,5 +2250,1178 @@ test('Muse gateway /api dual-path fallbacks, resolved workspace read path, and d
     );
   } finally {
     if (sheetTree) await act(async () => sheetTree.unmount());
+  }
+});
+
+test('Muse Swift fast /api/session order & timeout cleanup + MusePromptModal full-height options layout', async () => {
+  const { museEventInteractivePrompts } = require('../src/museEvents.ts');
+  const { MusePromptModal } = require('../src/components/MusePromptModal.tsx');
+
+  // 1. Swift module avoids slow cold-lease-cvm pre-blocking and cleans up timed-out readyGate
+  const swiftSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
+    'utf8',
+  );
+  assert.match(swiftSrc, /for sessionPath in \["\/api\/session", "\/api\/session\?vm_state=live"\]/);
+  assert.match(swiftSrc, /查询账号 VM 状态/);
+  assert.match(swiftSrc, /申请网关令牌/);
+  assert.match(swiftSrc, /冷启动云端 VM/);
+  assert.match(swiftSrc, /disconnect\(reason: "connect-timeout"\)/);
+  assert.match(swiftSrc, /task\.cancel\(\)/);
+  assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
+
+  // 2. museEventInteractivePrompts preserves subtitle & option descriptions
+  const parsed = museEventInteractivePrompts({
+    type: 'event',
+    event: 'message.assistant',
+    payload: {
+      session_id: 'sess-opt-2',
+      message_id: 'msg-opt-2',
+      widgets: [
+        {
+          widgetId: 'w-opt-2',
+          kind: 'option',
+          data: {
+            title: '下一步你希望我如何继续处理这个项目？',
+            subtitle: '请选择一个偏好策略，后续步骤会自动按该方案执行。',
+            options: [
+              { label: '深度调研并输出完整报告', value: 'deep_report', description: '包含多源对比与可执行建议' },
+              { label: '先给核心摘要清单', value: 'summary_only', description: '快速浏览关键结论' },
+              { label: '直接开始写代码实现', value: 'start_coding' },
+              { label: '暂时跳过，稍后再说', value: 'skip' },
+            ],
+          },
+        },
+      ],
+    },
+  }, 'acc-opt-2');
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].kind, 'options');
+  assert.equal(parsed[0].subtitle, '请选择一个偏好策略，后续步骤会自动按该方案执行。');
+  assert.equal(parsed[0].options.length, 4);
+  assert.equal(parsed[0].options[0].description, '包含多源对比与可执行建议');
+
+  // 3. MusePromptModal layout avoids flex-1 scrim collapse & renders full multi-line options cleanly
+  const modalSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'components', 'MusePromptModal.tsx'),
+    'utf8',
+  );
+  assert.equal(/scrimTap:\s*\{\s*flex:\s*1/.test(modalSrc), false, 'scrimTap must use absolute positioning instead of flex: 1');
+  assert.equal(/maxHeight:\s*'85%'/.test(modalSrc), false, 'sheet maxHeight must use explicit numeric height');
+  assert.match(modalSrc, /position:\s*'absolute'/);
+
+  let sentOption = '';
+  let completedId = '';
+  let modalTree;
+  await act(async () => {
+    modalTree = create(React.createElement(MusePromptModal, {
+      visible: true,
+      prompt: parsed[0],
+      onClose: () => {},
+      onCompleted: id => { completedId = id; },
+      onSendPrompt: txt => { sentOption = txt; },
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    const texts = modalTree.root.findAllByType('Text').map(n => n.props.children);
+    assert.ok(texts.includes('请选择一个偏好策略，后续步骤会自动按该方案执行。'), 'Modal should display options prompt subtitle');
+    assert.ok(texts.includes('深度调研并输出完整报告'), 'Modal should render option 1 label');
+    assert.ok(texts.includes('包含多源对比与可执行建议'), 'Modal should render option 1 description');
+    const opt3 = modalTree.root.findByProps({ testID: 'muse-prompt-option-2' });
+    await act(async () => { opt3.props.onPress(); });
+    assert.equal(sentOption, 'start_coding');
+    assert.equal(completedId, 'widget:w-opt-2');
+  } finally {
+    if (modalTree) await act(async () => modalTree.unmount());
+  }
+});
+
+test('Muse avatar pickers rename to Muse 形象, remove Muse 图标 option, and prevent blank white avatar', async () => {
+  const { MuseLiveAvatar } = require('../src/components/MuseLiveAvatar.tsx');
+  const botSheetSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'BotSheet.tsx'), 'utf8');
+  const accountsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'NativeAccountsScreen.tsx'), 'utf8');
+  const workspaceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  const liveSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseLiveAvatar.tsx'), 'utf8');
+  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+
+  // 1. Copy renamed to 'Muse 形象' and Muse 'brand' option removed across UI surfaces
+  assert.match(botSheetSrc, /t\('Muse 形象'\)/);
+  assert.equal(botSheetSrc.includes("t('Muse 会动形象')"), false);
+  assert.equal(botSheetSrc.includes("t('Muse 图标')"), false);
+
+  assert.match(accountsSrc, /t\('Muse 形象'\)/);
+  assert.equal(accountsSrc.includes("t('Muse 会动形象')"), false);
+  assert.equal(accountsSrc.includes("t('Muse 默认头像')"), false);
+
+  assert.match(workspaceSrc, /t\('Muse 形象'\)/);
+  assert.equal(workspaceSrc.includes('muse-sheet-avatar-brand'), false);
+  assert.equal(workspaceSrc.includes("t('Muse 图标')"), false);
+  assert.equal(workspaceSrc.includes("t('会动卡通形象')"), false);
+
+  assert.match(chatSrc, /t\('切换为 Muse 形象'\)/);
+  assert.equal(chatSrc.includes("t('切换为 Muse 会动卡通形象')"), false);
+
+  // 2. MuseLiveAvatar always renders base <Image> poster & Swift guards AVPlayerLayer & cached media bytes
+  assert.match(liveSrc, /setPosterFailed/);
+  assert.match(liveSrc, /effectivePosterUri/);
+  assert.match(liveSrc, /#f1ebe0/);
+  assert.match(liveSrc, /Platform\.OS === 'ios' && moving/);
+  assert.match(swiftSrc, /isReadyForDisplay/);
+  assert.match(swiftSrc, /layer\.isHidden = true/);
+  assert.match(swiftSrc, /private static func isValidAvatarMedia/);
+  assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
+
+  let stillTree;
+  await act(async () => {
+    stillTree = create(React.createElement(MuseLiveAvatar, {
+      accountId: 'acc-still',
+      size: 40,
+      animated: false,
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    const imgs = stillTree.root.findAllByType('Image');
+    assert.ok(imgs.length >= 1, 'MuseLiveAvatar should always render base Image poster fallback');
+  } finally {
+    if (stillTree) await act(async () => stillTree.unmount());
+  }
+});
+
+test('Muse Swift knownVms/cvm_disabled/cancel guard + Home Muse timestamp fallback & latest-reply sorting', async () => {
+  const { ConversationsScreen } = require('../src/screens/ConversationsScreen.tsx');
+  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+
+  // 1. Swift reliability guards
+  assert.match(swiftSrc, /private var knownVms:\s*\[String:\s*KnownMuseVm\]/);
+  assert.match(swiftSrc, /markKnownVmCvmDisabled\(for:\s*accountId\)/);
+  assert.match(swiftSrc, /snippetStr\.lowercased\(\)\.contains\("cvm_disabled"\)/);
+  assert.match(swiftSrc, /let cancelConnect = reason == "reset"/);
+  assert.match(swiftSrc, /connectStartedAt/);
+  assert.match(swiftSrc, /\(!isPlannedReset \|\| retry >= 2\)/);
+  assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
+
+  // 2. store.tsx keeps lastActivityAt monotonic and stamps createdAt
+  assert.match(storeSrc, /Math\.max\(thread\.lastActivityAt \|\| 0, cleanEpoch\)/);
+
+  // 3. ConversationsScreen displays message-derived timestamp for Muse and sorts newest reply first
+  const olderEpochSec = Math.floor((Date.now() - 3600_000) / 1000);
+  const newestMs = Date.now() - 5000;
+  const oldBot = { id: 'bot-old', name: 'Older Bot', shape: 'cercle', color: '#3b82f6', role: 'Helper', session: 's-old' };
+  const museBot = {
+    id: 'muse-recent-1',
+    name: 'Muse Latest',
+    shape: 'cercle',
+    color: '#2563eb',
+    avatarStyle: 'muse-live',
+    role: 'Muse',
+    session: 's-muse-latest',
+    nativeBinding: {
+      id: 'muse-recent-1',
+      provider: 'muse',
+      accountId: 'acc-latest',
+      agentId: 's-muse-latest',
+      sessionId: 's-muse-latest',
+      name: 'Muse Latest',
+    },
+  };
+  const oldThread = {
+    id: 'bot:bot-old',
+    kind: 'bot',
+    botId: 'bot-old',
+    name: 'Older Bot',
+    preview: 'Older reply',
+    lastActivityAt: olderEpochSec,
+    time: '',
+    threadModel: '',
+  };
+  const museThread = {
+    id: 'bot:muse-recent-1',
+    kind: 'bot',
+    botId: 'muse-recent-1',
+    name: 'Muse Latest',
+    preview: 'Newest Muse reply',
+    time: '',
+    threadModel: '',
+    sessionId: 's-muse-latest',
+  };
+
+  harness.setStore({
+    bots: [oldBot, museBot],
+    threads: [oldThread, museThread],
+    messages: {
+      [oldThread.id]: [{ id: 'm-old', from: 'bot-old', text: 'Older reply', createdAt: olderEpochSec * 1000 }],
+      [museThread.id]: [{ id: 'm-muse', from: 'muse-recent-1', text: 'Newest Muse reply', createdAt: newestMs }],
+    },
+    botById: id => (id === oldBot.id ? oldBot : id === museBot.id ? museBot : undefined),
+    threadById: id => (id === oldThread.id ? oldThread : id === museThread.id ? museThread : undefined),
+    connection: { status: 'connected', url: 'http://127.0.0.1:8788', device: 'Mac', model: 'gpt-5', provider: '' },
+    status: { defaultModel: 'gpt-5', models: [] },
+    prefs: { connected: true, host: 'http://127.0.0.1:8788' },
+    modelOptions: {},
+    modelPicks: {},
+    chatPreferences: {},
+    pinnedOrder: [],
+    refresh: async () => true,
+  });
+
+  let homeTree;
+  await act(async () => {
+    homeTree = create(React.createElement(ConversationsScreen), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+    const serialized = JSON.stringify(homeTree.toJSON());
+    const museIdx = serialized.indexOf('Muse Latest');
+    const oldIdx = serialized.indexOf('Older Bot');
+    assert.ok(museIdx > -1 && oldIdx > -1, 'Home should render both Muse Latest and Older Bot');
+    assert.ok(museIdx < oldIdx, 'Most recently replied Muse bot must sort above older bots on Home');
+    const texts = homeTree.root.findAllByType('Text').map(n => n.props.children);
+    assert.ok(texts.includes(t('刚刚')), 'Muse bot row without thread.lastActivityAt should fall back to message createdAt and render 刚刚');
+  } finally {
+    if (homeTree) await act(async () => homeTree.unmount());
+  }
+});
+
+test('Multi-layer stability hardening: Swift HTTP/heartbeat/foreground probe, store watchdogs & retries, and UI recovery guards', async () => {
+  const swiftSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
+    'utf8',
+  );
+  // 1. Swift transport & foreground probe hardening
+  assert.match(swiftSrc, /private static func isIdempotentMusePath\(/);
+  assert.match(swiftSrc, /private static func isTransientHttpError\(/);
+  assert.match(swiftSrc, /var consecutiveFailures = 0/);
+  assert.match(swiftSrc, /func probeOnForeground\(\)/);
+  assert.match(swiftSrc, /func probeAllOnForeground\(\)/);
+  assert.match(swiftSrc, /UIApplication\.willEnterForegroundNotification/);
+  assert.match(swiftSrc, /OnCreate \{/);
+  assert.match(swiftSrc, /OnDestroy \{/);
+  assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
+
+  // 2. Store liveness watchdog, pre-ACK/pre-sent retries, foreground warmup, and Cue timestamps
+  const storeSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'store.tsx'),
+    'utf8',
+  );
+  assert.match(storeSrc, /function createLivenessWatchdog\(/);
+  assert.match(storeSrc, /function isTransientMuseGatewayError\(/);
+  assert.match(storeSrc, /sendMuseStreamWithRetry/);
+  assert.match(storeSrc, /sendCueMessageWithWatchdog/);
+  assert.match(storeSrc, /createdAt:\s*previous\?\.createdAt \|\| Date\.now\(\)/);
+
+  // 3. UI error recovery & async scope guards
+  const sheetSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'),
+    'utf8',
+  );
+  assert.match(sheetSrc, /renderErrorBanner/);
+  assert.match(sheetSrc, /errorCard/);
+
+  const cvSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'),
+    'utf8',
+  );
+  assert.match(cvSrc, /mountedRef/);
+  assert.match(cvSrc, /museConsoleScopeRef/);
+
+  // 4. Translation key registered without duplicates
+  const trSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'i18n', 'translations.ts'),
+    'utf8',
+  );
+  assert.match(trSrc, /"重试":\s*"Retry"/);
+});
+
+test('Muse official voice fixes: full viewport WebView, sessionId routing, stream MP3, and zero local robotic TTS fallback', async () => {
+  const swiftSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
+    'utf8',
+  );
+  assert.match(swiftSrc, /window\?\.bounds \?\? CGRect\(x: 0, y: 0, width: 390, height: 844\)/);
+  assert.match(swiftSrc, /button\[aria-label="通话"\], button\[aria-label="Call"\]/);
+  assert.match(swiftSrc, /iceconnectionstatechange/);
+  assert.match(swiftSrc, /https:\/\/muse\.ai\/chat\/\\\(encodedSid\)/);
+  assert.match(swiftSrc, /"stream": true/);
+
+  const voiceSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'),
+    'utf8',
+  );
+  assert.match(voiceSrc, /allowLocalFallback: !isMuse/);
+  assert.equal(/setVoiceMode\(['"]local['"]\)/.test(voiceSrc), false, 'Muse official voice errors must never fall back to local robotic TTS');
+
+  const speechSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'speechDevice.ts'),
+    'utf8',
+  );
+  assert.match(speechSrc, /allowLocalFallback\?: boolean/);
+  assert.match(speechSrc, /if \(!allowLocalFallback\)/);
+
+  // Verify speakCallReply never falls back to local Apple TTS when allowLocalFallback is false
+  const { speakCallReply } = require('../src/speechDevice.ts');
+  const { museNative } = require('../src/museNative.ts');
+  const prevSpeakCloud = museNative.speakMuseCloudVoice;
+  museNative.speakMuseCloudVoice = async () => false;
+  let errCaught = '';
+  try {
+    await new Promise(resolve => {
+      speakCallReply(
+        '你好 Muse',
+        {
+          onDone: () => resolve(),
+          onStopped: () => resolve(),
+          onError: err => {
+            errCaught = err.message;
+            resolve();
+          },
+        },
+        { accountId: 'acc-no-local', allowLocalFallback: false },
+      );
+    });
+  } finally {
+    museNative.speakMuseCloudVoice = prevSpeakCloud;
+  }
+  assert.equal(errCaught, 'Muse cloud voice unavailable');
+});
+
+test('Stale error bubble pruning, redesigned HangUpIcon, VoiceCallModal minimize/expand pill, and WebRTC 10s restartIce recovery', async () => {
+  const { mergeNativeHistoryMessages } = require('../src/museEvents.ts');
+  // 1. Stale errors before a newer successful assistant reply must be pruned & consecutive failures collapsed
+  const prunedAfterSuccess = mergeNativeHistoryMessages(
+    [
+      { id: 'muse-history:u1', from: 'user', text: '你好', createdAt: 2000 },
+      { id: 'muse-history:a1', from: 'muse-1', text: '你好呀', createdAt: 2500 },
+    ],
+    [
+      { id: 'native:e1:error', from: 'muse-1', text: 'Muse 连接请求已取消，请重试。', failed: true, createdAt: 1000 },
+      { id: 'native:e2:error', from: 'muse-1', text: 'Muse VM lease failed (HTTP 404: cvm_disabled)', failed: true, createdAt: 1500 },
+      { id: 'u-1', from: 'user', text: '你好', createdAt: 2000 },
+      { id: 'native:u-1', from: 'muse-1', text: '你好呀', createdAt: 2500 },
+    ],
+    'muse-history:',
+  );
+  assert.deepEqual(
+    prunedAfterSuccess.map(m => `${m.id}:${m.text}`),
+    ['muse-history:u1:你好', 'muse-history:a1:你好呀'],
+    'Old error bubbles must not remain stacked below a newer successful reply',
+  );
+
+  // Repeated trailing failures collapse down to the single latest error bubble
+  const collapsedTrailingFailures = mergeNativeHistoryMessages(
+    [{ id: 'muse-history:u1', from: 'user', text: '你好', createdAt: 1000 }],
+    [
+      { id: 'native:e1:error', from: 'muse-1', text: 'Muse 连接请求已取消，请重试。', failed: true, createdAt: 1200 },
+      { id: 'native:e2:error', from: 'muse-1', text: 'Muse 连接请求已取消，请重试。', failed: true, createdAt: 1400 },
+      { id: 'native:e3:error', from: 'muse-1', text: 'Muse VM lease unavailable', failed: true, createdAt: 1600 },
+    ],
+    'muse-history:',
+  );
+  assert.deepEqual(
+    collapsedTrailingFailures.map(m => m.id),
+    ['muse-history:u1', 'native:e3:error'],
+    'Repeated trailing error cards should collapse to the latest single error',
+  );
+
+  // 2. Filled curved HangUpIcon + WebRTC restartIce + 10s grace period
+  const iconsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Icons.tsx'), 'utf8');
+  assert.match(iconsSrc, /export function HangUpIcon[\s\S]*?fill=\{customColor \?\? C\.bg\}/);
+  assert.match(iconsSrc, /export function ChevronDownIcon/);
+  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  assert.match(swiftSrc, /pc\.restartIce\(\)/);
+  assert.match(swiftSrc, /10000\);/);
+
+  // 3. Behavioral VoiceCallModal test: minimize to floating live bar without hanging up, then expand back
+  const { VoiceCallModal } = require('../src/components/VoiceCallModal.tsx');
+  const { museNative } = require('../src/museNative.ts');
+  const prevStopOfficial = museNative.stopOfficialVoiceCall;
+  let stopOfficialCount = 0;
+  let closeCount = 0;
+  museNative.stopOfficialVoiceCall = async () => { stopOfficialCount += 1; };
+
+  let miniTree;
+  await act(async () => {
+    miniTree = create(React.createElement(VoiceCallModal, {
+      visible: true,
+      onClose: () => { closeCount += 1; },
+      thread: { id: 'bot:muse-mini', kind: 'bot', botId: 'muse-mini', name: 'Muse Mini', preview: '', time: '', threadModel: '', sessionId: 'sess-mini', typing: false },
+      bot: {
+        id: 'muse-mini',
+        name: 'Muse Mini',
+        shape: 'cercle',
+        color: '#2563eb',
+        avatarStyle: 'muse-live',
+        role: 'Muse',
+        session: 's-mini',
+        nativeBinding: { id: 'muse-mini', provider: 'muse', accountId: 'acc-mini', agentId: 'sess-mini', sessionId: 'sess-mini', name: 'Muse Mini' },
+      },
+      messages: [],
+      onSend: () => {},
+      onStop: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+    const modalBefore = miniTree.root.findByType('Modal');
+    assert.equal(modalBefore.props.visible, true);
+
+    const renderedTexts = miniTree.root.findAllByType('Text').map(node => String(node.props.children ?? ''));
+    assert.equal(
+      renderedTexts.some(text => text.includes('已直连 Muse')),
+      false,
+      'Official voice screen must not show the verbose connected hint banner',
+    );
+    assert.equal(
+      renderedTexts.includes(t('说话中 · 点此静音')),
+      false,
+      'Official voice bottom dock must not duplicate a second mute button',
+    );
+    assert.ok(miniTree.root.findByProps({ testID: 'voice-toggle-speaker' }), 'Official voice dock should provide speaker/earpiece button');
+
+    await act(async () => { miniTree.root.findByProps({ testID: 'voice-minimize-btn' }).props.onPress(); });
+    assert.equal(closeCount, 0, 'Minimizing must not call onClose');
+    assert.equal(stopOfficialCount, 0, 'Minimizing must not stop official WebRTC call');
+    assert.equal(miniTree.root.findByType('Modal').props.visible, false, 'Full-screen Modal should hide when minimized');
+    assert.ok(miniTree.root.findByProps({ testID: 'voice-minimized-bar' }), 'Floating minimized call bar must appear');
+
+    await act(async () => { miniTree.root.findByProps({ testID: 'voice-expand-btn' }).props.onPress(); });
+    assert.equal(miniTree.root.findByType('Modal').props.visible, true, 'Tapping minimized bar must restore call Modal');
+    assert.equal(miniTree.root.findAllByProps({ testID: 'voice-minimized-bar' }).length, 0);
+  } finally {
+    museNative.stopOfficialVoiceCall = prevStopOfficial;
+    if (miniTree) await act(async () => miniTree.unmount());
+  }
+});
+
+test('Deep native/JS stability: NWPathMonitor, AVAudioSession interruption/process recovery, VNC backoff reconnect, bridge GET retry, and voice mid-call auto-reconnect', async () => {
+  const musePod = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuse.podspec'), 'utf8');
+  const cuePod = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCue.podspec'), 'utf8');
+  assert.match(musePod, /'Network'/);
+  assert.match(cuePod, /'Network'/);
+
+  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  assert.match(museSwift, /NWPathMonitor\(\)/);
+  assert.match(museSwift, /multipathServiceType\s*=\s*\.handover/);
+  assert.match(museSwift, /AVAudioSession\.interruptionNotification/);
+  assert.match(museSwift, /AVAudioSession\.mediaServicesWereResetNotification/);
+  assert.match(museSwift, /terminationRecoveries\s*<\s*2/);
+
+  const cueSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCueModule.swift'), 'utf8');
+  assert.match(cueSwift, /NWPathMonitor\(\)/);
+  assert.match(cueSwift, /willEnterForegroundNotification/);
+  assert.match(cueSwift, /multipathServiceType\s*=\s*\.handover/);
+  assert.match(cueSwift, /func probeActiveSockets\(\)/);
+
+  const browserSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'MuseCloudBrowserView.swift'), 'utf8');
+  assert.match(browserSwift, /maxReconnectAttempts\s*=\s*3/);
+  assert.match(browserSwift, /func scheduleReconnectOrError/);
+  assert.equal(/\btry!\b/.test(browserSwift), false, 'MuseCloudBrowserView.swift must not contain try!');
+
+  const voiceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  assert.match(voiceSrc, /officialAutoReconnectRef/);
+
+  // Behavioral check: bridge GET retries transient 503 once and succeeds; POST never retries
+  const { createBridgeClient } = require('../src/api.ts');
+  const prevFetch = global.fetch;
+  let getCalls = 0;
+  let postCalls = 0;
+  global.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    if (String(url).includes('/v1/bots')) {
+      getCalls += 1;
+      if (getCalls === 1) {
+        return new Response(JSON.stringify({ error: { code: 'internal', message: 'busy' } }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ bots: [] }), { status: 200 });
+    }
+    postCalls += 1;
+    return new Response(JSON.stringify({ error: { code: 'internal', message: 'fail' } }), { status: 503 });
+  };
+  try {
+    const client = createBridgeClient('https://bridge.example.test', 'tok');
+    const botsRes = await client.bots();
+    assert.deepEqual(botsRes, []);
+    assert.equal(getCalls, 2, 'Idempotent GET must retry once on 503');
+    await assert.rejects(() => client.createGroup({ name: 'g', members: ['a', 'b'] }));
+    assert.equal(postCalls, 1, 'POST must not automatically retry on 503');
+  } finally {
+    global.fetch = prevFetch;
+  }
+
+  // Behavioral check: VoiceCallModal seamlessly auto-reconnects once on transient mid-call ended event
+  const NodeModule = require('node:module');
+  const voiceModalPath = require.resolve('../src/components/VoiceCallModal.tsx');
+  const museNativePath = require.resolve('../src/museNative.ts');
+  const origVoiceCache = require.cache[voiceModalPath];
+  const prevLoad = NodeModule._load;
+  let starts = 0;
+  let listener = null;
+  const mockMuseModule = {
+    museNative: {
+      startOfficialVoiceCall: async () => { starts += 1; },
+      stopOfficialVoiceCall: async () => {},
+      setOfficialVoiceMuted: async () => {},
+      setOfficialVoiceSpeaker: async () => {},
+    },
+    addMuseOfficialVoiceListener: cb => {
+      listener = cb;
+      return { remove: () => { if (listener === cb) listener = null; } };
+    },
+  };
+  delete require.cache[voiceModalPath];
+  NodeModule._load = function patchedLoad(request, parent, isMain) {
+    try {
+      if (parent && NodeModule._resolveFilename(request, parent) === museNativePath) {
+        return mockMuseModule;
+      }
+    } catch {}
+    return prevLoad.call(this, request, parent, isMain);
+  };
+  let IsolatedVoiceCallModal;
+  try {
+    ({ VoiceCallModal: IsolatedVoiceCallModal } = require(voiceModalPath));
+  } finally {
+    NodeModule._load = prevLoad;
+    if (origVoiceCache) require.cache[voiceModalPath] = origVoiceCache;
+    else delete require.cache[voiceModalPath];
+  }
+
+  let callTree;
+  await act(async () => {
+    callTree = create(React.createElement(IsolatedVoiceCallModal, {
+      visible: true,
+      onClose: () => {},
+      thread: { id: 'bot:muse-rec', kind: 'bot', botId: 'muse-rec', name: 'Muse Rec', preview: '', time: '', threadModel: '', sessionId: 'sess-rec', typing: false },
+      bot: {
+        id: 'muse-rec',
+        name: 'Muse Rec',
+        shape: 'cercle',
+        color: '#2563eb',
+        avatarStyle: 'muse-live',
+        role: 'Muse',
+        session: 's-rec',
+        nativeBinding: { id: 'muse-rec', provider: 'muse', accountId: 'acc-rec', agentId: 'sess-rec', sessionId: 'sess-rec', name: 'Muse Rec' },
+      },
+      messages: [],
+      onSend: () => {},
+      onStop: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+    assert.equal(starts, 1);
+    assert.ok(listener);
+    await act(async () => { listener({ type: 'state', state: 'connected' }); });
+    const textsOnConnected = callTree.root.findAllByType('Text').map(node => String(node.props.children ?? ''));
+    assert.ok(textsOnConnected.includes(t('通话已接通')), 'VoiceCallModal should flash connected confirmation alert when call connects');
+    assert.equal(textsOnConnected.some(txt => txt.includes('官方原声')), false, 'VoiceCallModal must remove 官方原声 phrasing');
+
+    await act(async () => { listener({ type: 'state', state: 'ended' }); });
+    const textsDuringReconnect = callTree.root.findAllByType('Text').map(node => String(node.props.children ?? ''));
+    assert.ok(textsDuringReconnect.includes(t('网络波动，正在自动重连 Muse…')));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 750)); });
+    assert.equal(starts, 2, 'VoiceCallModal must automatically trigger 1 seamless reconnect after a mid-call drop');
+  } finally {
+    if (callTree) await act(async () => callTree.unmount());
+  }
+});
+
+test('Voice connected native chime + HermesCache 50-msg hot cache and recent-preserving cache cleanup', async () => {
+  const musePod = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuse.podspec'), 'utf8');
+  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  assert.match(musePod, /'AudioToolbox'/);
+  assert.match(museSwift, /AudioServicesPlaySystemSound\(1113\)/);
+  assert.match(museSwift, /AsyncFunction\("getMediaCacheBytes"\)/);
+  assert.match(museSwift, /AsyncFunction\("clearMediaCache"\)/);
+
+  harness.savedFiles.clear();
+  const {
+    KEEP_RECENT_MESSAGES_ON_CLEAN,
+    KEEP_RECENT_THREADS_ON_CLEAN,
+    formatCacheSize,
+    pruneLocalCacheKeepingRecent,
+    readHermesSnapshot,
+    trimCachedMessages,
+    writeHermesSnapshot,
+  } = require('../src/hermesCache.ts');
+
+  assert.equal(formatCacheSize(512), '0 KB');
+  assert.equal(formatCacheSize(2048), '2 KB');
+  assert.equal(formatCacheSize(3 * 1024 * 1024), '3.0 MB');
+
+  // Hot cache retains up to 50 messages per thread
+  const fiftySix = Array.from({ length: 56 }, (_, idx) => ({ id: `m-${idx}`, from: 'user', text: `msg ${idx}` }));
+  assert.equal(trimCachedMessages({ 'bot:1': fiftySix })['bot:1'].length, 50);
+
+  // Seed 10 threads with 25 messages each; 1 older thread is pinned so it MUST be protected
+  const threads = Array.from({ length: 10 }, (_, idx) => ({
+    id: `bot:t-${idx}`,
+    kind: 'bot',
+    botId: `t-${idx}`,
+    name: `Bot ${idx}`,
+    preview: '',
+    time: '',
+    threadModel: '',
+    lastActivityAt: idx === 0 ? 10 : 1000 + idx * 10,
+  }));
+  const seedMessages = {};
+  for (const row of threads) {
+    seedMessages[row.id] = Array.from({ length: 25 }, (_, i) => ({ id: `${row.id}:m-${i}`, from: 'user', text: `line ${i}` }));
+  }
+  await writeHermesSnapshot({
+    hostUrl: 'https://host.ts.net',
+    bots: [{ id: 't-0', name: 'Bot 0', shape: 'cercle', color: '#8b5cf6', role: 'Hermes', session: '' }],
+    threads,
+    messages: seedMessages,
+    pinnedOrder: ['bot:t-0'],
+    localPinned: { 'bot:t-0': true },
+    chatPreferences: { 't-0': { notifications: true } },
+  });
+
+  const result = await pruneLocalCacheKeepingRecent(threads, ['bot:t-0'], { 'bot:t-0': true });
+  assert.equal(result.keptThreadIds.length, KEEP_RECENT_THREADS_ON_CLEAN);
+  assert.equal(result.keptThreadIds[0], 'bot:t-0', 'Pinned threads must be preserved first');
+  assert.ok(!result.keptThreadIds.includes('bot:t-1') && !result.keptThreadIds.includes('bot:t-2'), 'Oldest unpinned threads must be pruned');
+
+  const after = await readHermesSnapshot();
+  assert.equal(after.hostUrl, 'https://host.ts.net');
+  assert.deepEqual(after.pinnedOrder, ['bot:t-0']);
+  assert.deepEqual(after.chatPreferences, { 't-0': { notifications: true } });
+  assert.equal(after.messages['bot:t-0'].length, KEEP_RECENT_MESSAGES_ON_CLEAN);
+  assert.equal(after.messages['bot:t-1'], undefined);
+  assert.equal(after.messages['bot:t-2'], undefined);
+  assert.equal(after.messages['bot:t-9'].length, KEEP_RECENT_MESSAGES_ON_CLEAN);
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /testID="chat-failed-retry-btn"/);
+  const voiceSrc2 = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  assert.match(voiceSrc2, /statusPillSuccess/);
+  const viewerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
+  assert.match(viewerSrc, /网络波动，正在自动重连画面…/);
+});
+
+test('UI/UX detail polish: no duplicate create/retry buttons, full pinned names, voice expandNonce, keyboard-avoiding viewer, avatar cache clear', async () => {
+  const accountsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'NativeAccountsScreen.tsx'), 'utf8');
+  assert.match(accountsSrc, /\) : !canOpenBot && canCreateBot \? \(/, 'Bound accounts must not show a duplicate create-bot button');
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /!thread\?\.typing && index < turns\.length - 1/, 'Latest failed bubble must not duplicate retry buttons');
+  assert.match(chatSrc, /右上角工作台/, 'Muse empty-state guidance should point to top-right workspace');
+  assert.doesNotMatch(chatSrc, /左上角菜单/, 'Stale top-left menu wording should be removed');
+  assert.match(chatSrc, /expandNonce=\{voiceExpandNonce\}/, 'ChatScreen must pass voiceExpandNonce to VoiceCallModal');
+
+  const convSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
+  assert.doesNotMatch(convSrc, /thread\.name\.split\(' '\)\[0\]/, 'Pinned bots should keep their full distinguishable names');
+
+  const viewerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
+  assert.match(viewerSrc, /return \(\s*<KeyboardAvoidingView/, 'ComputerViewerScreen should wrap root view in KeyboardAvoidingView');
+
+  const liveAvatarSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseLiveAvatar.tsx'), 'utf8');
+  assert.match(liveAvatarSrc, /export function clearMuseAvatarMemoryCache/);
+  const settingsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'SettingsScreen.tsx'), 'utf8');
+  assert.match(settingsSrc, /clearMuseAvatarMemoryCache\(\)/);
+
+  const botSheetSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'BotSheet.tsx'), 'utf8');
+  assert.match(botSheetSrc, /avatarStyle === 'muse-live'[\s\S]*?<BotAvatar/);
+
+  const voiceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  assert.match(voiceSrc, /insets\.top \+ 66/, 'Minimized call bar should clear the 64px chat header');
+
+  const { VoiceCallModal } = require('../src/components/VoiceCallModal.tsx');
+  const { museNative } = require('../src/museNative.ts');
+  const prevStopOfficial = museNative.stopOfficialVoiceCall;
+  museNative.stopOfficialVoiceCall = async () => {};
+
+  const baseProps = {
+    visible: true,
+    expandNonce: 0,
+    onClose: () => {},
+    thread: { id: 'bot:muse-expand', kind: 'bot', botId: 'muse-expand', name: 'Muse Expand', preview: '', time: '', threadModel: '', sessionId: 'sess-expand', typing: false },
+    bot: {
+      id: 'muse-expand',
+      name: 'Muse Expand',
+      shape: 'cercle',
+      color: '#2563eb',
+      avatarStyle: 'muse-live',
+      role: 'Muse',
+      session: 's-expand',
+      nativeBinding: { id: 'muse-expand', provider: 'muse', accountId: 'acc-expand', agentId: 'sess-expand', sessionId: 'sess-expand', name: 'Muse Expand' },
+    },
+    messages: [],
+    onSend: () => {},
+    onStop: () => {},
+  };
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(VoiceCallModal, baseProps), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { tree.root.findByProps({ testID: 'voice-minimize-btn' }).props.onPress(); });
+    assert.equal(tree.root.findByType('Modal').props.visible, false);
+    assert.ok(tree.root.findByProps({ testID: 'voice-minimized-bar' }));
+
+    await act(async () => {
+      tree.update(React.createElement(VoiceCallModal, { ...baseProps, expandNonce: 1 }));
+    });
+    assert.equal(tree.root.findByType('Modal').props.visible, true, 'Incrementing expandNonce must re-expand minimized VoiceCallModal');
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-minimized-bar' }).length, 0);
+  } finally {
+    museNative.stopOfficialVoiceCall = prevStopOfficial;
+    if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('Cue feature parity: LiveKit official voice call (zero local TTS), PhoneIcon parity, attachments, and CueWorkspaceSheet', async () => {
+  // 1. Podspec, LiveKit UMD resource, and native Swift invariants
+  const podspec = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCue.podspec'), 'utf8');
+  assert.match(podspec, /'AudioToolbox'/);
+  assert.match(podspec, /'AVFoundation'/);
+  assert.match(podspec, /HermesCueResources/);
+
+  const lkResource = path.join(__dirname, '..', 'modules', 'hermes-cue', 'Resources', 'livekit-client.umd.min.js');
+  assert.ok(fs.existsSync(lkResource), 'livekit-client.umd.min.js must be bundled in HermesCue/Resources');
+  assert.ok(fs.readFileSync(lkResource, 'utf8').includes('LivekitClient'), 'Bundled LiveKit UMD must define LivekitClient');
+
+  const cueEngineSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'CueOfficialVoiceEngine.swift'), 'utf8');
+  const cueModuleSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCueModule.swift'), 'utf8');
+  assert.doesNotMatch(cueEngineSwift, /try!/, 'CueOfficialVoiceEngine must not use try!');
+  assert.doesNotMatch(cueEngineSwift, /URL\(string:[^\n]*\)!|URLComponents\(string:[^\n]*\)!|URLSession\.shared/);
+  assert.match(cueEngineSwift, /"type":"answered"[\s\S]*?topic:\s*'cue\.call'/);
+  assert.match(cueModuleSwift, /\/api\/chat\/voiceCall\/start/);
+  assert.match(cueModuleSwift, /\/api\/chat\/voiceCall\/end/);
+  assert.match(cueModuleSwift, /AsyncFunction\("uploadPresignedFile"\)/);
+  assert.match(cueModuleSwift, /AsyncFunction\("sendMessageWithAttachments"\)/);
+
+  // 2. cueNative.ts RPC parsers & presigned attachment upload flow
+  const {
+    cueNative,
+    listCueSessionFiles,
+    listCueSchedules,
+    listCueSkills,
+    listCueConnectors,
+    listCueAgentVoices,
+    prepareCueAttachment,
+  } = require('../src/cueNative.ts');
+
+  const mockReq = async (_acc, reqPath, method, body) => {
+    if (reqPath.startsWith('/api/chat/getSessionFilesV2')) {
+      return { status: 200, body: JSON.stringify({ files: [{ fileId: 'f1', filename: 'report.png', fileUrl: 'https://cdn.cue.im/report.png', contentType: 'image/png', fileSize: 2048 }] }) };
+    }
+    if (reqPath === '/session.v1.SessionService/ListScheduledTasks') {
+      return { status: 200, body: JSON.stringify({ tasks: [{ uid: 'sch-1', title: 'Daily Cue Digest', status: 'active', scheduleDisplay: '09:00' }] }) };
+    }
+    if (reqPath === '/skill.v1.SkillService/ListSkills') {
+      return { status: 200, body: JSON.stringify({ skills: [{ id: 'sk-1', name: 'Deep Research', enabled: true }] }) };
+    }
+    if (reqPath === '/connectors.v1.ConnectorsService/ListConnectors') {
+      return { status: 200, body: JSON.stringify({ connectors: [{ uid: 'con-1', name: 'GitHub', isEnabled: true }] }) };
+    }
+    if (reqPath === '/agents.v1.AgentsService/ListAgentVoices') {
+      return { status: 200, body: JSON.stringify({ voices: [{ voiceId: 'v-aria', name: 'Aria' }] }) };
+    }
+    if (reqPath === '/agents.v1.AgentsService/GetAgentVoiceSettings') {
+      return { status: 200, body: JSON.stringify({ defaults: { voiceId: 'v-aria' } }) };
+    }
+    if (reqPath === '/agents.v1.AgentsService/GetAgent') {
+      return { status: 200, body: JSON.stringify({ agent: { voiceId: 'v-aria' } }) };
+    }
+    if (reqPath === '/api/chat/getPresignedUploadUrl') {
+      return { status: 200, body: JSON.stringify({ uploadUrl: 'https://upload.cue.im/put-1', id: 'att-1' }) };
+    }
+    if (reqPath === '/api/chat/uploadComplete') {
+      const parsed = JSON.parse(body || '{}');
+      return { status: 200, body: JSON.stringify({ fileUrl: `https://files.cue.im/${parsed.id}/${parsed.filename}` }) };
+    }
+    return { status: 404, body: '{}' };
+  };
+
+  const files = await listCueSessionFiles('acc-cue', 'sess-1', mockReq);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].isImage, true);
+  const schedules = await listCueSchedules('acc-cue', mockReq);
+  assert.deepEqual([schedules[0].id, schedules[0].source, schedules[0].state], ['sch-1', 'cue', 'scheduled']);
+  const skills = await listCueSkills('acc-cue', mockReq);
+  assert.deepEqual([skills[0].id, skills[0].enabled], ['sk-1', true]);
+  const connectors = await listCueConnectors('acc-cue', mockReq);
+  assert.deepEqual([connectors[0].uid, connectors[0].enabled], ['con-1', true]);
+  const voicesRes = await listCueAgentVoices('acc-cue', 'agent-1', mockReq);
+  assert.deepEqual([voicesRes.voices[0].id, voicesRes.activeVoiceId], ['v-aria', 'v-aria']);
+
+  let uploadedPut = 0;
+  const uploadedAtt = await prepareCueAttachment(
+    'acc-cue',
+    { kind: '照片', name: 'shot.png', size: '1.0 KB', uri: 'file:///tmp/shot.png', bytes: 1024, mimeType: 'image/png' },
+    {
+      requestFn: mockReq,
+      uploadFn: async () => { uploadedPut += 1; return { status: 200, ok: true }; },
+    },
+  );
+  assert.equal(uploadedPut, 1);
+  assert.deepEqual([uploadedAtt.id, uploadedAtt.type, uploadedAtt.url], ['att-1', 'image', 'https://files.cue.im/att-1/shot.png']);
+
+  // 3. Composer PhoneIcon parity for Cue bots
+  const composerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Composer.tsx'), 'utf8');
+  assert.match(composerSrc, /usePhoneIcon\s*=\s*isMuseDirect\s*\|\|\s*isCueDirect/);
+  assert.doesNotMatch(composerSrc, /activeBot\?\.nativeBinding\?\.provider === 'cue'[\s\S]{0,80}nativeAttachmentUnsupported/);
+
+  // 4. ChatScreen, store, AutomationsScreen, and ComputerViewer wiring
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /testID="cue-drawer-btn"/);
+  assert.match(chatSrc, /<CueWorkspaceSheet/);
+  assert.match(chatSrc, /isCue=\{isCueBot\}/);
+  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  assert.match(storeSrc, /prepareCueAttachment/);
+  assert.match(storeSrc, /listCueSchedules/);
+  const viewerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
+  assert.match(viewerSrc, /cue-wake-sandbox-pill/);
+
+  // 5. Behavioral VoiceCallModal test for Cue bot (official voice only, never local Apple TTS)
+  const { VoiceCallModal } = require('../src/components/VoiceCallModal.tsx');
+  const speechMod = require('../src/speechDevice.ts');
+  const prevSpeakCallReply = speechMod.speakCallReply;
+  const prevStartCue = cueNative.startOfficialVoiceCall;
+  const prevMuteCue = cueNative.setOfficialVoiceMuted;
+  const prevSpeakerCue = cueNative.setOfficialVoiceSpeaker;
+  const prevStopCue = cueNative.stopOfficialVoiceCall;
+
+  let localTtsCalls = 0;
+  let cueStarted = 0;
+  let cueMutedVal = null;
+  let cueSpeakerVal = null;
+  let cueStopped = 0;
+  speechMod.speakCallReply = () => { localTtsCalls += 1; };
+  cueNative.startOfficialVoiceCall = async () => { cueStarted += 1; };
+  cueNative.setOfficialVoiceMuted = async m => { cueMutedVal = m; };
+  cueNative.setOfficialVoiceSpeaker = async s => { cueSpeakerVal = s; };
+  cueNative.stopOfficialVoiceCall = async () => { cueStopped += 1; };
+
+  let cueCallTree;
+  await act(async () => {
+    cueCallTree = create(React.createElement(VoiceCallModal, {
+      visible: true,
+      onClose: () => {},
+      thread: { id: 'bot:cue-voice', kind: 'bot', botId: 'cue-voice', name: 'Cue Voice', preview: '', time: '', threadModel: '', sessionId: 'cue-sess-1', typing: false },
+      bot: {
+        id: 'cue-voice',
+        name: 'Cue Voice',
+        shape: 'cercle',
+        color: '#8b5cf6',
+        role: 'Cue',
+        session: 'cue-sess-1',
+        nativeBinding: { id: 'cue-voice', provider: 'cue', accountId: 'acc-cue-1', agentId: 'agent-1', sessionId: 'cue-sess-1', name: 'Cue Voice' },
+      },
+      messages: [],
+      onSend: () => {},
+      onStop: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    assert.equal(cueStarted, 1, 'VoiceCallModal must start Cue LiveKit call automatically');
+    assert.equal(localTtsCalls, 0, 'Cue voice call must never invoke local Apple TTS');
+
+    await act(async () => { cueCallTree.root.findByProps({ accessibilityLabel: t('静音') }).props.onPress(); });
+    assert.equal(cueMutedVal, true);
+
+    await act(async () => { cueCallTree.root.findByProps({ testID: 'voice-toggle-speaker' }).props.onPress(); });
+    assert.equal(cueSpeakerVal, false);
+
+    await act(async () => { cueCallTree.root.findByProps({ testID: 'voice-hangup-btn' }).props.onPress(); });
+    assert.ok(cueStopped >= 1, 'Hanging up Cue call must invoke stopOfficialVoiceCall');
+  } finally {
+    speechMod.speakCallReply = prevSpeakCallReply;
+    cueNative.startOfficialVoiceCall = prevStartCue;
+    cueNative.setOfficialVoiceMuted = prevMuteCue;
+    cueNative.setOfficialVoiceSpeaker = prevSpeakerCue;
+    cueNative.stopOfficialVoiceCall = prevStopCue;
+    if (cueCallTree) await act(async () => cueCallTree.unmount());
+  }
+
+  // 6. CueWorkspaceSheet mounts and switches tabs cleanly
+  const { CueWorkspaceSheet } = require('../src/components/CueWorkspaceSheet.tsx');
+  const prevCueReq = cueNative.request;
+  cueNative.request = mockReq;
+  let wsTree;
+  await act(async () => {
+    wsTree = create(React.createElement(CueWorkspaceSheet, {
+      visible: true,
+      onClose: () => {},
+      thread: { id: 'bot:cue-ws', kind: 'bot', botId: 'cue-ws', name: 'Cue WS', preview: '', time: '', threadModel: '', sessionId: 'sess-1', typing: false },
+      bot: {
+        id: 'cue-ws',
+        name: 'Cue WS',
+        shape: 'cercle',
+        color: '#2563eb',
+        role: 'Cue',
+        session: 'sess-1',
+        nativeBinding: { id: 'cue-ws', provider: 'cue', accountId: 'acc-cue', agentId: 'agent-1', sessionId: 'sess-1', name: 'Cue WS', accountEmail: 'cue@example.com' },
+      },
+      onPreviewImage: () => {},
+      onStartCall: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    assert.ok(wsTree.root.findByProps({ testID: 'cue-workspace-sheet' }));
+    await act(async () => { wsTree.root.findByProps({ testID: 'cue-ws-tab-more' }).props.onPress(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    assert.ok(wsTree.root.findByProps({ testID: 'cue-voice-chip-v-aria' }), 'CueWorkspaceSheet Voice tab should display official Cue voice options');
+  } finally {
+    cueNative.request = prevCueReq;
+    if (wsTree) await act(async () => wsTree.unmount());
+  }
+});
+
+test('Muse Connectors Noise RPCs & interactive UI + HAR wakeVm fix + Cue Credits/Knowledge/MCP/Triggers/Sandbox', async () => {
+  const React = require('react');
+  const { create, act } = require('react-test-renderer');
+  const harness = require('./helpers/native-screen-harness.cjs');
+
+  // 1. HermesMuseModule.swift HAR wakeVm fix & sentinel/authd/DELETE-body routing
+  const museSwiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  assert.match(museSwiftSrc, /guard let vmId, !vmId\.isEmpty else \{ return \}/, 'wakeVm must skip calling /api/hatch/vm/wake when vmId is nil or empty');
+  assert.doesNotMatch(museSwiftSrc, /wakeVm\([^)]*vmId:\s*nil/, 'HermesMuseModule must never pass literal vmId: nil to wakeVm');
+  assert.match(museSwiftSrc, /let omitBody = isBidirectional \|\| upperMethod == "GET" \|\| body\.isEmpty/, 'Noise tunnel must allow non-empty JSON body on DELETE /permissions/connectors/{id}');
+  assert.match(museSwiftSrc, /hasPrefix\("\/custom_connectors"\)/, 'authd routing must cover /custom_connectors');
+
+  // 2. Muse Connectors parsers & Noise RPC functions
+  const museMod = require('../src/museNative.ts');
+  const parsedHomepage = museMod.parseMuseConnectors({
+    featured: [{ id: 'gmail', name: 'Gmail', state: 'connected', description: 'Google Mail' }],
+    categories: [
+      { id: 'prod', title: '效率提升', connectors: [
+        { id: 'gmail', name: 'Gmail', state: 'connected' },
+        { id: 'notion', name: 'Notion', state: 'disconnected', supports_multiple_accounts: true },
+        { id: 'opentable', name: 'OpenTable', state: 'needs_reauth', needs_reauth: true, management_kind: 'policy_only' },
+      ] },
+    ],
+  });
+  assert.equal(parsedHomepage.length, 3);
+  assert.equal(parsedHomepage[0].connected, true);
+  assert.equal(parsedHomepage[0].category, '效率提升');
+  assert.equal(parsedHomepage[1].connected, false);
+  assert.equal(parsedHomepage[1].supportsMultipleAccounts, true);
+  assert.equal(parsedHomepage[2].needsReauth, true);
+  assert.equal(parsedHomepage[2].managementKind, 'policy_only');
+
+  const parsedPerms = museMod.parseMuseConnectorPermissions({
+    permissions: {
+      sections: [{
+        label: 'Actions',
+        groups: [{ label: 'Read', methods: [{ key: 'restaurants.search', label: 'Search restaurants', mode: 'allow', mode_options: ['allow', 'ask', 'deny'] }] }],
+      }],
+    },
+  });
+  assert.equal(parsedPerms.sections[0].groups[0].methods[0].key, 'restaurants.search');
+  assert.equal(parsedPerms.sections[0].groups[0].methods[0].mode, 'allow');
+
+  const museCalls = [];
+  const prevMuseGw = museMod.museNative.gatewayRequest;
+  const prevMuseSvcGw = museMod.museNative.gatewayServiceRequest;
+  const fakeMuseSvc = async (accountId, service, reqPath, method, body) => {
+    museCalls.push({ accountId, service, reqPath, method, body });
+    if (reqPath.startsWith('/connectors?')) {
+      return { status: 200, body: JSON.stringify({ connectors: [
+        { id: 'gmail', name: 'Gmail', state: 'connected', description: 'Read and send mail' },
+        { id: 'github', name: 'GitHub', state: 'disconnected', description: 'Repositories & PRs' },
+      ] }) };
+    }
+    if (reqPath.startsWith('/connectors/github/connect/info')) {
+      return { status: 200, body: JSON.stringify({ action: { type: 'oauth', url: 'https://github.com/login/oauth/authorize' } }) };
+    }
+    if (reqPath === '/connectors/gmail/permissions') {
+      return { status: 200, body: JSON.stringify({ permissions: { sections: [{ label: 'Gmail', groups: [{ label: 'Mail', methods: [{ key: 'mail.read', label: '读取邮件', mode: 'allow' }] }] }] } }) };
+    }
+    if (reqPath === '/permissions/connectors/gmail' && method === 'PATCH') {
+      return { status: 200, body: JSON.stringify({ permissions: { sections: [{ label: 'Gmail', groups: [{ label: 'Mail', methods: [{ key: 'mail.read', label: '读取邮件', mode: 'ask' }] }] }] } }) };
+    }
+    if (reqPath === '/permissions/connectors/gmail' && method === 'DELETE') {
+      return { status: 200, body: JSON.stringify({ permissions: { sections: [] } }) };
+    }
+    if (reqPath === '/api_key_auth/callback' || reqPath === '/connectors/gmail/disconnect' || reqPath === '/consent_auth/callback') {
+      return { status: 200, body: JSON.stringify({ ok: true, status: 'connected' }) };
+    }
+    if (reqPath === '/v1/credentials') {
+      return { status: 200, body: JSON.stringify({ credentials: [{ name: 'Stripe Secret', domains: ['api.stripe.com'] }] }) };
+    }
+    return { status: 200, body: '{}' };
+  };
+  museMod.museNative.gatewayServiceRequest = fakeMuseSvc;
+  museMod.museNative.gatewayRequest = async (acc, p, m, b) => fakeMuseSvc(acc, 'daemon', p, m, b);
+  harness.setStore({ listNativeBotTargets: async () => [] });
+
+  let museWsTree;
+  try {
+    const { MuseWorkspaceSheet } = require('../src/components/MuseWorkspaceSheet.tsx');
+    await act(async () => {
+      museWsTree = create(React.createElement(MuseWorkspaceSheet, {
+        visible: true,
+        onClose: () => {},
+        initialTab: 'permissions',
+        bot: {
+          id: 'muse-conn-bot',
+          name: 'Muse',
+          shape: 'cercle',
+          color: '#2563eb',
+          role: 'Muse',
+          session: 's1',
+          nativeBinding: { id: 'muse-conn-bot', provider: 'muse', accountId: 'acc-muse-1', sessionId: 's1', name: 'Muse' },
+        },
+        messages: [],
+        onOpenCloudComputer: () => {},
+        onOpenCall: () => {},
+        onOpenAutomations: () => {},
+        onOpenFileSearch: () => {},
+        onPreviewImage: () => {},
+        onSendPrompt: () => {},
+      }), { createNodeMock: harness.createNodeMock });
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    assert.ok(museWsTree.root.findByProps({ testID: 'muse-connectors-panel' }));
+    assert.ok(museWsTree.root.findByProps({ testID: 'muse-connector-search' }));
+    assert.ok(museWsTree.root.findByProps({ testID: 'muse-connector-perms-gmail' }));
+    assert.ok(museWsTree.root.findByProps({ testID: 'muse-connector-connect-github' }));
+
+    await act(async () => {
+      await museWsTree.root.findByProps({ testID: 'muse-connector-perms-gmail' }).props.onPress();
+    });
+    assert.ok(museCalls.some(c => c.reqPath === '/connectors/gmail/permissions' && c.service === 'daemon'));
+
+    const updatedPerm = await museMod.updateMuseConnectorPermission('acc-muse-1', 'gmail', 'mail.read', 'ask');
+    assert.equal(updatedPerm.sections[0].groups[0].methods[0].mode, 'ask');
+    assert.ok(museCalls.some(c => c.service === 'sentinel' && c.method === 'PATCH' && c.reqPath === '/permissions/connectors/gmail'));
+
+    await museMod.resetMuseConnectorPermissions('acc-muse-1', 'gmail');
+    assert.ok(museCalls.some(c => c.service === 'sentinel' && c.method === 'DELETE' && c.reqPath === '/permissions/connectors/gmail'));
+
+    await museMod.connectMuseConnectorApiKey('acc-muse-1', 'notion', 'secret-token');
+    assert.ok(museCalls.some(c => c.service === 'authd' && c.reqPath === '/api_key_auth/callback'));
+  } finally {
+    delete museMod.museNative.gatewayRequest;
+    delete museMod.museNative.gatewayServiceRequest;
+    if (museWsTree) await act(async () => museWsTree.unmount());
+  }
+
+  // 3. Cue desktop parity: Credits, Knowledge, Remote MCP, Triggers, Sandbox Status & Hard Restart
+  const {
+    cueNative,
+    fetchCueCredits,
+    getCueSandboxStatus,
+    hardRestartCueSandbox,
+    listCueKnowledge,
+    createCueKnowledge,
+    toggleCueKnowledge,
+    deleteCueKnowledge,
+    createCueRemoteMcpConnector,
+    deleteCueConnector,
+    listCueTriggers,
+    toggleCueTrigger,
+    deleteCueTrigger,
+  } = require('../src/cueNative.ts');
+  const cueCalls = [];
+  const mockCueReq = async (accountId, reqPath, method, body) => {
+    cueCalls.push({ accountId, reqPath, method, body });
+    if (reqPath === '/user.v1.SubscriptionService/GetAgentsAvailableCredits') {
+      return { status: 200, body: JSON.stringify({ limitCredits: 2000, usedCredits: 400, remainingCredits: 1600, canStartUsage: true }) };
+    }
+    if (reqPath.startsWith('/api/chat/getSandboxStatus')) {
+      return { status: 200, body: JSON.stringify({ status: 'running', sandboxId: 'sb-123', running: true }) };
+    }
+    if (reqPath === '/knowledge.v1.KnowledgeService/ListKnowledge') {
+      return { status: 200, body: JSON.stringify({ knowledge: [{ uid: 'k1', name: 'Style', content: 'Prefer concise TS', trigger: 'ts', enabled: true }] }) };
+    }
+    if (reqPath === '/knowledge.v1.KnowledgeService/CreateKnowledge') {
+      return { status: 200, body: JSON.stringify({ knowledge: { uid: 'k2', name: 'Deploy', content: 'Check tests', enabled: true } }) };
+    }
+    if (reqPath === '/connectors.v1.ConnectorsService/CreateRemoteMCPConnector') {
+      return { status: 200, body: JSON.stringify({ uid: 'mcp-1' }) };
+    }
+    if (reqPath === '/connectors.v1.ConnectorsService/ListConnectors') {
+      return { status: 200, body: JSON.stringify({ connectors: [{ uid: 'mcp-1', name: 'GitHub MCP', isEnabled: true }] }) };
+    }
+    if (reqPath === '/triggers.v1.TriggersService/ListTriggers') {
+      return { status: 200, body: JSON.stringify({ triggers: [{ uid: 'tr-1', configuration: { title: 'Daily Digest', mode: 'webhook' }, enabled: true, revision: 3 }] }) };
+    }
+    if (reqPath === '/api/chat/listScheduledTasks') {
+      return { status: 200, body: '{}' };
+    }
+    if (reqPath.includes('ListScheduledTasks')) return { status: 200, body: '{"tasks":[]}' };
+    if (reqPath.includes('ListSkills')) return { status: 200, body: '{"skills":[]}' };
+    if (reqPath.includes('ListAgentVoices')) return { status: 200, body: '{"voices":[]}' };
+    if (reqPath.startsWith('/api/chat/getSessionFilesV2')) return { status: 200, body: '{"files":[]}' };
+    return { status: 200, body: '{}' };
+  };
+
+  const credits = await fetchCueCredits('acc-c1', mockCueReq);
+  assert.equal(credits.remainingCredits, 1600);
+  const sb = await getCueSandboxStatus('acc-c1', 'sess-1', mockCueReq);
+  assert.equal(sb.running, true);
+  assert.equal(sb.sandboxId, 'sb-123');
+  await hardRestartCueSandbox('acc-c1', 'sb-123', mockCueReq);
+  assert.ok(cueCalls.some(c => c.reqPath === '/api/chat/hardRestartUserLongSandbox' && JSON.parse(c.body).expectedSandboxId === 'sb-123'));
+
+  const kList = await listCueKnowledge('acc-c1', 'sess-1', mockCueReq);
+  assert.equal(kList[0].uid, 'k1');
+  const kCreated = await createCueKnowledge('acc-c1', { name: 'Deploy', content: 'Check tests' }, mockCueReq);
+  assert.equal(kCreated.uid, 'k2');
+  await toggleCueKnowledge('acc-c1', 'k1', false, mockCueReq);
+  await deleteCueKnowledge('acc-c1', 'k1', mockCueReq);
+
+  const createdMcp = await createCueRemoteMcpConnector('acc-c1', { name: 'GitHub MCP', serverUrl: 'https://mcp.example.com', transport: 'sse' }, mockCueReq);
+  assert.equal(createdMcp.uid, 'mcp-1');
+  assert.ok(cueCalls.some(c => c.reqPath === '/connectors.v1.ConnectorsService/CreateRemoteMCPConnector' && JSON.parse(c.body).transportType === 3));
+  await deleteCueConnector('acc-c1', 'mcp-1', false, mockCueReq);
+  await deleteCueConnector('acc-c1', 'builtin-1', true, mockCueReq);
+  assert.ok(cueCalls.some(c => c.reqPath === '/connectors.v1.ConnectorsService/DeleteConnector'));
+  assert.ok(cueCalls.some(c => c.reqPath === '/connectors.v1.ConnectorsService/UninstallConnector'));
+
+  const trList = await listCueTriggers('acc-c1', mockCueReq);
+  assert.equal(trList[0].title, 'Daily Digest');
+  await toggleCueTrigger('acc-c1', 'tr-1', 3, false, mockCueReq);
+  await deleteCueTrigger('acc-c1', 'tr-1', 4, mockCueReq);
+  assert.ok(cueCalls.some(c => c.reqPath === '/triggers.v1.TriggersService/SetTriggerEnabled'));
+  assert.ok(cueCalls.some(c => c.reqPath === '/triggers.v1.TriggersService/DeleteTrigger'));
+
+  const { CueWorkspaceSheet } = require('../src/components/CueWorkspaceSheet.tsx');
+  const prevCueRequest = cueNative.request;
+  cueNative.request = mockCueReq;
+  let cueWsTree;
+  await act(async () => {
+    cueWsTree = create(React.createElement(CueWorkspaceSheet, {
+      visible: true,
+      onClose: () => {},
+      initialTab: 'memory',
+      thread: { id: 'bot:cue-ws2', kind: 'bot', botId: 'cue-ws2', name: 'Cue WS', preview: '', time: '', threadModel: '', sessionId: 'sess-1', typing: false },
+      bot: {
+        id: 'cue-ws2',
+        name: 'Cue WS',
+        shape: 'cercle',
+        color: '#2563eb',
+        role: 'Cue',
+        session: 'sess-1',
+        nativeBinding: { id: 'cue-ws2', provider: 'cue', accountId: 'acc-c1', agentId: 'agent-1', sessionId: 'sess-1', name: 'Cue WS', accountEmail: 'cue@example.com' },
+      },
+      onPreviewImage: () => {},
+      onStartCall: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    assert.ok(cueWsTree.root.findByProps({ testID: 'cue-ws-tab-memory' }));
+    assert.ok(cueWsTree.root.findByProps({ testID: 'cue-knowledge-add-toggle' }));
+    await act(async () => { cueWsTree.root.findByProps({ testID: 'cue-ws-tab-connectors' }).props.onPress(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    assert.ok(cueWsTree.root.findByProps({ testID: 'cue-mcp-add-toggle' }));
+    await act(async () => { cueWsTree.root.findByProps({ testID: 'cue-ws-tab-tasks' }).props.onPress(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    assert.ok(cueWsTree.root.findByProps({ testID: 'cue-triggers-section' }));
+    await act(async () => { cueWsTree.root.findByProps({ testID: 'cue-ws-tab-more' }).props.onPress(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    assert.ok(cueWsTree.root.findByProps({ testID: 'cue-ws-restart-sandbox-btn' }));
+  } finally {
+    cueNative.request = prevCueRequest;
+    if (cueWsTree) await act(async () => cueWsTree.unmount());
   }
 });

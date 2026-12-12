@@ -24,7 +24,10 @@ type MuseModule = {
   quotaAction(accountId: string): Promise<{ status: number; body: string }>;
   gatewayRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   gatewayServiceRequest?: (accountId: string, service: string, path: string, method: string, body?: string | null) => Promise<{ status: number; body: string }>;
+  gatewayBinaryBase64?: (accountId: string, path: string, method?: string, body?: string | null, service?: string | null) => Promise<{ status: number; dataBase64: string; mimeType: string }>;
   gatewayStream(accountId: string, path: string, method: string, body: string | null, requestId: string): Promise<{ status: number; body: string }>;
+  sendCloudBrowserText?: (taskId: string, text: string) => Promise<boolean>;
+  sendCloudBrowserKey?: (taskId: string, keysym: number) => Promise<boolean>;
   resolveAccountAvatar(accountId: string): Promise<{ name?: string; emoji?: string; accentColor?: string; videoUri?: string; imageUri?: string; darkImageUri?: string; darkVideoUri?: string; workingVideoUri?: string; darkWorkingVideoUri?: string; hasCustomAvatar?: boolean }>;
   prepareVoiceAudio?: (mode: 'playback' | 'record' | 'idle', loudspeaker: boolean) => Promise<void>;
   speakVoice?: (utteranceId: string, text: string, language: string, rate: number, pitch: number, loudspeaker: boolean) => Promise<void>;
@@ -34,6 +37,8 @@ type MuseModule = {
   setOfficialVoiceMuted?: (muted: boolean) => Promise<void>;
   setOfficialVoiceSpeaker?: (enabled: boolean) => Promise<void>;
   stopOfficialVoiceCall?: () => Promise<void>;
+  getMediaCacheBytes?: () => Promise<number>;
+  clearMediaCache?: () => Promise<number>;
   startChatSubscription(accountId: string, subscriptionId: string): Promise<void>;
   stopChatSubscription(subscriptionId: string): Promise<void>;
   prepareAccountStore(accountId: string): Promise<string>;
@@ -51,7 +56,10 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   quotaAction: unavailable as MuseModule['quotaAction'],
   gatewayRequest: unavailable as MuseModule['gatewayRequest'],
   gatewayServiceRequest: (async (acc: string, _svc: string, p: string, m: string, b?: string | null) => native.gatewayRequest(acc, p, m, b)) as NonNullable<MuseModule['gatewayServiceRequest']>,
+  gatewayBinaryBase64: (async () => ({ status: 501, dataBase64: '', mimeType: 'application/octet-stream' })) as NonNullable<MuseModule['gatewayBinaryBase64']>,
   gatewayStream: unavailable as MuseModule['gatewayStream'],
+  sendCloudBrowserText: async () => false,
+  sendCloudBrowserKey: async () => false,
   resolveAccountAvatar: async () => ({ hasCustomAvatar: false }),
   prepareVoiceAudio: async () => undefined,
   speakVoice: async () => undefined,
@@ -61,6 +69,8 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   setOfficialVoiceMuted: async () => undefined,
   setOfficialVoiceSpeaker: async () => undefined,
   stopOfficialVoiceCall: async () => undefined,
+  getMediaCacheBytes: async () => 0,
+  clearMediaCache: async () => 0,
   startChatSubscription: unavailable as MuseModule['startChatSubscription'],
   stopChatSubscription: unavailable as MuseModule['stopChatSubscription'],
   prepareAccountStore: unavailable as MuseModule['prepareAccountStore'],
@@ -70,6 +80,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
 export type MuseOfficialVoiceEvent = {
   type: 'state' | 'phase' | 'transcript' | 'error';
   state?: 'connecting' | 'connected' | 'ready' | 'ended';
+  stage?: string;
   phase?: 'listening' | 'thinking' | 'speaking';
   role?: 'user' | 'assistant';
   text?: string;
@@ -833,6 +844,51 @@ export type MuseConnectorItem = {
   kind?: string;
   connected: boolean;
   description?: string;
+  state?: 'connected' | 'needs_reauth' | 'coming_soon' | 'disconnected';
+  needsReauth?: boolean;
+  iconUrl?: string;
+  category?: string;
+  isCustom?: boolean;
+  supportsMultipleAccounts?: boolean;
+  managementKind?: string;
+};
+
+export type MuseConnectorPermissionMode = 'allow' | 'ask' | 'deny';
+
+export type MuseConnectorPermissionMethod = {
+  key: string;
+  label: string;
+  mode: MuseConnectorPermissionMode;
+  modeOptions: MuseConnectorPermissionMode[];
+  modeSource?: string;
+  restricted?: boolean;
+};
+
+export type MuseConnectorPermissionGroup = {
+  label: string;
+  methods: MuseConnectorPermissionMethod[];
+};
+
+export type MuseConnectorPermissionSection = {
+  label: string;
+  groups: MuseConnectorPermissionGroup[];
+};
+
+export type MuseConnectorPermissions = {
+  sections: MuseConnectorPermissionSection[];
+};
+
+export type MuseConnectorConnectAction = {
+  type: 'oauth' | 'api_key' | 'consent_only' | 'username_password' | 'messenger' | 'whatsapp' | 'foa_auth' | 'none';
+  url?: string;
+  provider?: string;
+  form?: Record<string, any>;
+  phoneNumber?: string;
+};
+
+export type MuseCredentialEntry = {
+  name: string;
+  domains: string[];
 };
 
 export type MuseSharedAgentSummary = {
@@ -1266,21 +1322,93 @@ export function parseMusePermissions(raw: unknown): MusePermissionItem[] {
   });
 }
 
-/** Parse Muse custom connectors inventory payload. */
+/** Parse Muse connectors catalog/list/homepage payload into normalized items. */
 export function parseMuseConnectors(raw: unknown): MuseConnectorItem[] {
-  return unwrapMuseCollection(raw, ['connectors', 'custom_connectors', 'items', 'entries', 'results']).flatMap((row, idx) => {
+  const mapRow = (row: Record<string, any>, idx: number, categoryTitle?: string): MuseConnectorItem | null => {
     const name = String(row.name || row.title || row.label || row.slug || '').trim();
-    if (!name) return [];
+    if (!name) return null;
+    const id = String(row.id || row.connector_id || idx).trim();
     const kind = String(row.kind || row.type || row.transport || '').trim() || undefined;
-    const connected = row.connected !== false && row.enabled !== false && row.status !== 'disconnected';
+    const rawState = String(row.state || '').trim().toLowerCase();
+    const needsReauth = Boolean(row.needs_reauth || row.needsReauth || rawState === 'needs_reauth');
+    const state: MuseConnectorItem['state'] = rawState === 'connected'
+      ? 'connected'
+      : rawState === 'needs_reauth'
+        ? 'needs_reauth'
+        : rawState === 'coming_soon'
+          ? 'coming_soon'
+          : rawState === 'disconnected'
+            ? 'disconnected'
+            : needsReauth
+              ? 'needs_reauth'
+              : row.connected === true
+                ? 'connected'
+                : row.connected === false || row.enabled === false || row.status === 'disconnected'
+                  ? 'disconnected'
+                  : undefined;
+    const connected = state
+      ? state === 'connected'
+      : row.connected !== false && row.enabled !== false && row.status !== 'disconnected';
     const description = String(row.description || row.url || row.endpoint || '').trim() || undefined;
-    return [{
-      id: String(row.id || row.connector_id || idx),
+    const iconUrl = String(row.icon_url || row.iconUrl || '').trim() || undefined;
+    const category = String(categoryTitle || row.category?.title || row.category_title || row.category || '').trim() || undefined;
+    const isCustom = Boolean(row.is_custom || row.isCustom || row.display_as_custom);
+    const supportsMultipleAccounts = Boolean(row.supports_multiple_accounts || row.supportsMultipleAccounts);
+    const managementKind = String(row.management_kind || row.managementKind || '').trim() || undefined;
+    return {
+      id,
       name,
       ...(kind ? { kind } : {}),
       connected,
       ...(description ? { description } : {}),
-    }];
+      ...(state ? { state } : {}),
+      ...(needsReauth ? { needsReauth } : {}),
+      ...(iconUrl ? { iconUrl } : {}),
+      ...(category ? { category } : {}),
+      ...(isCustom ? { isCustom } : {}),
+      ...(supportsMultipleAccounts ? { supportsMultipleAccounts } : {}),
+      ...(managementKind ? { managementKind } : {}),
+    };
+  };
+
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, any>;
+    const payload = (obj.result && typeof obj.result === 'object' ? obj.result : obj.data && typeof obj.data === 'object' ? obj.data : obj) as Record<string, any>;
+    if (Array.isArray(payload.featured) || Array.isArray(payload.categories)) {
+      const seen = new Map<string, MuseConnectorItem>();
+      if (Array.isArray(payload.featured)) {
+        payload.featured.forEach((row: unknown, idx: number) => {
+          if (!row || typeof row !== 'object') return;
+          const item = mapRow(row as Record<string, any>, idx);
+          if (item && !seen.has(item.id)) seen.set(item.id, item);
+        });
+      }
+      if (Array.isArray(payload.categories)) {
+        payload.categories.forEach((cat: unknown) => {
+          if (!cat || typeof cat !== 'object') return;
+          const catObj = cat as Record<string, any>;
+          const catTitle = String(catObj.title || catObj.id || '').trim() || undefined;
+          const list = Array.isArray(catObj.connectors) ? catObj.connectors : [];
+          list.forEach((row: unknown, idx: number) => {
+            if (!row || typeof row !== 'object') return;
+            const item = mapRow(row as Record<string, any>, idx, catTitle);
+            if (!item) return;
+            const existing = seen.get(item.id);
+            if (!existing) {
+              seen.set(item.id, item);
+            } else if (catTitle && !existing.category) {
+              seen.set(item.id, { ...existing, category: catTitle });
+            }
+          });
+        });
+      }
+      if (seen.size > 0) return Array.from(seen.values());
+    }
+  }
+
+  return unwrapMuseCollection(raw, ['connectors', 'custom_connectors', 'items', 'entries', 'results']).flatMap((row, idx) => {
+    const item = mapRow(row, idx);
+    return item ? [item] : [];
   });
 }
 
@@ -1324,12 +1452,14 @@ export function parseMusePodcasts(raw: unknown): MusePodcastEpisode[] {
 
 async function queryMuseFirstOk(
   accountId: string,
-  routes: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }>,
+  routes: Array<{ service?: string; path: string; method: 'GET' | 'POST'; body: string | null }>,
   gatewayRequest: MuseModule['gatewayRequest'],
 ): Promise<unknown> {
   for (const r of routes) {
     try {
-      const res = await gatewayRequest(accountId, r.path, r.method, r.body);
+      const res = r.service
+        ? await museServiceGatewayRequest(accountId, r.service, r.path, r.method, r.body, gatewayRequest)
+        : await gatewayRequest(accountId, r.path, r.method, r.body);
       if (res.status >= 200 && res.status < 300) return museJson(res.body);
       if (![400, 404, 405, 501].includes(res.status)) return null;
     } catch { /* ignore unsupported VM routes */ }
@@ -1400,6 +1530,8 @@ export async function listMusePermissionsAndConnectors(
     queryMuseFirstOk(
       accountId,
       [
+        { service: 'daemon', path: '/connectors?surface=settings&capabilities=credential_forms_v1', method: 'GET', body: null },
+        { service: 'daemon', path: '/connectors/homepage?preview_limit=10&capabilities=credential_forms_v1', method: 'GET', body: null },
         { path: '/custom-connectors', method: 'GET', body: null },
         { path: '/custom-connectors/list', method: 'GET', body: null },
         { path: '/api/custom-connectors/list', method: 'GET', body: null },
@@ -2064,6 +2196,17 @@ export async function submitMuseApiKeyAuth(
   }
 }
 
+export type MuseBrowserTaskDetail = {
+  taskId: string;
+  sessionId?: string;
+  presentedTaskId?: string;
+  activeTabTitle?: string;
+  activeTabUrl?: string;
+  controlOwner?: string;
+  takeoverId?: string;
+  controlExpiresAtMs?: number;
+};
+
 export async function listMuseBrowserTasks(
   accountId: string,
   sessionId?: string,
@@ -2071,6 +2214,7 @@ export async function listMuseBrowserTasks(
 ): Promise<import('./museEvents').MuseBrowserTaskSummary[]> {
   const { museEventBrowserTasks, museHistoryEvents } = await import('./museEvents');
   const calls: Array<Promise<{ status: number; body: string }>> = [
+    museServiceGatewayRequest(accountId, 'daemon', '/api/computer/context', 'GET', null, gatewayRequest),
     museServiceGatewayRequest(accountId, 'daemon', '/api/browser-task', 'GET', null, gatewayRequest),
     museServiceGatewayRequest(accountId, 'daemon', '/api/browser-tasks', 'GET', null, gatewayRequest),
     museServiceGatewayRequest(accountId, 'daemon', '/browser-task', 'GET', null, gatewayRequest),
@@ -2102,16 +2246,77 @@ export async function listMuseBrowserTasks(
       }
     }
   }
-  return Array.from(merged.values());
+  return Array.from(merged.values()).sort((a, b) => {
+    const aRunning = /running|active|live|takeover/i.test(a.status) ? 1 : 0;
+    const bRunning = /running|active|live|takeover/i.test(b.status) ? 1 : 0;
+    if (aRunning !== bRunning) return bRunning - aRunning;
+    return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+  });
+}
+
+export async function getMuseBrowserTask(
+  accountId: string,
+  taskId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseBrowserTaskDetail | null> {
+  const cleanTaskId = String(taskId || '').trim();
+  if (!cleanTaskId) return null;
+  const encoded = encodeURIComponent(cleanTaskId);
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      { service: 'daemon', path: `/api/browser-task/${encoded}`, method: 'GET', body: null },
+      { service: 'daemon', path: `/browser-task/${encoded}`, method: 'GET', body: null },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) return null;
+  const root = unwrapMuseObject(res.body) || {};
+  const tab = root.active_tab && typeof root.active_tab === 'object' ? root.active_tab as Record<string, any> : {};
+  const lease = root.lease && typeof root.lease === 'object' ? root.lease as Record<string, any> : {};
+  return {
+    taskId: String(lease.task_id || root.task_id || cleanTaskId),
+    sessionId: String(root.session_id || root.sessionId || '').trim() || undefined,
+    presentedTaskId: String(root.presented_task_id || root.presentedTaskId || '').trim() || undefined,
+    activeTabTitle: String(tab.title || root.title || '').trim() || undefined,
+    activeTabUrl: String(tab.url || root.url || '').trim() || undefined,
+    controlOwner: String(lease.control_owner || root.control_owner || '').trim() || undefined,
+    takeoverId: String(lease.takeover_id || root.takeover_id || root.takeoverId || '').trim() || undefined,
+    controlExpiresAtMs: Number(lease.control_expires_at_ms || root.control_expires_at_ms) || undefined,
+  };
+}
+
+export async function leaseMuseCloudBrowser(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ taskId?: string }> {
+  const leaseId = `lease-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const body = JSON.stringify({ lease_id: leaseId });
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      { service: 'daemon', path: '/api/browser/lease', method: 'POST', body },
+      { service: 'daemon', path: '/browser/lease', method: 'POST', body },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('启动 Muse 云端浏览器失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+  const root = unwrapMuseObject(res.body) || {};
+  const taskObj = root.task && typeof root.task === 'object' ? root.task as Record<string, any> : {};
+  const taskId = String(root.browser_task_id || root.task_id || taskObj.browser_task_id || taskObj.task_id || '').trim() || undefined;
+  return { taskId };
 }
 
 export async function presentMuseBrowserTask(
   accountId: string,
   taskId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+  viewer?: { width: number; height: number; device_pixel_ratio?: number },
 ): Promise<void> {
   const encoded = encodeURIComponent(taskId);
-  const body = JSON.stringify({ task_id: taskId });
+  const body = JSON.stringify({ task_id: taskId, ...(viewer ? { viewer } : {}) });
   const res = await museRequestWithFallback(
     accountId,
     [
@@ -2125,11 +2330,31 @@ export async function presentMuseBrowserTask(
   }
 }
 
+export async function resizeMuseBrowserViewer(
+  accountId: string,
+  taskId: string,
+  width: number,
+  height: number,
+  dpr = 2,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const encoded = encodeURIComponent(taskId);
+  const body = JSON.stringify({
+    task_id: taskId,
+    viewer: {
+      width: Math.max(320, Math.round(width)),
+      height: Math.max(240, Math.round(height)),
+      device_pixel_ratio: dpr,
+    },
+  });
+  await museServiceGatewayRequest(accountId, 'daemon', `/api/browser-task/${encoded}/viewer`, 'PATCH', body, gatewayRequest).catch(() => undefined);
+}
+
 export async function takeoverMuseBrowserTask(
   accountId: string,
   taskId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
-): Promise<{ takeoverId?: string }> {
+): Promise<{ takeoverId?: string; controlExpiresAtMs?: number }> {
   const encoded = encodeURIComponent(taskId);
   const body = JSON.stringify({ task_id: taskId });
   const res = await museRequestWithFallback(
@@ -2144,8 +2369,20 @@ export async function takeoverMuseBrowserTask(
     throw new Error(t('接管 Muse 云端浏览器失败（HTTP {0}）。', { '0': res.status || 0 }));
   }
   const root = unwrapMuseObject(res.body) || {};
-  const takeoverId = String(root.takeover_id || root.takeoverId || '').trim() || undefined;
-  return { takeoverId };
+  const lease = root.lease && typeof root.lease === 'object' ? root.lease as Record<string, any> : {};
+  const takeoverId = String(lease.takeover_id || root.takeover_id || root.takeoverId || '').trim() || undefined;
+  const controlExpiresAtMs = Number(lease.control_expires_at_ms || root.control_expires_at_ms) || undefined;
+  return { takeoverId, ...(controlExpiresAtMs ? { controlExpiresAtMs } : {}) };
+}
+
+export async function heartbeatMuseBrowserTakeover(
+  accountId: string,
+  taskId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const encoded = encodeURIComponent(taskId);
+  const body = JSON.stringify({ task_id: taskId });
+  await museServiceGatewayRequest(accountId, 'daemon', `/api/browser-task/${encoded}/heartbeat`, 'POST', body, gatewayRequest).catch(() => undefined);
 }
 
 export async function releaseMuseBrowserTask(
@@ -2169,6 +2406,74 @@ export async function releaseMuseBrowserTask(
   }
 }
 
+export async function closeMuseBrowserTask(
+  accountId: string,
+  taskId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const encoded = encodeURIComponent(taskId);
+  const body = JSON.stringify({ task_id: taskId });
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      { service: 'daemon', path: `/api/browser-task/${encoded}/close`, method: 'POST', body },
+      { service: 'daemon', path: `/browser-task/${encoded}/close`, method: 'POST', body },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('关闭 Muse 云端浏览器失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
+export async function pasteMuseBrowserClipboard(
+  accountId: string,
+  taskId: string,
+  text: string,
+  takeoverId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const encoded = encodeURIComponent(taskId);
+  const body = JSON.stringify({
+    task_id: taskId,
+    ...(takeoverId ? { expected_takeover_id: takeoverId } : {}),
+    operation_id: `paste-${Date.now()}`,
+    text,
+  });
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/api/browser-task/${encoded}/clipboard/paste`,
+    'POST',
+    body,
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function fetchMuseBrowserPreview(
+  accountId: string,
+  opts: { taskId?: string; sha256?: string; actionId?: string },
+): Promise<string | null> {
+  if (typeof museNative.gatewayBinaryBase64 !== 'function') return null;
+  const paths: string[] = [];
+  if (opts.taskId && opts.sha256) {
+    paths.push(`/api/computer/previews/${encodeURIComponent(opts.taskId)}/${encodeURIComponent(opts.sha256)}`);
+  }
+  if (opts.actionId) {
+    paths.push(`/api/browser-activity/actions/${encodeURIComponent(opts.actionId)}/snapshot`);
+  }
+  for (const reqPath of paths) {
+    try {
+      const res = await museNative.gatewayBinaryBase64(accountId, reqPath, 'GET', null, 'daemon');
+      if (res && res.status >= 200 && res.status < 300 && res.dataBase64) {
+        return `data:${res.mimeType || 'image/webp'};base64,${res.dataBase64}`;
+      }
+    } catch { /* try next snapshot endpoint */ }
+  }
+  return null;
+}
+
 export async function stopMuseBrowserTask(
   accountId: string,
   taskId: string,
@@ -2187,4 +2492,324 @@ export async function stopMuseBrowserTask(
   if (res.status < 200 || res.status >= 300) {
     throw new Error(t('停止 Muse 浏览器任务失败（HTTP {0}）。', { '0': res.status || 0 }));
   }
+}
+
+export async function listMuseConnectors(
+  accountId: string,
+  opts: { category?: string; q?: string; limit?: number; surface?: string } = {},
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseConnectorItem[]> {
+  const queryParts: string[] = ['capabilities=credential_forms_v1'];
+  if (opts.surface) queryParts.push(`surface=${encodeURIComponent(opts.surface)}`);
+  else if (!opts.category && !opts.q) queryParts.push('surface=settings');
+  if (typeof opts.limit === 'number' && opts.limit > 0) queryParts.push(`limit=${Math.floor(opts.limit)}`);
+  if (opts.category) queryParts.push(`category=${encodeURIComponent(opts.category)}`);
+  if (opts.q?.trim()) queryParts.push(`q=${encodeURIComponent(opts.q.trim())}`);
+  const routes: Array<{ service?: string; path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { service: 'daemon', path: `/connectors?${queryParts.join('&')}`, method: 'GET', body: null },
+  ];
+  if (!opts.category && !opts.q?.trim()) {
+    routes.push({
+      service: 'daemon',
+      path: '/connectors/homepage?preview_limit=10&capabilities=credential_forms_v1',
+      method: 'GET',
+      body: null,
+    });
+  }
+  const raw = await queryMuseFirstOk(accountId, routes, gatewayRequest);
+  return raw ? parseMuseConnectors(raw) : [];
+}
+
+export async function getMuseConnectorDetail(
+  accountId: string,
+  connectorId: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseConnectorItem | null> {
+  const encoded = encodeURIComponent(connectorId);
+  const qs = `capabilities=credential_forms_v1${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''}`;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/connectors/${encoded}?${qs}`,
+    'GET',
+    null,
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) return null;
+  const parsed = museJson(res.body);
+  const candidate = parsed.connector && typeof parsed.connector === 'object' ? parsed.connector : parsed;
+  const list = parseMuseConnectors({ connectors: [candidate] });
+  return list[0] ?? null;
+}
+
+export async function getMuseConnectorConnectInfo(
+  accountId: string,
+  connectorId: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseConnectorConnectAction> {
+  const encoded = encodeURIComponent(connectorId);
+  const qs = `capabilities=credential_forms_v1${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''}`;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/connectors/${encoded}/connect/info?${qs}`,
+    'GET',
+    null,
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('获取 Muse 连接器授权方式失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+  const parsed = museJson(res.body);
+  const action = (parsed.action && typeof parsed.action === 'object' ? parsed.action : parsed) as Record<string, any>;
+  const rawType = String(action.type || 'none').trim().toLowerCase();
+  const type: MuseConnectorConnectAction['type'] =
+    rawType === 'oauth' || rawType === 'api_key' || rawType === 'consent_only' || rawType === 'username_password'
+    || rawType === 'messenger' || rawType === 'whatsapp' || rawType === 'foa_auth'
+      ? rawType
+      : 'none';
+  const url = String(action.url || action.link_url || '').trim() || undefined;
+  const provider = String(action.provider || connectorId).trim() || undefined;
+  const phoneNumber = String(action.phone_number || action.phoneNumber || '').trim() || undefined;
+  const form = action.form && typeof action.form === 'object' ? action.form : undefined;
+  return {
+    type,
+    ...(url ? { url } : {}),
+    ...(provider ? { provider } : {}),
+    ...(form ? { form } : {}),
+    ...(phoneNumber ? { phoneNumber } : {}),
+  };
+}
+
+export async function connectMuseConnectorConsent(
+  accountId: string,
+  connectorId: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      {
+        service: 'daemon',
+        path: '/consent_auth/callback',
+        method: 'POST',
+        body: JSON.stringify({ provider: connectorId, ...(sessionId ? { session_id: sessionId } : {}) }),
+      },
+      {
+        service: 'daemon',
+        path: `/connectors/${encoded}/connect`,
+        method: 'POST',
+        body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+      },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('连接 Muse 连接器失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
+export async function connectMuseConnectorApiKey(
+  accountId: string,
+  provider: string,
+  key: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const trimmedKey = key.trim();
+  if (!trimmedKey) {
+    throw new Error(t('请输入有效的 API Key。'));
+  }
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'authd',
+    '/api_key_auth/callback',
+    'POST',
+    JSON.stringify({
+      provider,
+      key: trimmedKey,
+      ...(sessionId ? { session_id: sessionId } : {}),
+    }),
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('提交 Muse 连接器 API Key 失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
+export async function reconnectMuseConnector(
+  accountId: string,
+  connectorId: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ linkUrl?: string }> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/connectors/${encoded}/reconnect`,
+    'POST',
+    JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('发起 Muse 连接器重新授权失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+  const parsed = museJson(res.body);
+  const linkUrl = String(parsed.link_url || parsed.url || parsed.action?.url || '').trim() || undefined;
+  return { ...(linkUrl ? { linkUrl } : {}) };
+}
+
+export async function disconnectMuseConnector(
+  accountId: string,
+  connectorId: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/connectors/${encoded}/disconnect`,
+    'POST',
+    JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('断开 Muse 连接器失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
+function normalizePermissionMode(value: unknown): MuseConnectorPermissionMode {
+  const mode = String(value || '').trim().toLowerCase();
+  if (mode === 'allow' || mode === 'deny') return mode;
+  return 'ask';
+}
+
+export function parseMuseConnectorPermissions(raw: unknown): MuseConnectorPermissions {
+  if (!raw || typeof raw !== 'object') return { sections: [] };
+  const root = raw as Record<string, any>;
+  const container = (root.permissions && typeof root.permissions === 'object' ? root.permissions : root) as Record<string, any>;
+  const rawSections = Array.isArray(container.sections) ? container.sections : [];
+  const sections: MuseConnectorPermissionSection[] = rawSections
+    .map((sec: unknown) => {
+      if (!sec || typeof sec !== 'object') return null;
+      const s = sec as Record<string, any>;
+      const rawGroups = Array.isArray(s.groups) ? s.groups : [];
+      const groups: MuseConnectorPermissionGroup[] = rawGroups
+        .map((grp: unknown) => {
+          if (!grp || typeof grp !== 'object') return null;
+          const g = grp as Record<string, any>;
+          const rawMethods = Array.isArray(g.methods) ? g.methods : [];
+          const methods: MuseConnectorPermissionMethod[] = rawMethods
+            .map((mtd: unknown) => {
+              if (!mtd || typeof mtd !== 'object') return null;
+              const m = mtd as Record<string, any>;
+              const key = String(m.key || m.id || m.name || '').trim();
+              if (!key) return null;
+              const label = String(m.label || m.title || key).trim();
+              const opts: MuseConnectorPermissionMode[] = Array.isArray(m.mode_options)
+                ? m.mode_options.map(normalizePermissionMode)
+                : ['allow', 'ask', 'deny'];
+              return {
+                key,
+                label,
+                mode: normalizePermissionMode(m.mode),
+                modeOptions: opts.length > 0 ? opts : ['allow', 'ask', 'deny'],
+                ...(m.mode_source ? { modeSource: String(m.mode_source) } : {}),
+                ...(typeof m.restricted === 'boolean' ? { restricted: m.restricted } : {}),
+              };
+            })
+            .filter((item): item is MuseConnectorPermissionMethod => Boolean(item));
+          return methods.length > 0 ? { label: String(g.label || ''), methods } : null;
+        })
+        .filter((item): item is MuseConnectorPermissionGroup => Boolean(item));
+      return groups.length > 0 ? { label: String(s.label || ''), groups } : null;
+    })
+    .filter((item): item is MuseConnectorPermissionSection => Boolean(item));
+  return { sections };
+}
+
+export async function getMuseConnectorPermissions(
+  accountId: string,
+  connectorId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseConnectorPermissions> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/connectors/${encoded}/permissions`,
+    'GET',
+    null,
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('读取 Muse 连接器权限失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+  return parseMuseConnectorPermissions(museJson(res.body));
+}
+
+export async function updateMuseConnectorPermission(
+  accountId: string,
+  connectorId: string,
+  methodKey: string,
+  mode: MuseConnectorPermissionMode,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseConnectorPermissions> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'sentinel',
+    `/permissions/connectors/${encoded}`,
+    'PATCH',
+    JSON.stringify({ methods: { [methodKey]: mode }, actor: 'ui' }),
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('更新 Muse 连接器权限失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+  return parseMuseConnectorPermissions(museJson(res.body));
+}
+
+export async function resetMuseConnectorPermissions(
+  accountId: string,
+  connectorId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseConnectorPermissions> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'sentinel',
+    `/permissions/connectors/${encoded}`,
+    'DELETE',
+    JSON.stringify({ reason: 'Reset connector permissions to defaults from mobile.' }),
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('重置 Muse 连接器默认权限失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+  return parseMuseConnectorPermissions(museJson(res.body));
+}
+
+export async function listMuseCredentials(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseCredentialEntry[]> {
+  const res = await museServiceGatewayRequest(accountId, 'authd', '/v1/credentials', 'GET', null, gatewayRequest);
+  if (res.status < 200 || res.status >= 300) return [];
+  const parsed = museJson(res.body);
+  const list = Array.isArray(parsed.credentials) ? parsed.credentials : [];
+  return list.flatMap((row: unknown) => {
+    if (!row || typeof row !== 'object') return [];
+    const obj = row as Record<string, any>;
+    const name = String(obj.name || '').trim();
+    if (!name) return [];
+    const domains = Array.isArray(obj.domains) ? obj.domains.map((d: unknown) => String(d).trim()).filter(Boolean) : [];
+    return [{ name, domains }];
+  });
 }

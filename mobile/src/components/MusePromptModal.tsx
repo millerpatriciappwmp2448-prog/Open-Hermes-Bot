@@ -8,8 +8,10 @@ import {
   ScrollView,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { t, useTranslation } from '../i18n';
 import {
@@ -20,7 +22,7 @@ import {
   type MuseInteractivePrompt,
 } from '../museNative';
 import { themedStyles } from '../theme';
-import { CloseIcon, ShieldIcon } from './Icons';
+import { ChevronIcon, CloseIcon, ShieldIcon } from './Icons';
 
 function decisionLabel(decision: string): string {
   switch (decision) {
@@ -57,7 +59,11 @@ export function MusePromptModal({
   gatewayRequest?: (accountId: string, path: string, method: string, body?: string | null) => Promise<{ status: number; body: string }>;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, INK } = useStyles();
+  const winHeight = typeof useWindowDimensions === 'function' ? useWindowDimensions().height : 844;
+  const insets = typeof useSafeAreaInsets === 'function' ? useSafeAreaInsets() : { top: 0, right: 0, bottom: 0, left: 0 };
+  const sheetMaxHeight = Math.max(360, Math.round(winHeight * 0.88));
+  const bodyMaxHeight = Math.max(240, Math.round(winHeight * 0.68));
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -213,9 +219,9 @@ export function MusePromptModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View testID="muse-prompt-modal" style={styles.backdrop}>
-        <Pressable style={styles.scrimTap} onPress={onClose} />
+        <Pressable style={styles.scrimTap} onPress={onClose} accessibilityLabel={t('关闭')} />
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.kbWrap}>
-          <View style={styles.sheet}>
+          <View style={[styles.sheet, { maxHeight: sheetMaxHeight, paddingBottom: Math.max(insets.bottom, 16) }]}>
             <View style={styles.handle} />
             <View style={styles.header}>
               <View style={styles.headerLeft}>
@@ -223,7 +229,7 @@ export function MusePromptModal({
                   <ShieldIcon size={16} color={C.blue} />
                 </View>
                 <View style={styles.headerTitles}>
-                  <Text style={styles.title} numberOfLines={2}>
+                  <Text style={styles.title} numberOfLines={4}>
                     {prompt.kind === 'options' ? (prompt.title || t('请选择操作选项')) : prompt.title}
                   </Text>
                   {prompt.kind === 'credentials' && prompt.pageUrl ? (
@@ -242,7 +248,12 @@ export function MusePromptModal({
               </Pressable>
             </View>
 
-            <ScrollView style={styles.bodyScroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            <ScrollView
+              style={[styles.bodyScroll, { maxHeight: bodyMaxHeight }]}
+              contentContainerStyle={styles.bodyContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator
+            >
               {(prompt.kind === 'credentials' || prompt.kind === 'api_key') ? (
                 <View style={styles.privacyBanner}>
                   <Text style={styles.privacyText}>
@@ -449,14 +460,25 @@ export function MusePromptModal({
 
               {prompt.kind === 'options' ? (
                 <View style={styles.section}>
+                  {prompt.subtitle ? <Text style={styles.summaryText}>{prompt.subtitle}</Text> : null}
                   <View style={styles.optionList}>
                     {prompt.options.map((opt, idx) => (
                       <Pressable
                         key={`${opt.value}:${idx}`}
+                        testID={`muse-prompt-option-${idx}`}
                         onPress={() => submitOptionChoice(opt.value)}
-                        style={styles.optionRow}
+                        style={({ pressed }) => [styles.optionRow, pressed && styles.optionRowPressed]}
                       >
-                        <Text style={styles.optionText}>{opt.label}</Text>
+                        <View style={styles.optionIndexBadge}>
+                          <Text style={styles.optionIndexText}>{idx + 1}</Text>
+                        </View>
+                        <View style={styles.optionCopy}>
+                          <Text style={styles.optionText}>{opt.label}</Text>
+                          {opt.description ? (
+                            <Text style={styles.optionDesc}>{opt.description}</Text>
+                          ) : null}
+                        </View>
+                        <ChevronIcon size={14} color={INK.meta} />
                       </Pressable>
                     ))}
                   </View>
@@ -484,6 +506,7 @@ export function MusePromptModal({
               ) : null}
             </ScrollView>
 
+            {prompt.kind !== 'options' ? (
             <View style={styles.footer}>
               {prompt.kind === 'credentials' ? (
                 <>
@@ -538,6 +561,7 @@ export function MusePromptModal({
                 </>
               ) : null}
             </View>
+            ) : null}
           </View>
         </KeyboardAvoidingView>
       </View>
@@ -552,7 +576,11 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'flex-end',
   },
   scrimTap: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
   },
   kbWrap: {
     width: '100%',
@@ -565,8 +593,6 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderColor: C.border,
     paddingHorizontal: 18,
     paddingTop: 10,
-    paddingBottom: 26,
-    maxHeight: '85%',
   },
   handle: {
     alignSelf: 'center',
@@ -578,7 +604,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   header: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     marginBottom: 12,
     gap: 10,
@@ -586,7 +612,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   headerLeft: {
     flex: 1,
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 10,
   },
   shieldPill: {
@@ -602,6 +628,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   title: {
     fontSize: 16,
+    lineHeight: 22,
     fontWeight: '700',
     color: INK.title,
   },
@@ -619,7 +646,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'center',
   },
   bodyScroll: {
-    maxHeight: 420,
+    flexGrow: 0,
+  },
+  bodyContent: {
+    paddingBottom: 8,
   },
   privacyBanner: {
     backgroundColor: 'rgba(36, 150, 232, 0.1)',
@@ -724,17 +754,49 @@ const useStyles = themedStyles(({ C, INK }) => ({
     gap: 8,
   },
   optionRow: {
-    backgroundColor: C.card,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.border,
+    borderRadius: 13,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  optionRowPressed: {
+    opacity: 0.72,
+  },
+  optionIndexBadge: {
+    width: 24,
+    height: 24,
     borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    backgroundColor: 'rgba(36, 150, 232, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  optionIndexText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: C.blue,
+  },
+  optionCopy: {
+    flex: 1,
+    gap: 2,
   },
   optionText: {
     fontSize: 14,
-    fontWeight: '500',
+    lineHeight: 20,
+    fontWeight: '600',
     color: INK.title,
+    flexShrink: 1,
+  },
+  optionDesc: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: INK.quiet,
+    flexShrink: 1,
   },
   customOptRow: {
     flexDirection: 'row',

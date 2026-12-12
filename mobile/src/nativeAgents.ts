@@ -230,12 +230,12 @@ export async function persistNativeBinding(binding: NativeBinding): Promise<Nati
       sessionId: targetSessionId,
     } : { ...binding, id: resolvedId, agentId: targetAgentId, sessionId: targetSessionId };
     await writeNativeBindings(existing ? rows.map(row => row.id === existing.id ? next : row) : [...rows, next]);
-    await syncNativePresentation(next);
+    await syncNativePresentation(next, true);
     return next;
   });
 }
 
-async function syncNativePresentation(binding: NativeBinding): Promise<void> {
+async function syncNativePresentation(binding: NativeBinding, syncMuseDisplayName = false): Promise<void> {
   const key = binding.provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
   const accounts = await readJson<NativeAccountSnapshot[]>(key, []);
   const nextAccounts = accounts.map(account => account.accountId !== binding.accountId ? account : {
@@ -252,7 +252,7 @@ async function syncNativePresentation(binding: NativeBinding): Promise<void> {
     } : {
       sessions: (account.sessions || []).map(session => session.id !== binding.sessionId ? session : {
         ...session,
-        displayName: binding.name,
+        ...(syncMuseDisplayName ? { displayName: binding.name } : {}),
         section: binding.section,
         avatarColor: binding.avatarColor,
         avatarShape: binding.avatarShape,
@@ -562,7 +562,7 @@ export function nativeAccountTargets(provider: NativeProvider, account: NativeAc
   }
   return (account.sessions || []).flatMap(row => row.id && row.id !== account.accountId ? [{
     id: row.id,
-    name: row.displayName || row.title || 'Muse session',
+    name: row.title || row.displayName || 'Muse session',
     sessionId: row.id,
     avatarColor: row.avatarColor,
     avatarShape: row.avatarShape,
@@ -746,7 +746,6 @@ export async function updateNativeBotPresentation(
         }) }
       : { ...account, sessions: (account.sessions || []).map(session => session.id !== binding.sessionId ? session : {
           ...session,
-          ...(patch.name !== undefined ? { displayName: patch.name } : {}),
           ...(patch.section !== undefined ? { section: patch.section } : {}),
           ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
           ...(patch.avatarShape !== undefined ? { avatarShape: patch.avatarShape } : {}),

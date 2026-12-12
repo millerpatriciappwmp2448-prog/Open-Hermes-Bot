@@ -37,6 +37,11 @@ class HermesError(Exception):
         self.message = message
 
 
+def _is_loopback(host: str) -> bool:
+    clean = (host or "").strip().lower().strip("[]")
+    return clean in ("127.0.0.1", "localhost", "::1") or clean.startswith("127.")
+
+
 def read_env_value(path: Path, key: str) -> str:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -79,6 +84,11 @@ class Hermes:
         self.port = parsed.port or (443 if self.scheme == "https" else 80)
         self.prefix = parsed.path.rstrip("/")
         self._key_cache: dict[str, tuple[int, int, str]] = {}
+        self._opener = (
+            urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            if _is_loopback(self.host)
+            else urllib.request.build_opener()
+        )
 
     # ------------------------------------------------------------- the keys
 
@@ -134,23 +144,36 @@ class Hermes:
         if data is not None:
             headers["Content-Type"] = "application/json"
         url = f"{self.scheme}://{self.host}:{self.port}{self.api_path(profile, path)}"
-        request = urllib.request.Request(url, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(
-                request, timeout=timeout or self.config.request_timeout
-            ) as response:
-                raw = response.read()
-                status = response.status
-        except urllib.error.HTTPError as exc:
-            raw = exc.read()
-            status = exc.code
-        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
-            raise HermesError(
-                502,
-                "unreachable",
-                "Hermes is not answering — is the gateway running on this machine? "
-                f"({getattr(exc, 'reason', exc)})",
-            ) from exc
+        retryable = method.upper() == "GET"
+        max_attempts = 2 if retryable else 1
+        raw = b""
+        status = 0
+        for attempt in range(max_attempts):
+            request = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with self._opener.open(
+                    request, timeout=timeout or self.config.request_timeout
+                ) as response:
+                    raw = response.read()
+                    status = response.status
+                break
+            except urllib.error.HTTPError as exc:
+                raw = exc.read()
+                status = exc.code
+                if status in (502, 503, 504) and attempt + 1 < max_attempts:
+                    time.sleep(0.25)
+                    continue
+                break
+            except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.25)
+                    continue
+                raise HermesError(
+                    502,
+                    "unreachable",
+                    "Hermes is not answering — is the gateway running on this machine? "
+                    f"({getattr(exc, 'reason', exc)})",
+                ) from exc
 
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}

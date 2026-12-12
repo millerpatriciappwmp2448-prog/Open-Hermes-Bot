@@ -174,7 +174,7 @@ const modules = {
     EventEmitter: class {
       addListener() { return { remove() {} }; }
     },
-    requireNativeModule: () => new Proxy({}, { get: () => async () => ({ status: 503, body: '{}' }) }),
+    requireNativeModule: () => new Proxy({}, { get: (target, prop) => (Object.prototype.hasOwnProperty.call(target, prop) ? target[prop] : async () => ({ status: 503, body: '{}' })) }),
     requireNativeViewManager: (_moduleName, viewName) => viewName || 'NativeView',
   },
   'expo-file-system': {

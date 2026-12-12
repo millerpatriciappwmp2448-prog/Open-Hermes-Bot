@@ -365,12 +365,23 @@ export function VolumeIcon({ size = 17, color: customColor }: IconProps) {
   );
 }
 
-export function HangUpIcon({ size = 20, color: customColor }: IconProps) {
+export function HangUpIcon({ size = 24, color: customColor }: IconProps) {
   const { C } = useTheme();
   return (
-    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.bg, 2.1)}>
-      <Path d="M3.5 14.5c4.8-4.2 12.2-4.2 17 0" />
-      <Path d="M5.5 14.5v2.2a1.5 1.5 0 0 1-1.5 1.5H3.2M18.5 14.5v2.2a1.5 1.5 0 0 0 1.5 1.5h.8" />
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" fill="none">
+      <Path
+        fill={customColor ?? C.bg}
+        d="M12 7.8C17.2 7.8 20.6 9.8 21.75 13.25C22.15 14.45 21.35 16 19.9 16H17.6C16.5 16 15.7 15.25 15.45 14.25C15.15 13.15 13.95 12.45 12 12.45C10.05 12.45 8.85 13.15 8.55 14.25C8.3 15.25 7.5 16 6.4 16H4.1C2.65 16 1.85 14.45 2.25 13.25C3.4 9.8 6.8 7.8 12 7.8Z"
+      />
+    </Svg>
+  );
+}
+
+export function ChevronDownIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 2)}>
+      <Path d="m6 9 6 6 6-6" />
     </Svg>
   );
 }
