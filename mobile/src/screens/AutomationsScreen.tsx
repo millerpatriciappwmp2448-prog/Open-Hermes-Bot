@@ -475,6 +475,7 @@ export function AutomationsScreen() {
                         shape={item.bot.shape}
                         color={item.bot.color}
                         provider={item.bot.nativeBinding?.provider}
+                        accountId={item.bot.nativeBinding?.accountId}
                         avatarStyle={item.bot.avatarStyle || item.bot.nativeBinding?.avatarStyle}
                         size={30}
                         animated={false}
@@ -577,6 +578,7 @@ export function AutomationsScreen() {
                       shape={item.bot.shape}
                       color={item.bot.color}
                       provider={item.bot.nativeBinding?.provider}
+                      accountId={item.bot.nativeBinding?.accountId}
                       avatarStyle={item.bot.avatarStyle || item.bot.nativeBinding?.avatarStyle}
                       size={26}
                       animated={false}

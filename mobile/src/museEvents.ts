@@ -184,6 +184,14 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   const remainingLive: T[] = [];
+  const recentHistoryByFrom = new Map<string, string[]>();
+  for (const h of history) {
+    const hNorm = normalizeNativeCompareText(h.text);
+    if (!hNorm) continue;
+    const list = recentHistoryByFrom.get(h.from) || [];
+    list.push(hNorm);
+    recentHistoryByFrom.set(h.from, list);
+  }
   for (const row of live) {
     if (row.notice || row.failed) {
       remainingLive.push(row);
@@ -195,6 +203,15 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
     if (available > 0) {
       counts.set(key, available - 1);
       continue;
+    }
+    if (row.from !== 'user' && norm) {
+      const recentCloud = (recentHistoryByFrom.get(row.from) || []).slice(-12);
+      const supersededByFullReply = recentCloud.some(
+        hNorm =>
+          hNorm.length > norm.length &&
+          ((norm.length >= 2 && hNorm.startsWith(norm)) || (norm.length >= 6 && hNorm.includes(norm))),
+      );
+      if (supersededByFullReply) continue;
     }
     // Also match attachment bubbles whose prompt text was echoed into history
     if (row.kind === 'attachment' && row.attachment?.name) {
@@ -404,7 +421,10 @@ export function museStreamAckError(body: string): string | null {
   return null;
 }
 
-export function museAssistantReplyAfterAck(body: string, userMessageId: string): string {
+export function museHistoryTurnStatus(
+  body: string,
+  userMessageId: string,
+): { reply: string; hasFinal: boolean; busy: boolean } {
   const candidates: Record<string, any>[] = [];
   try { candidates.push(JSON.parse(body)); } catch {
     for (const line of body.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
@@ -413,23 +433,363 @@ export function museAssistantReplyAfterAck(body: string, userMessageId: string):
   }
   const events = candidates.flatMap(value => museHistoryEvents(value));
   const payloadOf = (row: Record<string, any>) => museEventPayload(row);
-  const userIndex = events.findIndex(event => {
+  const userIndex = userMessageId
+    ? events.findIndex(event => {
+        const row = payloadOf(event);
+        const type = String(event.event || event.event_name || event.type || '').toLowerCase();
+        const role = String(row.role || row.author_role || '').toLowerCase();
+        return (type === 'message.user' || role === 'user') && String(row.message_id || row.user_message_id || row.id || '') === userMessageId;
+      })
+    : Math.max(-1, events.length - 12);
+  if (userMessageId && userIndex < 0) return { reply: '', hasFinal: false, busy: false };
+  const sliceStart = userIndex >= 0 ? userIndex + 1 : 0;
+  const replies: string[] = [];
+  let hasFinal = false;
+  let busy = false;
+  for (const event of events.slice(sliceStart)) {
     const row = payloadOf(event);
     const type = String(event.event || event.event_name || event.type || '').toLowerCase();
     const role = String(row.role || row.author_role || '').toLowerCase();
-    return (type === 'message.user' || role === 'user') && String(row.message_id || row.user_message_id || row.id || '') === userMessageId;
-  });
-  if (userIndex < 0) return '';
-  const replies: string[] = [];
-  for (const event of events.slice(userIndex + 1)) {
-    const row = payloadOf(event);
-    const type = String(event.event || event.event_name || event.type || '').toLowerCase();
-    if (type === 'message.user' || String(row.role || row.author_role || '').toLowerCase() === 'user') break;
-    if (type !== 'message.assistant' && type !== 'delta.message_done' && String(row.role || row.author_role || '').toLowerCase() !== 'assistant') continue;
+    if (userMessageId && (type === 'message.user' || role === 'user')) break;
+    if (type === 'agent.status') {
+      const code = museEventActivityCode({ ...event, ...row });
+      busy = museActivityBusy(code, row.busy);
+      continue;
+    }
+    if (type !== 'message.assistant' && type !== 'delta.message_done' && role !== 'assistant') continue;
     const parentId = String(row.user_message_id || row.reply_to_message_id || row.parent_message_id || '');
-    if (parentId && parentId !== userMessageId) continue;
+    if (userMessageId && parentId && parentId !== userMessageId) continue;
     const text = museEventText(type === 'delta.message_done' ? type : 'message.assistant', row);
     if (text && replies[replies.length - 1] !== text) replies.push(text);
+    if (type === 'delta.message_done' || type === 'message.assistant' || role === 'assistant') {
+      hasFinal = true;
+    }
   }
-  return replies.join('\n\n').trim();
+  return { reply: replies.join('\n\n').trim(), hasFinal, busy };
+}
+
+export function museAssistantReplyAfterAck(body: string, userMessageId: string): string {
+  return museHistoryTurnStatus(body, userMessageId).reply;
+}
+
+export type MuseCredentialPrompt = {
+  kind: 'credentials';
+  id: string;
+  accountId: string;
+  sessionId?: string;
+  hostMessageId?: string;
+  widgetId?: string;
+  approvalId?: string;
+  title: string;
+  subtitle?: string;
+  pageUrl: string;
+  capture: 'sign_in' | 'verification_code';
+  authMethod: 'login' | 'email' | 'otp';
+  credentialId?: string;
+  usernameLabel?: string;
+  passwordLabel?: string;
+  verificationCodeLabel?: string;
+  captureAuthorization?: string;
+  authProviders?: string[];
+  candidates?: Array<{ credentialId: string; label: string }>;
+  completed?: boolean;
+};
+
+export type MuseApprovalPrompt = {
+  kind: 'approval';
+  id: string;
+  accountId: string;
+  approvalId: string;
+  title: string;
+  summary?: string;
+  approvalType?: string;
+  host?: string;
+  reason?: string;
+  decisionOptions: string[];
+  candidates?: Array<{ credentialId: string; label: string }>;
+  credentialSelectionRequired?: boolean;
+  origin?: string;
+  editableMessage?: { subject?: string; body?: string };
+  messageRevision?: number;
+};
+
+export type MuseOptionsPrompt = {
+  kind: 'options';
+  id: string;
+  accountId: string;
+  sessionId?: string;
+  hostMessageId?: string;
+  widgetId?: string;
+  title?: string;
+  options: Array<{ label: string; value: string }>;
+  customInputPlaceholder?: string;
+};
+
+export type MuseApiKeyPrompt = {
+  kind: 'api_key';
+  id: string;
+  accountId: string;
+  sessionId?: string;
+  title: string;
+  subtitle?: string;
+  provider: string;
+  url?: string;
+};
+
+export type MuseInteractivePrompt =
+  | MuseCredentialPrompt
+  | MuseApprovalPrompt
+  | MuseOptionsPrompt
+  | MuseApiKeyPrompt;
+
+export function museWidgetCompletedId(value: Record<string, any>): string | null {
+  const name = museEventName(value);
+  if (name !== 'widget.state_updated') return null;
+  const row = museEventPayload(value);
+  const widgetId = String(row.widget_id || row.widgetId || row.id || '').trim();
+  if (!widgetId) return null;
+  const state = nestedObject(row.state);
+  const data = nestedObject(state.data);
+  if (data.credential_capture_completed === true || (typeof state.selectedText === 'string' && state.selectedText.trim())) {
+    return widgetId;
+  }
+  return null;
+}
+
+export function museEventInteractivePrompts(
+  value: Record<string, any>,
+  accountId: string,
+  sessionIdHint?: string,
+): MuseInteractivePrompt[] {
+  const cleanAccountId = String(accountId || '').trim();
+  if (!cleanAccountId || !value || typeof value !== 'object') return [];
+  const name = museEventName(value);
+  const row = museEventPayload(value);
+  const message = nestedObject(row.message);
+  const sessionId = museEventSessionId(value) || sessionIdHint || undefined;
+  const hostMessageId = museEventMessageId(value) || undefined;
+  const out: MuseInteractivePrompt[] = [];
+
+  // 1. Live approval snapshot events (GET /approvals & WS `approvals.snapshot`)
+  const approvalRows = [
+    ...(Array.isArray(row.pending_approvals) ? row.pending_approvals : []),
+    ...(Array.isArray(row.approvals) ? row.approvals : []),
+    ...(name === 'approvals.snapshot' && Array.isArray(row.items) ? row.items : []),
+  ];
+  for (let i = 0; i < approvalRows.length; i += 1) {
+    const item = approvalRows[i];
+    if (!item || typeof item !== 'object') continue;
+    const status = String(item.status || item.state || 'pending').trim().toLowerCase();
+    if (status && status !== 'pending') continue;
+    const approvalId = String(item.approval_id || item.id || '').trim();
+    if (!approvalId) continue;
+    const approvalType = String(item.approval_type || item.type || '').trim() || undefined;
+    const host = String(item.host || item.domain || '').trim() || undefined;
+    const title = String(item.display_name || item.title || item.action || item.policy_subject || approvalType || approvalId).trim();
+    const reason = String(item.reason || item.summary || item.description || '').trim() || undefined;
+    const credSel = nestedObject(item.browser_credential_selection);
+    const origin = String(credSel.origin || item.url || (host ? `https://${host}` : '')).trim() || undefined;
+    const rawCandidates = Array.isArray(credSel.candidates) ? credSel.candidates : [];
+    const candidates = rawCandidates
+      .filter((c: any) => c && typeof c === 'object' && String(c.credential_id || c.id || '').trim())
+      .map((c: any) => ({
+        credentialId: String(c.credential_id || c.id).trim(),
+        label: String(c.label || c.username || c.credential_id || c.id).trim(),
+      }));
+    const rawDecisions = Array.isArray(item.decision_options) ? item.decision_options.map((d: unknown) => String(d).trim()).filter(Boolean) : [];
+    const decisionOptions = rawDecisions.length ? rawDecisions : ['allow_once', 'allow_session', 'deny'];
+    const editableRaw = nestedObject(item.editable_message);
+    const editableMessage = (editableRaw.subject || editableRaw.body)
+      ? {
+          ...(typeof editableRaw.subject === 'string' ? { subject: editableRaw.subject } : {}),
+          ...(typeof editableRaw.body === 'string' ? { body: editableRaw.body } : {}),
+        }
+      : undefined;
+    const revNum = Number(item.message_revision);
+    out.push({
+      kind: 'approval',
+      id: `approval:${approvalId}`,
+      accountId: cleanAccountId,
+      approvalId,
+      title,
+      ...(reason ? { summary: reason, reason } : {}),
+      ...(approvalType ? { approvalType } : {}),
+      ...(host ? { host } : {}),
+      decisionOptions,
+      ...(candidates.length ? { candidates } : {}),
+      ...(item.browser_credential_selection_required === true ? { credentialSelectionRequired: true } : {}),
+      ...(origin ? { origin } : {}),
+      ...(editableMessage ? { editableMessage } : {}),
+      ...(Number.isFinite(revNum) && revNum >= 0 ? { messageRevision: revNum } : {}),
+    });
+  }
+
+  // 2. Interactive chat widgets (credentials_vault / api_key_auth / option / image_options)
+  const presRow = nestedObject(row.presentation);
+  const presMsg = nestedObject(message.presentation);
+  const presVal = nestedObject(value.presentation);
+  const widgetLists = [
+    row.widgets,
+    presRow.widgets,
+    message.widgets,
+    presMsg.widgets,
+    value.widgets,
+    presVal.widgets,
+  ];
+  const seenWidgetIds = new Set<string>();
+  for (const list of widgetLists) {
+    if (!Array.isArray(list)) continue;
+    for (let i = 0; i < list.length; i += 1) {
+      const widget = list[i];
+      if (!widget || typeof widget !== 'object') continue;
+      const widgetId = String(widget.widgetId || widget.widget_id || widget.id || `w-${i}`).trim();
+      if (seenWidgetIds.has(widgetId)) continue;
+      seenWidgetIds.add(widgetId);
+      const kind = String(widget.kind || widget.type || '').trim();
+      const data = nestedObject(widget.data || widget);
+      const state = nestedObject(widget.state);
+      const stateData = nestedObject(state.data);
+
+      if (kind === 'internal_link_action_card') {
+        const action = nestedObject(data.action);
+        const actionType = String(action.type || '').trim();
+        if (actionType === 'credentials_vault') {
+          if (stateData.credential_capture_completed === true) continue;
+          const captureRaw = String(action.capture || 'sign_in').trim();
+          const capture: 'sign_in' | 'verification_code' = captureRaw === 'verification_code' ? 'verification_code' : 'sign_in';
+          const authMethodRaw = String(action.auth_method || (capture === 'verification_code' ? 'otp' : 'login')).trim();
+          const authMethod: 'login' | 'email' | 'otp' =
+            authMethodRaw === 'email' ? 'email' : authMethodRaw === 'otp' ? 'otp' : 'login';
+          const pageUrl = String(action.page_url || action.url || '').trim();
+          const rawCandidates = Array.isArray(action.candidates) ? action.candidates : [];
+          const candidates = rawCandidates
+            .filter((c: any) => c && typeof c === 'object' && String(c.credential_id || c.id || '').trim())
+            .map((c: any) => ({
+              credentialId: String(c.credential_id || c.id).trim(),
+              label: String(c.label || c.username || c.credential_id || c.id).trim(),
+            }));
+          out.push({
+            kind: 'credentials',
+            id: `widget:${widgetId}`,
+            accountId: cleanAccountId,
+            ...(sessionId ? { sessionId } : {}),
+            ...(hostMessageId ? { hostMessageId } : {}),
+            widgetId,
+            ...(typeof action.approval_id === 'string' && action.approval_id.trim() ? { approvalId: action.approval_id.trim() } : {}),
+            title: String(data.title || (capture === 'verification_code' ? '输入验证码' : '输入账号或密码')).trim(),
+            ...(typeof data.subtitle === 'string' && data.subtitle.trim() ? { subtitle: data.subtitle.trim() } : {}),
+            pageUrl,
+            capture,
+            authMethod,
+            ...(typeof action.credential_id === 'string' && action.credential_id.trim() ? { credentialId: action.credential_id.trim() } : {}),
+            ...(typeof action.username_label === 'string' && action.username_label.trim() ? { usernameLabel: action.username_label.trim() } : {}),
+            ...(typeof action.password_label === 'string' && action.password_label.trim() ? { passwordLabel: action.password_label.trim() } : {}),
+            ...(typeof action.verification_code_label === 'string' && action.verification_code_label.trim() ? { verificationCodeLabel: action.verification_code_label.trim() } : {}),
+            ...(typeof action.capture_authorization === 'string' && action.capture_authorization.trim() ? { captureAuthorization: action.capture_authorization.trim() } : {}),
+            ...(Array.isArray(action.auth_providers) ? { authProviders: action.auth_providers.map((p: unknown) => String(p).trim()).filter(Boolean) } : {}),
+            ...(candidates.length ? { candidates } : {}),
+          });
+        } else if (actionType === 'api_key_auth') {
+          const provider = String(action.provider || action.connector_id || data.title || 'api_key').trim();
+          out.push({
+            kind: 'api_key',
+            id: `widget:${widgetId}`,
+            accountId: cleanAccountId,
+            ...(sessionId ? { sessionId } : {}),
+            title: String(data.title || `输入 ${provider} API Key`).trim(),
+            ...(typeof data.subtitle === 'string' && data.subtitle.trim() ? { subtitle: data.subtitle.trim() } : {}),
+            provider,
+            ...(typeof action.url === 'string' && action.url.trim() ? { url: action.url.trim() } : {}),
+          });
+        }
+      } else if (kind === 'option' || kind === 'image_options') {
+        if (typeof state.selectedText === 'string' && state.selectedText.trim()) continue;
+        const rawOptions = Array.isArray(data.options)
+          ? data.options
+          : Array.isArray(data.images)
+            ? data.images
+            : [];
+        const options = rawOptions
+          .map((opt: any) => {
+            if (typeof opt === 'string') return { label: opt, value: opt };
+            if (!opt || typeof opt !== 'object') return null;
+            const label = String(opt.label || opt.title || opt.text || opt.value || opt.caption || '').trim();
+            const val = String(opt.value || opt.text || opt.label || opt.title || '').trim();
+            return label ? { label, value: val || label } : null;
+          })
+          .filter(Boolean) as Array<{ label: string; value: string }>;
+        if (!options.length) continue;
+        const customObj = nestedObject(data.custom_input);
+        out.push({
+          kind: 'options',
+          id: `widget:${widgetId}`,
+          accountId: cleanAccountId,
+          ...(sessionId ? { sessionId } : {}),
+          ...(hostMessageId ? { hostMessageId } : {}),
+          widgetId,
+          ...(typeof data.title === 'string' && data.title.trim() ? { title: data.title.trim() } : {}),
+          options,
+          ...(typeof customObj.placeholder === 'string' && customObj.placeholder.trim() ? { customInputPlaceholder: customObj.placeholder.trim() } : {}),
+        });
+      }
+    }
+  }
+
+  return out;
+}
+
+export type MuseBrowserTaskSummary = {
+  taskId: string;
+  title: string;
+  status: string;
+  displayStatus?: string;
+  url?: string;
+  previewAvailable?: boolean;
+  activityThreadId?: string;
+};
+
+export function museEventBrowserTasks(value: Record<string, any>): MuseBrowserTaskSummary[] {
+  if (!value || typeof value !== 'object') return [];
+  const row = museEventPayload(value);
+  const message = nestedObject(row.message);
+  const presRow = nestedObject(row.presentation);
+  const presMsg = nestedObject(message.presentation);
+  const presVal = nestedObject(value.presentation);
+  const candidates = [
+    ...(Array.isArray(row.browser_tasks) ? row.browser_tasks : []),
+    ...(Array.isArray(row.tasks) ? row.tasks : []),
+    ...(Array.isArray(row.widgets) ? row.widgets : []),
+    ...(Array.isArray(presRow.widgets) ? presRow.widgets : []),
+    ...(Array.isArray(message.widgets) ? message.widgets : []),
+    ...(Array.isArray(presMsg.widgets) ? presMsg.widgets : []),
+    ...(Array.isArray(value.widgets) ? value.widgets : []),
+    ...(Array.isArray(presVal.widgets) ? presVal.widgets : []),
+  ];
+  const byId = new Map<string, MuseBrowserTaskSummary>();
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    const data = nestedObject(item.data || item);
+    const kind = String(item.kind || item.type || '').trim().toLowerCase();
+    const taskId = String(
+      data.browser_task_id || data.browserTaskId || item.browser_task_id || item.browserTaskId ||
+      (kind === 'browser_task' ? (data.task_id || data.id || item.id) : ''),
+    ).trim();
+    if (!taskId) continue;
+    const status = String(data.status || item.status || 'running').trim();
+    const displayStatus = String(data.display_status || data.displayStatus || item.display_status || '').trim() || undefined;
+    const url = String(data.url || data.current_url || data.page_url || item.url || '').trim() || undefined;
+    const title = String(data.title || data.label || displayStatus || url || taskId).trim();
+    const activityThreadId = String(data.activity_thread_id || data.activityThreadId || '').trim() || undefined;
+    const previewAvailable = data.preview_available !== undefined ? Boolean(data.preview_available) : undefined;
+    byId.set(taskId, {
+      taskId,
+      title,
+      status,
+      ...(displayStatus ? { displayStatus } : {}),
+      ...(url ? { url } : {}),
+      ...(previewAvailable !== undefined ? { previewAvailable } : {}),
+      ...(activityThreadId ? { activityThreadId } : {}),
+    });
+  }
+  return Array.from(byId.values());
 }

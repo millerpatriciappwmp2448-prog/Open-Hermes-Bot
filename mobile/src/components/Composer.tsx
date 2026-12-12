@@ -22,6 +22,7 @@ import {
   CloseIcon,
   FileIcon,
   MicIcon,
+  PhoneIcon,
   PhotoIcon,
   PlusIcon,
   StopIcon,
@@ -32,8 +33,8 @@ import { BotAvatar } from './BotAvatar';
 import * as Haptics from 'expo-haptics';
 
 /** The draft grows with its lines up to about five, then scrolls inside. */
-const INPUT_MIN = 36;
-const INPUT_MAX = 120;
+const INPUT_MIN = 40;
+const INPUT_MAX = 132;
 
 /** Five level bars that follow the microphone volume while listening. */
 const LEVELS = [8, 14, 20, 14, 8];
@@ -73,6 +74,7 @@ type ComposerProps = {
   replyTarget?: ReplyTarget | null;
   onClearReply?: () => void;
   onStartVoiceCall?: () => void;
+  isMuse?: boolean;
 };
 
 /**
@@ -80,7 +82,7 @@ type ComposerProps = {
  * it offers answers: a file becomes a message, the microphone fills the draft
  * through the iPhone's speech recognizer, and an @ opens the roster.
  */
-export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onClearReply, onStartVoiceCall }: ComposerProps) {
+export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onClearReply, onStartVoiceCall, isMuse = false }: ComposerProps) {
   const { styles, C, INK, scheme } = useStyles();
   useTranslation();
   const { stop } = useStore();
@@ -113,7 +115,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
   const controller = useRef<ReturnType<typeof createDictation> | null>(null);
   const transcriptRef = useRef('');
   const focused = useIsFocused();
-  const dockStyle = [styles.dock, { paddingBottom: Math.max(12, bottomInset) }];
+  const dockStyle = [styles.dock, { paddingBottom: Math.max(14, bottomInset) }];
 
   useEffect(() => {
     mounted.current = true;
@@ -415,6 +417,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                   shape={bot.shape}
                   color={bot.color}
                   provider={bot.nativeBinding?.provider}
+                  accountId={bot.nativeBinding?.accountId}
                   avatarStyle={bot.avatarStyle || bot.nativeBinding?.avatarStyle}
                   size={18}
                   ringColor={C.card}
@@ -456,7 +459,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             accessibilityRole="button"
             accessibilityLabel={t("添加附件")}
           >
-            <PlusIcon size={20} />
+            <PlusIcon size={22} />
           </Pressable>
           <View style={styles.composer}>
             <TextInput keyboardAppearance={scheme}
@@ -481,7 +484,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                 accessibilityRole="button"
                 accessibilityLabel={t("停止")}
               >
-                <StopIcon size={13} color={C.bg} />
+                <StopIcon size={15} color={C.bg} />
               </Pressable>
             ) : (
               <>
@@ -491,7 +494,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                   accessibilityRole="button"
                   accessibilityLabel={t("语音输入")}
                 >
-                  <MicIcon size={16} color={INK.quiet} />
+                  <MicIcon size={18} color={INK.quiet} />
                 </Pressable>
                 {draft.trim() ? (
                   <Pressable
@@ -500,10 +503,11 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                     accessibilityRole="button"
                     accessibilityLabel={t("发送")}
                   >
-                    <ArrowUpIcon size={17} color={C.bg} />
+                    <ArrowUpIcon size={19} color={C.bg} />
                   </Pressable>
                 ) : onStartVoiceCall ? (
                   <Pressable
+                    testID="composer-call-btn"
                     style={[styles.button, styles.cream]}
                     onPress={() => {
                       void Haptics.selectionAsync?.().catch(() => undefined);
@@ -514,7 +518,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                     accessibilityRole="button"
                     accessibilityLabel={t("实时语音通话")}
                   >
-                    <VoiceWaveIcon size={16} color={C.bg} />
+                    {isMuse ? <PhoneIcon size={18} color={C.bg} /> : <VoiceWaveIcon size={18} color={C.bg} />}
                   </Pressable>
                 ) : null}
               </>
@@ -627,7 +631,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                   setTimeout(() => onStartVoiceCall(), 160);
                 }}
               >
-                <VoiceWaveIcon size={15} color={C.text} />
+                {isMuse ? <PhoneIcon size={15} color={C.text} /> : <VoiceWaveIcon size={15} color={C.text} />}
                 <Text style={styles.attachUtilText} numberOfLines={1}>{t("实时语音通话")}</Text>
               </Pressable>
             ) : null}
@@ -639,7 +643,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
 }
 
 const useStyles = themedStyles(({ C, INK }) => ({
-  dock: { paddingTop: 8, paddingHorizontal: 16, paddingBottom: 12 },
+  dock: { paddingTop: 10, paddingHorizontal: 14, paddingBottom: 14 },
   replyBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -669,24 +673,24 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'center',
     backgroundColor: C.hover,
   },
-  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 9 },
   composer: {
     flex: 1,
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 4,
-    minHeight: 46,
+    gap: 6,
+    minHeight: 50,
     padding: 5,
     borderWidth: 1,
     borderColor: C.hairline,
-    borderRadius: 25,
+    borderRadius: 26,
     backgroundColor: C.cardRaised,
     boxShadow: '0px 3px 16px rgba(0,0,0,0.05)',
   },
-  button: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 17 },
+  button: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19 },
   attach: {
-    width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 23,
+    width: 50, height: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 25,
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
     boxShadow: '0px 3px 16px rgba(0,0,0,0.05)',
   },
@@ -694,8 +698,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
   microphone: { backgroundColor: C.hover },
   input: {
     flex: 1, minWidth: 0, minHeight: INPUT_MIN, maxHeight: INPUT_MAX,
-    paddingHorizontal: 9, paddingTop: 7, paddingBottom: 7,
-    color: C.text, fontSize: 16, lineHeight: 21, textAlignVertical: 'top',
+    paddingHorizontal: 11, paddingTop: 9, paddingBottom: 9,
+    color: C.text, fontSize: 16, lineHeight: 22, textAlignVertical: 'top',
   },
 
   roster: {
@@ -828,7 +832,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderRadius: 27,
     backgroundColor: C.recording,
   },
-  round: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19 },
+  round: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20 },
   cancel: { backgroundColor: C.recordingButton },
   sendButton: { backgroundColor: C.paper },
   transcript: { flex: 1, minWidth: 0, color: C.recordingInk, fontSize: 15, lineHeight: 20 },

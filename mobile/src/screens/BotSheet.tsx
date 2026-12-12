@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
 import { BotAvatar, type BotAvatarStyle } from '../components/BotAvatar';
+import { MuseLiveAvatar } from '../components/MuseLiveAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { ConfirmBlock, PrimaryButton, Field, SectionLabel, SheetHeader } from '../components/UI';
 import { COLORS, SHAPES } from '../data';
@@ -183,6 +184,7 @@ export function BotSheet({
               shape={shape}
               color={color}
               provider={nativeBinding?.provider}
+              accountId={nativeBinding?.accountId}
               avatarStyle={nativeBinding ? avatarStyle : 'bloub'}
               size={72}
               animated
@@ -315,6 +317,21 @@ export function BotSheet({
           <>
             <SectionLabel>{t('头像风格')}</SectionLabel>
             <View style={styles.avatarStyleRow}>
+              {nativeBinding.provider === 'muse' ? (
+                <Pressable
+                  testID="botsheet-avatar-muse-live"
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: avatarStyle === 'muse-live' }}
+                  disabled={busy}
+                  onPress={() => setAvatarStyle('muse-live')}
+                  style={[styles.avatarStyleOption, avatarStyle === 'muse-live' && styles.avatarStyleOn]}
+                >
+                  <MuseLiveAvatar accountId={nativeBinding.accountId} size={22} animated={false} ringColor={C.card} />
+                  <Text style={[styles.avatarStyleText, avatarStyle === 'muse-live' && styles.avatarStyleTextOn]} numberOfLines={1}>
+                    {t('Muse 会动形象')}
+                  </Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 testID="botsheet-avatar-brand"
                 accessibilityRole="button"
@@ -323,21 +340,21 @@ export function BotSheet({
                 onPress={() => setAvatarStyle('brand')}
                 style={[styles.avatarStyleOption, avatarStyle === 'brand' && styles.avatarStyleOn]}
               >
-                <PlatformIconTile kind={nativeBinding.provider} size={24} ringColor={C.card} />
-                <Text style={[styles.avatarStyleText, avatarStyle === 'brand' && styles.avatarStyleTextOn]}>
-                  {t(nativeBinding.provider === 'cue' ? 'Cue 默认头像' : 'Muse 默认头像')}
+                <PlatformIconTile kind={nativeBinding.provider} size={22} ringColor={C.card} />
+                <Text style={[styles.avatarStyleText, avatarStyle === 'brand' && styles.avatarStyleTextOn]} numberOfLines={1}>
+                  {t(nativeBinding.provider === 'cue' ? 'Cue 默认头像' : 'Muse 图标')}
                 </Text>
               </Pressable>
               <Pressable
                 testID="botsheet-avatar-bloub"
                 accessibilityRole="button"
-                accessibilityState={{ selected: avatarStyle !== 'brand' }}
+                accessibilityState={{ selected: avatarStyle === 'bloub' }}
                 disabled={busy}
                 onPress={() => setAvatarStyle('bloub')}
-                style={[styles.avatarStyleOption, avatarStyle !== 'brand' && styles.avatarStyleOn]}
+                style={[styles.avatarStyleOption, avatarStyle === 'bloub' && styles.avatarStyleOn]}
               >
-                <Bloub shape={shape} color={color} size={24} />
-                <Text style={[styles.avatarStyleText, avatarStyle !== 'brand' && styles.avatarStyleTextOn]}>
+                <Bloub shape={shape} color={color} size={22} />
+                <Text style={[styles.avatarStyleText, avatarStyle === 'bloub' && styles.avatarStyleTextOn]} numberOfLines={1}>
                   {t('自定义 Bloub')}
                 </Text>
               </Pressable>
@@ -345,7 +362,7 @@ export function BotSheet({
           </>
         ) : null}
 
-        {(!nativeBinding || avatarStyle !== 'brand') ? (
+        {(!nativeBinding || avatarStyle === 'bloub') ? (
           <>
             <SectionLabel>{t("形状")}</SectionLabel>
             <View style={styles.shapeGrid}>
@@ -467,8 +484,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
   nativeTargetTextActive: { color: C.text, fontWeight: '600' },
   primaryBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: '#2563eb1e' },
   primaryBadgeText: { color: '#2563eb', fontSize: 10, fontWeight: '700' },
-  avatarStyleRow: { flexDirection: 'row', gap: 8 },
-  avatarStyleOption: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 9, paddingHorizontal: 10, borderRadius: 11, backgroundColor: C.card, borderWidth: 1, borderColor: C.line },
+  avatarStyleRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  avatarStyleOption: { flexGrow: 1, minWidth: '30%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, paddingHorizontal: 8, borderRadius: 11, backgroundColor: C.card, borderWidth: 1, borderColor: C.line },
   avatarStyleOn: { backgroundColor: '#2563eb14', borderColor: '#2563eb' },
   avatarStyleText: { color: INK.quiet, fontSize: 12, fontWeight: '500' },
   avatarStyleTextOn: { color: '#2563eb', fontWeight: '700' },

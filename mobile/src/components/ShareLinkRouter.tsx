@@ -114,6 +114,7 @@ export function ShareLinkRouter({
                   shape={bot?.shape ?? 'cercle'}
                   color={bot?.color ?? '#8b5cf6'}
                   provider={bot?.nativeBinding?.provider}
+                  accountId={bot?.nativeBinding?.accountId}
                   avatarStyle={bot?.avatarStyle || bot?.nativeBinding?.avatarStyle}
                   size={34}
                   animated={false}

@@ -1,7 +1,7 @@
 import type { BloubShape } from './bloubFrames';
 
 export type CueAgentRecord = { id: string; name: string; description?: string; sessionId?: string; isPrimary?: boolean };
-export type CueAgentPresentation = Pick<CueAgentRecord, 'id'> & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' };
+export type CueAgentPresentation = Pick<CueAgentRecord, 'id'> & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' };
 export type CueQuotaRecord = { usedCredits: number | null; remainingCredits: number | null; weeklyRemainingCredits: number | null; purchasedRemainingCredits: number | null; limitCredits: number | null };
 export type CueSocketEvent =
   | { kind: 'user-message'; sessionId: string; messageId: string; text: string }

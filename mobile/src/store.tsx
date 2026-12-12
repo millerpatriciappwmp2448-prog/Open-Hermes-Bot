@@ -42,10 +42,10 @@ import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, canon
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { cueNative } from './cueNative';
 import { parseCueHistory, parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseSchedules, listMuseTaskRuns, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, runMuseSchedule, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, type MuseChatItem } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, deleteMuseSchedule, isMuseLazySessionId, listMuseAccountSessions, listMuseApprovals, listMuseSchedules, listMuseTaskRuns, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, runMuseSchedule, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, type MuseChatItem, type MuseInteractivePrompt } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
-import { withNativeSessionQueue } from './nativeSessionQueue';
+import { createNativeQueueAbortSignal, withNativeSessionQueue } from './nativeSessionQueue';
 import { buildNativeRelayAgents, createNativeRelayLoop, extractCrossSpaceHermesTarget, formatCrossSpacePromptForNative } from './nativeRelay';
 import { normalizeDepartmentName, readLocalBotSections, registerDepartment, writeLocalBotSection } from './departments';
 import { normalizeEpochSec, relativeTime } from './time';
@@ -266,6 +266,9 @@ type Store = {
   stop: (threadId: string) => void;
   react: (threadId: string, messageId: string, emoji: string) => void;
   removeMessage: (threadId: string, messageId: string) => void;
+  musePromptsForAccount: (accountId: string) => MuseInteractivePrompt[];
+  dismissMusePrompt: (accountId: string, promptId: string) => void;
+  refreshMusePrompts: (accountId: string) => Promise<void>;
 };
 
 const StoreContext = createContext<Store | null>(null);
@@ -464,6 +467,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     lastActivity?: string;
     lastDeltaAt?: number;
     lastRenderAt?: number;
+    lastBackfillReply?: string;
+    backfillStableCount?: number;
     toolHistory?: { name: string; status: 'running' | 'done' }[];
     earlyEvents?: { accountId?: string; requestId: string; line: string }[];
     resolve?: (text: string) => void;
@@ -475,7 +480,61 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const museEventHandlerRef = useRef<(event: { accountId?: string; requestId: string; line: string }) => void>(() => {});
   const museSubscriptionsRef = useRef<Set<string>>(new Set());
   const museSubscriptionInFlightRef = useRef<Record<string, Promise<string>>>({});
+  const [musePromptsByAccount, setMusePromptsByAccount] = useState<Record<string, MuseInteractivePrompt[]>>({});
+  const museIdleSyncTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   botsRef.current = bots;
+
+  const upsertMusePrompts = useCallback((accountId: string, incoming: MuseInteractivePrompt[], opts?: { replaceApprovals?: boolean }) => {
+    const cleanAcc = String(accountId || '').trim();
+    if (!cleanAcc) return;
+    if (!incoming.length && !opts?.replaceApprovals) return;
+    setMusePromptsByAccount(current => {
+      let prev = current[cleanAcc] || [];
+      if (opts?.replaceApprovals) {
+        prev = prev.filter(p => p.kind !== 'approval');
+      }
+      const byId = new Map<string, MuseInteractivePrompt>();
+      for (const item of prev) byId.set(item.id, item);
+      for (const item of incoming) byId.set(item.id, item);
+      const nextList = Array.from(byId.values());
+      return { ...current, [cleanAcc]: nextList };
+    });
+  }, []);
+
+  const musePromptsForAccount = useCallback((accountId: string) => {
+    return musePromptsByAccount[String(accountId || '').trim()] || [];
+  }, [musePromptsByAccount]);
+
+  const dismissMusePrompt = useCallback((accountId: string, promptId: string) => {
+    const cleanAcc = String(accountId || '').trim();
+    if (!cleanAcc) return;
+    setMusePromptsByAccount(current => {
+      const existing = current[cleanAcc];
+      if (!existing?.length) return current;
+      const next = existing.filter(item => item.id !== promptId);
+      if (next.length === existing.length) return current;
+      return { ...current, [cleanAcc]: next };
+    });
+  }, []);
+
+  const refreshMusePrompts = useCallback(async (accountId: string) => {
+    const cleanAcc = String(accountId || '').trim();
+    if (!cleanAcc) return;
+    const approvals = await listMuseApprovals(cleanAcc).catch(() => []);
+    const prompts: MuseInteractivePrompt[] = approvals
+      .filter(ap => !ap.status || ap.status.toLowerCase() === 'pending')
+      .map(ap => ({
+        kind: 'approval' as const,
+        id: `approval:${ap.id}`,
+        accountId: cleanAcc,
+        approvalId: ap.id,
+        title: ap.title,
+        ...(ap.summary ? { summary: ap.summary, reason: ap.summary } : {}),
+        ...(ap.connector ? { host: ap.connector } : {}),
+        decisionOptions: ['allow_once', 'allow_session', 'deny'],
+      }));
+    upsertMusePrompts(cleanAcc, prompts, { replaceApprovals: true });
+  }, [upsertMusePrompts]);
 
   const nativeBindingPreview = (binding: NativeBinding) => {
     const host = binding.accountEmail || (binding.provider === 'cue' ? 'cue.im' : 'muse.ai');
@@ -903,9 +962,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3500);
         return;
       }
-      // If partial live text already arrived, wait for 12s of silence before assuming the stream dropped.
-      if (activePending.text.trim() && silentFor < 12000) {
-        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3500);
+      // If partial live text already arrived, wait briefly before polling history to verify completeness.
+      if (activePending.text.trim() && silentFor < 7500) {
+        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3000);
         return;
       }
       void museNative.gatewayRequest(
@@ -917,15 +976,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         .then(history => {
           const pendingAfter = musePendingRef.current[requestId];
           if (!pendingAfter) return;
-          const recovered = history && history.status >= 200 && history.status < 300
-            ? museAssistantReplyAfterAck(history.body, targetUserMessageId)
-            : '';
-          if (recovered && (!pendingAfter.text.trim() || recovered.length >= pendingAfter.text.length)) {
-            pendingAfter.text = recovered;
-            pendingAfter.resolve?.(recovered);
-            return;
+          const turnStatus = history && history.status >= 200 && history.status < 300
+            ? museHistoryTurnStatus(history.body, targetUserMessageId)
+            : { reply: '', hasFinal: false, busy: false };
+          const recovered = turnStatus.reply;
+          if (recovered) {
+            if (!pendingAfter.text.trim() || recovered.length > pendingAfter.text.length) {
+              pendingAfter.text = recovered;
+              pendingAfter.lastBackfillReply = recovered;
+              pendingAfter.backfillStableCount = 0;
+              if (pendingAfter.threadId) {
+                setMessages(curr => {
+                  const rows = curr[pendingAfter.threadId] || [];
+                  const targetRow = rows.find(r => r.id === pendingAfter.assistantId) || { id: pendingAfter.assistantId, from: pendingAfter.botId, text: recovered };
+                  const cleanRows = rows.filter(r => r.id !== pendingAfter.assistantId && !r.id.startsWith(`${pendingAfter.assistantId}:`));
+                  return { ...curr, [pendingAfter.threadId]: [...cleanRows, { ...targetRow, text: recovered }] };
+                });
+              }
+            } else if (recovered === pendingAfter.lastBackfillReply) {
+              pendingAfter.backfillStableCount = (pendingAfter.backfillStableCount || 0) + 1;
+            } else {
+              pendingAfter.lastBackfillReply = recovered;
+              pendingAfter.backfillStableCount = 1;
+            }
+            const hasRunningToolNow = Boolean(pendingAfter.toolHistory?.some(step => step.status === 'running'));
+            const stillBusy = turnStatus.busy || museActivityBusy(pendingAfter.lastActivity || '') || hasRunningToolNow;
+            if ((!stillBusy && turnStatus.hasFinal && (pendingAfter.backfillStableCount || 0) >= 1) || (pendingAfter.backfillStableCount || 0) >= 2) {
+              pendingAfter.resolve?.(pendingAfter.text || recovered);
+              return;
+            }
           }
-          scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3500);
+          scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 2500);
         })
         .catch(() => {
           if (musePendingRef.current[requestId]) {
@@ -942,6 +1023,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const name = museEventName(row);
       const payload = museEventPayload(row);
       const sessionId = museEventSessionId(row);
+      const eventAcc = String(event.accountId || '').trim();
+      if (eventAcc) {
+        if (name === 'widget.state_updated') {
+          const completedWidgetId = museWidgetCompletedId(row);
+          if (completedWidgetId) dismissMusePrompt(eventAcc, `widget:${completedWidgetId}`);
+        } else {
+          const extractedPrompts = museEventInteractivePrompts({ ...row, ...payload }, eventAcc, sessionId);
+          if (name === 'approvals.snapshot' || extractedPrompts.length) {
+            upsertMusePrompts(eventAcc, extractedPrompts, { replaceApprovals: name === 'approvals.snapshot' });
+          }
+        }
+      }
       const directCandidate = musePendingRef.current[event.requestId];
       const direct = directCandidate && (!event.accountId || directCandidate.accountId === event.accountId) ? directCandidate : undefined;
       const candidates = direct ? [[event.requestId, direct] as const] : Object.entries(musePendingRef.current).filter(([, pending]) => {
@@ -966,7 +1059,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return exact.length ? exact : acknowledgedCandidates.length === 1 ? acknowledgedCandidates : [];
           })()
         : acknowledgedCandidates.length === 1 ? acknowledgedCandidates : [];
-      for (const [, pending] of pendingRows) {
+      if (!pendingRows.length && eventAcc && !acknowledgedCandidates.length) {
+        const idleStatus = museEventActivityCode({ ...row, ...payload } as Record<string, any>);
+        const shouldSyncIdle =
+          ['delta.message_done', 'message.assistant', 'delta.presentation'].includes(name) ||
+          (name === 'agent.status' && !museActivityBusy(idleStatus, payload.busy));
+        if (shouldSyncIdle) {
+          const matchingThreads = threadsRef.current.filter(th => {
+            if (th.kind !== 'bot') return false;
+            const b = botsRef.current.find(bot => bot.id === th.botId)?.nativeBinding;
+            return b?.provider === 'muse' && b.accountId === eventAcc && (!sessionId || isMuseLazySessionId(b.sessionId) || b.sessionId === sessionId);
+          });
+          for (const th of matchingThreads) {
+            if (museIdleSyncTimersRef.current[th.id]) clearTimeout(museIdleSyncTimersRef.current[th.id]);
+            museIdleSyncTimersRef.current[th.id] = setTimeout(() => {
+              delete museIdleSyncTimersRef.current[th.id];
+              void nativeHistoryLoader.current(th.id).catch(() => undefined);
+            }, 600);
+          }
+        }
+      }
+      for (const [reqKey, pending] of pendingRows) {
         if (!sessionId && !eventUserId && pendingRows.length !== 1) continue;
         if (eventUserId && pending.userMessageId && eventUserId !== pending.userMessageId) continue;
         const eventMessageId = museEventMessageId(row);
@@ -981,10 +1094,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const status = museEventActivityCode({ ...row, ...payload } as Record<string, any>);
         if (name === 'subscription.error') {
           const subErrText = String(payload.error || payload.message || row.error || '');
+          const hasIncomplete = Object.keys(pending.assistantTexts || {}).some(id => !pending.doneIds?.has(id));
+          const isStillBusy = museActivityBusy(pending.lastActivity || '') || Boolean(pending.toolHistory?.some(step => step.status === 'running'));
+          // Only settle on subscription.error when the full reply already completed cleanly.
+          if (pending.text.trim() && (pending.doneIds?.size || 0) > 0 && !hasIncomplete && !isStillBusy) {
+            pending.resolve?.(pending.text);
+            continue;
+          }
           // Only abort an acknowledged turn immediately on explicit auth/CVM failures;
           // transient socket reconnects are handled by Swift auto-retry + periodic history backfill.
           if (!pending.acknowledged || /401|403|412|owner_rv|expired|过期|重新登录|验证/i.test(subErrText)) {
             pending.reject?.(new Error(subErrText || t('Muse 实时通道异常。')));
+          } else if (pending.userMessageId && !pending.fallbackTimer && !isMuseLazySessionId(pending.sessionId)) {
+            scheduleMuseHistoryBackfill(reqKey, pending.accountId, pending.sessionId, pending.userMessageId, 1500);
           }
           continue;
         }
@@ -997,6 +1119,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         pending.assistantTexts ||= {};
         pending.assistantArtifacts ||= {};
         pending.doneIds ||= new Set<string>();
+        if (eventMessageId && !pending.messageIds[eventMessageId] && pending.messageIds['__default__'] && !pending.doneIds.has(pending.messageIds['__default__'])) {
+          pending.messageIds[eventMessageId] = pending.messageIds['__default__'];
+        }
         const targetId = pending.messageIds[assistantKey] ||= eventMessageId && Object.keys(pending.messageIds).length > 0
           ? `${pending.assistantId}:${eventMessageId}`
           : pending.assistantId;
@@ -1099,9 +1224,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         else if ((name === 'delta.message_done' || name === 'message.assistant') && (eventText || eventArtifacts.length)) {
           pending.lastDeltaAt = Date.now();
-          if (pending.fallbackTimer) { clearTimeout(pending.fallbackTimer); pending.fallbackTimer = undefined; }
           if (eventText) {
-            pending.assistantTexts[targetId] = eventText;
+            const prevText = pending.assistantTexts[targetId] || '';
+            if (!prevText || eventText.length >= prevText.length || !prevText.startsWith(eventText)) {
+              pending.assistantTexts[targetId] = eventText;
+            }
           } else if (!pending.assistantTexts[targetId] && eventArtifacts.length) {
             pending.assistantTexts[targetId] = eventArtifacts.map(a => a.name).join(', ');
           }
@@ -1135,14 +1262,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (['delta.message_done', 'message.assistant', 'agent.status'].includes(name) && pending.text.trim()) {
           if (pending.threadId) patchNativeThread(pending.threadId, pending.text, false, Math.floor(Date.now() / 1000));
           if (pending.doneTimer) clearTimeout(pending.doneTimer);
-          const settleDelay = name === 'agent.status' ? 350 : 1200;
-          pending.doneTimer = setTimeout(() => {
-            pending.doneTimer = undefined;
-            const stillBusy = museActivityBusy(pending.lastActivity || '');
-            const completedMessages = pending.doneIds || new Set<string>();
-            const hasIncompleteMessage = Object.keys(pending.assistantTexts || {}).some(id => !completedMessages.has(id));
-            if (pending.text.trim() && !stillBusy && museTurnCanSettle(pending.lastActivity || '', completedMessages.size, hasIncompleteMessage)) pending.resolve?.(pending.text);
-          }, settleDelay);
+          const stillBusyNow = museActivityBusy(pending.lastActivity || '');
+          const hasRunningToolNow = Boolean(pending.toolHistory?.some(step => step.status === 'running'));
+          if (stillBusyNow || hasRunningToolNow) {
+            if (pending.userMessageId && !isMuseLazySessionId(pending.sessionId)) {
+              scheduleMuseHistoryBackfill(reqKey, pending.accountId, pending.sessionId, pending.userMessageId, 4500);
+            }
+          } else {
+            const settleDelay = name === 'agent.status' ? 450 : 1500;
+            pending.doneTimer = setTimeout(() => {
+              pending.doneTimer = undefined;
+              const stillBusy = museActivityBusy(pending.lastActivity || '');
+              const hasRunningTool = Boolean(pending.toolHistory?.some(step => step.status === 'running'));
+              const completedMessages = pending.doneIds || new Set<string>();
+              const hasIncompleteMessage = Object.keys(pending.assistantTexts || {}).some(id => !completedMessages.has(id));
+              if (pending.text.trim() && museTurnCanSettle(pending.lastActivity || 'online', completedMessages.size, hasIncompleteMessage) && !stillBusy && !hasRunningTool) {
+                pending.resolve?.(pending.text);
+              }
+            }, settleDelay);
+          }
         }
       }
     };
@@ -1152,7 +1290,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       subscription.remove();
       if (museEventHandlerRef.current === handleEvent) museEventHandlerRef.current = () => {};
     };
-  }, [patchNativeThread]);
+  }, [dismissMusePrompt, patchNativeThread, scheduleMuseHistoryBackfill, upsertMusePrompts]);
 
   const toggle = useCallback((key: keyof Toggles) => {
     setToggles((current) => ({ ...current, [key]: !current[key] }));
@@ -2853,10 +2991,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const parsed = museJson(result.body);
     const events = museHistoryEvents(parsed);
     const history: Message[] = [];
+    const extractedFromHistory: MuseInteractivePrompt[] = [];
     for (const [index, item] of events.entries()) {
       if (!item || typeof item !== 'object') continue;
       const event = item as Record<string, unknown>;
       const name = museEventName(event);
+      if (index >= Math.max(0, events.length - 5)) {
+        extractedFromHistory.push(...museEventInteractivePrompts(event, binding.accountId, museSessionId));
+      }
       if (name !== 'message.user' && name !== 'message.assistant' && name !== 'delta.message_done') continue;
       const payload = museEventPayload(event);
       const content = museEventText(name, { ...event, ...payload });
@@ -2871,6 +3013,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...(createdAt ? { createdAt } : {}),
       });
     }
+    if (extractedFromHistory.length) {
+      upsertMusePrompts(binding.accountId, extractedFromHistory);
+    }
+    void refreshMusePrompts(binding.accountId).catch(() => undefined);
     const currentThread = threadsRef.current.find(row => row.id === threadId);
     const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
     if (nativeHistoryGeneration.current[threadId] !== generation || currentBinding?.provider !== 'muse' || currentBinding.accountId !== expectedAccountId || (currentBinding.sessionId !== expectedSessionId && currentBinding.sessionId !== museSessionId) || !history.length) return;
@@ -2881,7 +3027,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const last = history[history.length - 1];
     const lastEpoch = normalizeEpochSec(last?.createdAt) || undefined;
     if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
-  }, [patchNativeThread, reloadNativeBindings]);
+  }, [patchNativeThread, refreshMusePrompts, reloadNativeBindings, upsertMusePrompts]);
   nativeHistoryLoader.current = loadNativeHistory;
 
   const removeBot = useCallback<Store['removeBot']>(async (id) => {
@@ -3395,9 +3541,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const museRequestId = `muse-${assistantId}`;
         let nativeStopped = false;
         let activeMuseSessionId = nativeBot.provider === 'muse' ? (nativeBot.sessionId || '') : '';
+        const queueAbort = createNativeQueueAbortSignal();
         const stopNativeTurn = () => {
           if (nativeStopped) return;
           nativeStopped = true;
+          queueAbort.abort();
           if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
           let partialText = '';
           if (nativeBot.provider === 'cue' && nativeBot.sessionId) {
@@ -3473,7 +3621,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (nativePendingRef.current[key]?.assistantId === assistantId) delete nativePendingRef.current[key];
                   throw error;
                 }
-              });
+              }, { signal: queueAbort.signal });
               if (nativeStopped) return;
               if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
               patchNativeThread(threadId, text);
@@ -3500,7 +3648,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const subscriptionId = await ensureMuseSubscription(nativeBot.accountId);
                 if (nativeStopped) return '';
                 const reply = new Promise<string>((resolve, reject) => {
-                  const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 120_000);
+                  const timer = setTimeout(() => { delete musePendingRef.current[requestId]; reject(new Error(`${nativeBot.name} 回复超时。`)); }, 90_000);
                   musePendingRef.current[requestId] = { threadId, botId: thread.botId, assistantId, text: '', accountId: nativeBot.accountId, sessionId: activeSessionId, resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } };
                 });
                 try {
@@ -3562,7 +3710,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   }
                   return await reply;
                 } finally { const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; void subscriptionId; }
-              });
+              }, { signal: queueAbort.signal });
               if (nativeStopped) return;
               if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
               if (text) setMessages(current => {
@@ -3572,6 +3720,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               });
               patchNativeThread(threadId, text || t('Muse 已接受消息。'), true, Math.floor(Date.now() / 1000));
               if (text) refreshNativeQuotaInBackground('muse', nativeBot.accountId);
+              setTimeout(() => {
+                if (!turnsRef.current[threadId]) {
+                  void nativeHistoryLoader.current(threadId).catch(() => undefined);
+                }
+              }, 1800);
             }
           } catch (error) {
             if (nativeStopped) return;
@@ -3981,8 +4134,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const stop = useCallback<Store['stop']>((threadId) => {
-    turnsRef.current[threadId]?.();
-  }, []);
+    const cancel = turnsRef.current[threadId];
+    delete turnsRef.current[threadId];
+    cancel?.();
+    // Safety cleanup: clear any pending Muse/Cue entries and unblock native or detached turns
+    // without overriding host-managed Hermes group cancellation checks.
+    let clearedNative = false;
+    for (const [key, pending] of Object.entries(nativePendingRef.current)) {
+      if (pending.threadId !== threadId) continue;
+      clearedNative = true;
+      delete nativePendingRef.current[key];
+      pending.resolve?.(pending.text || '');
+    }
+    for (const [key, pending] of Object.entries(musePendingRef.current)) {
+      if (pending.threadId !== threadId) continue;
+      clearedNative = true;
+      if (pending.doneTimer) clearTimeout(pending.doneTimer);
+      if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
+      if (pending.flushTimer) clearTimeout(pending.flushTimer);
+      delete musePendingRef.current[key];
+      pending.resolve?.(pending.text || '');
+      if (pending.sessionId && !isMuseLazySessionId(pending.sessionId)) {
+        void museNative.gatewayRequest(
+          pending.accountId,
+          '/chat/cancel',
+          'POST',
+          JSON.stringify({ session_id: pending.sessionId }),
+        ).catch(() => undefined);
+      }
+    }
+    const targetThread = threadsRef.current.find(row => row.id === threadId);
+    const isNativeBot = Boolean(
+      targetThread?.kind === 'bot' &&
+      targetThread.botId &&
+      botsRef.current.find(bot => bot.id === targetThread.botId)?.nativeBinding,
+    );
+    if (targetThread?.typing && (clearedNative || isNativeBot || !cancel)) {
+      patchThread(threadId, { typing: false, tool: undefined, toolHistory: undefined });
+    }
+  }, [patchThread]);
 
   const react = useCallback<Store['react']>((threadId, messageId, emoji) => {
     setMessages((current) => ({
@@ -4079,6 +4269,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       stop,
       react,
       removeMessage,
+      musePromptsForAccount,
+      dismissMusePrompt,
+      refreshMusePrompts,
     }),
     [
       display,
@@ -4157,6 +4350,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       testPushRelay,
       loadRuns,
       loadRunMessages,
+      musePromptsForAccount,
+      dismissMusePrompt,
+      refreshMusePrompts,
     ],
   );
 

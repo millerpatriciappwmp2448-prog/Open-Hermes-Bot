@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
-const { withNativeSessionQueue } = require('../src/nativeSessionQueue.ts');
+const { withNativeSessionQueue, createNativeQueueAbortSignal } = require('../src/nativeSessionQueue.ts');
 
 (async () => {
   const events = [];
@@ -20,5 +20,27 @@ const { withNativeSessionQueue } = require('../src/nativeSessionQueue.ts');
   finishFirst();
   await Promise.all([first, second]);
   assert.deepEqual(events, ['first-start', 'other-account', 'first-end', 'second']);
-  console.log('PASS: native sessions serialize per account without blocking other accounts');
+
+  // Aborting a hung operation via createNativeQueueAbortSignal immediately releases the slot
+  const abortEvents = [];
+  const abortController = createNativeQueueAbortSignal();
+  const hung = withNativeSessionQueue(
+    'account-abort',
+    'session-abort',
+    () => new Promise(() => {}),
+    { signal: abortController.signal },
+  );
+  const queuedNext = withNativeSessionQueue('account-abort', 'session-abort', async () => {
+    abortEvents.push('next-ran');
+    return 'ok';
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  abortController.abort();
+  const hungResult = await hung;
+  assert.equal(hungResult, undefined);
+  const nextResult = await queuedNext;
+  assert.equal(nextResult, 'ok');
+  assert.deepEqual(abortEvents, ['next-ran']);
+
+  console.log('PASS: native sessions serialize per account and release immediately on abort');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -10,6 +10,15 @@ type SpeechEvent = {
   value?: number;
   error?: string;
 };
+export type DictationStartOptions = {
+  requiresOnDeviceRecognition?: boolean;
+  iosCategory?: {
+    category: string;
+    categoryOptions: string[];
+    mode: string;
+  };
+};
+
 export type DictationRecognizer = {
   isRecognitionAvailable(): boolean;
   getPermissionsAsync(): Promise<Permission>;
@@ -18,6 +27,8 @@ export type DictationRecognizer = {
   start(options: {
     lang: string; interimResults: boolean; continuous: boolean; addsPunctuation: boolean;
     volumeChangeEventOptions: { enabled: boolean; intervalMillis: number };
+    requiresOnDeviceRecognition?: boolean;
+    iosCategory?: DictationStartOptions['iosCategory'];
   }): void;
   stop(): void;
   abort(): void;
@@ -120,7 +131,7 @@ export function createDictation(options: {
   };
 
   return {
-    async start(lang: string) {
+    async start(lang: string, startOptions?: DictationStartOptions) {
       if (disposed || session || state.phase !== 'idle') return;
       const request = ++generation;
       const current = () => !disposed && request === generation;
@@ -129,7 +140,7 @@ export function createDictation(options: {
       try {
         const recognizer = await options.getRecognizer();
         if (!current()) return;
-        if (!recognizer || !recognizer.isRecognitionAvailable()) {
+        if (!recognizer) {
           publish({ phase: 'idle' }); options.onError('unavailable'); return;
         }
         let permission = await recognizer.getPermissionsAsync();
@@ -140,6 +151,9 @@ export function createDictation(options: {
         }
         if (!permission.granted) {
           publish({ phase: 'idle' }); options.onError('permission'); return;
+        }
+        if (!recognizer.isRecognitionAvailable()) {
+          publish({ phase: 'idle' }); options.onError('unavailable'); return;
         }
         const s: Session = {
           recognizer, subscriptions: [], final: '', partial: '', settled: false, errorReported: false,
@@ -174,6 +188,8 @@ export function createDictation(options: {
         recognizer.start({
           lang, interimResults: true, continuous: true, addsPunctuation: true,
           volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
+          ...(startOptions?.requiresOnDeviceRecognition ? { requiresOnDeviceRecognition: true } : {}),
+          ...(startOptions?.iosCategory ? { iosCategory: startOptions.iosCategory } : {}),
         });
       } catch {
         if (!current()) return;
@@ -182,6 +198,7 @@ export function createDictation(options: {
         options.onError('unknown');
       }
     },
+    isBusy: () => Boolean(session) || state.phase !== 'idle',
     finish,
     cancel,
     background: finish,

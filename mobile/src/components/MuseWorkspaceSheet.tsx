@@ -6,32 +6,92 @@ import {
   ScrollView,
   Share,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { Bot, Message, MessageArtifact, Thread } from '../data';
 import { t, useTranslation } from '../i18n';
 import {
+  consolidateMuseMemory,
+  createMuseWorkspaceFolder,
+  decideMuseApproval,
   deleteMuseSchedule,
+  deleteMuseWorkspaceEntry,
+  fetchMuseActiveVoice,
   fetchMuseWorkspaceOverview,
+  listMuseApprovals,
   listMuseArtifacts,
+  listMuseAvailableVoices,
+  listMuseFeed,
+  listMuseIdeas,
+  listMusePermissionsAndConnectors,
+  listMusePodcasts,
   listMuseSchedules,
+  listMuseSharedAgents,
   listMuseTaskRuns,
   listMuseWorkspaceFiles,
+  pauseMuseSchedule,
+  readAttachmentBase64,
   readMuseWorkspaceFile,
+  renameMuseSession,
+  renameMuseWorkspaceEntry,
+  resumeMuseSchedule,
+  revokeMusePermission,
   runMuseSchedule,
+  searchMuseWorkspace,
+  setMuseActiveVoice,
+  toggleMuseSkill,
+  uploadMuseWorkspaceFile,
+  wakeMuseVm,
+  writeMuseWorkspaceTextFile,
+  type MuseApprovalItem,
+  type MuseConnectorItem,
+  type MuseFeedItem,
+  type MuseIdeaCard,
   type MuseOverviewSnapshot,
+  type MusePermissionItem,
+  type MusePodcastEpisode,
+  type MuseSearchResults,
+  type MuseSharedAgentSummary,
+  type MuseVoiceOption,
   type MuseWorkspaceFile,
 } from '../museNative';
+import { speakCallReply } from '../speechDevice';
 import { nativeQuotaLabel, nativeQuotaRemainingPercent } from '../nativeAgents';
 import type { Schedule } from '../schedules';
 import type { BridgeSession } from '../api';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
-import { BackIcon, CheckIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, MonitorIcon, PhotoIcon, PlusIcon, VoiceWaveIcon } from './Icons';
+import { Bloub } from './Bloub';
+import { BotAvatar } from './BotAvatar';
+import {
+  BackIcon,
+  ChatBubbleIcon,
+  CheckIcon,
+  ChevronIcon,
+  ClockIcon,
+  CloseIcon,
+  ExportIcon,
+  FileIcon,
+  FolderIcon,
+  GridIcon,
+  LightbulbIcon,
+  MonitorIcon,
+  MoreIcon,
+  PhoneIcon,
+  PhotoIcon,
+  PlusIcon,
+  RefreshIcon,
+  SearchIcon,
+  ShieldIcon,
+  SparklesIcon,
+} from './Icons';
+import { useMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { PlatformIconTile } from './PlatformIcons';
 import { Sheet } from './Sheet';
 
-export type MuseWorkspaceTab = 'artifacts' | 'files' | 'sessions' | 'tasks' | 'more';
+export type MuseWorkspaceTab = 'artifacts' | 'files' | 'ideas' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more';
 
 export type MusePreviewFileInput = {
   path?: string;
@@ -58,11 +118,40 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function fileBadgeFor(item: Pick<MuseWorkspaceFile, 'name' | 'isDir' | 'kind' | 'mimeType' | 'source'>): {
+  label: string;
+  bg: string;
+  color: string;
+} {
+  if (item.isDir) return { label: 'DIR', bg: '#2563eb18', color: '#2563eb' };
+  const lower = (item.name || '').toLowerCase();
+  if (item.kind === 'image' || item.mimeType?.toLowerCase().startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i.test(lower)) {
+    return { label: 'IMG', bg: '#0891b218', color: '#0891b2' };
+  }
+  if (/\.(html?|svg)$/i.test(lower)) return { label: 'HTML', bg: '#ea580c18', color: '#ea580c' };
+  if (/\.(md|markdown)$/i.test(lower)) return { label: 'MD', bg: '#4f46e518', color: '#4f46e5' };
+  if (/\.pdf$/i.test(lower)) return { label: 'PDF', bg: '#dc262618', color: '#dc2626' };
+  const extMatch = /\.([a-z0-9]{1,5})$/i.exec(lower);
+  if (extMatch) return { label: extMatch[1].toUpperCase().slice(0, 4), bg: '#05966918', color: '#059669' };
+  return { label: item.source === 'chat' ? 'CHAT' : 'FILE', bg: '#64748b18', color: '#64748b' };
+}
+
 function parentDirOf(dirPath: string): string {
   const clean = dirPath.replace(/\/+$/, '');
   const idx = clean.lastIndexOf('/');
   return idx > 0 ? clean.slice(0, idx) : 'workspace';
 }
+
+const TAB_ACCENTS: Record<MuseWorkspaceTab, string> = {
+  artifacts: '#6366f1',
+  files: '#2563eb',
+  sessions: '#10b981',
+  ideas: '#d97706',
+  feed: '#8b5cf6',
+  tasks: '#ea580c',
+  permissions: '#0d9488',
+  more: '#64748b',
+};
 
 function isImageCandidate(name: string, mimeType?: string): boolean {
   if (mimeType?.toLowerCase().startsWith('image/')) return true;
@@ -116,6 +205,7 @@ export function MuseWorkspaceSheet({
     createNativeBotSession,
     deleteNativeBotSession,
     refreshNativeBotTargets,
+    updateBot,
   } = useStore();
 
   const nativeBinding = bot?.nativeBinding;
@@ -145,8 +235,58 @@ export function MuseWorkspaceSheet({
   const [tasksBusyId, setTasksBusyId] = useState('');
   const [tasksError, setTasksError] = useState('');
 
+  const [ideas, setIdeas] = useState<MuseIdeaCard[]>([]);
+  const [ideasLoading, setIdeasLoading] = useState(false);
+  const [ideasError, setIdeasError] = useState('');
+
+  const [feedItems, setFeedItems] = useState<MuseFeedItem[]>([]);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [feedError, setFeedError] = useState('');
+
+  const [approvals, setApprovals] = useState<MuseApprovalItem[]>([]);
+  const [permissions, setPermissions] = useState<MusePermissionItem[]>([]);
+  const [connectors, setConnectors] = useState<MuseConnectorItem[]>([]);
+  const [permissionsLoading, setPermissionsLoading] = useState(false);
+  const [permissionsError, setPermissionsError] = useState('');
+  const [permBusyId, setPermBusyId] = useState('');
+
+  const [sharedAgents, setSharedAgents] = useState<MuseSharedAgentSummary[]>([]);
+  const [podcasts, setPodcasts] = useState<MusePodcastEpisode[]>([]);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [filesBusy, setFilesBusy] = useState(false);
+  const [mkdirOpen, setMkdirOpen] = useState(false);
+  const [mkdirName, setMkdirName] = useState('');
+  const [renameEntryTarget, setRenameEntryTarget] = useState<MuseWorkspaceFile | null>(null);
+  const [renameEntryDraft, setRenameEntryDraft] = useState('');
+
+  const [renameSessionId, setRenameSessionId] = useState('');
+  const [renameSessionDraft, setRenameSessionDraft] = useState('');
+
+  const [activeVoiceId, setActiveVoiceId] = useState('');
+  const [voices, setVoices] = useState<MuseVoiceOption[]>([]);
+  const [voiceSampleLine, setVoiceSampleLine] = useState('');
+  const [voicesLoading, setVoicesLoading] = useState(false);
+  const [voiceBusyId, setVoiceBusyId] = useState('');
+  const [voicePreviewing, setVoicePreviewing] = useState(false);
+  const [skillBusyName, setSkillBusyName] = useState('');
+  const [memoryConsolidating, setMemoryConsolidating] = useState(false);
+  const [memoryNotice, setMemoryNotice] = useState('');
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<MuseSearchResults | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState('');
+
+  const [wakingVm, setWakingVm] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+
   const [reader, setReader] = useState<ReaderState | null>(null);
+  const [editingFile, setEditingFile] = useState(false);
+  const [editDraft, setEditDraft] = useState('');
+  const [savingFile, setSavingFile] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const liveAvatarAsset = useMuseLiveAvatarAsset(accountId);
 
   const scopeRef = useRef(0);
 
@@ -206,10 +346,97 @@ export function MuseWorkspaceSheet({
     setOverviewLoading(true);
     try {
       const snap = await fetchMuseWorkspaceOverview(accountId);
-      if (scopeRef.current === token) setOverview(snap);
+      if (scopeRef.current === token) {
+        setOverview(snap);
+        if (snap.sharedAgents) setSharedAgents(snap.sharedAgents);
+        if (snap.podcasts) setPodcasts(snap.podcasts);
+        if (snap.feed.length > 0 && feedItems.length === 0) setFeedItems(snap.feed);
+      }
     } catch { /* non-fatal overview */ }
     finally {
       if (scopeRef.current === token) setOverviewLoading(false);
+    }
+  }, [accountId, feedItems.length]);
+
+  const loadIdeas = useCallback(async () => {
+    if (!accountId) return;
+    const token = scopeRef.current;
+    setIdeasLoading(true);
+    setIdeasError('');
+    try {
+      const rows = await listMuseIdeas(accountId);
+      if (scopeRef.current === token) setIdeas(rows);
+    } catch (err) {
+      if (scopeRef.current === token) {
+        setIdeasError(err instanceof Error ? err.message : t('无法读取 Muse 点子库。'));
+      }
+    } finally {
+      if (scopeRef.current === token) setIdeasLoading(false);
+    }
+  }, [accountId]);
+
+  const loadFeed = useCallback(async () => {
+    if (!accountId) return;
+    const token = scopeRef.current;
+    setFeedLoading(true);
+    setFeedError('');
+    try {
+      const rows = await listMuseFeed(accountId);
+      if (scopeRef.current === token) setFeedItems(rows);
+    } catch (err) {
+      if (scopeRef.current === token) {
+        setFeedError(err instanceof Error ? err.message : t('无法读取 Muse 动态。'));
+      }
+    } finally {
+      if (scopeRef.current === token) setFeedLoading(false);
+    }
+  }, [accountId]);
+
+  const loadPermissions = useCallback(async () => {
+    if (!accountId) return;
+    const token = scopeRef.current;
+    setPermissionsLoading(true);
+    setPermissionsError('');
+    try {
+      const [data, pending] = await Promise.all([
+        listMusePermissionsAndConnectors(accountId),
+        listMuseApprovals(accountId).catch(() => []),
+      ]);
+      if (scopeRef.current === token) {
+        setPermissions(data.permissions);
+        setConnectors(data.connectors);
+        setApprovals(pending);
+      }
+    } catch (err) {
+      if (scopeRef.current === token) {
+        setPermissionsError(err instanceof Error ? err.message : t('无法读取权限与连接器状态。'));
+      }
+    } finally {
+      if (scopeRef.current === token) setPermissionsLoading(false);
+    }
+  }, [accountId]);
+
+  const loadMoreDetails = useCallback(async () => {
+    if (!accountId) return;
+    const token = scopeRef.current;
+    setVoicesLoading(true);
+    try {
+      const [agents, eps, currentVoice, catalog] = await Promise.all([
+        listMuseSharedAgents(accountId).catch(() => []),
+        listMusePodcasts(accountId).catch(() => []),
+        fetchMuseActiveVoice(accountId).catch(() => ''),
+        listMuseAvailableVoices(accountId).catch(() => ({ voices: [], sampleLine: undefined })),
+      ]);
+      if (scopeRef.current === token) {
+        if (agents.length > 0) setSharedAgents(agents);
+        if (eps.length > 0) setPodcasts(eps);
+        if (currentVoice) setActiveVoiceId(currentVoice);
+        if (catalog.voices.length > 0) setVoices(catalog.voices);
+        if (catalog.sampleLine) setVoiceSampleLine(catalog.sampleLine);
+      }
+    } catch { /* non-fatal */ }
+    finally {
+      if (scopeRef.current === token) setVoicesLoading(false);
     }
   }, [accountId]);
 
@@ -322,6 +549,8 @@ export function MuseWorkspaceSheet({
       return;
     }
     const token = scopeRef.current;
+    setEditingFile(false);
+    setSaveError('');
     setReader({ path: filePath, name: item.name, mimeType: mime || 'application/octet-stream', loading: true });
     setCopiedNotice(false);
     try {
@@ -333,6 +562,7 @@ export function MuseWorkspaceSheet({
         onPreviewImage(`data:${loaded.mimeType || 'image/png'};base64,${loaded.dataBase64}`, loaded.name);
         return;
       }
+      setEditDraft(loaded.text || '');
       setReader({
         path: loaded.path,
         name: loaded.name,
@@ -340,7 +570,7 @@ export function MuseWorkspaceSheet({
         loading: false,
         text: loaded.text,
         sizeBytes: loaded.sizeBytes,
-        ...(!loaded.text ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。') } : {}),
+        ...(!loaded.text && loaded.sizeBytes ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。') } : {}),
       });
     } catch (err) {
       if (scopeRef.current === token) {
@@ -359,17 +589,35 @@ export function MuseWorkspaceSheet({
     scopeRef.current += 1;
     if (!visible || !accountId) {
       setReader(null);
+      setEditingFile(false);
+      setSearchResults(null);
+      setSearchQuery('');
+      setMkdirOpen(false);
+      setRenameEntryTarget(null);
+      setRenameSessionId('');
       setCopiedNotice(false);
       return;
     }
     setTab(initialTab);
     setReader(null);
+    setEditingFile(false);
+    setSaveError('');
+    setSearchResults(null);
+    setSearchQuery('');
+    setMkdirOpen(false);
+    setRenameEntryTarget(null);
+    setRenameSessionId('');
+    setMemoryNotice('');
     setCopiedNotice(false);
     void loadOverview();
     if (initialTab === 'artifacts') void loadArtifacts();
     else if (initialTab === 'files') void loadFilesDir(dirPath);
+    else if (initialTab === 'ideas') void loadIdeas();
+    else if (initialTab === 'feed') void loadFeed();
+    else if (initialTab === 'permissions') void loadPermissions();
     else if (initialTab === 'sessions') void loadSessions(false);
     else if (initialTab === 'tasks') void loadTasks();
+    else if (initialTab === 'more') void loadMoreDetails();
 
     if (initialFile) {
       void openFilePreview(initialFile);
@@ -379,32 +627,203 @@ export function MuseWorkspaceSheet({
   const handleSelectTab = (next: MuseWorkspaceTab) => {
     void Haptics.selectionAsync?.().catch(() => undefined);
     setReader(null);
+    setEditingFile(false);
+    setSearchResults(null);
+    setMkdirOpen(false);
+    setRenameEntryTarget(null);
+    setRenameSessionId('');
     setTab(next);
     if (next === 'artifacts' && artifacts.length === 0 && !artifactsLoading) void loadArtifacts();
     if (next === 'files' && files.length === 0 && !filesLoading) void loadFilesDir(dirPath);
+    if (next === 'ideas' && ideas.length === 0 && !ideasLoading) void loadIdeas();
+    if (next === 'feed' && feedItems.length === 0 && !feedLoading) void loadFeed();
+    if (next === 'permissions' && permissions.length === 0 && connectors.length === 0 && !permissionsLoading) void loadPermissions();
     if (next === 'sessions' && targets.length === 0 && !targetsBusy) void loadSessions(false);
     if (next === 'tasks' && schedules.length === 0 && !tasksLoading) void loadTasks();
-    if (next === 'more' && !overview && !overviewLoading) void loadOverview();
+    if (next === 'more') {
+      if (!overview && !overviewLoading) void loadOverview();
+      void loadMoreDetails();
+    }
   };
+
+  async function runGlobalSearch() {
+    const clean = searchQuery.trim();
+    if (!clean) {
+      setSearchResults(null);
+      setSearchError('');
+      return;
+    }
+    if (!accountId) return;
+    const token = scopeRef.current;
+    setSearchLoading(true);
+    setSearchError('');
+    setReader(null);
+    try {
+      const results = await searchMuseWorkspace(accountId, clean);
+      if (scopeRef.current === token) setSearchResults(results);
+    } catch (err) {
+      if (scopeRef.current === token) {
+        setSearchError(err instanceof Error ? err.message : t('搜索 Muse 工作区失败。'));
+      }
+    } finally {
+      if (scopeRef.current === token) setSearchLoading(false);
+    }
+  }
+
+  async function handleSaveReaderEdit() {
+    if (!accountId || !reader || savingFile) return;
+    setSavingFile(true);
+    setSaveError('');
+    try {
+      await writeMuseWorkspaceTextFile(accountId, reader.path, editDraft);
+      setReader(prev => (prev ? { ...prev, text: editDraft, sizeBytes: editDraft.length, error: undefined } : prev));
+      setEditingFile(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : t('保存文件内容失败。'));
+    } finally {
+      setSavingFile(false);
+    }
+  }
+
+  async function handleMkdirSubmit() {
+    const name = mkdirName.trim().replace(/^\/+|\/+$/g, '');
+    if (!accountId || !name || filesBusy) return;
+    setFilesBusy(true);
+    setFilesError('');
+    try {
+      const targetPath = `${dirPath.replace(/\/+$/, '')}/${name}`;
+      await createMuseWorkspaceFolder(accountId, targetPath);
+      setMkdirOpen(false);
+      setMkdirName('');
+      await loadFilesDir(dirPath);
+    } catch (err) {
+      setFilesError(err instanceof Error ? err.message : t('新建文件夹失败。'));
+    } finally {
+      setFilesBusy(false);
+    }
+  }
+
+  async function handleRenameEntrySubmit() {
+    const nextName = renameEntryDraft.trim().replace(/^\/+|\/+$/g, '');
+    if (!accountId || !renameEntryTarget || !nextName || filesBusy) return;
+    setFilesBusy(true);
+    setFilesError('');
+    try {
+      const parent = parentDirOf(renameEntryTarget.path);
+      const destination = parent ? `${parent.replace(/\/+$/, '')}/${nextName}` : nextName;
+      await renameMuseWorkspaceEntry(accountId, renameEntryTarget.path, destination);
+      setRenameEntryTarget(null);
+      setRenameEntryDraft('');
+      await loadFilesDir(dirPath);
+    } catch (err) {
+      setFilesError(err instanceof Error ? err.message : t('重命名失败。'));
+    } finally {
+      setFilesBusy(false);
+    }
+  }
+
+  function handleConfirmDeleteEntry(entry: MuseWorkspaceFile) {
+    if (!accountId || filesBusy) return;
+    Alert.alert(
+      entry.isDir ? t('删除文件夹') : t('删除文件'),
+      t('确定删除「{0}」吗？此操作无法撤销。', { '0': entry.name }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('删除'),
+          style: 'destructive',
+          onPress: () => {
+            setFilesBusy(true);
+            setFilesError('');
+            void deleteMuseWorkspaceEntry(accountId, entry.path, entry.isDir)
+              .then(() => loadFilesDir(dirPath))
+              .catch(err => setFilesError(err instanceof Error ? err.message : t('删除文件失败。')))
+              .finally(() => setFilesBusy(false));
+          },
+        },
+      ],
+    );
+  }
+
+  async function handleUploadWorkspaceFile() {
+    if (!accountId || uploadingFile) return;
+    setUploadingFile(true);
+    setFilesError('');
+    try {
+      const picker = await import('expo-document-picker');
+      const res = await picker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+      if (res.canceled || !res.assets?.[0]) return;
+      const asset = res.assets[0];
+      const { base64 } = await readAttachmentBase64({ uri: asset.uri, name: asset.name, file: asset.file });
+      await uploadMuseWorkspaceFile(accountId, asset.name || 'file', base64, undefined, {
+        targetDir: dirPath || 'workspace/user/files',
+        uniqueSuffix: false,
+      });
+      await loadFilesDir(dirPath);
+    } catch (err) {
+      setFilesError(err instanceof Error ? err.message : t('上传工作区文件失败。'));
+    } finally {
+      setUploadingFile(false);
+    }
+  }
 
   const quota = overview?.quota || nativeBinding?.quota;
   const quotaText = nativeQuotaLabel(quota as any);
   const remainingPct = nativeQuotaRemainingPercent(quota as any);
+  const vmOnline = overview?.status === 'assigned' || Boolean(overview?.vmState);
   const vmTypeLabel = overview?.vmType === 'hatch_cvm' || overview?.vmType === 'confidential'
     ? t('机密虚拟机 (CVM)')
     : overview?.vmType
       ? t('标准云端主机')
       : t('Muse 云端工作区');
+  const quotaFillColor = remainingPct !== null && remainingPct <= 15
+    ? C.red
+    : remainingPct !== null && remainingPct <= 30
+      ? '#d97706'
+      : '#2563eb';
+  const pathSegments = useMemo(
+    () => (dirPath || 'workspace').split('/').filter(Boolean),
+    [dirPath],
+  );
+  const useDim = (require('react-native') as { useWindowDimensions?: () => { height: number } }).useWindowDimensions;
+  const winHeight = typeof useDim === 'function' ? useDim().height : 844;
+  const bodyHeight = Math.min(480, Math.max(270, Math.round(winHeight * 0.50)));
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
+    <Sheet visible={visible} onClose={onClose} height="90%">
       <View style={styles.container} testID="muse-workspace-sheet">
-        <View style={styles.header}>
+        <View style={styles.headerCard}>
+          <BotAvatar
+            shape={bot?.shape}
+            color={bot?.color ?? '#2563eb'}
+            provider="muse"
+            accountId={accountId}
+            avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || 'muse-live'}
+            size={44}
+            animated
+            ringColor={C.cardRaised}
+          />
           <View style={styles.headerCopy}>
-            <Text style={styles.title}>{t('Muse 工作区与产物')}</Text>
+            <View style={styles.headerTitleRow}>
+              <Text style={styles.title} numberOfLines={1}>{thread?.name || t('Muse 空间')}</Text>
+              <View style={[styles.vmStatusPill, vmOnline && styles.vmStatusPillOnline]}>
+                <View style={[styles.vmDot, { backgroundColor: vmOnline ? '#10b981' : INK.meta }]} />
+                <Text style={[styles.vmBadgeText, vmOnline && styles.vmBadgeTextOnline]} numberOfLines={1}>{vmTypeLabel}</Text>
+              </View>
+            </View>
             <Text style={styles.sub} numberOfLines={1}>
-              {nativeBinding?.accountEmail || nativeBinding?.accountName || thread?.name || 'muse.ai'}
+              {overviewLoading
+                ? t('正在同步 Muse 空间状态…')
+                : [quotaText, nativeBinding?.accountEmail || nativeBinding?.accountName].filter(Boolean).join(' · ') || 'muse.ai'}
             </Text>
+            {remainingPct !== null ? (
+              <View style={styles.quotaRow}>
+                <View style={styles.quotaBarTrack}>
+                  <View style={[styles.quotaBarFill, { width: `${Math.max(4, remainingPct)}%`, backgroundColor: quotaFillColor }]} />
+                </View>
+                <Text style={[styles.quotaPctText, remainingPct <= 15 && { color: C.red }]}>{remainingPct}%</Text>
+              </View>
+            ) : null}
           </View>
           <View style={styles.headerActions}>
             <Pressable
@@ -416,12 +835,16 @@ export function MuseWorkspaceSheet({
                 void loadOverview();
                 if (tab === 'artifacts') void loadArtifacts();
                 if (tab === 'files') void loadFilesDir(dirPath);
+                if (tab === 'ideas') void loadIdeas();
+                if (tab === 'feed') void loadFeed();
+                if (tab === 'permissions') void loadPermissions();
                 if (tab === 'sessions') void loadSessions(true);
                 if (tab === 'tasks') void loadTasks();
+                if (tab === 'more') void loadMoreDetails();
               }}
               style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
             >
-              <Text style={styles.iconGlyph}>↻</Text>
+              <RefreshIcon size={14} color={C.text} />
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -434,36 +857,69 @@ export function MuseWorkspaceSheet({
           </View>
         </View>
 
-        <View style={styles.summaryCard}>
-          <View style={styles.summaryTop}>
-            <View style={styles.vmBadge}>
-              <View style={[styles.vmDot, { backgroundColor: overview?.status === 'assigned' || overview?.vmState ? '#10b981' : INK.meta }]} />
-              <Text style={styles.vmBadgeText}>{vmTypeLabel}</Text>
-            </View>
-            {overviewLoading ? (
-              <ActivityIndicator size="small" color={INK.quiet} />
-            ) : (
-              <Text numberOfLines={1} style={styles.quotaSummaryText}>
-                {quotaText || t('已连接')}
-              </Text>
-            )}
-          </View>
-          {remainingPct !== null ? (
-            <View style={styles.quotaBarTrack}>
-              <View style={[styles.quotaBarFill, { width: `${remainingPct}%`, backgroundColor: remainingPct <= 15 ? C.red : '#10b981' }]} />
-            </View>
+        <View style={[styles.searchBarRow, searchFocused && styles.searchBarFocused]}>
+          <SearchIcon size={14} color={searchFocused ? C.text : INK.quiet} />
+          <TextInput
+            testID="muse-global-search-input"
+            value={searchQuery}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
+            onChangeText={val => {
+              setSearchQuery(val);
+              if (!val.trim()) {
+                setSearchResults(null);
+                setSearchError('');
+              }
+            }}
+            placeholder={t('搜索 Muse 对话、文件与记忆…')}
+            placeholderTextColor={INK.meta}
+            style={styles.searchInput}
+            returnKeyType="search"
+            onSubmitEditing={() => void runGlobalSearch()}
+          />
+          {searchQuery.trim() ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('清空搜索')}
+              onPress={() => {
+                setSearchQuery('');
+                setSearchResults(null);
+                setSearchError('');
+              }}
+              style={({ pressed }) => [styles.searchClearBtn, pressed && styles.pressed]}
+            >
+              <CloseIcon size={10} color={INK.quiet} />
+            </Pressable>
           ) : null}
+          <Pressable
+            accessibilityRole="button"
+            disabled={!searchQuery.trim() || searchLoading}
+            onPress={() => void runGlobalSearch()}
+            style={({ pressed }) => [
+              styles.searchGoBtn,
+              (!searchQuery.trim() || searchLoading) && { opacity: 0.4 },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.searchGoText}>{searchLoading ? t('搜…') : t('搜索')}</Text>
+          </Pressable>
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabScroll} contentContainerStyle={styles.tabRow}>
+        <View style={styles.navGrid} testID="muse-nav-grid">
           {([
-            ['artifacts', t('产物'), combinedArtifacts.length],
-            ['files', t('文件'), undefined],
-            ['sessions', t('分会话'), targets.length || undefined],
-            ['tasks', t('定时'), schedules.length || undefined],
-            ['more', t('更多'), undefined],
-          ] as Array<[MuseWorkspaceTab, string, number | undefined]>).map(([key, label, count]) => {
+            ['artifacts', GridIcon, t('产物'), combinedArtifacts.length],
+            ['files', FolderIcon, t('文件'), undefined],
+            ['sessions', ChatBubbleIcon, t('分会话'), targets.length || undefined],
+            ['ideas', LightbulbIcon, t('点子'), ideas.length || undefined],
+            ['feed', SparklesIcon, t('动态'), feedItems.length || undefined],
+            ['tasks', ClockIcon, t('定时'), schedules.length || undefined],
+            ['permissions', ShieldIcon, t('权限'), approvals.length + permissions.length + connectors.length || undefined],
+            ['more', MoreIcon, t('更多'), undefined],
+          ] as Array<[MuseWorkspaceTab, typeof GridIcon, string, number | undefined]>).map(([key, IconComponent, label, count]) => {
             const active = tab === key;
+            const accent = TAB_ACCENTS[key];
+            const hasAlertBadge = key === 'permissions' && approvals.length > 0 && !active;
+            const iconColor = active ? INK.onPaper : accent;
             return (
               <Pressable
                 key={key}
@@ -471,47 +927,138 @@ export function MuseWorkspaceSheet({
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 onPress={() => handleSelectTab(key)}
-                style={[styles.tabPill, active && styles.tabPillActive]}
+                style={({ pressed }) => [
+                  styles.navTile,
+                  active && styles.navTileActive,
+                  pressed && styles.pressed,
+                ]}
               >
-                <Text style={[styles.tabPillText, active && styles.tabPillTextActive]}>
-                  {count ? `${label} (${count})` : label}
+                <View style={styles.navTileTop}>
+                  <View
+                    style={[
+                      styles.navTileIconWrap,
+                      { backgroundColor: active ? 'rgba(255,255,255,0.18)' : `${accent}18` },
+                    ]}
+                  >
+                    <IconComponent size={13} color={iconColor} />
+                  </View>
+                  {count ? (
+                    <View
+                      style={[
+                        styles.navTileBadge,
+                        active && styles.navTileBadgeActive,
+                        hasAlertBadge && styles.navTileBadgeAlert,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.navTileBadgeText,
+                          active && styles.navTileBadgeTextActive,
+                          hasAlertBadge && styles.navTileBadgeTextAlert,
+                        ]}
+                      >
+                        {count}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text numberOfLines={1} style={[styles.navTileLabel, active && styles.navTileLabelActive]}>
+                  {label}
                 </Text>
               </Pressable>
             );
           })}
-        </ScrollView>
+        </View>
 
         {reader ? (
-          <View style={styles.readerBox} testID="muse-file-reader">
-            <View style={styles.readerHead}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setReader(null)}
-                style={({ pressed }) => [styles.readerBackBtn, pressed && styles.pressed]}
-              >
-                <BackIcon size={14} color={C.text} />
-                <Text style={styles.readerBackText}>{t('返回列表')}</Text>
-              </Pressable>
-              <Text numberOfLines={1} style={styles.readerTitle}>{reader.name}</Text>
-              {reader.sizeBytes ? <Text style={styles.readerMeta}>{formatFileSize(reader.sizeBytes)}</Text> : null}
+          <View style={[styles.readerBox, { height: bodyHeight }]} testID="muse-file-reader">
+            <View style={styles.readerHeaderCard}>
+              <View style={styles.readerHead}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setEditingFile(false);
+                    setReader(null);
+                  }}
+                  style={({ pressed }) => [styles.readerBackBtn, pressed && styles.pressed]}
+                >
+                  <BackIcon size={13} color={C.text} />
+                  <Text style={styles.readerBackText}>{t('返回列表')}</Text>
+                </Pressable>
+                <Text numberOfLines={1} style={styles.readerTitle}>{reader.name}</Text>
+                {reader.sizeBytes ? (
+                  <View style={styles.countPill}>
+                    <Text style={styles.countPillText}>{formatFileSize(reader.sizeBytes)}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text numberOfLines={1} style={styles.readerPath}>{reader.path}</Text>
             </View>
-            <Text numberOfLines={1} style={styles.readerPath}>{reader.path}</Text>
+            {saveError ? <Text style={styles.errorText}>{saveError}</Text> : null}
             {reader.loading ? (
-              <View style={styles.centerState}>
+              <View style={styles.emptyCard}>
                 <ActivityIndicator size="small" color={C.text} />
                 <Text style={styles.mutedText}>{t('正在读取文件内容…')}</Text>
               </View>
             ) : reader.error ? (
-              <View style={styles.centerState}>
+              <View style={styles.emptyCard}>
                 <Text style={styles.errorText}>{reader.error}</Text>
               </View>
+            ) : editingFile ? (
+              <TextInput
+                testID="muse-file-editor-input"
+                value={editDraft}
+                onChangeText={setEditDraft}
+                multiline
+                textAlignVertical="top"
+                style={styles.editorInput}
+              />
             ) : (
               <ScrollView style={styles.readerScroll} contentContainerStyle={styles.readerScrollBody}>
                 <Text selectable style={styles.readerCode}>{reader.text || ''}</Text>
               </ScrollView>
             )}
-            <View style={styles.readerActions}>
-              {reader.text ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ flexGrow: 0 }}
+              contentContainerStyle={styles.readerActions}
+            >
+              {!reader.loading && !reader.error && typeof reader.text === 'string' ? (
+                editingFile ? (
+                  <>
+                    <Pressable
+                      onPress={() => {
+                        setEditingFile(false);
+                        setEditDraft(reader.text || '');
+                        setSaveError('');
+                      }}
+                      style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.actionBtnText}>{t('取消')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={savingFile}
+                      onPress={() => void handleSaveReaderEdit()}
+                      style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{savingFile ? t('保存中…') : t('保存文件')}</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <Pressable
+                    onPress={() => {
+                      setEditDraft(reader.text || '');
+                      setSaveError('');
+                      setEditingFile(true);
+                    }}
+                    style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.actionBtnText}>{t('编辑')}</Text>
+                  </Pressable>
+                )
+              ) : null}
+              {reader.text && !editingFile ? (
                 <Pressable
                   onPress={() => {
                     void copyTextSafely(reader.text || '').then(ok => {
@@ -538,54 +1085,191 @@ export function MuseWorkspaceSheet({
               <Pressable
                 onPress={() => {
                   onClose();
+                  onSendPrompt(t('请帮我总结工作区文件 {0} 的核心要点：', { '0': reader.path || reader.name }));
+                }}
+                style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.actionBtnText}>{t('总结要点')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  onClose();
                   onSendPrompt(t('请查看并继续完善工作区文件 {0}：', { '0': reader.path || reader.name }));
                 }}
                 style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
               >
                 <Text style={styles.primaryPillText}>{t('让 Muse 修改')}</Text>
               </Pressable>
-            </View>
+            </ScrollView>
           </View>
+        ) : searchResults !== null || searchLoading || searchError ? (
+          <ScrollView style={[styles.bodyScroll, { height: bodyHeight }]} contentContainerStyle={styles.bodyContent}>
+            <View style={styles.sectionBar}>
+              <Text style={styles.sectionLabel}>{t('全工作区搜索结果')}</Text>
+              <Pressable
+                onPress={() => {
+                  setSearchQuery('');
+                  setSearchResults(null);
+                  setSearchError('');
+                }}
+                style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.smallPillText}>{t('返回标签页')}</Text>
+              </Pressable>
+            </View>
+            {searchLoading ? (
+              <View style={styles.emptyCard}>
+                <ActivityIndicator size="small" color={C.text} />
+                <Text style={styles.mutedText}>{t('正在检索对话、文件与长期记忆…')}</Text>
+              </View>
+            ) : searchError ? (
+              <Text style={styles.errorText}>{searchError}</Text>
+            ) : searchResults && searchResults.files.length === 0 && searchResults.chats.length === 0 && searchResults.memories.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.files}16` }]}>
+                  <SearchIcon size={20} color={TAB_ACCENTS.files} />
+                </View>
+                <Text style={styles.mutedText}>{t('未找到与「{0}」匹配的结果。', { '0': searchQuery.trim() })}</Text>
+              </View>
+            ) : searchResults ? (
+              <>
+                {searchResults.files.length > 0 ? (
+                  <>
+                    <View style={styles.sectionTitleGroup}>
+                      <Text style={styles.sectionLabel}>{t('工作区文件')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{searchResults.files.length}</Text></View>
+                    </View>
+                    {searchResults.files.map(file => {
+                      const badge = fileBadgeFor(file);
+                      return (
+                        <Pressable
+                          key={file.path}
+                          onPress={() => void openFilePreview(file)}
+                          style={({ pressed }) => [styles.itemRow, pressed && styles.pressed]}
+                        >
+                          <View style={[styles.itemIcon, { backgroundColor: badge.bg }]}>
+                            <FileIcon size={16} color={badge.color} />
+                          </View>
+                          <View style={styles.itemCopy}>
+                            <Text numberOfLines={1} style={styles.itemTitle}>{file.name}</Text>
+                            <Text numberOfLines={1} style={styles.itemSub}>{file.path}</Text>
+                          </View>
+                          <ChevronIcon size={13} color={INK.meta} />
+                        </Pressable>
+                      );
+                    })}
+                  </>
+                ) : null}
+                {searchResults.memories.length > 0 ? (
+                  <>
+                    <View style={[styles.sectionTitleGroup, { marginTop: 4 }]}>
+                      <Text style={styles.sectionLabel}>{t('长期记忆')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{searchResults.memories.length}</Text></View>
+                    </View>
+                    {searchResults.memories.map(mem => (
+                      <Pressable
+                        key={mem.id}
+                        onPress={() => {
+                          onClose();
+                          onSendPrompt(t('结合这条记忆「{0}」继续深入讨论：', { '0': mem.summary.slice(0, 80) }));
+                        }}
+                        style={({ pressed }) => [styles.taskCard, pressed && styles.pressed]}
+                      >
+                        <Text numberOfLines={3} style={styles.taskPrompt}>{mem.summary}</Text>
+                        {mem.uri ? <Text numberOfLines={1} style={styles.itemSub}>{mem.uri}</Text> : null}
+                      </Pressable>
+                    ))}
+                  </>
+                ) : null}
+                {searchResults.chats.length > 0 ? (
+                  <>
+                    <View style={[styles.sectionTitleGroup, { marginTop: 4 }]}>
+                      <Text style={styles.sectionLabel}>{t('历史对话')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{searchResults.chats.length}</Text></View>
+                    </View>
+                    {searchResults.chats.map(hit => (
+                      <Pressable
+                        key={hit.id}
+                        onPress={() => {
+                          onClose();
+                          onSendPrompt(t('接续上次关于「{0}」的对话上下文继续：', { '0': hit.text.slice(0, 80) }));
+                        }}
+                        style={({ pressed }) => [styles.taskCard, pressed && styles.pressed]}
+                      >
+                        <Text numberOfLines={1} style={styles.itemTitle}>
+                          {hit.sessionTitle || (hit.role === 'user' ? t('你') : 'Muse')}
+                        </Text>
+                        <Text numberOfLines={3} style={styles.taskPrompt}>{hit.text}</Text>
+                      </Pressable>
+                    ))}
+                  </>
+                ) : null}
+              </>
+            ) : null}
+          </ScrollView>
         ) : (
-          <ScrollView style={styles.bodyScroll} contentContainerStyle={styles.bodyContent}>
+          <ScrollView style={[styles.bodyScroll, { height: bodyHeight }]} contentContainerStyle={styles.bodyContent}>
             {tab === 'artifacts' ? (
               <>
+                <View style={styles.sectionBar}>
+                  <View style={styles.sectionTitleGroup}>
+                    <Text style={styles.sectionLabel}>{t('产物')}</Text>
+                    {combinedArtifacts.length > 0 ? (
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{combinedArtifacts.length}</Text></View>
+                    ) : null}
+                  </View>
+                </View>
                 {artifactsLoading ? (
-                  <View style={styles.centerState}>
+                  <View style={styles.emptyCard}>
                     <ActivityIndicator size="small" color={C.text} />
                     <Text style={styles.mutedText}>{t('正在扫描 Muse 产物…')}</Text>
                   </View>
                 ) : null}
                 {artifactsError ? <Text style={styles.errorText}>{artifactsError}</Text> : null}
                 {!artifactsLoading && combinedArtifacts.length === 0 ? (
-                  <View style={styles.centerState}>
-                    <FileIcon size={24} color={INK.meta} />
+                  <View style={styles.emptyCard}>
+                    <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.artifacts}18` }]}>
+                      <GridIcon size={20} color={TAB_ACCENTS.artifacts} />
+                    </View>
                     <Text style={styles.mutedText}>{t('暂无生成的文件或产物，让 Muse 生成网页、报告或图片后会显示在这里。')}</Text>
+                    <Pressable
+                      onPress={() => {
+                        onClose();
+                        onSendPrompt(t('请帮我做一份结构化图文分析报告并保存为产物文件。'));
+                      }}
+                      style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{t('让 Muse 生成一份报告')}</Text>
+                    </Pressable>
                   </View>
                 ) : (
-                  combinedArtifacts.map(item => (
-                    <Pressable
-                      key={item.path}
-                      onPress={() => void openFilePreview(item)}
-                      style={({ pressed }) => [styles.itemRow, pressed && styles.pressed]}
-                    >
-                      <View style={styles.itemIcon}>
-                        {item.kind === 'image' ? <PhotoIcon size={16} color={C.text} /> : <FileIcon size={16} color={C.text} />}
-                      </View>
-                      <View style={styles.itemCopy}>
-                        <Text numberOfLines={1} style={styles.itemTitle}>{item.name}</Text>
-                        <Text numberOfLines={1} style={styles.itemSub}>
-                          {item.path}
-                          {item.sizeBytes ? ` · ${formatFileSize(item.sizeBytes)}` : ''}
-                        </Text>
-                      </View>
-                      <View style={styles.kindBadge}>
-                        <Text style={styles.kindBadgeText}>
-                          {item.source === 'chat' ? t('对话') : item.kind === 'image' ? t('图片') : t('产物')}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  ))
+                  combinedArtifacts.map(item => {
+                    const badge = fileBadgeFor(item);
+                    return (
+                      <Pressable
+                        key={item.path}
+                        onPress={() => void openFilePreview(item)}
+                        style={({ pressed }) => [styles.itemRow, pressed && styles.pressed]}
+                      >
+                        <View style={[styles.itemIcon, { backgroundColor: badge.bg }]}>
+                          {item.kind === 'image' ? <PhotoIcon size={16} color={badge.color} /> : <FileIcon size={16} color={badge.color} />}
+                        </View>
+                        <View style={styles.itemCopy}>
+                          <Text numberOfLines={1} style={styles.itemTitle}>{item.name}</Text>
+                          <Text numberOfLines={1} style={styles.itemSub}>
+                            {item.path}
+                            {item.sizeBytes ? ` · ${formatFileSize(item.sizeBytes)}` : ''}
+                          </Text>
+                        </View>
+                        <View style={[styles.kindBadge, { backgroundColor: badge.bg }]}>
+                          <Text style={[styles.kindBadgeText, { color: badge.color }]}>
+                            {item.source === 'chat' ? t('对话') : badge.label}
+                          </Text>
+                        </View>
+                        <ChevronIcon size={13} color={INK.meta} />
+                      </Pressable>
+                    );
+                  })
                 )}
               </>
             ) : null}
@@ -593,75 +1277,479 @@ export function MuseWorkspaceSheet({
             {tab === 'files' ? (
               <>
                 <View style={styles.pathBar}>
-                  {dirPath !== 'workspace' && dirPath.includes('/') ? (
+                  {pathSegments.length > 1 ? (
                     <Pressable
+                      accessibilityRole="button"
                       onPress={() => void loadFilesDir(parentDirOf(dirPath))}
                       style={({ pressed }) => [styles.pathBackBtn, pressed && styles.pressed]}
                     >
                       <BackIcon size={13} color={C.text} />
                     </Pressable>
                   ) : null}
-                  <Text numberOfLines={1} style={styles.pathText}>{dirPath}</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ flex: 1 }}
+                    contentContainerStyle={styles.breadcrumbRow}
+                  >
+                    {pathSegments.map((seg, idx) => {
+                      const targetPath = pathSegments.slice(0, idx + 1).join('/');
+                      const isLeaf = idx === pathSegments.length - 1;
+                      return (
+                        <View key={targetPath} style={styles.breadcrumbSegWrap}>
+                          {idx > 0 ? <Text style={styles.breadcrumbSep}>/</Text> : null}
+                          <Pressable
+                            disabled={isLeaf}
+                            onPress={() => void loadFilesDir(targetPath)}
+                            style={({ pressed }) => [
+                              styles.breadcrumbChip,
+                              isLeaf && styles.breadcrumbChipActive,
+                              pressed && !isLeaf && styles.pressed,
+                            ]}
+                          >
+                            <Text style={[styles.breadcrumbText, isLeaf && styles.breadcrumbTextActive]}>
+                              {idx === 0 && seg === 'workspace' ? t('根目录') : seg}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
                 </View>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickDirs}>
-                  {['workspace', 'workspace/artifacts', 'workspace/user/files'].map(preset => (
+                <View style={styles.filesToolbarRow}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={styles.quickDirs}>
+                    {['workspace', 'workspace/artifacts', 'workspace/user/files'].map(preset => (
+                      <Pressable
+                        key={preset}
+                        onPress={() => void loadFilesDir(preset)}
+                        style={[styles.quickDirChip, dirPath === preset && styles.quickDirChipActive]}
+                      >
+                        <Text style={[styles.quickDirText, dirPath === preset && styles.quickDirTextActive]}>
+                          {preset === 'workspace' ? t('根目录') : preset.replace('workspace/', '')}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                  <Pressable
+                    testID="muse-mkdir-btn"
+                    disabled={filesBusy}
+                    onPress={() => {
+                      setRenameEntryTarget(null);
+                      setMkdirOpen(v => !v);
+                    }}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillText}>{t('新建文件夹')}</Text>
+                  </Pressable>
+                  <Pressable
+                    testID="muse-upload-file"
+                    disabled={uploadingFile || filesBusy}
+                    onPress={() => void handleUploadWorkspaceFile()}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <PlusIcon size={11} color={C.text} />
+                    <Text style={styles.smallPillText}>{uploadingFile ? t('上传中…') : t('上传')}</Text>
+                  </Pressable>
+                </View>
+                {mkdirOpen ? (
+                  <View style={styles.inlineFormRow}>
+                    <TextInput
+                      value={mkdirName}
+                      onChangeText={setMkdirName}
+                      placeholder={t('输入新文件夹名称…')}
+                      placeholderTextColor={INK.meta}
+                      style={styles.inlineInput}
+                      returnKeyType="done"
+                      onSubmitEditing={() => void handleMkdirSubmit()}
+                    />
                     <Pressable
-                      key={preset}
-                      onPress={() => void loadFilesDir(preset)}
-                      style={[styles.quickDirChip, dirPath === preset && styles.quickDirChipActive]}
+                      disabled={!mkdirName.trim() || filesBusy}
+                      onPress={() => void handleMkdirSubmit()}
+                      style={({ pressed }) => [styles.primaryPillBtn, (!mkdirName.trim() || filesBusy) && { opacity: 0.45 }, pressed && styles.pressed]}
                     >
-                      <Text style={[styles.quickDirText, dirPath === preset && styles.quickDirTextActive]}>
-                        {preset === 'workspace' ? t('根目录') : preset.replace('workspace/', '')}
-                      </Text>
+                      <Text style={styles.primaryPillText}>{t('创建')}</Text>
                     </Pressable>
-                  ))}
-                </ScrollView>
+                  </View>
+                ) : null}
+                {renameEntryTarget ? (
+                  <View style={styles.inlineFormRow}>
+                    <TextInput
+                      value={renameEntryDraft}
+                      onChangeText={setRenameEntryDraft}
+                      placeholder={t('输入新名称…')}
+                      placeholderTextColor={INK.meta}
+                      style={styles.inlineInput}
+                      returnKeyType="done"
+                      onSubmitEditing={() => void handleRenameEntrySubmit()}
+                    />
+                    <Pressable
+                      onPress={() => setRenameEntryTarget(null)}
+                      style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.smallPillText}>{t('取消')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={!renameEntryDraft.trim() || filesBusy}
+                      onPress={() => void handleRenameEntrySubmit()}
+                      style={({ pressed }) => [styles.primaryPillBtn, (!renameEntryDraft.trim() || filesBusy) && { opacity: 0.45 }, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{t('确认')}</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
                 {filesLoading ? (
-                  <View style={styles.centerState}>
+                  <View style={styles.emptyCard}>
                     <ActivityIndicator size="small" color={C.text} />
                     <Text style={styles.mutedText}>{t('正在读取目录…')}</Text>
                   </View>
                 ) : filesError ? (
                   <Text style={styles.errorText}>{filesError}</Text>
                 ) : files.length === 0 ? (
-                  <View style={styles.centerState}>
-                    <FolderIcon size={24} color={INK.meta} />
+                  <View style={styles.emptyCard}>
+                    <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.files}18` }]}>
+                      <FolderIcon size={20} color={TAB_ACCENTS.files} />
+                    </View>
                     <Text style={styles.mutedText}>{t('该目录下暂无文件。')}</Text>
                   </View>
                 ) : (
-                  files.map(entry => (
+                  files.map(entry => {
+                    const badge = fileBadgeFor(entry);
+                    return (
+                      <View key={entry.path} style={styles.itemRow}>
+                        <Pressable
+                          onPress={() => {
+                            if (entry.isDir) void loadFilesDir(entry.path);
+                            else void openFilePreview(entry);
+                          }}
+                          style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }, pressed && styles.pressed]}
+                        >
+                          <View style={[styles.itemIcon, { backgroundColor: badge.bg }]}>
+                            {entry.isDir
+                              ? <FolderIcon size={16} color={badge.color} />
+                              : entry.kind === 'image'
+                                ? <PhotoIcon size={16} color={badge.color} />
+                                : <FileIcon size={16} color={badge.color} />}
+                          </View>
+                          <View style={styles.itemCopy}>
+                            <Text numberOfLines={1} style={styles.itemTitle}>{entry.name}</Text>
+                            <Text numberOfLines={1} style={styles.itemSub}>
+                              {entry.isDir ? t('文件夹') : formatFileSize(entry.sizeBytes) || entry.path}
+                            </Text>
+                          </View>
+                          <View style={[styles.kindBadge, { backgroundColor: badge.bg }]}>
+                            <Text style={[styles.kindBadgeText, { color: badge.color }]}>{badge.label}</Text>
+                          </View>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            setMkdirOpen(false);
+                            setRenameEntryTarget(entry);
+                            setRenameEntryDraft(entry.name);
+                          }}
+                          style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.tinyBtnText}>{t('重命名')}</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => handleConfirmDeleteEntry(entry)}
+                          style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('删除')}</Text>
+                        </Pressable>
+                      </View>
+                    );
+                  })
+                )}
+              </>
+            ) : null}
+
+            {tab === 'ideas' ? (
+              <View testID="muse-pane-ideas" style={{ gap: 8 }}>
+                <View style={styles.sectionBar}>
+                  <View style={styles.sectionTitleGroup}>
+                    <Text style={styles.sectionLabel}>{t('点子')}</Text>
+                    {ideas.length > 0 ? (
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{ideas.length}</Text></View>
+                    ) : null}
+                  </View>
+                </View>
+                {ideasLoading ? (
+                  <View style={styles.emptyCard}>
+                    <ActivityIndicator size="small" color={C.text} />
+                    <Text style={styles.mutedText}>{t('正在加载 Muse 点子灵感…')}</Text>
+                  </View>
+                ) : ideasError ? (
+                  <Text style={styles.errorText}>{ideasError}</Text>
+                ) : ideas.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.ideas}18` }]}>
+                      <LightbulbIcon size={20} color={TAB_ACCENTS.ideas} />
+                    </View>
+                    <Text style={styles.mutedText}>{t('当前工作区暂未返回点子卡片，可直接发送灵感或让 Muse 推荐探索方向。')}</Text>
                     <Pressable
-                      key={entry.path}
                       onPress={() => {
-                        if (entry.isDir) void loadFilesDir(entry.path);
-                        else void openFilePreview(entry);
+                        onClose();
+                        onSendPrompt(t('结合我最近的工作与空间，给我推荐 5 个值得做的创意点子。'));
                       }}
-                      style={({ pressed }) => [styles.itemRow, pressed && styles.pressed]}
+                      style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
                     >
-                      <View style={styles.itemIcon}>
-                        {entry.isDir
-                          ? <FolderIcon size={16} color={C.blue} />
-                          : entry.kind === 'image'
-                            ? <PhotoIcon size={16} color={C.text} />
-                            : <FileIcon size={16} color={C.text} />}
+                      <Text style={styles.primaryPillText}>{t('让 Muse 生成点子')}</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  ideas.map(idea => (
+                    <View key={idea.id} style={styles.taskCard}>
+                      <View style={styles.cardHeaderRow}>
+                        <View style={[styles.cardAccentIcon, { backgroundColor: `${TAB_ACCENTS.ideas}18` }]}>
+                          <LightbulbIcon size={14} color={TAB_ACCENTS.ideas} />
+                        </View>
+                        <Text numberOfLines={1} style={[styles.itemTitle, { flex: 1 }]}>{idea.title}</Text>
+                        {idea.category ? (
+                          <View style={[styles.kindBadge, { backgroundColor: `${TAB_ACCENTS.ideas}16` }]}>
+                            <Text style={[styles.kindBadgeText, { color: TAB_ACCENTS.ideas }]}>{idea.category}</Text>
+                          </View>
+                        ) : null}
                       </View>
-                      <View style={styles.itemCopy}>
-                        <Text numberOfLines={1} style={styles.itemTitle}>{entry.name}</Text>
-                        <Text numberOfLines={1} style={styles.itemSub}>
-                          {entry.isDir ? t('文件夹') : formatFileSize(entry.sizeBytes) || entry.path}
-                        </Text>
+                      {idea.summary ? <Text numberOfLines={3} style={styles.taskPrompt}>{idea.summary}</Text> : null}
+                      <View style={styles.taskBtns}>
+                        <Pressable
+                          onPress={() => {
+                            onClose();
+                            onSendPrompt(idea.prompt || idea.title);
+                          }}
+                          style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.primaryPillText}>{t('立即发给 Muse')}</Text>
+                        </Pressable>
                       </View>
-                      <Text style={styles.chevron}>›</Text>
+                    </View>
+                  ))
+                )}
+              </View>
+            ) : null}
+
+            {tab === 'feed' ? (
+              <View testID="muse-pane-feed" style={{ gap: 8 }}>
+                <View style={styles.sectionBar}>
+                  <View style={styles.sectionTitleGroup}>
+                    <Text style={styles.sectionLabel}>{t('动态')}</Text>
+                    {feedItems.length > 0 ? (
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{feedItems.length}</Text></View>
+                    ) : null}
+                  </View>
+                </View>
+                {feedLoading ? (
+                  <View style={styles.emptyCard}>
+                    <ActivityIndicator size="small" color={C.text} />
+                    <Text style={styles.mutedText}>{t('正在加载 Muse 动态…')}</Text>
+                  </View>
+                ) : feedError ? (
+                  <Text style={styles.errorText}>{feedError}</Text>
+                ) : feedItems.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.feed}18` }]}>
+                      <SparklesIcon size={20} color={TAB_ACCENTS.feed} />
+                    </View>
+                    <Text style={styles.mutedText}>{t('暂无动态更新，订阅主题或运行定时研究后会自动汇总到这里。')}</Text>
+                    <Pressable
+                      onPress={() => {
+                        onClose();
+                        onSendPrompt(t('请帮我梳理我关注领域的今日重要动态摘要。'));
+                      }}
+                      style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{t('生成今日动态摘要')}</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  feedItems.map(entry => (
+                    <Pressable
+                      key={entry.id}
+                      onPress={() => {
+                        onClose();
+                        onSendPrompt(t('请帮我展开解读这条 Muse 动态：「{0}」', { '0': entry.title }));
+                      }}
+                      style={({ pressed }) => [styles.taskCard, pressed && styles.pressed]}
+                    >
+                      <View style={styles.cardHeaderRow}>
+                        <View style={[styles.cardAccentIcon, { backgroundColor: `${TAB_ACCENTS.feed}18` }]}>
+                          <SparklesIcon size={14} color={TAB_ACCENTS.feed} />
+                        </View>
+                        <Text numberOfLines={2} style={[styles.itemTitle, { flex: 1 }]}>{entry.title}</Text>
+                        <ChevronIcon size={13} color={INK.meta} />
+                      </View>
+                      {entry.summary ? <Text numberOfLines={3} style={styles.taskPrompt}>{entry.summary}</Text> : null}
+                      {entry.createdAtMs ? (
+                        <Text style={styles.itemSub}>{new Date(entry.createdAtMs).toLocaleString()}</Text>
+                      ) : null}
                     </Pressable>
                   ))
                 )}
-              </>
+              </View>
+            ) : null}
+
+            {tab === 'permissions' ? (
+              <View testID="muse-pane-permissions" style={{ gap: 8 }}>
+                {permissionsLoading ? (
+                  <View style={styles.emptyCard}>
+                    <ActivityIndicator size="small" color={C.text} />
+                    <Text style={styles.mutedText}>{t('正在检查权限与连接器…')}</Text>
+                  </View>
+                ) : permissionsError ? (
+                  <Text style={styles.errorText}>{permissionsError}</Text>
+                ) : (
+                  <>
+                    {approvals.length > 0 ? (
+                      <View testID="muse-pending-approvals" style={{ gap: 6, marginBottom: 4 }}>
+                        <View style={styles.sectionTitleGroup}>
+                          <Text style={[styles.sectionLabel, { color: '#d97706' }]}>{t('待处理审批')}</Text>
+                          <View style={[styles.countPill, { backgroundColor: '#f59e0b20' }]}>
+                            <Text style={[styles.countPillText, { color: '#d97706' }]}>{approvals.length}</Text>
+                          </View>
+                        </View>
+                        {approvals.map(ap => (
+                          <View key={ap.id} style={styles.approvalCard}>
+                            <View style={styles.cardHeaderRow}>
+                              <View style={[styles.cardAccentIcon, { backgroundColor: '#f59e0b22' }]}>
+                                <ShieldIcon size={14} color="#d97706" />
+                              </View>
+                              <Text numberOfLines={1} style={[styles.itemTitle, { flex: 1 }]}>{ap.title}</Text>
+                            </View>
+                            {ap.summary ? <Text numberOfLines={2} style={styles.taskPrompt}>{ap.summary}</Text> : null}
+                            <View style={styles.taskBtns}>
+                              <Pressable
+                                disabled={permBusyId === ap.id}
+                                onPress={() => {
+                                  setPermBusyId(ap.id);
+                                  void decideMuseApproval(accountId, ap.id, 'approve')
+                                    .then(() => loadPermissions())
+                                    .catch(err => setPermissionsError(err instanceof Error ? err.message : t('处理审批失败。')))
+                                    .finally(() => setPermBusyId(''));
+                                }}
+                                style={({ pressed }) => [styles.approvePillBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.approvePillText}>{t('批准')}</Text>
+                              </Pressable>
+                              <Pressable
+                                disabled={permBusyId === ap.id}
+                                onPress={() => {
+                                  setPermBusyId(ap.id);
+                                  void decideMuseApproval(accountId, ap.id, 'deny')
+                                    .then(() => loadPermissions())
+                                    .catch(err => setPermissionsError(err instanceof Error ? err.message : t('处理审批失败。')))
+                                    .finally(() => setPermBusyId(''));
+                                }}
+                                style={({ pressed }) => [styles.denyPillBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.deletePillText}>{t('拒绝')}</Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+
+                    <View style={styles.sectionTitleGroup}>
+                      <Text style={styles.sectionLabel}>{t('批准与权限')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{permissions.length}</Text></View>
+                    </View>
+                    {permissions.length === 0 ? (
+                      <View style={styles.emptyInlineCard}>
+                        <Text style={styles.mutedText}>{t('暂无待批准或已记录的权限清单。')}</Text>
+                      </View>
+                    ) : (
+                      permissions.map(perm => (
+                        <View key={perm.id} style={styles.itemRow}>
+                          <View style={[styles.itemIcon, { backgroundColor: `${TAB_ACCENTS.permissions}18` }]}>
+                            <ShieldIcon size={15} color={TAB_ACCENTS.permissions} />
+                          </View>
+                          <View style={styles.itemCopy}>
+                            <Text numberOfLines={1} style={styles.itemTitle}>{perm.name}</Text>
+                            <Text numberOfLines={2} style={styles.itemSub}>
+                              {[perm.scope, perm.description].filter(Boolean).join(' · ') || perm.status}
+                            </Text>
+                          </View>
+                          <View style={[styles.kindBadge, { backgroundColor: `${TAB_ACCENTS.permissions}18` }]}>
+                            <Text style={[styles.kindBadgeText, { color: TAB_ACCENTS.permissions }]}>{perm.status}</Text>
+                          </View>
+                          <Pressable
+                            disabled={permBusyId === perm.id}
+                            onPress={() => {
+                              setPermBusyId(perm.id);
+                              void revokeMusePermission(accountId, perm.id, perm.scope)
+                                .then(() => loadPermissions())
+                                .catch(err => setPermissionsError(err instanceof Error ? err.message : t('撤销权限失败。')))
+                                .finally(() => setPermBusyId(''));
+                            }}
+                            style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('撤销')}</Text>
+                          </Pressable>
+                        </View>
+                      ))
+                    )}
+
+                    <View style={[styles.sectionTitleGroup, { marginTop: 6 }]}>
+                      <Text style={styles.sectionLabel}>{t('自定义连接器')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{connectors.length}</Text></View>
+                    </View>
+                    {connectors.length === 0 ? (
+                      <View style={styles.emptyInlineCard}>
+                        <Text style={styles.mutedText}>{t('暂未配置自定义连接器。')}</Text>
+                      </View>
+                    ) : (
+                      connectors.map(conn => (
+                        <View key={conn.id} style={styles.itemRow}>
+                          <View style={[styles.itemIcon, { backgroundColor: conn.connected ? '#10b98118' : C.field }]}>
+                            <SparklesIcon size={15} color={conn.connected ? '#10b981' : INK.quiet} />
+                          </View>
+                          <View style={styles.itemCopy}>
+                            <Text numberOfLines={1} style={styles.itemTitle}>{conn.name}</Text>
+                            {conn.description || conn.kind ? (
+                              <Text numberOfLines={1} style={styles.itemSub}>
+                                {[conn.kind, conn.description].filter(Boolean).join(' · ')}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <View style={[styles.kindBadge, conn.connected && { backgroundColor: '#10b98118' }]}>
+                            <Text style={[styles.kindBadgeText, conn.connected && { color: '#10b981' }]}>
+                              {conn.connected ? t('已连接') : t('未连接')}
+                            </Text>
+                          </View>
+                        </View>
+                      ))
+                    )}
+                    <View style={[styles.taskBtns, { marginTop: 4 }]}>
+                      <Pressable
+                        onPress={() => void loadPermissions()}
+                        style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.actionBtnText}>{t('刷新状态')}</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          onClose();
+                          onSendPrompt(t('请检查当前 Muse 工作区的授权权限与已配置连接器状态，并告诉我有哪些可开启。'));
+                        }}
+                        style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.primaryPillText}>{t('让 Muse 检查权限与连接器')}</Text>
+                      </Pressable>
+                    </View>
+                  </>
+                )}
+              </View>
             ) : null}
 
             {tab === 'sessions' ? (
               <>
                 <View style={styles.sectionBar}>
-                  <Text style={styles.sectionLabel}>{t('Muse 分会话')}</Text>
+                  <View style={styles.sectionTitleGroup}>
+                    <Text style={styles.sectionLabel}>{t('Muse 分会话')}</Text>
+                    {targets.length > 0 ? (
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{targets.length}</Text></View>
+                    ) : null}
+                  </View>
                   <Pressable
                     disabled={targetsBusy}
                     onPress={() => {
@@ -680,15 +1768,64 @@ export function MuseWorkspaceSheet({
                   </Pressable>
                 </View>
                 {sessionsError ? <Text style={styles.errorText}>{sessionsError}</Text> : null}
+                {renameSessionId ? (
+                  <View style={styles.inlineFormRow}>
+                    <TextInput
+                      value={renameSessionDraft}
+                      onChangeText={setRenameSessionDraft}
+                      placeholder={t('输入新的分会话标题…')}
+                      placeholderTextColor={INK.meta}
+                      style={styles.inlineInput}
+                      returnKeyType="done"
+                      onSubmitEditing={() => {
+                        if (!renameSessionDraft.trim() || !renameSessionId) return;
+                        setTargetsBusy(true);
+                        void renameMuseSession(accountId, renameSessionId, renameSessionDraft)
+                          .then(() => {
+                            setRenameSessionId('');
+                            return loadSessions(true);
+                          })
+                          .catch(err => setSessionsError(err instanceof Error ? err.message : t('重命名分会话失败。')))
+                          .finally(() => setTargetsBusy(false));
+                      }}
+                    />
+                    <Pressable onPress={() => setRenameSessionId('')} style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}>
+                      <Text style={styles.smallPillText}>{t('取消')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={!renameSessionDraft.trim() || targetsBusy}
+                      onPress={() => {
+                        if (!renameSessionDraft.trim() || !renameSessionId) return;
+                        setTargetsBusy(true);
+                        void renameMuseSession(accountId, renameSessionId, renameSessionDraft)
+                          .then(() => {
+                            setRenameSessionId('');
+                            return loadSessions(true);
+                          })
+                          .catch(err => setSessionsError(err instanceof Error ? err.message : t('重命名分会话失败。')))
+                          .finally(() => setTargetsBusy(false));
+                      }}
+                      style={({ pressed }) => [styles.primaryPillBtn, (!renameSessionDraft.trim() || targetsBusy) && { opacity: 0.45 }, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{t('保存')}</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
                 {targetsBusy && targets.length === 0 ? (
-                  <View style={styles.centerState}>
+                  <View style={styles.emptyCard}>
                     <ActivityIndicator size="small" color={C.text} />
                   </View>
                 ) : targets.length === 0 ? (
-                  <Text style={styles.mutedText}>{t('暂无分会话记录，可点击右上角新建分会话。')}</Text>
+                  <View style={styles.emptyCard}>
+                    <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.sessions}18` }]}>
+                      <ChatBubbleIcon size={20} color={TAB_ACCENTS.sessions} />
+                    </View>
+                    <Text style={styles.mutedText}>{t('暂无分会话记录，可点击右上角新建分会话。')}</Text>
+                  </View>
                 ) : (
                   targets.map(target => {
                     const current = target.sessionId === nativeBinding?.sessionId || target.id === nativeBinding?.agentId;
+                    const resolvedSid = target.sessionId || target.id;
                     return (
                       <View key={target.id} style={[styles.itemRow, current && styles.itemRowActive]}>
                         <Pressable
@@ -700,16 +1837,35 @@ export function MuseWorkspaceSheet({
                               .catch(err => setSessionsError(err instanceof Error ? err.message : t('无法切换账号会话。')))
                               .finally(() => setTargetsBusy(false));
                           }}
-                          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}
                         >
+                          <View style={[styles.itemIcon, { backgroundColor: current ? '#10b98118' : C.field }]}>
+                            <ChatBubbleIcon size={15} color={current ? '#10b981' : INK.quiet} />
+                          </View>
                           <View style={styles.itemCopy}>
                             <Text numberOfLines={1} style={styles.itemTitle}>{target.name}</Text>
                             {target.description ? (
                               <Text numberOfLines={1} style={styles.itemSub}>{target.description}</Text>
                             ) : null}
                           </View>
-                          {current ? <CheckIcon size={15} color="#10b981" /> : null}
+                          {current ? (
+                            <View style={styles.currentSessionBadge}>
+                              <CheckIcon size={11} color="#10b981" />
+                            </View>
+                          ) : null}
                         </Pressable>
+                        {resolvedSid && resolvedSid !== 'muse:auto' ? (
+                          <Pressable
+                            disabled={targetsBusy}
+                            onPress={() => {
+                              setRenameSessionId(resolvedSid);
+                              setRenameSessionDraft(target.name);
+                            }}
+                            style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('重命名')}</Text>
+                          </Pressable>
+                        ) : null}
                         {!current && targets.length > 1 && typeof deleteNativeBotSession === 'function' ? (
                           <Pressable
                             onPress={() => {
@@ -732,7 +1888,7 @@ export function MuseWorkspaceSheet({
                                 ],
                               );
                             }}
-                            style={({ pressed }) => [styles.deletePill, pressed && styles.pressed]}
+                            style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
                           >
                             <Text style={styles.deletePillText}>{t('删除')}</Text>
                           </Pressable>
@@ -747,7 +1903,7 @@ export function MuseWorkspaceSheet({
             {tab === 'tasks' ? (
               <>
                 {tasksLoading ? (
-                  <View style={styles.centerState}>
+                  <View style={styles.emptyCard}>
                     <ActivityIndicator size="small" color={C.text} />
                     <Text style={styles.mutedText}>{t('正在读取 Muse 定时任务…')}</Text>
                   </View>
@@ -755,68 +1911,136 @@ export function MuseWorkspaceSheet({
                   <Text style={styles.errorText}>{tasksError}</Text>
                 ) : (
                   <>
-                    <Text style={styles.sectionLabel}>{t('定时任务')} ({schedules.length})</Text>
+                    <View style={styles.sectionBar}>
+                      <View style={styles.sectionTitleGroup}>
+                        <Text style={styles.sectionLabel}>{t('定时任务')}</Text>
+                        {schedules.length > 0 ? (
+                          <View style={styles.countPill}><Text style={styles.countPillText}>{schedules.length}</Text></View>
+                        ) : null}
+                      </View>
+                      <Pressable
+                        onPress={() => {
+                          onClose();
+                          onSendPrompt(t('请帮我创建一个每天早上 9 点运行的定时任务：整理今日重点要闻与日程提醒。'));
+                        }}
+                        style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                      >
+                        <PlusIcon size={11} color={C.text} />
+                        <Text style={styles.smallPillText}>{t('创建')}</Text>
+                      </Pressable>
+                    </View>
                     {schedules.length === 0 ? (
-                      <Text style={styles.mutedText}>{t('暂无 Muse 定时任务。')}</Text>
-                    ) : (
-                      schedules.map(job => (
-                        <View key={job.id} style={styles.taskCard}>
-                          <View style={styles.itemCopy}>
-                            <Text numberOfLines={1} style={styles.itemTitle}>{job.name}</Text>
-                            <Text numberOfLines={1} style={styles.itemSub}>{job.when}</Text>
-                            {job.prompt ? <Text numberOfLines={2} style={styles.taskPrompt}>{job.prompt}</Text> : null}
-                          </View>
-                          <View style={styles.taskBtns}>
-                            <Pressable
-                              disabled={tasksBusyId === job.id}
-                              onPress={() => {
-                                setTasksBusyId(job.id);
-                                void runMuseSchedule(accountId, job.id)
-                                  .then(() => loadTasks())
-                                  .catch(err => setTasksError(err instanceof Error ? err.message : t('运行失败。')))
-                                  .finally(() => setTasksBusyId(''));
-                              }}
-                              style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
-                            >
-                              <Text style={styles.smallPillText}>{t('立即运行')}</Text>
-                            </Pressable>
-                            <Pressable
-                              disabled={tasksBusyId === job.id}
-                              onPress={() => {
-                                Alert.alert(t('删除定时任务'), job.name, [
-                                  { text: t('取消'), style: 'cancel' },
-                                  {
-                                    text: t('删除'),
-                                    style: 'destructive',
-                                    onPress: () => {
-                                      setTasksBusyId(job.id);
-                                      void deleteMuseSchedule(accountId, job.id)
-                                        .then(() => loadTasks())
-                                        .catch(err => setTasksError(err instanceof Error ? err.message : t('删除失败。')))
-                                        .finally(() => setTasksBusyId(''));
-                                    },
-                                  },
-                                ]);
-                              }}
-                              style={({ pressed }) => [styles.deletePill, pressed && styles.pressed]}
-                            >
-                              <Text style={styles.deletePillText}>{t('删除')}</Text>
-                            </Pressable>
-                          </View>
+                      <View style={styles.emptyCard}>
+                        <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.tasks}18` }]}>
+                          <ClockIcon size={20} color={TAB_ACCENTS.tasks} />
                         </View>
-                      ))
-                    )}
-                    {taskRuns.length > 0 ? (
-                      <>
-                        <Text style={[styles.sectionLabel, { marginTop: 10 }]}>{t('最近执行记录')} ({taskRuns.length})</Text>
-                        {taskRuns.slice(0, 10).map(run => (
-                          <View key={run.id} style={styles.itemRow}>
-                            <View style={styles.itemCopy}>
-                              <Text numberOfLines={1} style={styles.itemTitle}>{run.title}</Text>
+                        <Text style={styles.mutedText}>{t('暂无 Muse 定时任务。')}</Text>
+                        <Pressable
+                          onPress={() => {
+                            onClose();
+                            onSendPrompt(t('请帮我创建一个每天早上 9 点运行的定时任务：整理今日重点要闻与日程提醒。'));
+                          }}
+                          style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.primaryPillText}>{t('让 Muse 新建定时任务')}</Text>
+                        </Pressable>
+                      </View>
+                    ) : (
+                      schedules.map(job => {
+                        const isPaused = job.state === 'paused';
+                        return (
+                          <View key={job.id} style={styles.taskCard}>
+                            <View style={styles.cardHeaderRow}>
+                              <View style={[styles.cardAccentIcon, { backgroundColor: isPaused ? '#f59e0b18' : '#10b98118' }]}>
+                                <ClockIcon size={14} color={isPaused ? '#d97706' : '#10b981'} />
+                              </View>
+                              <View style={styles.itemCopy}>
+                                <Text numberOfLines={1} style={styles.itemTitle}>{job.name}</Text>
+                                <Text numberOfLines={1} style={styles.itemSub}>{job.when}</Text>
+                              </View>
+                              <View style={[styles.kindBadge, { backgroundColor: isPaused ? '#f59e0b18' : '#10b98118' }]}>
+                                <Text style={[styles.kindBadgeText, { color: isPaused ? '#d97706' : '#10b981' }]}>
+                                  {isPaused ? t('暂停') : t('运行中')}
+                                </Text>
+                              </View>
+                            </View>
+                            {job.prompt ? (
+                              <View style={styles.promptBox}>
+                                <Text numberOfLines={2} style={styles.taskPrompt}>{job.prompt}</Text>
+                              </View>
+                            ) : null}
+                            <View style={styles.taskBtns}>
+                              <Pressable
+                                disabled={tasksBusyId === job.id}
+                                onPress={() => {
+                                  setTasksBusyId(job.id);
+                                  const action = isPaused
+                                    ? resumeMuseSchedule(accountId, job.id)
+                                    : pauseMuseSchedule(accountId, job.id);
+                                  void action
+                                    .then(() => loadTasks())
+                                    .catch(err => setTasksError(err instanceof Error ? err.message : t('更新任务状态失败。')))
+                                    .finally(() => setTasksBusyId(''));
+                                }}
+                                style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.smallPillText}>
+                                  {isPaused ? t('恢复') : t('暂停')}
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                disabled={tasksBusyId === job.id}
+                                onPress={() => {
+                                  setTasksBusyId(job.id);
+                                  void runMuseSchedule(accountId, job.id)
+                                    .then(() => loadTasks())
+                                    .catch(err => setTasksError(err instanceof Error ? err.message : t('运行失败。')))
+                                    .finally(() => setTasksBusyId(''));
+                                }}
+                                style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.smallPillText}>{t('立即运行')}</Text>
+                              </Pressable>
+                              <Pressable
+                                disabled={tasksBusyId === job.id}
+                                onPress={() => {
+                                  Alert.alert(t('删除定时任务'), job.name, [
+                                    { text: t('取消'), style: 'cancel' },
+                                    {
+                                      text: t('删除'),
+                                      style: 'destructive',
+                                      onPress: () => {
+                                        setTasksBusyId(job.id);
+                                        void deleteMuseSchedule(accountId, job.id)
+                                          .then(() => loadTasks())
+                                          .catch(err => setTasksError(err instanceof Error ? err.message : t('删除失败。')))
+                                          .finally(() => setTasksBusyId(''));
+                                      },
+                                    },
+                                  ]);
+                                }}
+                                style={({ pressed }) => [styles.denyPillBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.deletePillText}>{t('删除')}</Text>
+                              </Pressable>
                             </View>
                           </View>
+                        );
+                      })
+                    )}
+                    {taskRuns.length > 0 ? (
+                      <View style={[styles.detailCard, { marginTop: 4 }]}>
+                        <View style={styles.sectionTitleGroup}>
+                          <Text style={styles.sectionLabel}>{t('最近执行记录')}</Text>
+                          <View style={styles.countPill}><Text style={styles.countPillText}>{taskRuns.length}</Text></View>
+                        </View>
+                        {taskRuns.slice(0, 10).map((run, idx) => (
+                          <View key={run.id} style={[styles.subItem, idx === 0 && styles.subItemFirst, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+                            <View style={[styles.vmDot, { backgroundColor: '#10b981' }]} />
+                            <Text numberOfLines={1} style={[styles.itemTitle, { flex: 1 }]}>{run.title}</Text>
+                          </View>
                         ))}
-                      </>
+                      </View>
                     ) : null}
                   </>
                 )}
@@ -825,6 +2049,83 @@ export function MuseWorkspaceSheet({
 
             {tab === 'more' ? (
               <>
+                {bot && nativeBinding ? (() => {
+                  const currentAvatarStyle = bot.avatarStyle || nativeBinding.avatarStyle || 'muse-live';
+                  return (
+                  <View style={styles.detailCard} testID="muse-avatar-style-card">
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      <BotAvatar
+                        shape={bot.shape}
+                        color={bot.color}
+                        provider="muse"
+                        accountId={accountId}
+                        avatarStyle={currentAvatarStyle}
+                        size={46}
+                        animated
+                        ringColor={C.cardRaised}
+                      />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text style={styles.itemTitle}>{t('Muse 形象显示')}</Text>
+                        <Text style={styles.itemSub}>
+                          {liveAvatarAsset.hasCustomAvatar
+                            ? t('已同步网页自定义会动形象，可随时切换图标或 Bloub。')
+                            : t('使用官方原版会动卡通形象，可随时切换图标或 Bloub。')}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.avatarSegmentedTrack}>
+                      <Pressable
+                        testID="muse-sheet-avatar-live"
+                        onPress={() => {
+                          void Haptics.selectionAsync?.().catch(() => undefined);
+                          if (typeof updateBot === 'function') void updateBot(bot.id, { avatarStyle: 'muse-live' });
+                        }}
+                        style={[
+                          styles.avatarToggleBtn,
+                          currentAvatarStyle === 'muse-live' && styles.avatarToggleBtnOn,
+                        ]}
+                      >
+                        <Text style={[styles.avatarToggleText, currentAvatarStyle === 'muse-live' && styles.avatarToggleTextOn]}>
+                          {t('会动卡通形象')}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        testID="muse-sheet-avatar-brand"
+                        onPress={() => {
+                          void Haptics.selectionAsync?.().catch(() => undefined);
+                          if (typeof updateBot === 'function') void updateBot(bot.id, { avatarStyle: 'brand' });
+                        }}
+                        style={[
+                          styles.avatarToggleBtn,
+                          currentAvatarStyle === 'brand' && styles.avatarToggleBtnOn,
+                        ]}
+                      >
+                        <PlatformIconTile kind="muse" size={14} ringColor={C.field} />
+                        <Text style={[styles.avatarToggleText, currentAvatarStyle === 'brand' && styles.avatarToggleTextOn]}>
+                          {t('Muse 图标')}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        testID="muse-sheet-avatar-bloub"
+                        onPress={() => {
+                          void Haptics.selectionAsync?.().catch(() => undefined);
+                          if (typeof updateBot === 'function') void updateBot(bot.id, { avatarStyle: 'bloub' });
+                        }}
+                        style={[
+                          styles.avatarToggleBtn,
+                          currentAvatarStyle === 'bloub' && styles.avatarToggleBtnOn,
+                        ]}
+                      >
+                        <Bloub shape={bot.shape} color={bot.color} size={14} animated={false} />
+                        <Text style={[styles.avatarToggleText, currentAvatarStyle === 'bloub' && styles.avatarToggleTextOn]}>
+                          {t('Bloub')}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                  );
+                })() : null}
+
                 <View style={styles.quickGrid}>
                   <Pressable
                     onPress={() => {
@@ -833,8 +2134,10 @@ export function MuseWorkspaceSheet({
                     }}
                     style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
                   >
-                    <VoiceWaveIcon size={18} color="#10b981" />
-                    <Text style={styles.quickActionTitle}>{t('Muse 官方实时语音')}</Text>
+                    <View style={[styles.quickActionIconBox, { backgroundColor: '#10b98118' }]}>
+                      <PhoneIcon size={17} color="#10b981" />
+                    </View>
+                    <Text style={styles.quickActionTitle}>{t('实时语音通话')}</Text>
                   </Pressable>
                   {onOpenComputer ? (
                     <Pressable
@@ -844,8 +2147,10 @@ export function MuseWorkspaceSheet({
                       }}
                       style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
                     >
-                      <MonitorIcon size={18} color={C.blue} />
-                      <Text style={styles.quickActionTitle}>{t('Muse 云端桌面')}</Text>
+                      <View style={[styles.quickActionIconBox, { backgroundColor: '#2563eb18' }]}>
+                        <MonitorIcon size={17} color="#2563eb" />
+                      </View>
+                      <Text style={styles.quickActionTitle}>{t('云端浏览器')}</Text>
                     </Pressable>
                   ) : null}
                   {onOpenAutomations ? (
@@ -856,58 +2161,306 @@ export function MuseWorkspaceSheet({
                       }}
                       style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
                     >
-                      <ExportIcon size={18} color={C.text} />
+                      <View style={[styles.quickActionIconBox, { backgroundColor: '#8b5cf618' }]}>
+                        <ExportIcon size={17} color="#8b5cf6" />
+                      </View>
                       <Text style={styles.quickActionTitle}>{t('自动化')}</Text>
                     </Pressable>
                   ) : null}
                 </View>
 
                 <View style={styles.detailCard}>
-                  <Text style={styles.sectionLabel}>{t('云端主机与额度详情')}</Text>
-                  <Text style={styles.detailLine}>{t('主机类型')}：{vmTypeLabel}</Text>
-                  {overview?.vmId ? <Text style={styles.detailLine}>VM ID：{overview.vmId}</Text> : null}
-                  {overview?.vmState ? <Text style={styles.detailLine}>{t('状态')}：{overview.vmState}</Text> : null}
-                  {overview?.endpointHost ? <Text style={styles.detailLine}>{t('节点')}：{overview.endpointHost}</Text> : null}
-                  {quotaText ? <Text style={styles.detailLine}>{t('当前额度')}：{quotaText}</Text> : null}
+                  <View style={styles.summaryTop}>
+                    <Text style={styles.sectionLabel}>{t('云端主机与额度详情')}</Text>
+                    <Pressable
+                      disabled={wakingVm}
+                      onPress={() => {
+                        setWakingVm(true);
+                        void wakeMuseVm(accountId)
+                          .then(() => loadOverview())
+                          .finally(() => setWakingVm(false));
+                      }}
+                      style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.smallPillText}>{wakingVm ? t('唤醒中…') : t('唤醒主机')}</Text>
+                    </Pressable>
+                  </View>
+                  <View style={styles.kvList}>
+                    {overview?.identity?.name ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>{t('身份名称')}</Text>
+                        <Text numberOfLines={1} style={styles.kvVal}>
+                          {overview.identity.emoji ? `${overview.identity.emoji} ` : ''}{overview.identity.name}
+                        </Text>
+                      </View>
+                    ) : null}
+                    <View style={styles.kvRow}>
+                      <Text style={styles.kvKey}>{t('主机类型')}</Text>
+                      <Text numberOfLines={1} style={styles.kvVal}>{vmTypeLabel}</Text>
+                    </View>
+                    {overview?.vmState ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>{t('状态')}</Text>
+                        <View style={styles.kvStatusWrap}>
+                          <View style={[styles.vmDot, { backgroundColor: '#10b981' }]} />
+                          <Text numberOfLines={1} style={styles.kvVal}>{overview.vmState}</Text>
+                        </View>
+                      </View>
+                    ) : null}
+                    {overview?.vmId ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>VM ID</Text>
+                        <Text numberOfLines={1} style={styles.kvMono}>{overview.vmId}</Text>
+                      </View>
+                    ) : null}
+                    {overview?.endpointHost ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>{t('节点')}</Text>
+                        <Text numberOfLines={1} style={styles.kvMono}>{overview.endpointHost}</Text>
+                      </View>
+                    ) : null}
+                    {quotaText ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>{t('当前额度')}</Text>
+                        <Text numberOfLines={1} style={styles.kvVal}>{quotaText}</Text>
+                      </View>
+                    ) : null}
+                  </View>
                   {(quota as Record<string, any> | undefined)?.statusSubtitle ? (
-                    <Text style={styles.detailLine}>{String((quota as Record<string, any>).statusSubtitle)}</Text>
+                    <Text style={styles.itemSub}>{String((quota as Record<string, any>).statusSubtitle)}</Text>
                   ) : null}
                 </View>
 
+                <View style={styles.detailCard} testID="muse-voice-picker-card">
+                  <View style={styles.summaryTop}>
+                    <Text style={styles.sectionLabel}>{t('Muse 官方通话音色')}</Text>
+                    <Pressable
+                      testID="muse-voice-preview-btn"
+                      disabled={voicePreviewing}
+                      onPress={() => {
+                        setVoicePreviewing(true);
+                        speakCallReply(
+                          voiceSampleLine || t('你好，我是 Muse，很高兴用这个声音陪你交流。'),
+                          {
+                            onDone: () => setVoicePreviewing(false),
+                            onStopped: () => setVoicePreviewing(false),
+                            onError: () => setVoicePreviewing(false),
+                          },
+                          { loudspeaker: true, accountId, voiceId: activeVoiceId || undefined },
+                        );
+                      }}
+                      style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.smallPillText}>{voicePreviewing ? t('试听中…') : t('试听音色')}</Text>
+                    </Pressable>
+                  </View>
+                  {voicesLoading && voices.length === 0 ? (
+                    <Text style={styles.itemSub}>{t('正在加载可用音色…')}</Text>
+                  ) : voices.length === 0 ? (
+                    <Text style={styles.itemSub}>
+                      {activeVoiceId ? `${t('当前音色 ID')}：${activeVoiceId}` : t('打开官方音色目录中，稍后可刷新重试。')}
+                    </Text>
+                  ) : (
+                    <View style={styles.chipWrap}>
+                      {voices.slice(0, 12).map(v => {
+                        const selected = v.id === activeVoiceId;
+                        return (
+                          <Pressable
+                            key={v.id}
+                            disabled={Boolean(voiceBusyId)}
+                            onPress={() => {
+                              setVoiceBusyId(v.id);
+                              void setMuseActiveVoice(accountId, v.id)
+                                .then(() => setActiveVoiceId(v.id))
+                                .catch(() => undefined)
+                                .finally(() => setVoiceBusyId(''));
+                            }}
+                            style={({ pressed }) => [
+                              styles.voiceChip,
+                              selected && styles.voiceChipOn,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            {selected ? <CheckIcon size={11} color="#2563eb" /> : null}
+                            <Text numberOfLines={1} style={[styles.voiceChipText, selected && styles.voiceChipTextOn]}>
+                              {v.name}{v.accent ? ` · ${v.accent}` : ''}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  )}
+                </View>
+
+                <View style={styles.detailCard} testID="muse-brain-files-card">
+                  <View style={styles.summaryTop}>
+                    <Text style={styles.sectionLabel}>{t('记忆与人格设定')}</Text>
+                    <Pressable
+                      disabled={memoryConsolidating}
+                      onPress={() => {
+                        setMemoryConsolidating(true);
+                        setMemoryNotice('');
+                        void consolidateMuseMemory(accountId)
+                          .then(() => setMemoryNotice(t('已触发记忆整理。')))
+                          .catch(err => setMemoryNotice(err instanceof Error ? err.message : t('整理失败。')))
+                          .finally(() => setMemoryConsolidating(false));
+                      }}
+                      style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.smallPillText}>{memoryConsolidating ? t('整理中…') : t('整理记忆')}</Text>
+                    </Pressable>
+                  </View>
+                  <View style={{ gap: 2 }}>
+                    {([
+                      ['/MEMORY.md', 'MEMORY.md', t('长期记忆 MEMORY.md'), '#4f46e5'],
+                      ['/IDENTITY.md', 'IDENTITY.md', t('身份配置 IDENTITY.md'), '#0891b2'],
+                      ['/SOUL.md', 'SOUL.md', t('人格灵魂 SOUL.md'), '#8b5cf6'],
+                    ] as Array<[string, string, string, string]>).map(([pathKey, fileName, labelText, tint], idx) => (
+                      <Pressable
+                        key={pathKey}
+                        onPress={() => void openFilePreview({ path: pathKey, name: fileName, mimeType: 'text/markdown' })}
+                        style={({ pressed }) => [
+                          styles.brainRow,
+                          idx === 0 && styles.subItemFirst,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <View style={[styles.cardAccentIcon, { backgroundColor: `${tint}18` }]}>
+                          <FileIcon size={14} color={tint} />
+                        </View>
+                        <View style={styles.itemCopy}>
+                          <Text numberOfLines={1} style={styles.itemTitle}>{labelText}</Text>
+                          <Text numberOfLines={1} style={styles.itemSub}>{pathKey}</Text>
+                        </View>
+                        <ChevronIcon size={13} color={INK.meta} />
+                      </Pressable>
+                    ))}
+                  </View>
+                  {memoryNotice ? <Text style={styles.detailLine}>{memoryNotice}</Text> : null}
+                </View>
+
                 <View style={styles.detailCard}>
-                  <Text style={styles.sectionLabel}>{t('Muse 技能与能力')} ({overview?.skills.length ?? 0})</Text>
+                  <View style={styles.sectionTitleGroup}>
+                    <Text style={styles.sectionLabel}>{t('Muse 技能与能力')}</Text>
+                    <View style={styles.countPill}><Text style={styles.countPillText}>{overview?.skills.length ?? 0}</Text></View>
+                  </View>
                   {overview?.skills.length ? (
-                    overview.skills.slice(0, 12).map(sk => (
-                      <View key={sk.id} style={styles.subItem}>
-                        <Text numberOfLines={1} style={styles.itemTitle}>{sk.name}</Text>
-                        {sk.description ? <Text numberOfLines={2} style={styles.itemSub}>{sk.description}</Text> : null}
-                      </View>
-                    ))
+                    overview.skills.slice(0, 12).map((sk, idx) => {
+                      const isEnabled = sk.enabled !== false;
+                      return (
+                        <View key={sk.id} style={[styles.subItem, idx === 0 && styles.subItemFirst, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+                          <Pressable
+                            onPress={() => {
+                              onClose();
+                              onSendPrompt(t('请使用「{0}」技能帮我完成一项任务：', { '0': sk.name }));
+                            }}
+                            style={({ pressed }) => [{ flex: 1, minWidth: 0, gap: 2 }, pressed && styles.pressed]}
+                          >
+                            <Text numberOfLines={1} style={styles.itemTitle}>{sk.name}</Text>
+                            {sk.description ? <Text numberOfLines={2} style={styles.itemSub}>{sk.description}</Text> : null}
+                          </Pressable>
+                          <Pressable
+                            disabled={skillBusyName === sk.name}
+                            onPress={() => {
+                              setSkillBusyName(sk.name);
+                              void toggleMuseSkill(accountId, sk.name, isEnabled)
+                                .then(() => loadOverview())
+                                .catch(() => undefined)
+                                .finally(() => setSkillBusyName(''));
+                            }}
+                            style={({ pressed }) => [
+                              styles.tinyBtn,
+                              isEnabled && styles.tinyBtnOn,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={[styles.tinyBtnText, isEnabled && { color: '#10b981' }]}>
+                              {isEnabled ? t('已启用') : t('已停用')}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      );
+                    })
                   ) : (
                     <Text style={styles.mutedText}>{t('当前工作区暂未返回技能清单。')}</Text>
                   )}
                 </View>
 
-                {overview?.feed.length ? (
+                {overview?.spaces.length ? (
                   <View style={styles.detailCard}>
-                    <Text style={styles.sectionLabel}>{t('Muse 动态')} ({overview.feed.length})</Text>
-                    {overview.feed.slice(0, 8).map(entry => (
-                      <View key={entry.id} style={styles.subItem}>
-                        <Text numberOfLines={1} style={styles.itemTitle}>{entry.title}</Text>
-                        {entry.summary ? <Text numberOfLines={2} style={styles.itemSub}>{entry.summary}</Text> : null}
-                      </View>
+                    <View style={styles.sectionTitleGroup}>
+                      <Text style={styles.sectionLabel}>{t('Muse 空间')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{overview.spaces.length}</Text></View>
+                    </View>
+                    {overview.spaces.slice(0, 8).map((sp, idx) => (
+                      <Pressable
+                        key={sp.id}
+                        onPress={() => {
+                          onClose();
+                          onSendPrompt(t('请查看 Muse 空间「{0}」里的最新内容与上下文。', { '0': sp.name }));
+                        }}
+                        style={({ pressed }) => [styles.subItem, idx === 0 && styles.subItemFirst, styles.subItemRow, pressed && styles.pressed]}
+                      >
+                        <View style={styles.itemCopy}>
+                          <Text numberOfLines={1} style={styles.itemTitle}>{sp.name}</Text>
+                          {sp.slug ? <Text numberOfLines={1} style={styles.itemSub}>{sp.slug}</Text> : null}
+                        </View>
+                        <ChevronIcon size={13} color={INK.meta} />
+                      </Pressable>
                     ))}
                   </View>
                 ) : null}
 
-                {overview?.spaces.length ? (
+                {sharedAgents.length > 0 ? (
                   <View style={styles.detailCard}>
-                    <Text style={styles.sectionLabel}>{t('Muse 空间')} ({overview.spaces.length})</Text>
-                    {overview.spaces.slice(0, 8).map(sp => (
-                      <View key={sp.id} style={styles.subItem}>
-                        <Text numberOfLines={1} style={styles.itemTitle}>{sp.name}</Text>
-                        {sp.slug ? <Text numberOfLines={1} style={styles.itemSub}>{sp.slug}</Text> : null}
-                      </View>
+                    <View style={styles.sectionTitleGroup}>
+                      <Text style={styles.sectionLabel}>{t('共享智能体')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{sharedAgents.length}</Text></View>
+                    </View>
+                    {sharedAgents.slice(0, 8).map((ag, idx) => (
+                      <Pressable
+                        key={ag.id}
+                        onPress={() => {
+                          onClose();
+                          onSendPrompt(t('请协作调用共享智能体「{0}」来协助当前任务。', { '0': ag.name }));
+                        }}
+                        style={({ pressed }) => [styles.subItem, idx === 0 && styles.subItemFirst, styles.subItemRow, pressed && styles.pressed]}
+                      >
+                        <View style={styles.itemCopy}>
+                          <Text numberOfLines={1} style={styles.itemTitle}>{ag.name}{ag.owner ? ` · ${ag.owner}` : ''}</Text>
+                          {ag.description ? <Text numberOfLines={2} style={styles.itemSub}>{ag.description}</Text> : null}
+                        </View>
+                        <ChevronIcon size={13} color={INK.meta} />
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+
+                {podcasts.length > 0 ? (
+                  <View style={styles.detailCard}>
+                    <View style={styles.sectionTitleGroup}>
+                      <Text style={styles.sectionLabel}>{t('Muse 播客')}</Text>
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{podcasts.length}</Text></View>
+                    </View>
+                    {podcasts.slice(0, 8).map((ep, idx) => (
+                      <Pressable
+                        key={ep.id}
+                        onPress={() => {
+                          onClose();
+                          onSendPrompt(t('请总结这一期 Muse 播客的核心要点：「{0}」', { '0': ep.title }));
+                        }}
+                        style={({ pressed }) => [styles.subItem, idx === 0 && styles.subItemFirst, styles.subItemRow, pressed && styles.pressed]}
+                      >
+                        <View style={styles.itemCopy}>
+                          <Text numberOfLines={1} style={styles.itemTitle}>{ep.title}</Text>
+                          {ep.summary || ep.feedName ? (
+                            <Text numberOfLines={2} style={styles.itemSub}>
+                              {[ep.feedName, ep.summary].filter(Boolean).join(' · ')}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <ChevronIcon size={13} color={INK.meta} />
+                      </Pressable>
                     ))}
                   </View>
                 ) : null}
@@ -921,55 +2474,136 @@ export function MuseWorkspaceSheet({
 }
 
 const useStyles = themedStyles(({ C, INK }) => ({
-  container: { gap: 10, maxHeight: '86%' },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  headerCopy: { flex: 1, minWidth: 0, gap: 2 },
-  title: { color: C.text, fontSize: 16, fontWeight: '700' },
-  sub: { color: INK.quiet, fontSize: 12 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8, gap: 10 },
+  headerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  headerCopy: { flex: 1, minWidth: 0, gap: 4 },
+  headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  title: { color: C.text, fontSize: 15.5, fontWeight: '700', flexShrink: 1 },
+  sub: { color: INK.quiet, fontSize: 11.5 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   iconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.line,
   },
-  iconGlyph: { color: C.text, fontSize: 14, fontWeight: '600' },
-  summaryCard: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 14,
-    backgroundColor: C.field,
-    borderWidth: 1,
-    borderColor: C.hairline,
-    gap: 7,
-  },
-  summaryTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  vmBadge: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  vmDot: { width: 7, height: 7, borderRadius: 3.5 },
-  vmBadgeText: { color: C.text, fontSize: 12, fontWeight: '600' },
-  quotaSummaryText: { color: INK.quiet, fontSize: 11.5, flexShrink: 1 },
-  quotaBarTrack: { height: 5, borderRadius: 3, backgroundColor: C.line, overflow: 'hidden' },
-  quotaBarFill: { height: 5, borderRadius: 3 },
-  tabScroll: { flexGrow: 0 },
-  tabRow: { flexDirection: 'row', gap: 6, paddingVertical: 2 },
-  tabPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+  vmStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
     borderRadius: 99,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
+    maxWidth: 136,
   },
-  tabPillActive: { backgroundColor: C.paper, borderColor: C.paper },
-  tabPillText: { color: INK.quiet, fontSize: 12, fontWeight: '600' },
-  tabPillTextActive: { color: INK.onPaper },
-  bodyScroll: { maxHeight: 410 },
-  bodyContent: { gap: 8, paddingBottom: 14 },
-  centerState: { alignItems: 'center', justifyContent: 'center', paddingVertical: 28, paddingHorizontal: 16, gap: 8 },
+  vmStatusPillOnline: {
+    backgroundColor: '#10b98116',
+    borderColor: '#10b98140',
+  },
+  vmDot: { width: 6, height: 6, borderRadius: 3 },
+  vmBadgeText: { color: INK.quiet, fontSize: 10, fontWeight: '600', flexShrink: 1 },
+  vmBadgeTextOnline: { color: '#10b981' },
+  quotaRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 1 },
+  quotaBarTrack: { flex: 1, height: 4, borderRadius: 2, backgroundColor: C.line, overflow: 'hidden' },
+  quotaBarFill: { height: 4, borderRadius: 2 },
+  quotaPctText: { color: INK.quiet, fontSize: 10, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  summaryTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  navGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  navTile: {
+    width: '23.3%',
+    flexGrow: 1,
+    minWidth: 70,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    borderRadius: 13,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    gap: 4,
+  },
+  navTileActive: {
+    backgroundColor: C.paper,
+    borderColor: C.paper,
+  },
+  navTileTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  navTileIconWrap: {
+    width: 24,
+    height: 24,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navTileBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 99,
+    backgroundColor: C.field,
+  },
+  navTileBadgeActive: {
+    backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  navTileBadgeAlert: {
+    backgroundColor: '#f59e0b24',
+  },
+  navTileBadgeText: { color: INK.quiet, fontSize: 9.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  navTileBadgeTextActive: { color: INK.onPaper },
+  navTileBadgeTextAlert: { color: '#d97706' },
+  navTileLabel: { color: C.text, fontSize: 11.5, fontWeight: '600' },
+  navTileLabelActive: { color: INK.onPaper, fontWeight: '700' },
+  bodyScroll: { flexGrow: 0 },
+  bodyContent: { gap: 8, paddingBottom: 16 },
+  emptyCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 26,
+    paddingHorizontal: 18,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    gap: 10,
+  },
+  emptyIconRing: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyInlineCard: {
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 13,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    alignItems: 'center',
+  },
   mutedText: { color: INK.quiet, fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
   errorText: { color: C.red, fontSize: 12, lineHeight: 17 },
   itemRow: {
@@ -978,16 +2612,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
     gap: 10,
     paddingHorizontal: 11,
     paddingVertical: 10,
-    borderRadius: 13,
+    borderRadius: 14,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
   },
-  itemRowActive: { borderColor: '#10b981' },
+  itemRowActive: { borderColor: '#10b98166', backgroundColor: '#10b9810c' },
   itemIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
+    width: 34,
+    height: 34,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.field,
@@ -997,15 +2631,24 @@ const useStyles = themedStyles(({ C, INK }) => ({
   itemSub: { color: INK.quiet, fontSize: 11 },
   kindBadge: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 99, backgroundColor: C.field },
   kindBadgeText: { color: INK.quiet, fontSize: 10.5, fontWeight: '600' },
-  chevron: { color: INK.meta, fontSize: 17 },
+  currentSessionBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#10b98118',
+  },
   pathBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: C.field,
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
   },
   pathBackBtn: {
     width: 24,
@@ -1013,10 +2656,21 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: C.cardRaised,
+    backgroundColor: C.field,
   },
-  pathText: { flex: 1, color: C.text2, fontSize: 11.5, fontWeight: '500' },
-  quickDirs: { flexDirection: 'row', gap: 6, paddingBottom: 2 },
+  breadcrumbRow: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingRight: 4 },
+  breadcrumbSegWrap: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  breadcrumbSep: { color: INK.meta, fontSize: 11, paddingHorizontal: 1 },
+  breadcrumbChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  breadcrumbChipActive: { backgroundColor: C.field },
+  breadcrumbText: { color: INK.quiet, fontSize: 11.5, fontWeight: '500' },
+  breadcrumbTextActive: { color: C.text, fontWeight: '700' },
+  filesToolbarRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  quickDirs: { flexDirection: 'row', gap: 6, paddingRight: 4 },
   quickDirChip: {
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -1029,7 +2683,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
   quickDirText: { color: INK.quiet, fontSize: 11, fontWeight: '500' },
   quickDirTextActive: { color: C.blue, fontWeight: '700' },
   sectionBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 },
-  sectionLabel: { color: INK.quiet, fontSize: 11.5, fontWeight: '700' },
+  sectionTitleGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sectionLabel: { color: INK.quiet, fontSize: 12, fontWeight: '700' },
+  countPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+  },
+  countPillText: { color: INK.quiet, fontSize: 10, fontWeight: '700', fontVariant: ['tabular-nums'] },
   smallPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1042,22 +2704,51 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderColor: C.line,
   },
   smallPillText: { color: C.text, fontSize: 11.5, fontWeight: '600' },
-  deletePill: {
-    paddingHorizontal: 9,
+  approvePillBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: '#10b981',
+  },
+  approvePillText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+  denyPillBtn: {
+    paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 99,
-    backgroundColor: C.field,
+    backgroundColor: '#dc262612',
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: '#dc262630',
   },
   deletePillText: { color: C.red, fontSize: 11, fontWeight: '600' },
   taskCard: {
-    padding: 11,
-    borderRadius: 13,
+    padding: 12,
+    borderRadius: 14,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
     gap: 8,
+  },
+  approvalCard: {
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: '#f59e0b0c',
+    borderWidth: 1,
+    borderColor: '#f59e0b44',
+    gap: 8,
+  },
+  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  cardAccentIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  promptBox: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: C.field,
   },
   taskPrompt: { color: C.text2, fontSize: 11.5, lineHeight: 16 },
   taskBtns: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'flex-end' },
@@ -1067,26 +2758,66 @@ const useStyles = themedStyles(({ C, INK }) => ({
     minWidth: '30%',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
     paddingVertical: 12,
     paddingHorizontal: 8,
-    borderRadius: 13,
+    borderRadius: 14,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
+  },
+  quickActionIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   quickActionTitle: { color: C.text, fontSize: 11.5, fontWeight: '600', textAlign: 'center' },
   detailCard: {
     padding: 12,
-    borderRadius: 13,
+    borderRadius: 14,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
-    gap: 6,
+    gap: 8,
   },
+  kvList: { marginTop: 2 },
+  kvRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: C.hairline,
+  },
+  kvKey: { color: INK.quiet, fontSize: 11.5 },
+  kvVal: { color: C.text, fontSize: 12, fontWeight: '600', flexShrink: 1, textAlign: 'right' },
+  kvMono: { color: C.text2, fontSize: 11, fontFamily: 'Menlo', flexShrink: 1, textAlign: 'right' },
+  kvStatusWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   detailLine: { color: C.text2, fontSize: 12, lineHeight: 17 },
-  subItem: { paddingTop: 4, borderTopWidth: 1, borderTopColor: C.hairline, gap: 2 },
-  readerBox: { gap: 8, maxHeight: 430 },
+  subItem: { paddingTop: 7, borderTopWidth: 1, borderTopColor: C.hairline, gap: 2 },
+  subItemFirst: { paddingTop: 0, borderTopWidth: 0 },
+  subItemRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  brainRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 7,
+    borderTopWidth: 1,
+    borderTopColor: C.hairline,
+  },
+  readerBox: { gap: 8 },
+  readerHeaderCard: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    gap: 4,
+  },
   readerHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   readerBackBtn: {
     flexDirection: 'row',
@@ -1099,18 +2830,17 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   readerBackText: { color: C.text, fontSize: 12, fontWeight: '600' },
   readerTitle: { flex: 1, color: C.text, fontSize: 13, fontWeight: '700' },
-  readerMeta: { color: INK.quiet, fontSize: 11 },
-  readerPath: { color: INK.meta, fontSize: 11 },
+  readerPath: { color: INK.meta, fontSize: 11, fontFamily: 'Menlo', paddingLeft: 2 },
   readerScroll: {
-    maxHeight: 270,
-    borderRadius: 12,
+    flex: 1,
+    borderRadius: 13,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
   },
   readerScrollBody: { padding: 12 },
   readerCode: { color: C.text, fontSize: 11.5, lineHeight: 17, fontFamily: 'Menlo' },
-  readerActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 },
+  readerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
   actionBtn: {
     paddingHorizontal: 12,
     paddingVertical: 7,
@@ -1127,5 +2857,123 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.paper,
   },
   primaryPillText: { color: INK.onPaper, fontSize: 12, fontWeight: '600' },
+  avatarSegmentedTrack: {
+    flexDirection: 'row',
+    gap: 3,
+    padding: 3,
+    borderRadius: 12,
+    backgroundColor: C.field,
+  },
+  avatarToggleBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  avatarToggleBtnOn: { backgroundColor: C.cardRaised, borderColor: '#2563eb55' },
+  avatarToggleText: { color: INK.quiet, fontSize: 11, fontWeight: '500' },
+  avatarToggleTextOn: { color: '#2563eb', fontWeight: '700' },
+  searchBarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  searchBarFocused: { borderColor: C.border },
+  searchInput: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12.5,
+    paddingVertical: 2,
+  },
+  searchClearBtn: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.cardRaised,
+  },
+  searchGoBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4.5,
+    borderRadius: 99,
+    backgroundColor: C.paper,
+  },
+  searchGoText: { color: INK.onPaper, fontSize: 11, fontWeight: '700' },
+  inlineFormRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    padding: 8,
+    borderRadius: 12,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  inlineInput: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12.5,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  tinyBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  tinyDeleteBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: '#dc262612',
+    borderWidth: 1,
+    borderColor: '#dc262630',
+  },
+  tinyBtnOn: { borderColor: '#10b98166', backgroundColor: '#10b98114' },
+  tinyBtnText: { color: INK.quiet, fontSize: 10.5, fontWeight: '600' },
+  editorInput: {
+    flex: 1,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+    color: C.text,
+    fontSize: 12,
+    lineHeight: 18,
+    fontFamily: 'Menlo',
+  },
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  voiceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    maxWidth: '48%',
+  },
+  voiceChipOn: { backgroundColor: '#2563eb16', borderColor: '#2563eb' },
+  voiceChipText: { color: C.text, fontSize: 11.5, fontWeight: '500', flexShrink: 1 },
+  voiceChipTextOn: { color: '#2563eb', fontWeight: '700' },
   pressed: { opacity: 0.72 },
 }));

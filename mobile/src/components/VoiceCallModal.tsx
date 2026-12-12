@@ -1,18 +1,45 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  Easing,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { createDictation, type DictationError, type DictationState } from '../dictation';
+import { createDictation, type DictationError, type DictationStartOptions, type DictationState } from '../dictation';
 import { getDictationRecognizer } from '../dictationDevice';
 import { localeTag, t, useTranslation } from '../i18n';
-import { speakReply, stopReplySpeech } from '../speechDevice';
+import { addMuseOfficialVoiceListener, museNative } from '../museNative';
+import {
+  extractSpeakableSentences,
+  prepareCallVoiceAudio,
+  speakCallReply,
+  stopReplySpeech,
+} from '../speechDevice';
 import type { Bot, Message, Thread } from '../data';
 import { BotAvatar } from './BotAvatar';
-import { CloseIcon, HangUpIcon, MicIcon, StopIcon, VolumeIcon } from './Icons';
+import { ArrowUpIcon, CloseIcon, HangUpIcon, KeyboardIcon, MicIcon, SparklesIcon, StopIcon, VolumeIcon } from './Icons';
 
 type VoicePhase = 'listening' | 'thinking' | 'speaking' | 'muted' | 'error';
+type CallVoiceMode = 'official' | 'local';
 
 const IDLE_DICTATION: DictationState = { phase: 'idle', transcript: '', volume: 0 };
+
+const VOICE_CALL_IOS_CATEGORY: DictationStartOptions['iosCategory'] = {
+  category: 'playAndRecord',
+  categoryOptions: ['defaultToSpeaker', 'allowBluetooth', 'mixWithOthers'],
+  mode: 'voiceChat',
+};
+
+const WAVE_HEIGHTS = [8, 15, 19, 14, 9];
 
 function cleanForSpeech(raw: string): string {
   return (raw || '')
@@ -35,99 +62,345 @@ function formatCallDuration(seconds: number): string {
 function voiceErrorLabel(err: DictationError): string {
   switch (err) {
     case 'permission': return t('请在系统设置中允许 Hermes Bot 使用麦克风和语音识别。');
-    case 'unavailable': return t('请在 iPhone 设置中开启 Siri 与听写后重试。');
-    case 'network': return t('语音识别需要网络，请稍后重试。');
-    default: return t('语音输入失败，请重试。');
+    case 'unavailable': return t('请在 iPhone 设置中开启 Siri 与听写，或点右上角键盘输入。');
+    case 'network': return t('语音识别网络波动，可点重试或切换键盘输入。');
+    case 'unsupported-language': return t('当前系统语言暂不支持语音识别，可切换键盘输入。');
+    case 'busy': return t('音频会话正忙，请轻点重试。');
+    default: return t('语音输入失败，请重试或改用键盘输入。');
   }
 }
 
 /**
- * Grok Bot style full-screen live voice conversation mode:
- * continuous auto-send listening -> thinking -> interruptible spoken reply loop.
+ * Full-screen live voice conversation mode:
+ * defaults to Muse's headless Official Cloud Voice on iOS for Muse bots (with live captions),
+ * and switches seamlessly to local streaming TTS + dictation + inline keyboard fallback.
  */
 export function VoiceCallModal({
   visible,
   onClose,
+  onCallEnded,
   thread,
   bot,
   messages,
   onSend,
   onStop,
-  onSwitchMuseOfficialCall,
 }: {
   visible: boolean;
   onClose: () => void;
+  onCallEnded?: () => void;
   thread: Thread;
   bot?: Bot;
   messages: Message[];
   onSend: (text: string) => void;
   onStop: () => void;
-  onSwitchMuseOfficialCall?: () => void;
 }) {
   useTranslation();
   const insets = useSafeAreaInsets();
+  const isMuse = bot?.nativeBinding?.provider === 'muse';
+  const museAccountId = isMuse ? (bot?.nativeBinding?.accountId || '') : '';
+  const canOfficialVoice = Boolean(
+    Platform.OS === 'ios' &&
+    isMuse &&
+    museAccountId &&
+    typeof museNative.startOfficialVoiceCall === 'function',
+  );
+
+  const [voiceMode, setVoiceMode] = useState<CallVoiceMode>(() => (canOfficialVoice ? 'official' : 'local'));
+  const [officialConnected, setOfficialConnected] = useState(false);
   const [phase, setPhase] = useState<VoicePhase>('listening');
   const [muted, setMuted] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(true);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [textDraft, setTextDraft] = useState('');
   const [dictation, setDictation] = useState<DictationState>(IDLE_DICTATION);
   const [captionText, setCaptionText] = useState('');
+  const [captionRole, setCaptionRole] = useState<'user' | 'assistant' | null>(null);
+  const [statusHint, setStatusHint] = useState('');
   const [errorText, setErrorText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const voiceModeRef = useRef(voiceMode);
+  voiceModeRef.current = voiceMode;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const speakerRef = useRef(speakerEnabled);
+  speakerRef.current = speakerEnabled;
+  const keyboardOpenRef = useRef(keyboardOpen);
+  keyboardOpenRef.current = keyboardOpen;
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
+  const onCallEndedRef = useRef(onCallEnded);
+  onCallEndedRef.current = onCallEnded;
+
   const controllerRef = useRef<ReturnType<typeof createDictation> | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speakWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const awaitingReplyRef = useRef(false);
-  const lastSpokenIdRef = useRef<string>('');
   const sawTypingRef = useRef(false);
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
+  const lastSpokenIdRef = useRef<string>('');
+  const autoRetryCountRef = useRef(0);
+  const onDeviceFallbackRef = useRef(false);
+  const localeFallbackIndexRef = useRef(0);
+  const officialClosedByUserRef = useRef(false);
+
+  const speakGenRef = useRef(0);
+  const speechQueueRef = useRef<string[]>([]);
+  const isSpeakingChunkRef = useRef(false);
+  const activeReplyIdRef = useRef('');
+  const consumedCharsRef = useRef(0);
+  const replyFinishedRef = useRef(false);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const auraAnim = useRef(new Animated.Value(0.35)).current;
 
-  const latestAssistant = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (m.from !== 'user' && !m.notice && m.text.trim()) return m;
-    }
-    return undefined;
-  }, [messages]);
-
-  const clearSilenceTimer = useCallback(() => {
-    if (silenceTimerRef.current) {
-      clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
+  const clearTimer = useCallback((ref: { current: ReturnType<typeof setTimeout> | null }) => {
+    if (ref.current) {
+      clearTimeout(ref.current);
+      ref.current = null;
     }
   }, []);
 
-  const beginListening = useCallback(() => {
-    if (!visibleRef.current || mutedRef.current) return;
-    clearSilenceTimer();
-    setErrorText('');
-    setPhase('listening');
-    void stopReplySpeech().catch(() => undefined);
-    void controllerRef.current?.start(localeTag());
-  }, [clearSilenceTimer]);
+  const flashStatusHint = useCallback((hint: string) => {
+    clearTimer(hintTimerRef);
+    setStatusHint(hint);
+    hintTimerRef.current = setTimeout(() => {
+      if (visibleRef.current) setStatusHint('');
+    }, 2800);
+  }, [clearTimer]);
 
-  // Call duration timer
-  useEffect(() => {
-    if (!visible) {
-      setElapsedSec(0);
+  const snapshotSeenMessages = useCallback(() => {
+    const next = new Set<string>();
+    for (const msg of messagesRef.current) {
+      if (msg.id) next.add(msg.id);
+    }
+    seenMsgIdsRef.current = next;
+  }, []);
+
+  const stopSpeechSafely = useCallback(() => {
+    speakGenRef.current += 1;
+    speechQueueRef.current = [];
+    isSpeakingChunkRef.current = false;
+    clearTimer(speakWatchdogRef);
+    void stopReplySpeech().catch(() => undefined);
+  }, [clearTimer]);
+
+  const beginListening = useCallback((opts?: { forceCancel?: boolean; onDevice?: boolean; locale?: string }) => {
+    if (
+      !visibleRef.current ||
+      voiceModeRef.current !== 'local' ||
+      mutedRef.current ||
+      awaitingReplyRef.current ||
+      keyboardOpenRef.current
+    ) {
       return;
     }
+    clearTimer(silenceTimerRef);
+    clearTimer(retryTimerRef);
+    stopSpeechSafely();
+    setErrorText('');
+    setPhase('listening');
+
+    const startOptions: DictationStartOptions = {
+      iosCategory: VOICE_CALL_IOS_CATEGORY,
+      ...((opts?.onDevice ?? onDeviceFallbackRef.current) ? { requiresOnDeviceRecognition: true } : {}),
+    };
+    const localeCandidates = Array.from(new Set([localeTag(), 'zh-Hans-CN', 'en-US']));
+    const targetLocale = opts?.locale || localeCandidates[Math.min(localeFallbackIndexRef.current, localeCandidates.length - 1)] || localeTag();
+
+    const attemptStart = (attempt: number) => {
+      if (
+        !visibleRef.current ||
+        voiceModeRef.current !== 'local' ||
+        mutedRef.current ||
+        awaitingReplyRef.current ||
+        keyboardOpenRef.current
+      ) {
+        return;
+      }
+      const ctrl = controllerRef.current;
+      if (!ctrl) return;
+      if (ctrl.isBusy?.()) {
+        if (attempt < 12) {
+          retryTimerRef.current = setTimeout(() => attemptStart(attempt + 1), 180);
+        } else {
+          setErrorText(voiceErrorLabel('busy'));
+          setPhase('error');
+        }
+        return;
+      }
+      void prepareCallVoiceAudio('record', true).finally(() => {
+        if (
+          !visibleRef.current ||
+          voiceModeRef.current !== 'local' ||
+          mutedRef.current ||
+          awaitingReplyRef.current ||
+          keyboardOpenRef.current
+        ) {
+          return;
+        }
+        void ctrl.start(targetLocale, startOptions);
+      });
+    };
+
+    if (opts?.forceCancel) {
+      controllerRef.current?.cancel();
+      retryTimerRef.current = setTimeout(() => attemptStart(0), 220);
+      return;
+    }
+    attemptStart(0);
+  }, [clearTimer, stopSpeechSafely]);
+
+  const pumpSpeechQueue = useCallback(() => {
+    if (!visibleRef.current || voiceModeRef.current !== 'local' || !speakerRef.current) {
+      isSpeakingChunkRef.current = false;
+      speechQueueRef.current = [];
+      return;
+    }
+    if (isSpeakingChunkRef.current) return;
+
+    const nextChunk = speechQueueRef.current.shift();
+    if (!nextChunk) {
+      isSpeakingChunkRef.current = false;
+      if (replyFinishedRef.current && !awaitingReplyRef.current && phaseRef.current === 'speaking') {
+        void prepareCallVoiceAudio('record', true).finally(() => {
+          if (!visibleRef.current || voiceModeRef.current !== 'local' || awaitingReplyRef.current) return;
+          if (!mutedRef.current && !keyboardOpenRef.current) {
+            retryTimerRef.current = setTimeout(() => beginListening(), 280);
+          } else {
+            setPhase(mutedRef.current ? 'muted' : 'listening');
+          }
+        });
+      }
+      return;
+    }
+
+    isSpeakingChunkRef.current = true;
+    if (controllerRef.current?.isBusy?.()) {
+      controllerRef.current.cancel();
+    }
+    const gen = ++speakGenRef.current;
+    clearTimer(speakWatchdogRef);
+    setPhase('speaking');
+    speakWatchdogRef.current = setTimeout(() => {
+      if (!visibleRef.current || gen !== speakGenRef.current) return;
+      isSpeakingChunkRef.current = false;
+      pumpSpeechQueue();
+    }, Math.max(12_000, nextChunk.length * 380));
+
+    speakCallReply(
+      nextChunk,
+      {
+        onDone: () => {
+          if (!visibleRef.current || gen !== speakGenRef.current) return;
+          clearTimer(speakWatchdogRef);
+          isSpeakingChunkRef.current = false;
+          pumpSpeechQueue();
+        },
+        onStopped: () => {
+          if (gen !== speakGenRef.current) return;
+          clearTimer(speakWatchdogRef);
+          isSpeakingChunkRef.current = false;
+        },
+        onError: () => {
+          if (!visibleRef.current || gen !== speakGenRef.current) return;
+          clearTimer(speakWatchdogRef);
+          isSpeakingChunkRef.current = false;
+          pumpSpeechQueue();
+        },
+      },
+      { loudspeaker: true, accountId: museAccountId || undefined },
+    );
+  }, [beginListening, clearTimer]);
+
+  const enqueueSpeechChunks = useCallback((rawChunks: string[]) => {
+    if (!visibleRef.current || voiceModeRef.current !== 'local' || !speakerRef.current || rawChunks.length === 0) return;
+    let added = 0;
+    for (const raw of rawChunks) {
+      const cleaned = cleanForSpeech(raw);
+      if (cleaned) {
+        speechQueueRef.current.push(cleaned);
+        added += 1;
+      }
+    }
+    if (added > 0 && !isSpeakingChunkRef.current) {
+      pumpSpeechQueue();
+    }
+  }, [pumpSpeechQueue]);
+
+  const dispatchUserPrompt = useCallback((rawText: string) => {
+    const clean = rawText.trim();
+    if (!visibleRef.current || !clean) return;
+    clearTimer(silenceTimerRef);
+    clearTimer(retryTimerRef);
+    stopSpeechSafely();
+    activeReplyIdRef.current = '';
+    consumedCharsRef.current = 0;
+    replyFinishedRef.current = false;
+    autoRetryCountRef.current = 0;
+    snapshotSeenMessages();
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    setErrorText('');
+    setCaptionRole('user');
+    setCaptionText(clean);
+    awaitingReplyRef.current = true;
+    sawTypingRef.current = false;
+    setPhase('thinking');
+    onSendRef.current(clean);
+  }, [clearTimer, snapshotSeenMessages, stopSpeechSafely]);
+
+  // Reset modal session state whenever visibility flips
+  useEffect(() => {
+    if (!visible) {
+      clearTimer(silenceTimerRef);
+      clearTimer(retryTimerRef);
+      clearTimer(hintTimerRef);
+      officialClosedByUserRef.current = true;
+      setElapsedSec(0);
+      setOfficialConnected(false);
+      setKeyboardOpen(false);
+      setTextDraft('');
+      setDictation(IDLE_DICTATION);
+      setCaptionText('');
+      setCaptionRole(null);
+      setStatusHint('');
+      setErrorText('');
+      return;
+    }
+
+    officialClosedByUserRef.current = false;
+    const initialMode: CallVoiceMode = canOfficialVoice ? 'official' : 'local';
+    setVoiceMode(initialMode);
+    voiceModeRef.current = initialMode;
+    setOfficialConnected(false);
+    setKeyboardOpen(false);
+    keyboardOpenRef.current = false;
+    setMuted(false);
+    mutedRef.current = false;
+    setSpeakerEnabled(true);
+    speakerRef.current = true;
+    setCaptionText('');
+    setCaptionRole(null);
+    setStatusHint('');
+    setErrorText('');
+
     const timer = setInterval(() => setElapsedSec(s => s + 1), 1000);
     return () => clearInterval(timer);
-  }, [visible]);
+  }, [visible, canOfficialVoice, clearTimer]);
 
   // Ambient aura & orb breathing animation
   useEffect(() => {
     if (!visible) return;
-    if (phase === 'listening') {
+    if (phase === 'listening' && voiceMode === 'local') {
       const targetScale = 1 + Math.min(0.28, dictation.volume * 0.34);
       Animated.spring(pulseAnim, {
         toValue: targetScale,
@@ -142,19 +415,20 @@ export function VoiceCallModal({
       }).start();
       return;
     }
+    const easeInOut = typeof Easing?.inOut === 'function' ? Easing.inOut(Easing.ease) : undefined;
     const loop = Animated.loop(
       Animated.sequence([
         Animated.parallel([
           Animated.timing(pulseAnim, {
-            toValue: phase === 'speaking' ? 1.14 : 1.07,
+            toValue: phase === 'speaking' ? 1.14 : phase === 'listening' ? 1.09 : 1.06,
             duration: phase === 'speaking' ? 620 : 1050,
-            easing: Easing.inOut(Easing.ease),
+            easing: easeInOut,
             useNativeDriver: true,
           }),
           Animated.timing(auraAnim, {
-            toValue: phase === 'speaking' ? 0.68 : 0.48,
+            toValue: phase === 'speaking' ? 0.68 : 0.46,
             duration: phase === 'speaking' ? 620 : 1050,
-            easing: Easing.inOut(Easing.ease),
+            easing: easeInOut,
             useNativeDriver: true,
           }),
         ]),
@@ -162,13 +436,13 @@ export function VoiceCallModal({
           Animated.timing(pulseAnim, {
             toValue: 0.98,
             duration: phase === 'speaking' ? 620 : 1050,
-            easing: Easing.inOut(Easing.ease),
+            easing: easeInOut,
             useNativeDriver: true,
           }),
           Animated.timing(auraAnim, {
             toValue: 0.24,
             duration: phase === 'speaking' ? 620 : 1050,
-            easing: Easing.inOut(Easing.ease),
+            easing: easeInOut,
             useNativeDriver: true,
           }),
         ]),
@@ -176,183 +450,531 @@ export function VoiceCallModal({
     );
     loop.start();
     return () => loop.stop();
-  }, [visible, phase, dictation.volume, pulseAnim, auraAnim]);
+  }, [visible, voiceMode, phase, dictation.volume, pulseAnim, auraAnim]);
 
-  // Lifecycle of speech recognizer inside modal
+  // Official Muse Cloud Voice WebRTC headless lifecycle + live captions
   useEffect(() => {
-    if (!visible) {
-      clearSilenceTimer();
+    if (!visible || voiceMode !== 'official' || !museAccountId) return;
+
+    let active = true;
+    officialClosedByUserRef.current = false;
+    setOfficialConnected(false);
+    setPhase('thinking');
+    setErrorText('');
+
+    const sub = addMuseOfficialVoiceListener(event => {
+      if (!active || !visibleRef.current || voiceModeRef.current !== 'official') return;
+      if (event.type === 'state') {
+        if (event.state === 'connecting') {
+          setOfficialConnected(false);
+          setPhase('thinking');
+        } else if (event.state === 'connected' || event.state === 'ready') {
+          setOfficialConnected(true);
+          setErrorText('');
+          setPhase(mutedRef.current ? 'muted' : 'listening');
+        } else if (event.state === 'ended' && !officialClosedByUserRef.current) {
+          setOfficialConnected(false);
+          flashStatusHint(t('官方原声已断开，已切回本地语音'));
+          setVoiceMode('local');
+        }
+        return;
+      }
+      if (event.type === 'phase' && event.phase) {
+        if (event.phase === 'listening' && mutedRef.current) {
+          setPhase('muted');
+        } else {
+          setPhase(event.phase);
+        }
+        return;
+      }
+      if (event.type === 'transcript' && event.text?.trim()) {
+        setCaptionRole(event.role === 'user' ? 'user' : 'assistant');
+        setCaptionText(event.text.trim());
+        return;
+      }
+      if (event.type === 'error') {
+        if (event.code === 'permission') {
+          setErrorText(voiceErrorLabel('permission'));
+          setPhase('error');
+        } else {
+          void museNative.stopOfficialVoiceCall?.().catch(() => undefined);
+          flashStatusHint(t('官方原声连接受限，已自动切换本地语音'));
+          setVoiceMode('local');
+        }
+      }
+    });
+
+    void museNative.startOfficialVoiceCall?.(museAccountId, thread.sessionId).catch(() => {
+      if (!active || !visibleRef.current || voiceModeRef.current !== 'official') return;
+      flashStatusHint(t('官方原声连接受限，已自动切换本地语音'));
+      setVoiceMode('local');
+    });
+
+    return () => {
+      active = false;
+      sub.remove();
+      void museNative.stopOfficialVoiceCall?.().catch(() => undefined);
+    };
+  }, [visible, voiceMode, museAccountId, thread.sessionId, flashStatusHint]);
+
+  // Local speech recognizer & native MuseVoiceSpeaker lifecycle
+  useEffect(() => {
+    if (!visible || voiceMode !== 'local') {
+      clearTimer(silenceTimerRef);
+      clearTimer(retryTimerRef);
+      stopSpeechSafely();
       controllerRef.current?.dispose();
       controllerRef.current = null;
-      void stopReplySpeech().catch(() => undefined);
+      if (!visible || voiceMode !== 'official') {
+        void prepareCallVoiceAudio('idle', true);
+      }
       awaitingReplyRef.current = false;
       sawTypingRef.current = false;
+      activeReplyIdRef.current = '';
+      consumedCharsRef.current = 0;
+      replyFinishedRef.current = false;
+      autoRetryCountRef.current = 0;
+      onDeviceFallbackRef.current = false;
+      localeFallbackIndexRef.current = 0;
       setDictation(IDLE_DICTATION);
-      setCaptionText('');
-      setErrorText('');
       return;
     }
 
-    lastSpokenIdRef.current = latestAssistant?.id || '';
-    setMuted(false);
-    mutedRef.current = false;
+    snapshotSeenMessages();
+    lastSpokenIdRef.current = '';
+    for (let i = messagesRef.current.length - 1; i >= 0; i -= 1) {
+      const m = messagesRef.current[i];
+      if (m.from !== 'user' && !m.notice && m.text.trim()) {
+        lastSpokenIdRef.current = m.id;
+        break;
+      }
+    }
+    activeReplyIdRef.current = '';
+    consumedCharsRef.current = 0;
+    replyFinishedRef.current = false;
+    autoRetryCountRef.current = 0;
+    onDeviceFallbackRef.current = false;
+    localeFallbackIndexRef.current = 0;
 
     const dictator = createDictation({
       getRecognizer: getDictationRecognizer,
       onState: next => {
-        if (!visibleRef.current) return;
+        if (!visibleRef.current || voiceModeRef.current !== 'local') return;
         setDictation(next);
+        if (next.phase === 'listening') {
+          autoRetryCountRef.current = 0;
+        }
         if (next.transcript.trim()) {
+          autoRetryCountRef.current = 0;
+          setCaptionRole('user');
           setCaptionText(next.transcript.trim());
-          clearSilenceTimer();
+          clearTimer(silenceTimerRef);
           silenceTimerRef.current = setTimeout(() => {
-            if (visibleRef.current && phaseRef.current === 'listening') {
+            if (visibleRef.current && voiceModeRef.current === 'local' && phaseRef.current === 'listening') {
               dictator.finish();
             }
           }, 1650);
         }
       },
       onText: text => {
-        clearSilenceTimer();
+        clearTimer(silenceTimerRef);
         const clean = text.trim();
-        if (!visibleRef.current || !clean) {
-          if (visibleRef.current && !mutedRef.current && phaseRef.current === 'listening') {
-            setTimeout(() => beginListening(), 350);
+        if (!visibleRef.current || voiceModeRef.current !== 'local' || !clean) {
+          if (
+            visibleRef.current &&
+            voiceModeRef.current === 'local' &&
+            !mutedRef.current &&
+            !awaitingReplyRef.current &&
+            !keyboardOpenRef.current &&
+            phaseRef.current === 'listening'
+          ) {
+            retryTimerRef.current = setTimeout(() => beginListening(), 350);
           }
           return;
         }
-        void Haptics.selectionAsync?.().catch(() => undefined);
-        setCaptionText(clean);
-        awaitingReplyRef.current = true;
-        sawTypingRef.current = false;
-        setPhase('thinking');
-        onSendRef.current(clean);
+        dispatchUserPrompt(clean);
       },
       onError: err => {
-        clearSilenceTimer();
-        if (!visibleRef.current) return;
-        if (err === 'no-speech' || err === 'interrupted') {
-          if (!mutedRef.current && phaseRef.current === 'listening') {
-            setTimeout(() => beginListening(), 450);
-          }
+        clearTimer(silenceTimerRef);
+        clearTimer(retryTimerRef);
+        if (!visibleRef.current || voiceModeRef.current !== 'local') return;
+        if (awaitingReplyRef.current || isSpeakingChunkRef.current || phaseRef.current === 'speaking') return;
+
+        if (err === 'network' && !onDeviceFallbackRef.current) {
+          onDeviceFallbackRef.current = true;
+          flashStatusHint(t('已切换本机离线语音识别'));
+          retryTimerRef.current = setTimeout(() => beginListening({ forceCancel: true, onDevice: true }), 320);
           return;
         }
+
+        if (err === 'unsupported-language') {
+          const candidates = Array.from(new Set([localeTag(), 'zh-Hans-CN', 'en-US']));
+          if (localeFallbackIndexRef.current + 1 < candidates.length) {
+            localeFallbackIndexRef.current += 1;
+            retryTimerRef.current = setTimeout(
+              () => beginListening({ forceCancel: true, locale: candidates[localeFallbackIndexRef.current] }),
+              280,
+            );
+            return;
+          }
+        }
+
+        if (err === 'no-speech' || err === 'interrupted' || err === 'busy') {
+          autoRetryCountRef.current += 1;
+          if (autoRetryCountRef.current <= 4 && !mutedRef.current && !keyboardOpenRef.current) {
+            retryTimerRef.current = setTimeout(() => beginListening(), err === 'busy' ? 480 : 380);
+            return;
+          }
+        }
+
         setErrorText(voiceErrorLabel(err));
         setPhase('error');
       },
     });
     controllerRef.current = dictator;
-    const bootTimer = setTimeout(() => beginListening(), 220);
+    const bootTimer = keyboardOpenRef.current ? null : setTimeout(() => beginListening(), 220);
 
     return () => {
-      clearTimeout(bootTimer);
-      clearSilenceTimer();
+      if (bootTimer) clearTimeout(bootTimer);
+      clearTimer(silenceTimerRef);
+      clearTimer(retryTimerRef);
+      stopSpeechSafely();
       dictator.dispose();
       controllerRef.current = null;
-      void stopReplySpeech().catch(() => undefined);
+      void prepareCallVoiceAudio('idle', true);
     };
-  }, [visible, beginListening, clearSilenceTimer]);
+  }, [visible, voiceMode, beginListening, clearTimer, dispatchUserPrompt, flashStatusHint, snapshotSeenMessages, stopSpeechSafely]);
 
-  // Watch assistant reply completion and speak it aloud
+  // Watch assistant reply streaming + completion (local voice mode only)
   useEffect(() => {
-    if (!visible || !awaitingReplyRef.current) return;
+    if (!visible || voiceMode !== 'local' || !awaitingReplyRef.current) return;
+
+    let newestAssistant: Message | undefined;
+    let newestNotice: Message | undefined;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.from === 'user' || !m.text.trim()) continue;
+      if (seenMsgIdsRef.current.has(m.id)) continue;
+      if (m.notice) {
+        if (!newestNotice) newestNotice = m;
+      } else if (!newestAssistant) {
+        newestAssistant = m;
+      }
+      if (newestAssistant && newestNotice) break;
+    }
+
     if (thread.typing) {
       sawTypingRef.current = true;
-      if (latestAssistant?.text.trim() && latestAssistant.id !== lastSpokenIdRef.current) {
-        setCaptionText(latestAssistant.text.trim());
+      if (newestAssistant && newestAssistant.id !== lastSpokenIdRef.current) {
+        if (activeReplyIdRef.current !== newestAssistant.id) {
+          activeReplyIdRef.current = newestAssistant.id;
+          consumedCharsRef.current = 0;
+          replyFinishedRef.current = false;
+        }
+        setCaptionRole('assistant');
+        setCaptionText(newestAssistant.text.trim());
+        if (speakerRef.current) {
+          const { sentences, nextConsumed } = extractSpeakableSentences(
+            newestAssistant.text,
+            consumedCharsRef.current,
+            false,
+          );
+          if (sentences.length > 0) {
+            consumedCharsRef.current = nextConsumed;
+            enqueueSpeechChunks(sentences);
+          }
+        }
       }
       return;
     }
-    if (!latestAssistant || latestAssistant.id === lastSpokenIdRef.current) return;
-    if (!sawTypingRef.current && !latestAssistant.text.trim()) return;
 
-    awaitingReplyRef.current = false;
-    sawTypingRef.current = false;
-    lastSpokenIdRef.current = latestAssistant.id;
-    const spoken = cleanForSpeech(latestAssistant.text);
-    setCaptionText(latestAssistant.text.trim());
-    if (!spoken) {
-      if (!mutedRef.current) setTimeout(() => beginListening(), 300);
+    if (newestAssistant) {
+      awaitingReplyRef.current = false;
+      sawTypingRef.current = false;
+      seenMsgIdsRef.current.add(newestAssistant.id);
+      lastSpokenIdRef.current = newestAssistant.id;
+      if (activeReplyIdRef.current !== newestAssistant.id) {
+        activeReplyIdRef.current = newestAssistant.id;
+        consumedCharsRef.current = 0;
+      }
+      replyFinishedRef.current = true;
+      setCaptionRole('assistant');
+      setCaptionText(newestAssistant.text.trim());
+
+      if (!speakerRef.current) {
+        if (!mutedRef.current && !keyboardOpenRef.current) {
+          retryTimerRef.current = setTimeout(() => beginListening(), 300);
+        } else {
+          setPhase(mutedRef.current ? 'muted' : 'listening');
+        }
+        return;
+      }
+
+      const { sentences, nextConsumed } = extractSpeakableSentences(
+        newestAssistant.text,
+        consumedCharsRef.current,
+        true,
+      );
+      consumedCharsRef.current = nextConsumed;
+      if (sentences.length > 0) {
+        enqueueSpeechChunks(sentences);
+      }
+      if (!isSpeakingChunkRef.current && speechQueueRef.current.length === 0) {
+        if (!mutedRef.current && !keyboardOpenRef.current) {
+          retryTimerRef.current = setTimeout(() => beginListening(), 300);
+        } else {
+          setPhase(mutedRef.current ? 'muted' : 'listening');
+        }
+      }
       return;
     }
-    setPhase('speaking');
-    speakReply(spoken, {
-      onDone: () => {
-        if (visibleRef.current && !mutedRef.current && phaseRef.current === 'speaking') {
-          setTimeout(() => beginListening(), 320);
-        }
-      },
-      onStopped: () => undefined,
-      onError: () => {
-        if (visibleRef.current && !mutedRef.current && phaseRef.current === 'speaking') {
-          setTimeout(() => beginListening(), 350);
-        }
-      },
-    });
-  }, [visible, thread.typing, latestAssistant, beginListening]);
+
+    if (newestNotice) {
+      awaitingReplyRef.current = false;
+      sawTypingRef.current = false;
+      seenMsgIdsRef.current.add(newestNotice.id);
+      stopSpeechSafely();
+      setCaptionRole(null);
+      setCaptionText('');
+      setErrorText(newestNotice.text.trim());
+      setPhase('error');
+      return;
+    }
+
+    if (sawTypingRef.current) {
+      awaitingReplyRef.current = false;
+      sawTypingRef.current = false;
+      if (!mutedRef.current && !keyboardOpenRef.current) {
+        retryTimerRef.current = setTimeout(() => beginListening(), 280);
+      } else {
+        setPhase(mutedRef.current ? 'muted' : 'listening');
+      }
+    }
+  }, [visible, voiceMode, thread.typing, messages, beginListening, enqueueSpeechChunks, stopSpeechSafely]);
+
+  function handleReplayReply() {
+    if (!captionText.trim() || !speakerRef.current) return;
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (voiceMode === 'official') {
+      officialClosedByUserRef.current = true;
+      void museNative.stopOfficialVoiceCall?.().catch(() => undefined);
+      setVoiceMode('local');
+      voiceModeRef.current = 'local';
+    }
+    clearTimer(silenceTimerRef);
+    clearTimer(retryTimerRef);
+    stopSpeechSafely();
+    replyFinishedRef.current = true;
+    const { sentences } = extractSpeakableSentences(captionText, 0, true);
+    enqueueSpeechChunks(sentences);
+  }
+
+  function handleToggleVoiceMode() {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (voiceMode === 'official') {
+      officialClosedByUserRef.current = true;
+      void museNative.stopOfficialVoiceCall?.().catch(() => undefined);
+      setVoiceMode('local');
+      voiceModeRef.current = 'local';
+    } else if (canOfficialVoice) {
+      clearTimer(silenceTimerRef);
+      clearTimer(retryTimerRef);
+      stopSpeechSafely();
+      controllerRef.current?.cancel();
+      setKeyboardOpen(false);
+      keyboardOpenRef.current = false;
+      setVoiceMode('official');
+      voiceModeRef.current = 'official';
+    }
+  }
 
   function handleInterruptOrPrimary() {
     void Haptics.selectionAsync?.().catch(() => undefined);
+    if (voiceMode === 'official') {
+      if (phase === 'error') {
+        officialClosedByUserRef.current = false;
+        setErrorText('');
+        setVoiceMode('local');
+        setTimeout(() => {
+          if (visibleRef.current && canOfficialVoice) setVoiceMode('official');
+        }, 60);
+        return;
+      }
+      if (!officialConnected) {
+        officialClosedByUserRef.current = true;
+        void museNative.stopOfficialVoiceCall?.().catch(() => undefined);
+        setVoiceMode('local');
+        voiceModeRef.current = 'local';
+        return;
+      }
+      handleToggleMute();
+      return;
+    }
+
     if (phase === 'speaking') {
-      void stopReplySpeech().catch(() => undefined);
+      stopSpeechSafely();
       setMuted(false);
       mutedRef.current = false;
+      setKeyboardOpen(false);
+      keyboardOpenRef.current = false;
       beginListening();
       return;
     }
     if (phase === 'thinking') {
       awaitingReplyRef.current = false;
+      sawTypingRef.current = false;
+      stopSpeechSafely();
       onStop();
       setMuted(false);
       mutedRef.current = false;
-      setTimeout(() => beginListening(), 220);
+      retryTimerRef.current = setTimeout(() => beginListening({ forceCancel: true }), 220);
       return;
     }
     if (phase === 'listening' && dictation.transcript.trim()) {
-      clearSilenceTimer();
+      clearTimer(silenceTimerRef);
       controllerRef.current?.finish();
       return;
     }
+    autoRetryCountRef.current = 0;
     setMuted(false);
     mutedRef.current = false;
-    beginListening();
+    setKeyboardOpen(false);
+    keyboardOpenRef.current = false;
+    beginListening({ forceCancel: phase === 'error' });
   }
 
   function handleToggleMute() {
     void Haptics.selectionAsync?.().catch(() => undefined);
-    if (!muted) {
-      setMuted(true);
-      mutedRef.current = true;
-      clearSilenceTimer();
-      controllerRef.current?.cancel();
-      if (phase === 'listening') setPhase('muted');
-    } else {
-      setMuted(false);
-      mutedRef.current = false;
-      if (phase === 'muted' || phase === 'error') beginListening();
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    mutedRef.current = nextMuted;
+    if (voiceMode === 'official') {
+      void museNative.setOfficialVoiceMuted?.(nextMuted).catch(() => undefined);
+      setPhase(nextMuted ? 'muted' : (officialConnected ? 'listening' : 'thinking'));
+      return;
     }
+    if (nextMuted) {
+      clearTimer(silenceTimerRef);
+      clearTimer(retryTimerRef);
+      controllerRef.current?.cancel();
+      if (phase === 'listening' || phase === 'error') setPhase('muted');
+    } else {
+      setKeyboardOpen(false);
+      keyboardOpenRef.current = false;
+      if (phase === 'muted' || phase === 'error') beginListening({ forceCancel: true });
+    }
+  }
+
+  function handleToggleKeyboard() {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (voiceMode === 'official') {
+      officialClosedByUserRef.current = true;
+      void museNative.stopOfficialVoiceCall?.().catch(() => undefined);
+      setVoiceMode('local');
+      voiceModeRef.current = 'local';
+      setKeyboardOpen(true);
+      keyboardOpenRef.current = true;
+      setPhase('listening');
+      return;
+    }
+    const next = !keyboardOpen;
+    setKeyboardOpen(next);
+    keyboardOpenRef.current = next;
+    if (next) {
+      clearTimer(silenceTimerRef);
+      clearTimer(retryTimerRef);
+      controllerRef.current?.cancel();
+      if (phase === 'listening') setPhase(mutedRef.current ? 'muted' : 'listening');
+    } else if (!mutedRef.current && !awaitingReplyRef.current && !isSpeakingChunkRef.current && phaseRef.current !== 'speaking') {
+      beginListening({ forceCancel: true });
+    }
+  }
+
+  function handleSubmitText() {
+    const clean = textDraft.trim();
+    if (!clean || awaitingReplyRef.current) return;
+    setTextDraft('');
+    dispatchUserPrompt(clean);
   }
 
   function handleHangUp() {
     void Haptics.selectionAsync?.().catch(() => undefined);
-    clearSilenceTimer();
+    officialClosedByUserRef.current = true;
+    clearTimer(silenceTimerRef);
+    clearTimer(retryTimerRef);
+    clearTimer(hintTimerRef);
     awaitingReplyRef.current = false;
+    sawTypingRef.current = false;
     controllerRef.current?.cancel();
-    void stopReplySpeech().catch(() => undefined);
+    stopSpeechSafely();
+    void museNative.stopOfficialVoiceCall?.().catch(() => undefined);
+    void prepareCallVoiceAudio('idle', true);
     onClose();
+    onCallEndedRef.current?.();
   }
 
-  const accent = bot?.color || '#4f9d8f';
+  function handleToggleSpeaker() {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    const next = !speakerEnabled;
+    setSpeakerEnabled(next);
+    speakerRef.current = next;
+    if (voiceMode === 'official') {
+      void museNative.setOfficialVoiceSpeaker?.(next).catch(() => undefined);
+      return;
+    }
+    if (!next) {
+      stopSpeechSafely();
+      if (phase === 'speaking') {
+        if (!mutedRef.current && !keyboardOpenRef.current) beginListening();
+        else setPhase(mutedRef.current ? 'muted' : 'listening');
+      }
+    }
+  }
+
+  const accent = bot?.color || (isMuse ? '#2563eb' : '#4f9d8f');
   const statusLabel =
-    phase === 'listening'
-      ? t('正在聆听…')
-      : phase === 'thinking'
-        ? (thread.tool ? thread.tool : t('正在思考…'))
-        : phase === 'speaking'
-          ? t('正在回复 · 轻点打断')
-          : phase === 'muted'
-            ? t('麦克风已静音')
-            : t('语音暂不可用');
+    statusHint
+      ? statusHint
+      : voiceMode === 'official'
+        ? (phase === 'error'
+          ? t('通话需要处理')
+          : !officialConnected
+            ? t('正在接通 Muse 官方原声…')
+            : phase === 'speaking'
+              ? t('Muse 官方原声回答中 · 说话可打断')
+              : phase === 'thinking'
+                ? t('Muse 正在思考…')
+                : muted
+                  ? t('麦克风已静音')
+                  : t('官方原声已接通 · 请说话'))
+        : phase === 'listening'
+          ? (keyboardOpen ? t('键盘输入中') : t('正在聆听…'))
+          : phase === 'thinking'
+            ? (thread.tool ? thread.tool : t('正在思考…'))
+            : phase === 'speaking'
+              ? t('正在语音回答 · 轻点打断')
+              : phase === 'muted'
+                ? t('麦克风已静音')
+                : t('通话需要处理');
+
+  const primaryButtonLabel =
+    voiceMode === 'official'
+      ? (phase === 'error'
+        ? t('重试原声')
+        : !officialConnected
+          ? t('先用本地语音')
+          : muted
+            ? t('恢复通话麦克风')
+            : t('说话中 · 点此静音'))
+      : phase === 'speaking'
+        ? t('打断说话')
+        : phase === 'thinking'
+          ? t('停止生成')
+          : dictation.transcript.trim()
+            ? t('立即发送')
+            : t('重新聆听');
+
+  const showWaveform = phase === 'listening' || phase === 'speaking';
 
   return (
     <Modal
@@ -362,166 +984,290 @@ export function VoiceCallModal({
       transparent={false}
       onRequestClose={handleHangUp}
     >
-      <View
-        style={[
-          styles.root,
-          { paddingTop: Math.max(20, insets.top + 10), paddingBottom: Math.max(28, insets.bottom + 14) },
-        ]}
-        testID="voice-call-modal"
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* Top bar */}
-        <View style={styles.topBar}>
-          <View style={styles.topCopy}>
-            <Text style={styles.botTitle} numberOfLines={1}>{thread.name}</Text>
-            <View style={styles.timerRow}>
-              <View style={[styles.liveDot, { backgroundColor: phase === 'muted' || phase === 'error' ? '#6b7280' : '#34d399' }]} />
-              <Text style={styles.timerText}>{formatCallDuration(elapsedSec)}</Text>
+        <View
+          style={[
+            styles.root,
+            { paddingTop: Math.max(20, insets.top + 10), paddingBottom: Math.max(24, insets.bottom + 12) },
+          ]}
+          testID="voice-call-modal"
+        >
+          {/* Top bar */}
+          <View style={styles.topBar}>
+            <View style={styles.topCopy}>
+              <Text style={styles.botTitle} numberOfLines={1}>{thread.name}</Text>
+              <View style={styles.timerRow}>
+                <View style={[styles.liveDot, { backgroundColor: phase === 'muted' ? '#6b7280' : phase === 'error' ? '#f59e0b' : '#34d399' }]} />
+                <Text style={styles.timerText}>{formatCallDuration(elapsedSec)}</Text>
+                {canOfficialVoice ? (
+                  <Pressable
+                    testID="voice-mode-toggle"
+                    accessibilityRole="button"
+                    accessibilityLabel={voiceMode === 'official' ? t('切到本地语音') : t('切到官方原声')}
+                    onPress={handleToggleVoiceMode}
+                    style={({ pressed }) => [
+                      styles.modeBadge,
+                      voiceMode === 'official' && styles.modeBadgeOfficial,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <SparklesIcon size={10} color={voiceMode === 'official' ? '#93c5fd' : '#9ca3af'} />
+                    <Text style={[styles.modeBadgeText, voiceMode === 'official' && styles.modeBadgeTextOfficial]}>
+                      {voiceMode === 'official' ? t('官方原声') : t('本地语音')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+            <View style={styles.topActions}>
+              <Pressable
+                testID="voice-toggle-keyboard"
+                accessibilityRole="button"
+                accessibilityLabel={keyboardOpen ? t('收起键盘输入') : t('键盘输入')}
+                onPress={handleToggleKeyboard}
+                style={({ pressed }) => [
+                  styles.topIconBtn,
+                  keyboardOpen && styles.topIconBtnOn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <KeyboardIcon size={15} color={keyboardOpen ? '#93c5fd' : '#e5e7eb'} />
+              </Pressable>
+              <Pressable
+                testID="voice-toggle-speaker"
+                accessibilityRole="button"
+                accessibilityLabel={speakerEnabled ? t('静音播报') : t('开启播报')}
+                onPress={handleToggleSpeaker}
+                style={({ pressed }) => [
+                  styles.speakerBtn,
+                  !speakerEnabled && styles.speakerBtnOff,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <VolumeIcon size={13} color={speakerEnabled ? '#93c5fd' : '#9ca3af'} />
+                <Text style={[styles.speakerBtnText, !speakerEnabled && styles.speakerBtnTextOff]}>
+                  {speakerEnabled ? t('播报中') : t('静音播报')}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+                onPress={handleHangUp}
+                style={({ pressed }) => [styles.topCloseBtn, pressed && styles.pressed]}
+              >
+                <CloseIcon size={14} color="#e5e7eb" />
+              </Pressable>
             </View>
           </View>
-          <View style={styles.topActions}>
-            {onSwitchMuseOfficialCall ? (
-              <Pressable
-                testID="voice-switch-muse-live"
-                accessibilityRole="button"
-                accessibilityLabel={t('官方实时语音')}
-                onPress={() => {
-                  void Haptics.selectionAsync?.().catch(() => undefined);
-                  clearSilenceTimer();
-                  awaitingReplyRef.current = false;
-                  controllerRef.current?.cancel();
-                  void stopReplySpeech().catch(() => undefined);
-                  onSwitchMuseOfficialCall();
-                }}
-                style={({ pressed }) => [styles.switchOfficialBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.switchOfficialText}>{t('官方实时语音')}</Text>
-              </Pressable>
-            ) : null}
+
+          {/* Center living orb stage */}
+          <View style={styles.stage}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('关闭')}
-              onPress={handleHangUp}
-              style={({ pressed }) => [styles.topCloseBtn, pressed && styles.pressed]}
+              accessibilityLabel={statusLabel}
+              onPress={handleInterruptOrPrimary}
+              style={styles.orbTouch}
             >
-              <CloseIcon size={14} color="#e5e7eb" />
+              <Animated.View
+                style={[
+                  styles.auraOuter,
+                  {
+                    backgroundColor: phase === 'error' ? '#f59e0b' : accent,
+                    opacity: auraAnim,
+                    transform: [{ scale: pulseAnim }],
+                  },
+                ]}
+              />
+              <Animated.View
+                style={[
+                  styles.orbCore,
+                  {
+                    borderColor: phase === 'error' ? '#f59e0b88' : `${accent}88`,
+                    transform: [{ scale: pulseAnim }],
+                  },
+                ]}
+              >
+                <BotAvatar
+                  shape={bot?.shape ?? 'cercle'}
+                  color={accent}
+                  provider={bot?.nativeBinding?.provider}
+                  accountId={bot?.nativeBinding?.accountId}
+                  avatarStyle={isMuse ? 'muse-live' : (bot?.avatarStyle || bot?.nativeBinding?.avatarStyle)}
+                  size={isMuse ? 134 : 104}
+                  animated
+                  active={phase === 'thinking' || phase === 'speaking'}
+                  ringColor="#151924"
+                />
+              </Animated.View>
+            </Pressable>
+
+            {showWaveform ? (
+              <View style={styles.waveRow} testID="voice-waveform">
+                {WAVE_HEIGHTS.map((barHeight, index) => (
+                  <Animated.View
+                    key={index}
+                    style={[
+                      styles.waveBar,
+                      {
+                        height: barHeight,
+                        backgroundColor: phase === 'speaking' ? '#60a5fa' : '#34d399',
+                        transform: [{ scaleY: pulseAnim }],
+                      },
+                    ]}
+                  />
+                ))}
+              </View>
+            ) : null}
+
+            <View style={[styles.statusPill, phase === 'error' && styles.statusPillError]}>
+              <Text style={[styles.statusPillText, phase === 'error' && { color: '#fde68a' }]}>{statusLabel}</Text>
+            </View>
+
+            {errorText ? (
+              <View style={styles.errorCard}>
+                <Text style={styles.errorText}>{errorText}</Text>
+                <View style={styles.errorActions}>
+                  <Pressable
+                    testID="voice-retry-btn"
+                    accessibilityRole="button"
+                    onPress={() => {
+                      if (voiceMode === 'official') {
+                        handleInterruptOrPrimary();
+                        return;
+                      }
+                      autoRetryCountRef.current = 0;
+                      setMuted(false);
+                      mutedRef.current = false;
+                      setKeyboardOpen(false);
+                      keyboardOpenRef.current = false;
+                      beginListening({ forceCancel: true });
+                    }}
+                    style={({ pressed }) => [styles.errorRetryBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.errorRetryText}>{t('重试语音')}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleToggleKeyboard}
+                    style={({ pressed }) => [styles.errorKeyboardBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.errorKeyboardText}>{t('改用文字')}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : captionText ? (
+              <>
+                <ScrollView
+                  style={styles.captionScroll}
+                  contentContainerStyle={styles.captionContent}
+                  showsVerticalScrollIndicator={false}
+                >
+                  {captionRole ? (
+                    <Text style={styles.captionSpeakerTag}>
+                      {captionRole === 'user' ? t('你') : thread.name}
+                    </Text>
+                  ) : null}
+                  <Text style={styles.captionText}>{captionText}</Text>
+                </ScrollView>
+                {captionRole === 'assistant' && voiceMode === 'local' && phase !== 'speaking' && phase !== 'thinking' && speakerEnabled ? (
+                  <Pressable
+                    testID="voice-replay-btn"
+                    accessibilityRole="button"
+                    onPress={handleReplayReply}
+                    style={({ pressed }) => [styles.replayBtn, pressed && styles.pressed]}
+                  >
+                    <VolumeIcon size={12} color="#93c5fd" />
+                    <Text style={styles.replayBtnText}>{t('重新朗读')}</Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : (
+              <Text style={styles.captionHint}>
+                {voiceMode === 'official'
+                  ? t('已直连 Muse 官方实时原声，回复语音和实时字幕将同步显示。')
+                  : t('直接说话即可自动发送，也可点右上角键盘打字交流，回复时轻点头像可打断。')}
+              </Text>
+            )}
+          </View>
+
+          {keyboardOpen ? (
+            <View style={styles.textInputBar}>
+              <TextInput
+                testID="voice-text-input"
+                value={textDraft}
+                onChangeText={setTextDraft}
+                placeholder={t('在通话中发送文字消息…')}
+                placeholderTextColor="#6b7280"
+                style={styles.textInput}
+                returnKeyType="send"
+                onSubmitEditing={handleSubmitText}
+              />
+              <Pressable
+                testID="voice-text-send"
+                accessibilityRole="button"
+                accessibilityLabel={t('发送')}
+                disabled={!textDraft.trim() || phase === 'thinking'}
+                onPress={handleSubmitText}
+                style={({ pressed }) => [
+                  styles.textSendBtn,
+                  (!textDraft.trim() || phase === 'thinking') && { opacity: 0.45 },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <ArrowUpIcon size={16} color="#0d0f14" />
+              </Pressable>
+            </View>
+          ) : null}
+
+          {/* Bottom 3-button voice dock */}
+          <View style={styles.controls}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={muted ? t('取消静音') : t('静音')}
+              onPress={handleToggleMute}
+              style={({ pressed }) => [
+                styles.ctrlBtn,
+                muted && styles.ctrlBtnMuted,
+                pressed && styles.pressed,
+              ]}
+            >
+              <MicIcon size={21} color={muted ? '#fca5a5' : '#f9fafb'} />
+              <Text style={[styles.ctrlLabel, muted && { color: '#fca5a5' }]}>
+                {muted ? t('已静音') : t('静音')}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={primaryButtonLabel}
+              onPress={handleInterruptOrPrimary}
+              style={({ pressed }) => [styles.ctrlBtnPrimary, pressed && styles.pressed]}
+            >
+              {voiceMode === 'local' && phase === 'thinking' ? (
+                <StopIcon size={18} color="#0d0f14" />
+              ) : phase === 'speaking' ? (
+                <VolumeIcon size={20} color="#0d0f14" />
+              ) : (
+                <MicIcon size={20} color="#0d0f14" />
+              )}
+              <Text style={styles.ctrlPrimaryLabel}>{primaryButtonLabel}</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('挂断')}
+              onPress={handleHangUp}
+              style={({ pressed }) => [styles.hangUpBtn, pressed && styles.pressed]}
+            >
+              <HangUpIcon size={22} color="#ffffff" />
+              <Text style={styles.hangUpLabel}>{t('挂断')}</Text>
             </Pressable>
           </View>
         </View>
-
-        {/* Center living orb stage */}
-        <View style={styles.stage}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={statusLabel}
-            onPress={handleInterruptOrPrimary}
-            style={styles.orbTouch}
-          >
-            <Animated.View
-              style={[
-                styles.auraOuter,
-                {
-                  backgroundColor: accent,
-                  opacity: auraAnim,
-                  transform: [{ scale: pulseAnim }],
-                },
-              ]}
-            />
-            <Animated.View
-              style={[
-                styles.orbCore,
-                {
-                  borderColor: `${accent}88`,
-                  transform: [{ scale: pulseAnim }],
-                },
-              ]}
-            >
-              <BotAvatar
-                shape={bot?.shape ?? 'cercle'}
-                color={accent}
-                provider={bot?.nativeBinding?.provider}
-                avatarStyle={bot?.avatarStyle || bot?.nativeBinding?.avatarStyle}
-                size={104}
-                animated
-                active={phase === 'thinking' || phase === 'speaking'}
-                ringColor="#151924"
-              />
-            </Animated.View>
-          </Pressable>
-
-          <View style={styles.statusPill}>
-            <Text style={styles.statusPillText}>{statusLabel}</Text>
-          </View>
-
-          {errorText ? (
-            <Text style={styles.errorText}>{errorText}</Text>
-          ) : captionText ? (
-            <ScrollView
-              style={styles.captionScroll}
-              contentContainerStyle={styles.captionContent}
-              showsVerticalScrollIndicator={false}
-            >
-              <Text style={styles.captionText}>{captionText}</Text>
-            </ScrollView>
-          ) : (
-            <Text style={styles.captionHint}>
-              {t('直接说话即可自动发送，回复时轻点头像可随时打断。')}
-            </Text>
-          )}
-        </View>
-
-        {/* Bottom 3-button voice dock */}
-        <View style={styles.controls}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={muted ? t('取消静音') : t('静音')}
-            onPress={handleToggleMute}
-            style={({ pressed }) => [
-              styles.ctrlBtn,
-              muted && styles.ctrlBtnMuted,
-              pressed && styles.pressed,
-            ]}
-          >
-            <MicIcon size={21} color={muted ? '#fca5a5' : '#f9fafb'} />
-            <Text style={[styles.ctrlLabel, muted && { color: '#fca5a5' }]}>
-              {muted ? t('已静音') : t('静音')}
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={phase === 'speaking' ? t('打断') : phase === 'thinking' ? t('停止') : t('立即发送')}
-            onPress={handleInterruptOrPrimary}
-            style={({ pressed }) => [styles.ctrlBtnPrimary, pressed && styles.pressed]}
-          >
-            {phase === 'thinking' ? (
-              <StopIcon size={18} color="#0d0f14" />
-            ) : phase === 'speaking' ? (
-              <VolumeIcon size={20} color="#0d0f14" />
-            ) : (
-              <MicIcon size={20} color="#0d0f14" />
-            )}
-            <Text style={styles.ctrlPrimaryLabel}>
-              {phase === 'speaking'
-                ? t('打断说话')
-                : phase === 'thinking'
-                  ? t('停止生成')
-                  : dictation.transcript.trim()
-                    ? t('立即发送')
-                    : t('重新聆听')}
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('挂断')}
-            onPress={handleHangUp}
-            style={({ pressed }) => [styles.hangUpBtn, pressed && styles.pressed]}
-          >
-            <HangUpIcon size={22} color="#ffffff" />
-            <Text style={styles.hangUpLabel}>{t('挂断')}</Text>
-          </Pressable>
-        </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -537,10 +1283,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
   topCopy: { gap: 4, flex: 1, minWidth: 0 },
   botTitle: { color: '#f9fafb', fontSize: 19, fontWeight: '700', letterSpacing: -0.3 },
-  timerRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  timerRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   liveDot: { width: 7, height: 7, borderRadius: 3.5 },
   timerText: {
     color: '#9ca3af',
@@ -548,31 +1295,70 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
+  modeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+  },
+  modeBadgeOfficial: {
+    backgroundColor: 'rgba(37,99,235,0.22)',
+    borderColor: 'rgba(96,165,250,0.45)',
+  },
+  modeBadgeText: { color: '#9ca3af', fontSize: 10.5, fontWeight: '700' },
+  modeBadgeTextOfficial: { color: '#93c5fd' },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
     flexShrink: 0,
   },
-  switchOfficialBtn: {
-    height: 32,
-    paddingHorizontal: 11,
-    borderRadius: 16,
-    backgroundColor: 'rgba(52,211,153,0.16)',
-    borderWidth: 1,
-    borderColor: 'rgba(52,211,153,0.38)',
+  topIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.1)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  switchOfficialText: {
-    color: '#6ee7b7',
+  topIconBtnOn: {
+    backgroundColor: 'rgba(59,130,246,0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(96,165,250,0.45)',
+  },
+  speakerBtn: {
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 17,
+    flexDirection: 'row',
+    gap: 5,
+    backgroundColor: 'rgba(59,130,246,0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(96,165,250,0.4)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speakerBtnOff: {
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderColor: 'rgba(255,255,255,0.16)',
+  },
+  speakerBtnText: {
+    color: '#93c5fd',
     fontSize: 12,
     fontWeight: '600',
   },
+  speakerBtnTextOff: {
+    color: '#9ca3af',
+  },
   topCloseBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: 'rgba(255,255,255,0.1)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -581,45 +1367,69 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 16,
+    paddingVertical: 14,
   },
   orbTouch: {
-    width: 210,
-    height: 210,
+    width: 204,
+    height: 204,
     alignItems: 'center',
     justifyContent: 'center',
   },
   auraOuter: {
     position: 'absolute',
-    width: 196,
-    height: 196,
-    borderRadius: 98,
+    width: 190,
+    height: 190,
+    borderRadius: 95,
   },
   orbCore: {
-    width: 148,
-    height: 148,
-    borderRadius: 74,
+    width: 144,
+    height: 144,
+    borderRadius: 72,
     backgroundColor: '#151924',
     borderWidth: 2,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  waveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 24,
+    marginTop: 12,
+  },
+  waveBar: {
+    width: 4,
+    height: 16,
+    borderRadius: 2,
+  },
   statusPill: {
-    marginTop: 22,
+    marginTop: 14,
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 999,
     backgroundColor: 'rgba(255,255,255,0.09)',
   },
+  statusPillError: {
+    backgroundColor: 'rgba(245,158,11,0.16)',
+  },
   statusPillText: { color: '#e5e7eb', fontSize: 13, fontWeight: '600' },
   captionScroll: {
-    marginTop: 18,
-    maxHeight: 150,
+    marginTop: 16,
+    maxHeight: 140,
     width: '100%',
   },
   captionContent: {
     paddingHorizontal: 8,
     alignItems: 'center',
+  },
+  captionSpeakerTag: {
+    color: '#9ca3af',
+    fontSize: 11.5,
+    fontWeight: '700',
+    marginBottom: 4,
+    textAlign: 'center',
   },
   captionText: {
     color: '#f3f4f6',
@@ -627,28 +1437,100 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     textAlign: 'center',
   },
+  replayBtn: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: 'rgba(59,130,246,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(96,165,250,0.35)',
+  },
+  replayBtnText: {
+    color: '#93c5fd',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   captionHint: {
-    marginTop: 18,
+    marginTop: 16,
     color: '#9ca3af',
     fontSize: 13.5,
     lineHeight: 20,
     textAlign: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 14,
+  },
+  errorCard: {
+    marginTop: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 16,
+    backgroundColor: 'rgba(239,68,68,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(248,113,113,0.32)',
+    alignItems: 'center',
+    gap: 10,
+    maxWidth: '94%',
   },
   errorText: {
-    marginTop: 16,
-    color: '#fca5a5',
-    fontSize: 13.5,
-    lineHeight: 20,
+    color: '#fecaca',
+    fontSize: 13,
+    lineHeight: 19,
     textAlign: 'center',
-    paddingHorizontal: 18,
+  },
+  errorActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorRetryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 99,
+    backgroundColor: '#f9fafb',
+  },
+  errorRetryText: { color: '#0d0f14', fontSize: 12.5, fontWeight: '700' },
+  errorKeyboardBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  errorKeyboardText: { color: '#e5e7eb', fontSize: 12.5, fontWeight: '600' },
+  textInputBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+    marginBottom: 4,
+  },
+  textInput: {
+    flex: 1,
+    color: '#f9fafb',
+    fontSize: 14.5,
+    paddingVertical: 6,
+  },
+  textSendBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#f9fafb',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   controls: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    paddingTop: 12,
+    paddingTop: 10,
   },
   ctrlBtn: {
     width: 74,

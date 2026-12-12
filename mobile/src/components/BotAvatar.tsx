@@ -5,10 +5,11 @@ import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { Bloub } from './Bloub';
 import { useAvatarMotion } from './AvatarMotion';
 import { PlatformIconTile, type CueMood } from './PlatformIcons';
+import { MuseLiveAvatar } from './MuseLiveAvatar';
 import type { BloubShape } from '../bloubFrames';
 import type { NativeProvider } from '../nativeAgents';
 
-export type BotAvatarStyle = 'bloub' | 'brand';
+export type BotAvatarStyle = 'bloub' | 'brand' | 'muse-live';
 
 const CUE_IDLE_SEQUENCE: readonly { mood: CueMood; ms: number }[] = [
   { mood: 'normal', ms: 2200 },
@@ -386,6 +387,7 @@ export function BotAvatar({
   shape = 'cercle',
   color = '#8b5cf6',
   provider,
+  accountId,
   avatarStyle = 'bloub',
   size = 38,
   animated = size >= 30,
@@ -396,6 +398,7 @@ export function BotAvatar({
   shape?: BloubShape;
   color?: string;
   provider?: NativeProvider;
+  accountId?: string;
   avatarStyle?: BotAvatarStyle;
   size?: number;
   animated?: boolean;
@@ -403,6 +406,17 @@ export function BotAvatar({
   ringColor?: string;
   reactionKey?: number;
 }) {
+  if (avatarStyle === 'muse-live' && provider === 'muse') {
+    return (
+      <MuseLiveAvatar
+        accountId={accountId}
+        size={size}
+        animated={animated}
+        active={active}
+        ringColor={ringColor}
+      />
+    );
+  }
   if (avatarStyle === 'brand' && (provider === 'cue' || provider === 'muse')) {
     return (
       <AnimatedBrandAvatar

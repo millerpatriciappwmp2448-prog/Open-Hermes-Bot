@@ -356,6 +356,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                   shape={bot?.shape}
                   color={bot?.color ?? C.green}
                   provider={nativeBinding?.provider}
+                  accountId={nativeBinding?.accountId}
                   avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
                   size={66}
                   animated
@@ -451,12 +452,14 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
               {thread.kind === 'bot' ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={t('查看远程电脑画面')}
+                  accessibilityLabel={nativeBinding?.provider === 'muse' ? t('Muse 云端主机控制台') : t('查看远程电脑画面')}
                   onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
                   style={({ pressed }) => [styles.quickTile, pressed && styles.navPressed]}
                 >
                   <MonitorIcon size={17} color={C.text} />
-                  <Text numberOfLines={1} style={styles.quickLabel}>{t('远程画面')}</Text>
+                  <Text numberOfLines={1} style={styles.quickLabel}>
+                    {nativeBinding?.provider === 'muse' ? t('云端工作台') : t('远程画面')}
+                  </Text>
                 </Pressable>
               ) : null}
 
@@ -482,7 +485,20 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                 <Text style={styles.label}>{t('账号会话')}</Text>
                 <View style={styles.nativeCard}>
                   <View style={styles.nativeTop}>
-                    <PlatformIconTile kind={nativeBinding.provider} size={40} status="online" ringColor={C.cardRaised} />
+                    {nativeBinding.provider === 'muse' && (bot?.avatarStyle || nativeBinding.avatarStyle) === 'muse-live' ? (
+                      <BotAvatar
+                        shape={bot?.shape}
+                        color={bot?.color ?? '#2563eb'}
+                        provider="muse"
+                        accountId={nativeBinding.accountId}
+                        avatarStyle="muse-live"
+                        size={40}
+                        animated={false}
+                        ringColor={C.cardRaised}
+                      />
+                    ) : (
+                      <PlatformIconTile kind={nativeBinding.provider} size={40} status="online" ringColor={C.cardRaised} />
+                    )}
                     <View style={styles.flex}>
                       <View style={styles.nativeTitleRow}>
                         <Text numberOfLines={1} style={styles.nativeTitle}>
@@ -656,11 +672,13 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                   <View style={styles.divider} />
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={t('远程电脑画面')}
+                    accessibilityLabel={nativeBinding?.provider === 'muse' ? t('Muse 云端主机与文件') : t('远程电脑画面')}
                     onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
                     style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                   >
-                    <Text style={[styles.rowText, styles.flex]}>{t('远程电脑画面')}</Text>
+                    <Text style={[styles.rowText, styles.flex]}>
+                      {nativeBinding?.provider === 'muse' ? t('Muse 云端主机与文件') : t('远程电脑画面')}
+                    </Text>
                     <ChevronIcon size={12} color={C.text2} />
                   </Pressable>
 

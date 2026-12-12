@@ -12,8 +12,8 @@ export type Bot = {
   name: string;
   shape: BloubShape;
   color: string;
-  /** Optional avatar style: 'brand' uses the Cue/Muse official icon tile instead of Bloub. */
-  avatarStyle?: 'bloub' | 'brand';
+  /** Optional avatar style: 'brand' uses Cue/Muse official icon tile, 'muse-live' uses Muse's animated character. */
+  avatarStyle?: 'bloub' | 'brand' | 'muse-live';
   role: string;
   session: string;
   /** Optional department shown as a collapsible section in the conversation list. */

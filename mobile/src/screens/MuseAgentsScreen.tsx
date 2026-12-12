@@ -248,7 +248,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
             const parsed = museJson(authResult.body);
             if (parsed.ok === true || parsed.authenticated === true) {
               if (!nativeAccountIdentity(parsed) || !nativeAccountEmail(parsed)) {
-                for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+                for (const extraPath of ['/api/session', '/api/auth/session', '/api/auth/me', '/api/me', '/api/user']) {
                   const extraRes = await museNative.currentRequest(extraPath, 'GET', null).catch(() => null);
                   if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
                     const extra = museJson(extraRes.body);
@@ -297,7 +297,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           const parsed = museJson(response.body);
           if (parsed.ok === true || parsed.authenticated === true) {
             if (!nativeAccountIdentity(parsed) || !nativeAccountEmail(parsed)) {
-              for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+              for (const extraPath of ['/api/session', '/api/auth/session', '/api/auth/me', '/api/me', '/api/user']) {
                 const extraRes = await museNative.stagedRequest(targetAccountId, extraPath, 'GET', null).catch(() => null);
                 if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
                   const extra = museJson(extraRes.body);
@@ -458,7 +458,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       const { listMuseAccountSessions } = await import('../museNative');
       let refreshedEmail = nativeAccountEmail(auth) || saved.email;
       if (!refreshedEmail) {
-        for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+        for (const extraPath of ['/api/session', '/api/auth/session', '/api/auth/me', '/api/me', '/api/user']) {
           const extraRes = await museNative.request(saved.accountId, extraPath, 'GET', null).catch(() => null);
           if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
             const found = nativeAccountEmail(museJson(extraRes.body));

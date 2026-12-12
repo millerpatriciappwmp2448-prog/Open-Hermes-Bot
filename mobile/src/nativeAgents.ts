@@ -30,7 +30,7 @@ export type NativeBinding = {
   section?: string;
   avatarColor?: string;
   avatarShape?: BloubShape;
-  avatarStyle?: 'bloub' | 'brand';
+  avatarStyle?: 'bloub' | 'brand' | 'muse-live';
   isPrimary?: boolean;
   description?: string;
   accountName?: string;
@@ -56,9 +56,9 @@ export type NativeAccountSnapshot = {
     section?: string;
     avatarColor?: string;
     avatarShape?: BloubShape;
-    avatarStyle?: 'bloub' | 'brand';
+    avatarStyle?: 'bloub' | 'brand' | 'muse-live';
   }>;
-  sessions?: Array<{ id: string; title?: string; displayName?: string; preview?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' }>;
+  sessions?: Array<{ id: string; title?: string; displayName?: string; preview?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' }>;
   quota?: NativeQuota | Record<string, any>;
 };
 
@@ -537,7 +537,7 @@ export async function attachMuseBindingSession(bindingId: string, sessionId: str
   });
 }
 
-export function nativeAccountTargets(provider: NativeProvider, account: NativeAccountSnapshot): Array<{ id: string; name: string; sessionId: string; description?: string; isPrimary?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' }> {
+export function nativeAccountTargets(provider: NativeProvider, account: NativeAccountSnapshot): Array<{ id: string; name: string; sessionId: string; description?: string; isPrimary?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' }> {
   if (provider === 'cue') {
     const raw = (account.agents || []).flatMap(row => row.id && row.sessionId ? [{
       id: row.id,
@@ -1027,7 +1027,7 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   const authData = museJson(authRes.body);
   let museEmail = nativeAccountEmail(authData) || saved.email;
   if (!museEmail) {
-    for (const extraPath of ['/api/auth/session', '/api/me', '/api/user']) {
+    for (const extraPath of ['/api/session', '/api/auth/session', '/api/auth/me', '/api/me', '/api/user']) {
       const extraRes = await museNative.request(accountId, extraPath, 'GET', null).catch(() => null);
       if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
         const found = nativeAccountEmail(museJson(extraRes.body));
@@ -1045,6 +1045,9 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
     museNative.quotaAction(accountId).catch(() => ({ status: 0, body: '' })),
   ]);
   const parsedQuota = quotaRes.status >= 200 && quotaRes.status < 300 ? parseMuseQuota(quotaRes.body) : null;
+  if (!museEmail && parsedQuota) {
+    museEmail = nativeAccountEmail(parsedQuota) || museEmail;
+  }
   let sessions = preserveMuseSessionPresentation(listedSessions || saved.sessions || [], saved.sessions);
   if (!sessions.length) {
     try {

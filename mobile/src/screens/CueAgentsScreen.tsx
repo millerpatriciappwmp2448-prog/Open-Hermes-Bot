@@ -97,7 +97,7 @@ const CueAccountWebView = Platform.OS === 'ios'
   : null;
 
 type CueAccount = { accountId: string; displayName: string; email?: string; sessionStoreId?: string; signedOut?: boolean; agents: CueAgent[]; quota: CueQuota; signedInAt: number };
-type CueAgent = CueAgentRecord & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' };
+type CueAgent = CueAgentRecord & { displayName?: string; section?: string; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' };
 type CueQuota = CueQuotaRecord;
 type CueChatMessage = { id: string; role: 'user' | 'bot'; text: string; createdAtMs?: number };
 

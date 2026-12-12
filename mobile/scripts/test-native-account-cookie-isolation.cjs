@@ -136,7 +136,7 @@ assert.match(museScreen, /setLoginIdentityReady\(Boolean\(auth\)\)/, 'Muse login
 assert.match(cueScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Cue login offers keyboard dismissal when typing');
 assert.match(museScreen, /accessibilityLabel=\{t\('收起键盘'\)\} onPress=\{\(\) => Keyboard\.dismiss\(\)\}/, 'Muse login offers keyboard dismissal when typing');
 assert.match(accountsScreen, /Safari 系统登录[\s\S]*?导入会话凭据[\s\S]*?account-filter-[\s\S]*?testID="botark-account-summary"/, 'account center follows top platform filter pills, summary bar, Safari handoff, and credential import UX');
-assert.match(accountsScreen, /PlatformIconTile[\s\S]*?PlatformTagPill[\s\S]*?手机独立直连/, 'account center renders polished brand tiles, platform pills, and direct-connection metadata');
+assert.match(accountsScreen, /PlatformIconTile[\s\S]*?PlatformTagPill[\s\S]*?ellipsizeMode="middle"/, 'account center renders brand headers and compact email-first account rows');
 assert.match(accountsScreen, /已连接[\s\S]*?个 Cue Agent[\s\S]*?打开 Bot[\s\S]*?授权 \/ 管理账号/, 'account center presents connection status, native agents, the bound bot, and account management');
 assert.match(accountsScreen, /尚未创建 Bot[\s\S]*?创建 Bot/, 'unbound accounts have a clear create-bot action');
 assert.match(cueScreen, /updateNativeBindingsForAccount\('cue',[\s\S]*?navigation\.popTo\('NativeAccounts'\)/, 'Cue sync persists account data and bot bindings before returning to account management');
@@ -290,7 +290,7 @@ for (const [name, source] of [['Cue', cue], ['Muse', muse]]) {
 }
 
 assert.match(muse, /private struct MuseGatewayTicket[\s\S]*?cachedGatewayTicket\(for: accountId\)[\s\S]*?clearGatewayTicket\(for: accountId\)/, 'Muse caches VM lease and gateway tokens per account and invalidates on retry or sign-out');
-assert.match(muse, /hatch_cvm[\s\S]*?\/api\/hatch\/vm\/wake[\s\S]*?Task\.sleep/, 'Muse wakes sleeping VMs and retries VM lease across hatch_vm and hatch_cvm');
+assert.match(muse, /confidential[\s\S]*?\/api\/hatch\/cold-lease-cvm[\s\S]*?\/api\/hatch\/vm\/wake[\s\S]*?Task\.sleep/, 'Muse wakes sleeping VMs, resolves CVM via cold-lease-cvm, and retries VM lease across standard and confidential');
 assert.match(cue, /assumesHTTP3Capable = false/, 'Cue disables QUIC HTTP/3 for rule-mode proxy reliability');
 assert.match(cue, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Cue supports iOS 17 per-app ProxyConfiguration');
 assert.match(muse, /assumesHTTP3Capable = false/, 'Muse disables QUIC HTTP/3 for rule-mode proxy reliability');
@@ -300,7 +300,7 @@ assert.doesNotMatch(accountsScreen, /复制 Quantumult X|复制 Clash \/ Stash �
 assert.match(accountsScreen, /testID=\{`cue-account-bots-\$\{account\.accountId\}`\}/, 'Account Management displays every Cue Agent/Bot under its Cue account');
 assert.doesNotMatch(conversationsScreen, /PlatformIconTile/, 'Home screen keeps its original Bloub conversation list instead of Account Management cards');
 assert.match(storeSrc, /Pre-warm Cue Socket\.IO connection[\s\S]*?Pre-warm Muse subscription/, 'Chat history loader pre-warms native Cue and Muse connections');
-assert.match(storeSrc, /const settleDelay = name === 'agent\.status' \? 350 : 1200;/, 'Muse replies settle briskly instead of waiting 8 seconds');
+assert.match(storeSrc, /const settleDelay = name === 'agent\.status'[\s\S]*?450[\s\S]*?1500/, 'Muse replies settle cleanly after ensuring output completion');
 
 const Module = require('node:module');
 const origLoad = Module._load;

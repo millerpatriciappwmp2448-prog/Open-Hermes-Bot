@@ -26,7 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
-import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, VoiceWaveIcon } from '../components/Icons';
+import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, ShieldIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
@@ -34,7 +34,7 @@ import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
-import { MuseVoiceCallModal } from '../components/MuseVoiceCallModal';
+import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
 import { readMuseWorkspaceFile } from '../museNative';
 import { nativeQuotaLabel } from '../nativeAgents';
@@ -110,6 +110,7 @@ export function ChatScreen({ route, navigation }: Props) {
     send,
     stop,
     markRead,
+    updateBot,
     threadById,
     loadTodos,
     loadNativeHistory,
@@ -117,6 +118,9 @@ export function ChatScreen({ route, navigation }: Props) {
     refresh,
     connection,
     setViewingThread,
+    musePromptsForAccount,
+    dismissMusePrompt,
+    refreshMusePrompts,
   } = useStore();
 
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -124,10 +128,11 @@ export function ChatScreen({ route, navigation }: Props) {
   const [codexSheetOpen, setCodexSheetOpen] = useState(false);
   const [codexSheetInitial, setCodexSheetInitial] = useState<CodexChat | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
-  const [museOfficialCallOpen, setMuseOfficialCallOpen] = useState(false);
   const [museSheetOpen, setMuseSheetOpen] = useState(false);
   const [museSheetTab, setMuseSheetTab] = useState<MuseWorkspaceTab>('artifacts');
   const [museInitialFile, setMuseInitialFile] = useState<MusePreviewFileInput | null>(null);
+  const [musePromptModalId, setMusePromptModalId] = useState<string | null>(null);
+  const seenMusePromptIdsRef = useRef<Set<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
@@ -216,6 +221,34 @@ export function ChatScreen({ route, navigation }: Props) {
   }, [thread?.typing, thread?.tool, thread?.toolHistory]);
 
   const activeTurns = thread ? (messages[thread.id] ?? []) : [];
+  const activeMusePrompts = (
+    thread?.kind === 'bot' &&
+    nativeHistoryProvider === 'muse' &&
+    nativeHistoryAccountId &&
+    typeof musePromptsForAccount === 'function'
+  )
+    ? musePromptsForAccount(nativeHistoryAccountId).filter(item => {
+        if ('sessionId' in item && item.sessionId && nativeHistorySessionId && nativeHistorySessionId !== 'muse:auto') {
+          return item.sessionId === nativeHistorySessionId;
+        }
+        return true;
+      })
+    : [];
+  const activeMusePrompt = activeMusePrompts[0] || null;
+  const openMusePrompt = musePromptModalId
+    ? activeMusePrompts.find(item => item.id === musePromptModalId) || null
+    : null;
+
+  useEffect(() => {
+    if (!focused || !activeMusePrompts.length) return;
+    const autoCandidate = activeMusePrompts.find(
+      item => (item.kind === 'credentials' || item.kind === 'approval' || item.kind === 'api_key') && !seenMusePromptIdsRef.current.has(item.id),
+    );
+    if (autoCandidate) {
+      seenMusePromptIdsRef.current.add(autoCandidate.id);
+      setMusePromptModalId(autoCandidate.id);
+    }
+  }, [activeMusePrompts, focused]);
 
   useEffect(() => {
     const typingNow = Boolean(thread?.typing);
@@ -473,7 +506,7 @@ export function ChatScreen({ route, navigation }: Props) {
           style={[
             styles.msg,
             sameNext && styles.msgCompact,
-            mine ? styles.msgUser : isGroup ? styles.msgGroup : styles.msgBot,
+            mine ? styles.msgUser : (isGroup || isMuseBot) ? styles.msgGroup : styles.msgBot,
           ]}
         >
           {isGroup && !mine && author ? (
@@ -485,9 +518,27 @@ export function ChatScreen({ route, navigation }: Props) {
                   shape={author.shape}
                   color={author.color}
                   provider={author.nativeBinding?.provider}
+                  accountId={author.nativeBinding?.accountId}
                   avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle}
                   size={24}
                   animated={liveFaces.has(message.id)}
+                  ringColor={C.bg}
+                />
+              </View>
+            )
+          ) : isMuseBot && !mine && bot && nativeBinding ? (
+            samePrev ? (
+              <View style={styles.msgAvatarSpacer} />
+            ) : (
+              <View style={styles.msgMuseAvatar}>
+                <BotAvatar
+                  shape={bot.shape}
+                  color={bot.color}
+                  provider="muse"
+                  accountId={nativeBinding.accountId}
+                  avatarStyle={bot.avatarStyle || nativeBinding.avatarStyle || 'muse-live'}
+                  size={24}
+                  animated={index === turns.length - 1}
                   ringColor={C.bg}
                 />
               </View>
@@ -630,6 +681,7 @@ export function ChatScreen({ route, navigation }: Props) {
                         shape={target.shape}
                         color={target.color}
                         provider={target.nativeBinding?.provider}
+                        accountId={target.nativeBinding?.accountId}
                         avatarStyle={target.avatarStyle || target.nativeBinding?.avatarStyle}
                         size={16}
                         animated={false}
@@ -669,9 +721,11 @@ export function ChatScreen({ route, navigation }: Props) {
     >
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.nav} testID="chat-header">
-          <Pressable style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
-            <BackIcon size={17} color={C.text} />
-          </Pressable>
+          <View style={styles.navLeftGroup}>
+            <Pressable style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
+              <BackIcon size={17} color={C.text} />
+            </Pressable>
+          </View>
 
           <View style={styles.navCenter}>
             <Pressable
@@ -688,6 +742,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   shape={bot?.shape}
                   color={bot?.color ?? '#8b5cf6'}
                   provider={nativeBinding?.provider}
+                  accountId={nativeBinding?.accountId}
                   avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
                   size={23}
                   animated
@@ -707,19 +762,21 @@ export function ChatScreen({ route, navigation }: Props) {
           <View style={styles.navRight}>
             {!isGroup ? (
               <View style={styles.navRightCapsule}>
-                {isMuseBot ? (
+                {isMuseBot && nativeBinding ? (
                   <>
                     <Pressable
-                      testID="chat-muse-call"
+                      testID="muse-drawer-btn"
                       style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
                       onPress={() => {
                         void Haptics.selectionAsync?.().catch(() => undefined);
-                        setVoiceCallOpen(true);
+                        setMuseInitialFile(null);
+                        setMuseSheetTab('artifacts');
+                        setMuseSheetOpen(true);
                       }}
                       accessibilityRole="button"
-                      accessibilityLabel={t('Muse 实时通话')}
+                      accessibilityLabel={t('Muse 工作台')}
                     >
-                      <VoiceWaveIcon size={16} color={C.text} />
+                      <GridIcon size={16} color={C.text} />
                     </Pressable>
                     <View style={styles.navCapsuleSep} />
                   </>
@@ -729,7 +786,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
                   onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
                   accessibilityRole="button"
-                  accessibilityLabel={t('远程电脑画面')}
+                  accessibilityLabel={isMuseBot ? t('Muse 云端浏览器') : t('远程电脑画面')}
                 >
                   <MonitorIcon size={16} color={C.text} />
                 </Pressable>
@@ -787,77 +844,6 @@ export function ChatScreen({ route, navigation }: Props) {
           </View>
         ) : null}
 
-        {isMuseBot && nativeBinding ? (
-          <View style={styles.codexBarWrap}>
-            <View testID="muse-workspace-bar" style={styles.codexBar}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('Muse 工作区与产物')}
-                onPress={() => {
-                  void Haptics.selectionAsync?.().catch(() => undefined);
-                  setMuseInitialFile(null);
-                  setMuseSheetTab('artifacts');
-                  setMuseSheetOpen(true);
-                }}
-                style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }, pressed && styles.navPressed]}
-              >
-                <View style={styles.museBarIcon}>
-                  <FolderIcon size={14} color={C.blue} />
-                </View>
-                <View style={styles.codexBarCopy}>
-                  <Text style={styles.codexBarTitle} numberOfLines={1}>
-                    {t('Muse 工作区与产物')}
-                  </Text>
-                  <Text style={styles.codexBarSub} numberOfLines={1}>
-                    {nativeQuotaLabel(nativeBinding.quota) || nativeBinding.accountEmail || nativeBinding.accountName || t('查看文件、产物、分会话与定时')}
-                  </Text>
-                </View>
-              </Pressable>
-              <View style={styles.museQuickPills}>
-                <Pressable
-                  testID="muse-bar-artifacts"
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void Haptics.selectionAsync?.().catch(() => undefined);
-                    setMuseInitialFile(null);
-                    setMuseSheetTab('artifacts');
-                    setMuseSheetOpen(true);
-                  }}
-                  style={({ pressed }) => [styles.museQuickPill, pressed && styles.navPressed]}
-                >
-                  <Text style={styles.museQuickPillText}>{t('产物')}</Text>
-                </Pressable>
-                <Pressable
-                  testID="muse-bar-files"
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void Haptics.selectionAsync?.().catch(() => undefined);
-                    setMuseInitialFile(null);
-                    setMuseSheetTab('files');
-                    setMuseSheetOpen(true);
-                  }}
-                  style={({ pressed }) => [styles.museQuickPill, pressed && styles.navPressed]}
-                >
-                  <Text style={styles.museQuickPillText}>{t('文件')}</Text>
-                </Pressable>
-                <Pressable
-                  testID="muse-bar-more"
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void Haptics.selectionAsync?.().catch(() => undefined);
-                    setMuseInitialFile(null);
-                    setMuseSheetTab('more');
-                    setMuseSheetOpen(true);
-                  }}
-                  style={({ pressed }) => [styles.museQuickPill, pressed && styles.navPressed]}
-                >
-                  <Text style={styles.museQuickPillText}>{t('更多')}</Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        ) : null}
-
         <View style={styles.bodyStage}>
         <ScrollView
           ref={scroll}
@@ -909,14 +895,18 @@ export function ChatScreen({ route, navigation }: Props) {
                   accessibilityRole="button"
                   accessibilityLabel={thread.name}
                   hitSlop={8}
-                  style={({ pressed }) => [styles.emptyHeroStage, pressed && styles.emptyHeroStagePressed]}
+                  style={({ pressed }) => [
+                    isMuseBot ? styles.museHeroOrb : styles.emptyHeroStage,
+                    pressed && styles.emptyHeroStagePressed,
+                  ]}
                 >
                   <BotAvatar
                     shape={bot?.shape}
                     color={bot?.color ?? '#8b5cf6'}
                     provider={nativeBinding?.provider}
+                    accountId={nativeBinding?.accountId}
                     avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
-                    size={66}
+                    size={isMuseBot ? 86 : 66}
                     animated
                     active={thread.typing}
                     reactionKey={avatarReaction}
@@ -927,15 +917,51 @@ export function ChatScreen({ route, navigation }: Props) {
               <Text style={styles.emptyTitle}>{thread.name}</Text>
               {nativeBinding ? (
                 <Text style={styles.emptySub}>
-                  {t('手机独立直连')} · {nativeBinding.accountEmail || (nativeBinding.provider === 'cue' ? 'cue.im' : 'muse.ai')}
+                  {isMuseBot
+                    ? (nativeQuotaLabel(nativeBinding.quota) || nativeBinding.accountEmail || 'muse.ai')
+                    : `${t('手机独立直连')} · ${nativeBinding.accountEmail || 'cue.im'}`}
                 </Text>
+              ) : null}
+              {isMuseBot ? (
+                <View style={styles.museHeroActions}>
+                  {bot && (bot.avatarStyle || nativeBinding?.avatarStyle) !== 'muse-live' ? (
+                    <Pressable
+                      testID="muse-enable-live-avatar"
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void Haptics.selectionAsync?.().catch(() => undefined);
+                        if (typeof updateBot === 'function') {
+                          void updateBot(bot.id, { avatarStyle: 'muse-live' });
+                        }
+                      }}
+                      style={({ pressed }) => [styles.museEnableLivePill, pressed && styles.navPressed]}
+                    >
+                      <Text style={styles.museEnableLiveText}>{t('切换为 Muse 会动卡通形象')}</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    testID="muse-open-hub-pill"
+                    accessibilityRole="button"
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      setMuseInitialFile(null);
+                      setMuseSheetTab('artifacts');
+                      setMuseSheetOpen(true);
+                    }}
+                    style={({ pressed }) => [styles.museHeroHubPill, pressed && styles.navPressed]}
+                  >
+                    <Text style={styles.museHeroHubPillText}>{t('点子 · 产物 · 定时')}</Text>
+                  </Pressable>
+                </View>
               ) : null}
               <Text style={styles.empty}>
                 {bot?.capabilities?.includes('codex-supervisor')
                   ? t('告诉我需要监督的 Codex 会话和目标，我会持续跟进、自动续做并检查工作。')
-                  : nativeBinding
-                    ? t('已绑定手机独立原生会话，直接发送任务即可开始协作。')
-                    : t("还没有消息，发送第一条消息开始聊天。智能体的记忆保存在服务器上。")}
+                  : isMuseBot
+                    ? t('直接开始对话，或通过左上角菜单打开 Muse 产物、文件、点子与定时任务。')
+                    : nativeBinding
+                      ? t('已绑定手机独立原生会话，直接发送任务即可开始协作。')
+                      : t("还没有消息，发送第一条消息开始聊天。智能体的记忆保存在服务器上。")}
               </Text>
               <View style={styles.starterList}>
                 {starterPrompts.map((promptText) => (
@@ -1022,6 +1048,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   shape={bot?.shape ?? 'capsule'}
                   color={bot?.color ?? '#4f9d8f'}
                   provider={nativeBinding?.provider}
+                  accountId={nativeBinding?.accountId}
                   avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
                   size={18}
                   animated
@@ -1075,6 +1102,44 @@ export function ChatScreen({ route, navigation }: Props) {
         </View>
 
         {!isGroup ? <TaskDock todos={thread.todos} running={!!thread.typing} /> : null}
+        {isMuseBot && activeMusePrompt ? (
+          <View testID="muse-prompt-banner" style={styles.musePromptBanner}>
+            <Pressable
+              style={styles.musePromptBannerMain}
+              onPress={() => setMusePromptModalId(activeMusePrompt.id)}
+            >
+              <ShieldIcon size={16} color={C.blue} />
+              <View style={styles.musePromptBannerTextWrap}>
+                <Text style={styles.musePromptBannerTitle} numberOfLines={1}>
+                  {activeMusePrompt.kind === 'options' ? (activeMusePrompt.title || t('Muse 需要你的选择')) : activeMusePrompt.title}
+                </Text>
+                <Text style={styles.musePromptBannerSub} numberOfLines={1}>
+                  {activeMusePrompt.kind === 'credentials'
+                    ? t('Muse 请求安全输入密码或验证码 · 点击填写')
+                    : activeMusePrompt.kind === 'approval'
+                      ? t('Muse 请求确认操作或关联凭证 · 点击处理')
+                      : t('Muse 等待你的操作确认 · 点击打开')}
+                </Text>
+              </View>
+            </Pressable>
+            <Pressable
+              onPress={() => setMusePromptModalId(activeMusePrompt.id)}
+              style={styles.musePromptActionBtn}
+            >
+              <Text style={styles.musePromptActionText}>{t('处理')}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                if (nativeBinding?.accountId) dismissMusePrompt?.(nativeBinding.accountId, activeMusePrompt.id);
+                if (musePromptModalId === activeMusePrompt.id) setMusePromptModalId(null);
+              }}
+              accessibilityLabel={t('关闭')}
+              style={styles.musePromptCloseBtn}
+            >
+              <CloseIcon size={12} />
+            </Pressable>
+          </View>
+        ) : null}
         <Composer
           thread={thread}
           bots={bots}
@@ -1083,38 +1148,37 @@ export function ChatScreen({ route, navigation }: Props) {
           replyTarget={replyTarget}
           onClearReply={() => setReplyTarget(null)}
           onStartVoiceCall={() => setVoiceCallOpen(true)}
+          isMuse={isMuseBot}
         />
       </View>
 
       <VoiceCallModal
         visible={voiceCallOpen}
         onClose={() => setVoiceCallOpen(false)}
+        onCallEnded={() => {
+          if (isMuseBot && nativeBinding?.accountId) {
+            void loadNativeHistory(threadId).catch(() => undefined);
+          }
+        }}
         thread={thread}
         bot={bot}
         messages={turns}
         onSend={text => delivery({ text })}
         onStop={() => stop(thread.id)}
-        onSwitchMuseOfficialCall={
-          isMuseBot
-            ? () => {
-                setVoiceCallOpen(false);
-                setTimeout(() => setMuseOfficialCallOpen(true), 120);
-              }
-            : undefined
-        }
       />
 
       {isMuseBot && nativeBinding ? (
-        <MuseVoiceCallModal
-          visible={museOfficialCallOpen}
-          onClose={() => setMuseOfficialCallOpen(false)}
-          onFallbackLocalVoice={() => {
-            setMuseOfficialCallOpen(false);
-            setTimeout(() => setVoiceCallOpen(true), 120);
+        <MusePromptModal
+          visible={Boolean(openMusePrompt)}
+          prompt={openMusePrompt}
+          onClose={() => setMusePromptModalId(null)}
+          onCompleted={promptId => {
+            setMusePromptModalId(null);
+            dismissMusePrompt?.(nativeBinding.accountId, promptId);
+            void loadNativeHistory(threadId).catch(() => undefined);
+            void refreshMusePrompts?.(nativeBinding.accountId).catch(() => undefined);
           }}
-          accountId={nativeBinding.accountId}
-          sessionId={nativeBinding.sessionId}
-          botName={thread.name}
+          onSendPrompt={promptText => delivery({ text: promptText })}
         />
       ) : null}
 
@@ -1282,6 +1346,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
     paddingVertical: 10,
     backgroundColor: C.bg,
   },
+  navLeftGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
   navIcon: {
     width: 40, height: 40, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderRadius: 20,
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
@@ -1423,6 +1493,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   msgBot: { alignItems: 'flex-start' },
   msgGroup: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
   msgAvatar: { marginTop: 20 },
+  msgMuseAvatar: { marginTop: 4 },
   msgAvatarSpacer: { width: 24 },
   notice: { alignItems: 'center', paddingHorizontal: 18, paddingVertical: 5 },
   noticeText: { color: C.text2, fontSize: 12, lineHeight: 18, textAlign: 'center' },
@@ -1597,16 +1668,49 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'center',
     backgroundColor: C.field,
   },
-  museQuickPills: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
-  museQuickPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 99,
-    backgroundColor: C.field,
+  museHeroOrb: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
+    boxShadow: '0px 8px 24px rgba(15,23,42,0.06)',
   },
-  museQuickPillText: { color: C.text, fontSize: 11, fontWeight: '600' },
+  museHeroActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  museHeroHubPill: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  museHeroHubPillText: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  museEnableLivePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: '#2563eb16',
+    borderWidth: 1,
+    borderColor: '#2563eb44',
+  },
+  museEnableLiveText: {
+    color: '#2563eb',
+    fontSize: 12,
+    fontWeight: '700',
+  },
   artifactRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1626,6 +1730,52 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderColor: C.line,
   },
   artifactChipText: { color: C.text, fontSize: 11.5, fontWeight: '600', maxWidth: 190 },
+  musePromptBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 14,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.blue,
+  },
+  musePromptBannerMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  musePromptBannerTextWrap: {
+    flex: 1,
+  },
+  musePromptBannerTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: C.text,
+  },
+  musePromptBannerSub: {
+    fontSize: 11.5,
+    color: C.text2,
+    marginTop: 1,
+  },
+  musePromptActionBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 9,
+    backgroundColor: C.blue,
+  },
+  musePromptActionText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  musePromptCloseBtn: {
+    padding: 4,
+  },
 }), false);
 /** Friendly label for the tool or live status a bot is running, without raw MCP names. */
 function toolLabel(tool: string): string {

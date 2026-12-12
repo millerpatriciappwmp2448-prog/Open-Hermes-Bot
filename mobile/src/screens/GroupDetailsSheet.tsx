@@ -153,7 +153,7 @@ export function GroupDetailsSheet({
             {editing === 'name' ? <TextInput accessibilityLabel={t('群组名称')} value={name} onChangeText={setName}
               maxLength={80} editable={!busy} keyboardAppearance={scheme} placeholderTextColor={C.text2} style={styles.input} />
               : <View style={styles.card}>{[
-                ...bots.filter(bot => !bot.nativeBinding).map(bot => ({ id: bot.id, name: bot.name, shape: bot.shape, color: bot.color, provider: undefined as 'cue' | 'muse' | undefined, avatarStyle: undefined as 'bloub' | 'brand' | undefined, meta: bot.tag || bot.role })),
+                ...bots.filter(bot => !bot.nativeBinding).map(bot => ({ id: bot.id, name: bot.name, shape: bot.shape, color: bot.color, provider: undefined as 'cue' | 'muse' | undefined, avatarStyle: undefined as 'bloub' | 'brand' | 'muse-live' | undefined, meta: bot.tag || bot.role })),
                 ...nativeAgents.filter(agent => hasNativeSession(agent) || memberIds.includes(agent.id)).map(agent => ({ id: agent.id, name: agent.name, shape: agent.avatarShape || 'cercle' as const, color: agent.avatarColor || '#8b5cf6', provider: agent.provider, avatarStyle: agent.avatarStyle, meta: `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}${!hasNativeSession(agent) ? ` · ${t('会话不可用，无法重新加入')}` : ''}` })),
               ].map((bot, index) => {
                 const checked = selected.includes(bot.id);
@@ -196,7 +196,7 @@ export function GroupDetailsSheet({
 
             <Text style={styles.label}>{t("成员")}</Text>
             <View style={styles.card}>
-                {[...members.map(bot => ({ id: bot!.id, name: bot!.name, shape: bot!.shape, color: bot!.color, provider: undefined as 'cue' | 'muse' | undefined, avatarStyle: undefined as 'bloub' | 'brand' | undefined, meta: bot!.tag || bot!.role })), ...(thread?.nativeMembers || []).map(agent => ({ id: agent.id, name: agent.name, shape: agent.avatarShape || 'cercle' as const, color: agent.avatarColor || '#8b5cf6', provider: agent.provider, avatarStyle: agent.avatarStyle, meta: `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}` }))].map((bot, index) => (
+                {[...members.map(bot => ({ id: bot!.id, name: bot!.name, shape: bot!.shape, color: bot!.color, provider: undefined as 'cue' | 'muse' | undefined, avatarStyle: undefined as 'bloub' | 'brand' | 'muse-live' | undefined, meta: bot!.tag || bot!.role })), ...(thread?.nativeMembers || []).map(agent => ({ id: agent.id, name: agent.name, shape: agent.avatarShape || 'cercle' as const, color: agent.avatarColor || '#8b5cf6', provider: agent.provider, avatarStyle: agent.avatarStyle, meta: `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}` }))].map((bot, index) => (
                 <Pressable
                   key={bot.id}
                   accessibilityRole="button"

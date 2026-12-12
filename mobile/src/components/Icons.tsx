@@ -63,6 +63,16 @@ export function MoreIcon({ size = 18, color: customColor }: IconProps) {
   );
 }
 
+export function MenuIcon({ size = 18, color: customColor }: IconProps) {
+  const { INK } = useTheme();
+  const color = customColor ?? INK.quiet;
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(color, 1.9)}>
+      <Path d="M4.5 7h15M4.5 12h15M4.5 17h15" />
+    </Svg>
+  );
+}
+
 export function ChevronIcon({ size = 13, color: customColor }: IconProps) {
   const { INK } = useTheme();
   const color = customColor ?? INK.quiet;
@@ -361,6 +371,86 @@ export function HangUpIcon({ size = 20, color: customColor }: IconProps) {
     <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.bg, 2.1)}>
       <Path d="M3.5 14.5c4.8-4.2 12.2-4.2 17 0" />
       <Path d="M5.5 14.5v2.2a1.5 1.5 0 0 1-1.5 1.5H3.2M18.5 14.5v2.2a1.5 1.5 0 0 0 1.5 1.5h.8" />
+    </Svg>
+  );
+}
+
+export function PhoneIcon({ size = 17, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.8)}>
+      <Path d="M21.2 16.6v2.7a1.9 1.9 0 0 1-2.08 1.9 18.6 18.6 0 0 1-8.1-2.88 18.3 18.3 0 0 1-5.64-5.64 18.6 18.6 0 0 1-2.88-8.14A1.9 1.9 0 0 1 4.4 2.5h2.7a1.9 1.9 0 0 1 1.9 1.63c.12.9.34 1.79.66 2.64a1.9 1.9 0 0 1-.43 2l-1.15 1.15a15 15 0 0 0 5.64 5.64l1.15-1.15a1.9 1.9 0 0 1 2-.43c.85.32 1.74.54 2.64.66a1.9 1.9 0 0 1 1.69 1.96Z" />
+    </Svg>
+  );
+}
+
+export function GridIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  const s = stroke(customColor ?? C.text, 1.75);
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...s}>
+      <Rect x="3.8" y="3.8" width="6.8" height="6.8" rx="1.6" />
+      <Rect x="13.4" y="3.8" width="6.8" height="6.8" rx="1.6" />
+      <Rect x="3.8" y="13.4" width="6.8" height="6.8" rx="1.6" />
+      <Rect x="13.4" y="13.4" width="6.8" height="6.8" rx="1.6" />
+    </Svg>
+  );
+}
+
+export function ChatBubbleIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="M20.2 11.6a8 8 0 0 1-.86 3.63 8.1 8.1 0 0 1-7.24 4.47 8 8 0 0 1-3.63-.86L3.8 20.2l1.36-4.67a8 8 0 0 1-.86-3.63 8.1 8.1 0 0 1 4.47-7.24 8 8 0 0 1 3.63-.86h.5a8.08 8.08 0 0 1 7.3 7.3v.5Z" />
+    </Svg>
+  );
+}
+
+export function LightbulbIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="M9 18h6M10 21h4M15.2 14.2c.9-.85 1.8-2.05 1.8-4.2a5 5 0 1 0-10 0c0 2.15.9 3.35 1.8 4.2.5.48.9 1.15 1 1.8h4.4c.1-.65.5-1.32 1-1.8Z" />
+    </Svg>
+  );
+}
+
+export function SparklesIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="m12 3 1.7 4.7L18.4 9.4l-4.7 1.7L12 15.8l-1.7-4.7L5.6 9.4l4.7-1.7L12 3Z" />
+      <Path d="M18.5 16v3.5M16.75 17.75h3.5" />
+    </Svg>
+  );
+}
+
+export function ClockIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Circle cx="12" cy="12" r="8.5" />
+      <Path d="M12 7.5V12l3 2" />
+    </Svg>
+  );
+}
+
+export function ShieldIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Path d="M12 3.2 5 6.2v5.4c0 4.6 3 8.4 7 9.6 4-1.2 7-5 7-9.6V6.2L12 3.2Z" />
+      <Path d="m9.2 12.2 2 2 3.8-4" />
+    </Svg>
+  );
+}
+
+export function KeyboardIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.75)}>
+      <Rect x="2.8" y="5.5" width="18.4" height="13" rx="2.4" />
+      <Path d="M6.8 9.5h1M10.2 9.5h1M13.6 9.5h1M16.8 9.5h.4M7.2 14.5h9.6" />
     </Svg>
   );
 }

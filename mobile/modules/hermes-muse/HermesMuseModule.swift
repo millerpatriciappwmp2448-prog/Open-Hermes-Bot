@@ -85,12 +85,31 @@ private enum MuseWebsiteDataStoreRegistry {
   }
 }
 
+private final class WeakMuseBrowserScriptHandler: NSObject, WKScriptMessageHandler {
+  weak var target: MuseAccountWebView?
+
+  init(_ target: MuseAccountWebView) {
+    self.target = target
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard let dict = message.body as? [String: Any],
+          let data = try? JSONSerialization.data(withJSONObject: dict) else {
+      return
+    }
+    Task { @MainActor [weak target = self.target] in
+      target?.handleBrowserScriptData(data)
+    }
+  }
+}
+
 private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   let onNavigation = EventDispatcher()
   let onOpenWindow = EventDispatcher()
   let onProgress = EventDispatcher()
   let onError = EventDispatcher()
   let onLoadEnd = EventDispatcher()
+  let onBrowserState = EventDispatcher()
   var storeId = ""
   var sourceUrl = ""
   var allowedHosts: [String] = []
@@ -100,6 +119,9 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   var closePopupSignal = 0
   var voiceMode = false
   var autoClickVoice = false
+  var browserMode = false
+  var browserTaskId = ""
+  var focusViewport = true
   private var loadedStoreId = ""
   private var requestedSourceUrl = ""
   private var webView: WKWebView?
@@ -112,9 +134,23 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   private var lastForwardSignal = 0
   private var lastReloadSignal = 0
   private var lastClosePopupSignal = 0
+  private var lastFocusViewport = true
+  private var lastBrowserTaskId = ""
   private var voiceSessionActive = false
   private var voicePermissionPending = false
   private var didAttemptAutoClickVoice = false
+  private var browserScriptRegistered = false
+
+  deinit {
+    if browserScriptRegistered {
+      webView?.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
+    }
+  }
+
+  func handleBrowserScriptData(_ data: Data) {
+    guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    onBrowserState(dict)
+  }
 
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
@@ -158,7 +194,7 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   }
 
   @MainActor
-  private static func safariUserAgent() -> String {
+  fileprivate static func safariUserAgent() -> String {
     let parts = UIDevice.current.systemVersion.split(separator: ".")
     let major = parts.first.map(String.init) ?? "18"
     let minor = parts.count > 1 ? String(parts[1]) : "0"
@@ -205,6 +241,10 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       progressObservation?.invalidate()
       loadingObservation?.invalidate()
       urlObservation?.invalidate()
+      if browserScriptRegistered {
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
+        browserScriptRegistered = false
+      }
       webView?.stopLoading()
       webView?.removeFromSuperview()
       let configuration = WKWebViewConfiguration()
@@ -214,6 +254,10 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       configuration.mediaTypesRequiringUserActionForPlayback = []
+      if browserMode {
+        configuration.userContentController.add(WeakMuseBrowserScriptHandler(self), name: "museBrowserBridge")
+        browserScriptRegistered = true
+      }
       let next = WKWebView(frame: bounds, configuration: configuration)
       if #available(iOS 16.4, *) { next.isInspectable = true }
       next.customUserAgent = Self.safariUserAgent()
@@ -235,6 +279,8 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       lastForwardSignal = forwardSignal
       lastReloadSignal = reloadSignal
       lastClosePopupSignal = closePopupSignal
+      lastFocusViewport = focusViewport
+      lastBrowserTaskId = browserTaskId
       observe(next)
       if let url = URL(string: sourceUrl) { next.load(URLRequest(url: url)) }
       return
@@ -255,10 +301,103 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
       lastClosePopupSignal = closePopupSignal
       closeActivePopup()
     }
+    if browserMode, (lastFocusViewport != focusViewport || lastBrowserTaskId != browserTaskId), let activeWebView = webView {
+      lastFocusViewport = focusViewport
+      lastBrowserTaskId = browserTaskId
+      injectBrowserViewportScript(on: activeWebView)
+    }
     guard requestedSourceUrl != sourceUrl, let url = URL(string: sourceUrl) else { return }
     requestedSourceUrl = sourceUrl
     didAttemptAutoClickVoice = false
     webView?.load(URLRequest(url: url))
+  }
+
+  private func injectBrowserViewportScript(on targetWebView: WKWebView) {
+    guard browserMode else { return }
+    let focusFlag = focusViewport ? "true" : "false"
+    let taskJson = (try? String(data: JSONSerialization.data(withJSONObject: [browserTaskId]), encoding: .utf8)) ?? "[\"\"]"
+    let script = """
+    (function(){
+      var focus = \(focusFlag);
+      var taskIds = \(taskJson);
+      var wantedTaskId = (taskIds && taskIds[0]) ? String(taskIds[0]) : '';
+      if (!document.getElementById('__hermes_muse_browser_style')) {
+        var st = document.createElement('style');
+        st.id = '__hermes_muse_browser_style';
+        st.textContent = '.__hermes_muse_browser_focus { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; z-index: 2147483640 !important; background: #000 !important; object-fit: contain !important; border-radius: 0 !important; }';
+        (document.head || document.documentElement).appendChild(st);
+      }
+      function isAvatarMedia(el) {
+        if (!el) return false;
+        return Boolean(el.closest && el.closest('.hatch-muse-charm-media, .hatch-muse-charm-view'));
+      }
+      function findBrowserMedia() {
+        var selectors = [
+          '[data-browser-task-id]' + (wantedTaskId ? '[data-browser-task-id="' + wantedTaskId.replace(/"/g, '\\"') + '"]' : ''),
+          '.hatch-browser-viewer',
+          '[class*="browser-viewer"]',
+          '[class*="browserViewer"]',
+          '[class*="takeover"]',
+          '[class*="browser-task"] video',
+          '[class*="browser_task"] video',
+          'video',
+          'canvas'
+        ];
+        for (var i = 0; i < selectors.length; i++) {
+          var list = document.querySelectorAll(selectors[i]);
+          for (var j = 0; j < list.length; j++) {
+            var el = list[j];
+            if (isAvatarMedia(el)) continue;
+            var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if (!rect || (rect.width >= 180 && rect.height >= 100) || (el.tagName === 'VIDEO' && el.videoWidth > 160)) {
+              var media = (el.tagName === 'VIDEO' || el.tagName === 'CANVAS') ? el : (el.querySelector('video, canvas') || el);
+              if (media && !isAvatarMedia(media)) return media;
+            }
+          }
+        }
+        return null;
+      }
+      function tryExpandCard() {
+        if (window.__hermesMuseExpandedOnce) return;
+        var buttons = document.querySelectorAll('button,[role="button"]');
+        for (var i = 0; i < buttons.length; i++) {
+          var btn = buttons[i];
+          var label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.innerText || '')).trim().toLowerCase();
+          if (/^(watch|live|view browser|open browser|take over|takeover|接管|查看浏览器|实时画面)$/.test(label)) {
+            window.__hermesMuseExpandedOnce = true;
+            btn.click();
+            return;
+          }
+        }
+      }
+      function syncViewport() {
+        document.querySelectorAll('.__hermes_muse_browser_focus').forEach(function(n){ n.classList.remove('__hermes_muse_browser_focus'); });
+        var target = findBrowserMedia();
+        if (!target) {
+          tryExpandCard();
+          target = findBrowserMedia();
+        }
+        if (focus && target) {
+          target.classList.add('__hermes_muse_browser_focus');
+        }
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.museBrowserBridge) {
+          window.webkit.messageHandlers.museBrowserBridge.postMessage({
+            state: target ? 'streaming' : 'idle',
+            hasVideo: Boolean(target),
+            title: String(document.title || '')
+          });
+        }
+      }
+      window.__hermesMuseBrowserSync = syncViewport;
+      if (!window.__hermesMuseBrowserTimer) {
+        window.__hermesMuseBrowserTimer = setInterval(function(){
+          if (typeof window.__hermesMuseBrowserSync === 'function') window.__hermesMuseBrowserSync();
+        }, 1200);
+      }
+      syncViewport();
+    })();
+    """
+    targetWebView.evaluateJavaScript(script, completionHandler: nil)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -368,6 +507,9 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView)
     onLoadEnd([:])
+    if browserMode, webView == self.webView {
+      injectBrowserViewportScript(on: webView)
+    }
     if voiceMode, autoClickVoice, !didAttemptAutoClickVoice,
        let host = webView.url?.host?.lowercased(), host.contains("muse") {
       didAttemptAutoClickVoice = true
@@ -453,6 +595,197 @@ private final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDele
   }
 }
 
+private enum MuseAvatarResourceLoader {
+  private static func resourceBundle() -> Bundle? {
+    let moduleBundle = Bundle(for: HermesMuseModule.self)
+    if let url = moduleBundle.url(forResource: "HermesMuseResources", withExtension: "bundle"),
+       let bundle = Bundle(url: url) {
+      return bundle
+    }
+    if let url = Bundle.main.url(forResource: "HermesMuseResources", withExtension: "bundle"),
+       let bundle = Bundle(url: url) {
+      return bundle
+    }
+    return nil
+  }
+
+  static func defaultVideoURL() -> URL? {
+    if let url = resourceBundle()?.url(forResource: "default-avatar", withExtension: "mp4") {
+      return url
+    }
+    if let url = Bundle(for: HermesMuseModule.self).url(forResource: "default-avatar", withExtension: "mp4") {
+      return url
+    }
+    return Bundle.main.url(forResource: "default-avatar", withExtension: "mp4")
+  }
+
+  static func defaultPosterImage() -> UIImage? {
+    if let bundle = resourceBundle(),
+       let path = bundle.path(forResource: "default-avatar", ofType: "jpg"),
+       let img = UIImage(contentsOfFile: path) {
+      return img
+    }
+    if let path = Bundle(for: HermesMuseModule.self).path(forResource: "default-avatar", ofType: "jpg"),
+       let img = UIImage(contentsOfFile: path) {
+      return img
+    }
+    return UIImage(named: "default-avatar.jpg")
+  }
+}
+
+private final class MuseAvatarVideoView: ExpoView {
+  var videoUri: String = ""
+  var posterUri: String = ""
+  var playing: Bool = true
+  var cornerRadius: Double = 0
+
+  private final class ObserverBag: @unchecked Sendable {
+    var tokens: [NSObjectProtocol] = []
+    deinit {
+      for token in tokens {
+        NotificationCenter.default.removeObserver(token)
+      }
+    }
+  }
+
+  private let posterView = UIImageView()
+  private let observerBag = ObserverBag()
+  private var playerLayer: AVPlayerLayer?
+  private var queuePlayer: AVQueuePlayer?
+  private var playerLooper: AVPlayerLooper?
+  private var loadedVideoKey = ""
+  private var loadedPosterKey = ""
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    clipsToBounds = true
+    backgroundColor = .clear
+    posterView.contentMode = .scaleAspectFill
+    posterView.clipsToBounds = true
+    addSubview(posterView)
+
+    let fg = NotificationCenter.default.addObserver(
+      forName: UIApplication.willEnterForegroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, self.playing, self.window != nil else { return }
+        self.queuePlayer?.play()
+      }
+    }
+    let bg = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.queuePlayer?.pause()
+      }
+    }
+    observerBag.tokens = [fg, bg]
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    posterView.frame = bounds
+    playerLayer?.frame = bounds
+    if cornerRadius > 0 {
+      layer.cornerRadius = CGFloat(cornerRadius)
+    } else {
+      layer.cornerRadius = 0
+    }
+  }
+
+  override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    if newWindow == nil {
+      queuePlayer?.pause()
+    } else if playing {
+      queuePlayer?.play()
+    }
+  }
+
+  private func resolvePosterImage() -> UIImage? {
+    let clean = posterUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !clean.isEmpty {
+      if let url = URL(string: clean), url.isFileURL,
+         let img = UIImage(contentsOfFile: url.path) {
+        return img
+      }
+      if clean.hasPrefix("data:image/"),
+         let comma = clean.firstIndex(of: ","),
+         let data = Data(base64Encoded: String(clean[clean.index(after: comma)...])),
+         let img = UIImage(data: data) {
+        return img
+      }
+    }
+    return MuseAvatarResourceLoader.defaultPosterImage()
+  }
+
+  private func resolveVideoURL() -> URL? {
+    let clean = videoUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !clean.isEmpty,
+       let url = URL(string: clean),
+       url.isFileURL,
+       FileManager.default.fileExists(atPath: url.path) {
+      return url
+    }
+    return MuseAvatarResourceLoader.defaultVideoURL()
+  }
+
+  private func tearDownPlayer() {
+    queuePlayer?.pause()
+    playerLooper?.disableLooping()
+    playerLooper = nil
+    playerLayer?.removeFromSuperlayer()
+    playerLayer = nil
+    queuePlayer = nil
+    loadedVideoKey = ""
+  }
+
+  func update() {
+    let posterKey = posterUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    if loadedPosterKey != posterKey || posterView.image == nil {
+      loadedPosterKey = posterKey
+      posterView.image = resolvePosterImage()
+    }
+    layer.cornerRadius = cornerRadius > 0 ? CGFloat(cornerRadius) : 0
+    clipsToBounds = true
+
+    guard let resolvedURL = resolveVideoURL() else {
+      tearDownPlayer()
+      return
+    }
+    let nextKey = resolvedURL.absoluteString
+    if loadedVideoKey != nextKey || queuePlayer == nil {
+      tearDownPlayer()
+      loadedVideoKey = nextKey
+      let asset = AVURLAsset(url: resolvedURL)
+      let item = AVPlayerItem(asset: asset)
+      let player = AVQueuePlayer()
+      player.isMuted = true
+      player.volume = 0
+      player.preventsDisplaySleepDuringVideoPlayback = false
+      player.automaticallyWaitsToMinimizeStalling = false
+      player.audiovisualBackgroundPlaybackPolicy = .pauses
+      let looper = AVPlayerLooper(player: player, templateItem: item)
+      let layer = AVPlayerLayer(player: player)
+      layer.videoGravity = .resizeAspectFill
+      layer.frame = bounds
+      self.layer.addSublayer(layer)
+      self.playerLayer = layer
+      self.queuePlayer = player
+      self.playerLooper = looper
+    }
+    if playing && window != nil {
+      queuePlayer?.play()
+    } else {
+      queuePlayer?.pause()
+    }
+  }
+}
+
 private actor MuseCookieMutationGate {
   private var isLocked = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -490,48 +823,929 @@ private struct MuseGatewayTicket: Sendable {
   let expiresAt: Date
 }
 
+private final class MuseVoiceUtterance: AVSpeechUtterance {
+  let utteranceId: String
+
+  init(utteranceId: String, text: String) {
+    self.utteranceId = utteranceId
+    super.init(string: text)
+  }
+
+  required init?(coder: NSCoder) {
+    self.utteranceId = ""
+    super.init(coder: coder)
+  }
+}
+
+@MainActor
+private final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
+  static let shared = MuseVoiceSpeaker()
+  private let synthesizer = AVSpeechSynthesizer()
+  private var audioPlayer: AVAudioPlayer?
+  private var activePlayerUtteranceId = ""
+  var onEvent: (([String: Any]) -> Void)?
+
+  private override init() {
+    super.init()
+    synthesizer.usesApplicationAudioSession = true
+    synthesizer.delegate = self
+  }
+
+  private static func hasExternalOutputRoute(_ session: AVAudioSession) -> Bool {
+    let externalTypes: Set<AVAudioSession.Port> = [
+      .bluetoothA2DP,
+      .bluetoothHFP,
+      .bluetoothLE,
+      .headphones,
+      .airPlay,
+      .carAudio,
+      .usbAudio,
+    ]
+    return session.currentRoute.outputs.contains { externalTypes.contains($0.portType) }
+  }
+
+  private func stopAudioPlayerIfNeeded() {
+    if let player = audioPlayer {
+      player.stop()
+      audioPlayer = nil
+    }
+    if !activePlayerUtteranceId.isEmpty {
+      let stoppedId = activePlayerUtteranceId
+      activePlayerUtteranceId = ""
+      onEvent?(["utteranceId": stoppedId, "status": "stopped"])
+    }
+  }
+
+  func prepareAudioSession(mode: String, loudspeaker: Bool) {
+    let session = AVAudioSession.sharedInstance()
+    if mode == "idle" {
+      synthesizer.stopSpeaking(at: .immediate)
+      stopAudioPlayerIfNeeded()
+      try? session.overrideOutputAudioPort(.none)
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      return
+    }
+    if mode == "record" {
+      synthesizer.stopSpeaking(at: .immediate)
+      stopAudioPlayerIfNeeded()
+      try? session.overrideOutputAudioPort(.none)
+      try? session.setCategory(
+        .playAndRecord,
+        mode: .voiceChat,
+        options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
+      )
+      try? session.setActive(true)
+      return
+    }
+    try? session.setCategory(
+      .playAndRecord,
+      mode: .spokenAudio,
+      options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
+    )
+    try? session.setActive(true)
+    if loudspeaker && !Self.hasExternalOutputRoute(session) {
+      try? session.overrideOutputAudioPort(.speaker)
+    } else {
+      try? session.overrideOutputAudioPort(.none)
+    }
+  }
+
+  private static func qualityRank(_ voice: AVSpeechSynthesisVoice) -> Int {
+    if #available(iOS 16.0, *), voice.quality == .premium {
+      return 3
+    }
+    if voice.quality == .enhanced {
+      return 2
+    }
+    return 1
+  }
+
+  private static func pickBestVoice(for language: String) -> AVSpeechSynthesisVoice? {
+    let cleanLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lowerLang = cleanLang.lowercased()
+    let prefix = String(lowerLang.split(separator: "-").first ?? Substring(lowerLang))
+    let candidates = AVSpeechSynthesisVoice.speechVoices().filter { voice in
+      let vLower = voice.language.lowercased()
+      return vLower == lowerLang || (!prefix.isEmpty && (vLower.hasPrefix("\(prefix)-") || vLower == prefix))
+    }
+    if let best = candidates.max(by: { lhs, rhs in
+      let lRank = qualityRank(lhs)
+      let rRank = qualityRank(rhs)
+      if lRank != rRank { return lRank < rRank }
+      let lExact = lhs.language.lowercased() == lowerLang ? 1 : 0
+      let rExact = rhs.language.lowercased() == lowerLang ? 1 : 0
+      return lExact < rExact
+    }) {
+      return best
+    }
+    return AVSpeechSynthesisVoice(language: cleanLang.isEmpty ? "zh-CN" : cleanLang)
+      ?? AVSpeechSynthesisVoice(language: "zh-CN")
+      ?? AVSpeechSynthesisVoice(language: "en-US")
+  }
+
+  func speak(utteranceId: String, text: String, language: String, rate: Double, pitch: Double, loudspeaker: Bool) {
+    let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanText.isEmpty else {
+      onEvent?(["utteranceId": utteranceId, "status": "done"])
+      return
+    }
+    prepareAudioSession(mode: "playback", loudspeaker: loudspeaker)
+    if synthesizer.isSpeaking {
+      synthesizer.stopSpeaking(at: .immediate)
+    }
+    synthesizer.usesApplicationAudioSession = true
+    synthesizer.delegate = self
+    let utterance = MuseVoiceUtterance(utteranceId: utteranceId, text: cleanText)
+    utterance.voice = Self.pickBestVoice(for: language)
+    utterance.volume = 1.0
+    utterance.rate = Float(min(max(rate, 0.5), 1.5)) * AVSpeechUtteranceDefaultSpeechRate
+    utterance.pitchMultiplier = Float(min(max(pitch, 0.5), 2.0))
+    utterance.preUtteranceDelay = 0
+    utterance.postUtteranceDelay = 0.05
+    synthesizer.speak(utterance)
+  }
+
+  func playAudioData(utteranceId: String, data: Data, loudspeaker: Bool) -> Bool {
+    guard !data.isEmpty else { return false }
+    prepareAudioSession(mode: "playback", loudspeaker: loudspeaker)
+    stop()
+    let player = (try? AVAudioPlayer(data: data, fileTypeHint: AVFileType.mp3.rawValue))
+      ?? (try? AVAudioPlayer(data: data))
+    guard let player else { return false }
+    player.delegate = self
+    player.volume = 1.0
+    player.prepareToPlay()
+    guard player.play() else { return false }
+    self.audioPlayer = player
+    self.activePlayerUtteranceId = utteranceId
+    onEvent?(["utteranceId": utteranceId, "status": "started"])
+    return true
+  }
+
+  func stop() {
+    if synthesizer.isSpeaking {
+      synthesizer.stopSpeaking(at: .immediate)
+    }
+    stopAudioPlayerIfNeeded()
+  }
+
+  nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    Task { @MainActor [weak self] in
+      guard let self, self.audioPlayer === player else { return }
+      let id = self.activePlayerUtteranceId
+      self.audioPlayer = nil
+      self.activePlayerUtteranceId = ""
+      guard !id.isEmpty else { return }
+      self.onEvent?(["utteranceId": id, "status": flag ? "done" : "error"])
+    }
+  }
+
+  nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+    Task { @MainActor [weak self] in
+      guard let self, self.audioPlayer === player else { return }
+      let id = self.activePlayerUtteranceId
+      self.audioPlayer = nil
+      self.activePlayerUtteranceId = ""
+      guard !id.isEmpty else { return }
+      self.onEvent?(["utteranceId": id, "status": "error"])
+    }
+  }
+
+  nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+    let id = (utterance as? MuseVoiceUtterance)?.utteranceId ?? ""
+    guard !id.isEmpty else { return }
+    Task { @MainActor [weak self] in
+      self?.onEvent?(["utteranceId": id, "status": "started"])
+    }
+  }
+
+  nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    let id = (utterance as? MuseVoiceUtterance)?.utteranceId ?? ""
+    guard !id.isEmpty else { return }
+    Task { @MainActor [weak self] in
+      self?.onEvent?(["utteranceId": id, "status": "done"])
+    }
+  }
+
+  nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    let id = (utterance as? MuseVoiceUtterance)?.utteranceId ?? ""
+    guard !id.isEmpty else { return }
+    Task { @MainActor [weak self] in
+      self?.onEvent?(["utteranceId": id, "status": "stopped"])
+    }
+  }
+}
+
+private final class WeakMuseOfficialVoiceScriptHandler: NSObject, WKScriptMessageHandler {
+  weak var target: MuseOfficialVoiceEngine?
+
+  init(_ target: MuseOfficialVoiceEngine) {
+    self.target = target
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard let dict = message.body as? [String: Any],
+          let data = try? JSONSerialization.data(withJSONObject: dict) else {
+      return
+    }
+    Task { @MainActor [weak target = self.target] in
+      target?.handleScriptMessageData(data)
+    }
+  }
+}
+
+@MainActor
+private final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
+  static let shared = MuseOfficialVoiceEngine()
+
+  private var webView: WKWebView?
+  private var activeAccountId = ""
+  private var onEvent: (([String: Any]) -> Void)?
+  private var connectTimer: Task<Void, Never>?
+  private var isConnected = false
+  private var isMuted = false
+  private var loudspeaker = true
+  private var startSeq = 0
+
+  private static func hasExternalOutputRoute(_ session: AVAudioSession) -> Bool {
+    let externalTypes: Set<AVAudioSession.Port> = [
+      .bluetoothA2DP,
+      .bluetoothHFP,
+      .bluetoothLE,
+      .headphones,
+      .airPlay,
+      .carAudio,
+      .usbAudio,
+    ]
+    return session.currentRoute.outputs.contains { externalTypes.contains($0.portType) }
+  }
+
+  private static func keyWindow() -> UIWindow? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    return active?.windows.first(where: \.isKeyWindow) ?? active?.windows.first
+  }
+
+  private static func requestMicrophonePermission() async -> Bool {
+    await withCheckedContinuation { continuation in
+      let finish: @Sendable (Bool) -> Void = { granted in
+        continuation.resume(returning: granted)
+      }
+      if #available(iOS 17.0, *) {
+        AVAudioApplication.requestRecordPermission(completionHandler: finish)
+      } else {
+        AVAudioSession.sharedInstance().requestRecordPermission(finish)
+      }
+    }
+  }
+
+  private static let bridgeScript: String = """
+  (function() {
+    if (window.__hermesMuseOfficialBridgeInstalled) return;
+    window.__hermesMuseOfficialBridgeInstalled = true;
+
+    function post(payload) {
+      try {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hermesMuseVoice) {
+          window.webkit.messageHandlers.hermesMuseVoice.postMessage(payload);
+        }
+      } catch (_) {}
+    }
+
+    var localAudioTracks = [];
+    var peerConnections = [];
+    var remoteAudioEls = [];
+    var desiredMuted = false;
+    var desiredSpeaker = true;
+    var clickStageDone = { call: false, talk: false };
+    var lastUserText = '';
+    var lastBotText = '';
+    var lastPhase = '';
+
+    function syncSpeakerOnEl(el) {
+      if (!el) return;
+      try {
+        el.muted = !desiredSpeaker;
+        el.volume = desiredSpeaker ? 1.0 : 0.0;
+        if (remoteAudioEls.indexOf(el) === -1) remoteAudioEls.push(el);
+      } catch (_) {}
+    }
+
+    function applyMuteToTracks() {
+      for (var i = 0; i < localAudioTracks.length; i++) {
+        try { localAudioTracks[i].enabled = !desiredMuted; } catch (_) {}
+      }
+    }
+
+    function applySpeakerToAudio() {
+      for (var i = 0; i < remoteAudioEls.length; i++) syncSpeakerOnEl(remoteAudioEls[i]);
+      try {
+        var els = document.querySelectorAll('audio');
+        for (var j = 0; j < els.length; j++) syncSpeakerOnEl(els[j]);
+      } catch (_) {}
+    }
+
+    try {
+      var origPlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function() {
+        if (this && this.tagName === 'AUDIO') syncSpeakerOnEl(this);
+        return origPlay.apply(this, arguments);
+      };
+    } catch (_) {}
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      var origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = function(constraints) {
+        return origGUM(constraints).then(function(stream) {
+          try {
+            var tracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+            for (var i = 0; i < tracks.length; i++) {
+              if (localAudioTracks.indexOf(tracks[i]) === -1) localAudioTracks.push(tracks[i]);
+            }
+            applyMuteToTracks();
+          } catch (_) {}
+          return stream;
+        });
+      };
+    }
+
+    function decodeCompactStruct(bytes, offset) {
+      var pos = offset;
+      var len = bytes.length;
+      var fields = {};
+      var lastId = 0;
+
+      function readVarint() {
+        var result = 0;
+        var shift = 0;
+        while (pos < len) {
+          var b = bytes[pos++];
+          result += (b & 0x7f) * Math.pow(2, shift);
+          if ((b & 0x80) === 0) return result;
+          shift += 7;
+        }
+        return result;
+      }
+
+      function zigzag(n) {
+        return (n % 2 === 1) ? -((n + 1) / 2) : (n / 2);
+      }
+
+      function readBytes() {
+        var n = readVarint();
+        var end = Math.min(len, pos + n);
+        var slice = bytes.subarray(pos, end);
+        pos = end;
+        return slice;
+      }
+
+      function readValue(type) {
+        switch (type) {
+          case 1: return true;
+          case 2: return false;
+          case 3: return bytes[pos++] || 0;
+          case 4:
+          case 5:
+          case 6: return zigzag(readVarint());
+          case 7: pos = Math.min(len, pos + 8); return 0;
+          case 8: return readBytes();
+          case 9:
+          case 10: {
+            var header = bytes[pos++] || 0;
+            var size = (header >> 4) & 0x0f;
+            if (size === 15) size = readVarint();
+            var elemType = header & 0x0f;
+            var arr = [];
+            for (var i = 0; i < size && pos < len; i++) arr.push(readValue(elemType));
+            return arr;
+          }
+          case 11: {
+            var size = readVarint();
+            if (size === 0) return {};
+            var kv = bytes[pos++] || 0;
+            var kt = (kv >> 4) & 0x0f;
+            var vt = kv & 0x0f;
+            for (var i = 0; i < size && pos < len; i++) { readValue(kt); readValue(vt); }
+            return {};
+          }
+          case 12: {
+            var nested = decodeCompactStruct(bytes, pos);
+            pos = nested.nextPos;
+            return nested.fields;
+          }
+          default: return null;
+        }
+      }
+
+      while (pos < len) {
+        var tag = bytes[pos++];
+        if (tag === 0) break;
+        var delta = (tag >> 4) & 0x0f;
+        var type = tag & 0x0f;
+        var fieldId = delta === 0 ? zigzag(readVarint()) : (lastId + delta);
+        lastId = fieldId;
+        fields[fieldId] = readValue(type);
+      }
+      return { fields: fields, nextPos: pos };
+    }
+
+    function decodeBinaryStruct(bytes, offset) {
+      var pos = offset;
+      var len = bytes.length;
+      var fields = {};
+
+      function readI16() {
+        var v = (bytes[pos] << 8) | bytes[pos + 1];
+        pos += 2;
+        return v > 0x7fff ? v - 0x10000 : v;
+      }
+
+      function readI32() {
+        var v = (bytes[pos] * 16777216) + ((bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3]);
+        pos += 4;
+        return v > 0x7fffffff ? v - 0x100000000 : v;
+      }
+
+      function readVal(t) {
+        switch (t) {
+          case 2: return bytes[pos++] !== 0;
+          case 3: return bytes[pos++];
+          case 4: pos = Math.min(len, pos + 8); return 0;
+          case 6: return readI16();
+          case 8: return readI32();
+          case 10: pos = Math.min(len, pos + 8); return 0;
+          case 11: {
+            var blen = readI32();
+            var slice = bytes.subarray(pos, Math.min(len, pos + blen));
+            pos = Math.min(len, pos + blen);
+            return slice;
+          }
+          case 12: {
+            var st = decodeBinaryStruct(bytes, pos);
+            pos = st.nextPos;
+            return st.fields;
+          }
+          case 13: {
+            var kt = bytes[pos++], vt = bytes[pos++], cnt = readI32();
+            for (var i = 0; i < cnt && pos < len; i++) { readVal(kt); readVal(vt); }
+            return {};
+          }
+          case 14:
+          case 15: {
+            var et = bytes[pos++], cnt = readI32();
+            var arr = [];
+            for (var i = 0; i < cnt && pos < len; i++) arr.push(readVal(et));
+            return arr;
+          }
+          default: return null;
+        }
+      }
+
+      while (pos < len) {
+        var ftype = bytes[pos++];
+        if (ftype === 0) break;
+        var fid = readI16();
+        fields[fid] = readVal(ftype);
+      }
+      return { fields: fields, nextPos: pos };
+    }
+
+    function bytesToUtf8(val) {
+      if (!(val instanceof Uint8Array)) return '';
+      try {
+        return new TextDecoder('utf-8').decode(val);
+      } catch (_) {
+        return '';
+      }
+    }
+
+    function parseStateBytes(raw) {
+      try {
+        var bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        if (!bytes || bytes.length < 2) return null;
+        var start = (bytes[0] === 0x82 && bytes.length > 4) ? 2 : 0;
+        var root = decodeCompactStruct(bytes, start).fields;
+        if (!root || (root[1] === undefined && root[2] === undefined && root[3] === undefined)) {
+          root = decodeBinaryStruct(bytes, 0).fields;
+        }
+        if (root && root[3] instanceof Uint8Array) {
+          var inner = decodeCompactStruct(root[3], 0).fields;
+          if (!inner || (inner[1] === undefined && inner[2] === undefined && inner[3] === undefined)) {
+            inner = decodeBinaryStruct(root[3], 0).fields;
+          }
+          if (inner) root = inner;
+        }
+        return root;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function handleStateMessage(raw) {
+      var st = parseStateBytes(raw);
+      if (!st) return;
+      var code = typeof st[1] === 'number' ? st[1] : 0;
+      var phase = code === 2 ? 'listening' : code === 3 ? 'thinking' : code === 4 ? 'speaking' : '';
+      if (phase && phase !== lastPhase) {
+        lastPhase = phase;
+        post({ type: 'phase', phase: phase });
+      }
+      var userBox = st[2] && st[2][1];
+      if (userBox && userBox[1]) {
+        var ut = bytesToUtf8(userBox[1]).trim();
+        if (ut && ut !== lastUserText) {
+          lastUserText = ut;
+          post({ type: 'transcript', role: 'user', text: ut, isFinal: code !== 2 });
+        }
+      }
+      var botStruct = st[3];
+      var botCaption = botStruct && botStruct[1];
+      if (botCaption && botCaption[1]) {
+        var bt = bytesToUtf8(botCaption[1]).trim();
+        var isLast = Boolean(botStruct && botStruct[11]);
+        if (bt && (bt !== lastBotText || isLast)) {
+          lastBotText = bt;
+          post({ type: 'transcript', role: 'assistant', text: bt, isFinal: isLast });
+        }
+      }
+    }
+
+    function attachChannel(ch) {
+      if (!ch || ch.__hermesHooked) return;
+      ch.__hermesHooked = true;
+      var label = String(ch.label || '');
+      if (label === 'genai_session_info') {
+        ch.addEventListener('message', function() {
+          post({ type: 'state', state: 'ready' });
+        });
+      } else if (label === 'genai_state_delivery') {
+        ch.addEventListener('message', function(ev) {
+          if (ev && ev.data && typeof ev.data !== 'string') handleStateMessage(ev.data);
+        });
+      } else if (label === 'UllcConnectionTerminated') {
+        ch.addEventListener('message', function() {
+          post({ type: 'state', state: 'ended' });
+        });
+      }
+    }
+
+    if (typeof window.RTCPeerConnection === 'function') {
+      var OrigPC = window.RTCPeerConnection;
+      window.RTCPeerConnection = function() {
+        var pc = new (Function.prototype.bind.apply(OrigPC, [null].concat([].slice.call(arguments))))();
+        peerConnections.push(pc);
+        try {
+          var origCreateDC = pc.createDataChannel.bind(pc);
+          pc.createDataChannel = function() {
+            var ch = origCreateDC.apply(pc, arguments);
+            attachChannel(ch);
+            return ch;
+          };
+          pc.addEventListener('datachannel', function(ev) {
+            if (ev && ev.channel) attachChannel(ev.channel);
+          });
+          pc.addEventListener('connectionstatechange', function() {
+            var state = pc.connectionState;
+            if (state === 'connected') {
+              applySpeakerToAudio();
+              post({ type: 'state', state: 'connected' });
+            } else if (state === 'failed' || state === 'closed') {
+              post({ type: 'state', state: 'ended' });
+            }
+          });
+        } catch (_) {}
+        return pc;
+      };
+      window.RTCPeerConnection.prototype = OrigPC.prototype;
+      if (OrigPC.generateCertificate) window.RTCPeerConnection.generateCertificate = OrigPC.generateCertificate.bind(OrigPC);
+    }
+
+    function isClickable(el) {
+      if (!el) return false;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+      var r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }
+
+    function labelParts(el) {
+      return [
+        (el.getAttribute('aria-label') || '').trim(),
+        (el.getAttribute('title') || '').trim(),
+        (el.innerText || '').trim(),
+      ].filter(Boolean);
+    }
+
+    function scanCallStart() {
+      if (document.querySelector('[data-pel-impression="login_page_impression"]') || /\\/login/.test(location.pathname || '')) {
+        post({ type: 'error', code: 'auth_required', message: 'Muse login expired' });
+        return true;
+      }
+      var buttons = document.querySelectorAll('button,[role="button"],a[aria-label]');
+      if (!clickStageDone.talk) {
+        for (var i = 0; i < buttons.length; i++) {
+          var el = buttons[i];
+          if (!isClickable(el)) continue;
+          var joined = labelParts(el).join(' ').toLowerCase();
+          if (/与\\s*muse\\s*交谈|talk to muse|start talking/.test(joined)) {
+            clickStageDone.talk = true;
+            el.click();
+            return true;
+          }
+        }
+      }
+      if (!clickStageDone.call) {
+        for (var j = 0; j < buttons.length; j++) {
+          var btn = buttons[j];
+          if (!isClickable(btn)) continue;
+          var parts = labelParts(btn);
+          if (!parts.length) continue;
+          var joinedCall = parts.join(' ').toLowerCase();
+          if (/mute|end|hang|close|stop|cancel|dictat|record|setting|menu|attach|upload|语音输入|关闭|结束|静音/.test(joinedCall)) continue;
+          var match = parts.some(function(p) {
+            return /^(通话|语音通话|实时通话|call|voice|talk|start call|voice call|live)$/.test(p.toLowerCase());
+          });
+          if (match) {
+            clickStageDone.call = true;
+            btn.click();
+            return false;
+          }
+        }
+      }
+      return false;
+    }
+
+    var bootTries = 0;
+    var bootTimer = setInterval(function() {
+      bootTries += 1;
+      var finished = scanCallStart();
+      if (finished || bootTries >= 34) clearInterval(bootTimer);
+    }, 450);
+
+    window.__hermesMuseVoiceControl = {
+      setMuted: function(m) {
+        desiredMuted = !!m;
+        applyMuteToTracks();
+      },
+      setSpeaker: function(enabled) {
+        desiredSpeaker = !!enabled;
+        applySpeakerToAudio();
+      },
+      hangUp: function() {
+        try { clearInterval(bootTimer); } catch (_) {}
+        try {
+          var buttons = document.querySelectorAll('button,[role="button"]');
+          for (var i = 0; i < buttons.length; i++) {
+            var el = buttons[i];
+            if (!isClickable(el)) continue;
+            var txt = labelParts(el).join(' ').toLowerCase();
+            if (/结束通话|挂断|end call|hang up/.test(txt)) {
+              el.click();
+              break;
+            }
+          }
+        } catch (_) {}
+        for (var j = 0; j < localAudioTracks.length; j++) {
+          try { localAudioTracks[j].stop(); } catch (_) {}
+        }
+        for (var k = 0; k < peerConnections.length; k++) {
+          try { peerConnections[k].close(); } catch (_) {}
+        }
+      },
+    };
+  })();
+  """
+
+  func start(accountId: String, storeId: String, cookies: [HTTPCookie], onEvent: @escaping ([String: Any]) -> Void) async {
+    let seq = startSeq + 1
+    startSeq = seq
+    stopInternal(deactivateAudio: false)
+    self.activeAccountId = accountId
+    self.onEvent = onEvent
+    self.isConnected = false
+    self.isMuted = false
+    self.loudspeaker = true
+
+    emit(["type": "state", "state": "connecting"])
+    let granted = await Self.requestMicrophonePermission()
+    guard seq == startSeq else { return }
+    guard granted else {
+      emit(["type": "error", "code": "permission", "message": "Microphone permission denied"])
+      stopInternal(deactivateAudio: true)
+      return
+    }
+
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+    try? session.setActive(true)
+    if loudspeaker && !Self.hasExternalOutputRoute(session) {
+      try? session.overrideOutputAudioPort(.speaker)
+    }
+
+    let configuration = WKWebViewConfiguration()
+    if #available(iOS 17.0, *), let uuid = UUID(uuidString: storeId) {
+      let dataStore = MuseWebsiteDataStoreRegistry.store(for: uuid)
+      for cookie in cookies {
+        await dataStore.httpCookieStore.setCookie(cookie)
+      }
+      configuration.websiteDataStore = dataStore
+    }
+    guard seq == startSeq else { return }
+    configuration.limitsNavigationsToAppBoundDomains = false
+    configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+    configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+    configuration.allowsInlineMediaPlayback = true
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    configuration.userContentController.add(WeakMuseOfficialVoiceScriptHandler(self), name: "hermesMuseVoice")
+    configuration.userContentController.addUserScript(
+      WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    )
+
+    let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
+    view.customUserAgent = MuseAccountWebView.safariUserAgent()
+    view.alpha = 0.01
+    view.isHidden = false
+    view.isUserInteractionEnabled = false
+    view.isOpaque = false
+    view.backgroundColor = .clear
+    view.accessibilityElementsHidden = true
+    view.navigationDelegate = self
+    view.uiDelegate = self
+    if let window = Self.keyWindow() {
+      window.addSubview(view)
+    }
+    self.webView = view
+    if let url = URL(string: "https://muse.ai/") {
+      view.load(URLRequest(url: url))
+    }
+
+    connectTimer = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 22_000_000_000)
+      guard let self, self.startSeq == seq, !self.isConnected else { return }
+      self.emit(["type": "error", "code": "timeout", "message": "Muse official voice connection timed out"])
+      self.stopInternal(deactivateAudio: true)
+    }
+  }
+
+  func setMuted(_ muted: Bool) {
+    self.isMuted = muted
+    webView?.evaluateJavaScript("window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.setMuted(\(muted ? "true" : "false"));", completionHandler: nil)
+  }
+
+  func setSpeaker(_ enabled: Bool) {
+    self.loudspeaker = enabled
+    let session = AVAudioSession.sharedInstance()
+    if enabled && !Self.hasExternalOutputRoute(session) {
+      try? session.overrideOutputAudioPort(.speaker)
+    } else {
+      try? session.overrideOutputAudioPort(.none)
+    }
+    webView?.evaluateJavaScript("window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.setSpeaker(\(enabled ? "true" : "false"));", completionHandler: nil)
+  }
+
+  func stop() {
+    startSeq += 1
+    stopInternal(deactivateAudio: true)
+  }
+
+  private func stopInternal(deactivateAudio: Bool) {
+    connectTimer?.cancel()
+    connectTimer = nil
+    isConnected = false
+    activeAccountId = ""
+    if let current = webView {
+      webView = nil
+      current.evaluateJavaScript("window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.hangUp();") { [weak current] _, _ in
+        current?.configuration.userContentController.removeScriptMessageHandler(forName: "hermesMuseVoice")
+        current?.stopLoading()
+        current?.removeFromSuperview()
+      }
+      Task { @MainActor [weak current] in
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        current?.configuration.userContentController.removeScriptMessageHandler(forName: "hermesMuseVoice")
+        current?.stopLoading()
+        current?.removeFromSuperview()
+      }
+    }
+    if deactivateAudio {
+      let session = AVAudioSession.sharedInstance()
+      try? session.overrideOutputAudioPort(.none)
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
+  }
+
+  private func emit(_ payload: [String: Any]) {
+    onEvent?(payload)
+  }
+
+  fileprivate func handleScriptMessageData(_ data: Data) {
+    guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+    let type = (dict["type"] as? String) ?? ""
+    if type == "state" {
+      let state = (dict["state"] as? String) ?? ""
+      if state == "connected" || state == "ready" {
+        isConnected = true
+        connectTimer?.cancel()
+        connectTimer = nil
+        setMuted(isMuted)
+        setSpeaker(loudspeaker)
+      }
+      emit(dict)
+      return
+    }
+    if type == "error" {
+      connectTimer?.cancel()
+      connectTimer = nil
+      emit(dict)
+      return
+    }
+    emit(dict)
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+    initiatedByFrame frame: WKFrameInfo,
+    type: WKMediaCaptureType,
+    decisionHandler: @escaping (WKPermissionDecision) -> Void
+  ) {
+    let host = origin.host.lowercased()
+    let trusted = host == "muse.ai" || host.hasSuffix(".muse.ai")
+      || host == "museai.com" || host.hasSuffix(".museai.com")
+      || host == "meta.ai" || host.hasSuffix(".meta.ai")
+    decisionHandler(trusted ? .grant : .prompt)
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    let nsError = error as NSError
+    if nsError.code == NSURLErrorCancelled { return }
+    emit(["type": "error", "code": "network", "message": error.localizedDescription])
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    emit(["type": "error", "code": "terminated", "message": "Muse voice bridge terminated"])
+    stop()
+  }
+}
+
 public final class HermesMuseModule: Module {
   private let cookieMutationGate = MuseCookieMutationGate()
   private let ticketLock = NSLock()
   private var gatewayTickets: [String: MuseGatewayTicket] = [:]
+  private var activeVoiceCache: [String: (voiceId: String, fetchedAt: Date)] = [:]
   private var cachedQuotaActionId: String?
   private let gatewayPool = MuseGatewayPool()
   private let subscriptionRegistry = MuseSubscriptionRegistry()
   private var activeAccountId: String?
   private var activeLoginStoreId: String?
-  private lazy var accountSession: URLSession = {
+  private static func makeEphemeralSession(maxConnectionsPerHost: Int? = nil) -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
+    if let maxConnectionsPerHost {
+      configuration.httpMaximumConnectionsPerHost = maxConnectionsPerHost
+    }
     if #available(iOS 17.0, *) {
       configuration.proxyConfigurations = MuseProxySettings.configurations()
     }
     return URLSession(configuration: configuration)
-  }()
+  }
+
+  private static func hasValidSessionCookie(_ cookies: [HTTPCookie]) -> Bool {
+    let now = Date()
+    return cookies.contains { cookie in
+      cookie.name == "hatch_sess"
+        && !cookie.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        && (cookie.expiresDate.map { $0 > now } ?? true)
+    }
+  }
+
+  private static func isGatewayHandshakeRejection(_ error: Error) -> Bool {
+    ((error as NSError).userInfo["museHandshakeRejected"] as? Bool) == true
+  }
+
+  private lazy var accountSession: URLSession = Self.makeEphemeralSession()
+  private lazy var quotaSession: URLSession = Self.makeEphemeralSession(maxConnectionsPerHost: 4)
 
   private func rebuildNetworkSessions() {
     ticketLock.lock()
     gatewayTickets.removeAll()
     ticketLock.unlock()
     Task { await self.gatewayPool.resetAll() }
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.httpCookieStorage = nil
-    configuration.httpShouldSetCookies = false
-    if #available(iOS 17.0, *) {
-      configuration.proxyConfigurations = MuseProxySettings.configurations()
-    }
     let oldSession = accountSession
-    accountSession = URLSession(configuration: configuration)
+    let oldQuotaSession = quotaSession
+    accountSession = Self.makeEphemeralSession()
+    quotaSession = Self.makeEphemeralSession(maxConnectionsPerHost: 4)
     oldSession.finishTasksAndInvalidate()
+    oldQuotaSession.finishTasksAndInvalidate()
   }
 
   public func definition() -> ModuleDefinition {
     Name("HermesMuse")
-    Events("onMuseGatewayEvent")
+    Events("onMuseGatewayEvent", "onMuseVoiceSpeech", "onMuseOfficialVoiceEvent")
 
     View(MuseAccountWebView.self) {
       ViewName("AccountWebView")
-      Events("onNavigation", "onOpenWindow", "onProgress", "onError", "onLoadEnd")
+      Events("onNavigation", "onOpenWindow", "onProgress", "onError", "onLoadEnd", "onBrowserState")
       Prop("storeId") { (view, value: String) in view.storeId = value }
       Prop("sourceUrl") { (view, value: String) in view.sourceUrl = value }
       Prop("allowedHosts") { (view, value: [String]) in view.allowedHosts = value }
@@ -541,7 +1755,23 @@ public final class HermesMuseModule: Module {
       Prop("closePopupSignal") { (view, value: Int) in view.closePopupSignal = value }
       Prop("voiceMode") { (view, value: Bool) in view.voiceMode = value }
       Prop("autoClickVoice") { (view, value: Bool) in view.autoClickVoice = value }
+      Prop("browserMode") { (view, value: Bool) in view.browserMode = value }
+      Prop("browserTaskId") { (view, value: String) in view.browserTaskId = value }
+      Prop("focusViewport") { (view, value: Bool) in view.focusViewport = value }
       OnViewDidUpdateProps { view in view.update() }
+    }
+
+    View(MuseAvatarVideoView.self) {
+      ViewName("MuseAvatarView")
+      Prop("videoUri") { (view, value: String) in view.videoUri = value }
+      Prop("posterUri") { (view, value: String) in view.posterUri = value }
+      Prop("playing") { (view, value: Bool) in view.playing = value }
+      Prop("cornerRadius") { (view, value: Double) in view.cornerRadius = value }
+      OnViewDidUpdateProps { view in view.update() }
+    }
+
+    AsyncFunction("resolveAccountAvatar") { (accountId: String) async throws -> [String: Any] in
+      return try await self.resolveAccountAvatar(accountId: accountId)
     }
 
     AsyncFunction("prepareAccountStore") { (accountId: String) async throws -> String in
@@ -666,6 +1896,10 @@ public final class HermesMuseModule: Module {
       return try await self.gateway(accountId: accountId, path: path, method: method, body: body, requestId: nil, timeoutSeconds: 20)
     }
 
+    AsyncFunction("gatewayServiceRequest") { (accountId: String, service: String, path: String, method: String, body: String?) async throws -> [String: Any] in
+      return try await self.gateway(accountId: accountId, path: path, method: method, body: body, requestId: nil, timeoutSeconds: 20, service: service)
+    }
+
     AsyncFunction("gatewayStream") { (accountId: String, path: String, method: String, body: String?, requestId: String) async throws -> [String: Any] in
       return try await self.streamGateway(accountId: accountId, path: path, method: method, body: body, requestId: requestId, timeoutSeconds: 30)
     }
@@ -690,6 +1924,7 @@ public final class HermesMuseModule: Module {
       let subState = MuseSubscriptionState()
       let generation = await self.subscriptionRegistry.nextGeneration(id: subscriptionId)
 
+      var consecutiveHandshakeRejections = 0
       let task = Task { [weak self] in
         guard let self else { await readyGate.fail(MuseError(message: "Muse module released")); return }
         while !Task.isCancelled {
@@ -699,6 +1934,7 @@ public final class HermesMuseModule: Module {
               subscriptionId: subscriptionId,
               body: subscribeBody,
               onSubscribed: {
+                consecutiveHandshakeRejections = 0
                 Task {
                   await subState.markSubscribed()
                   await readyGate.succeed()
@@ -713,19 +1949,32 @@ public final class HermesMuseModule: Module {
             let nsError = error as NSError
             let hadSubscribed = await subState.didSubscribe()
             let retry = await subState.incrementRetries()
-            if !hadSubscribed {
-              let cleanError: Error = (error is CancellationError)
-                ? MuseError(message: "Muse 实时通道连接被中断，请重试。")
-                : error
-              await readyGate.fail(cleanError)
+            let handshakeRejected = Self.isGatewayHandshakeRejection(error)
+            if handshakeRejected {
+              consecutiveHandshakeRejections += 1
+              self.clearGatewayTicket(for: accountId)
+            } else {
+              consecutiveHandshakeRejections = 0
             }
-            if nsError.code == 401 || nsError.code == 403 || nsError.code == 412 {
+            let fatalAuthFailure = nsError.code == 412
+              || ((nsError.code == 401 || nsError.code == 403) && (!handshakeRejected || consecutiveHandshakeRejections >= 2))
+            if fatalAuthFailure {
+              if !hadSubscribed {
+                await readyGate.fail(error)
+              }
               let payload = try? JSONSerialization.data(withJSONObject: ["type": "subscription.error", "error": error.localizedDescription])
               let line = payload.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"type\":\"subscription.error\"}"
               self.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": subscriptionId, "line": line])
               break
             }
-            let isPlannedReset = error.localizedDescription.contains("(retry)")
+            if !hadSubscribed && !handshakeRejected {
+              let cleanError: Error = (error is CancellationError)
+                ? MuseError(message: "Muse 实时通道连接被中断，请重试。")
+                : error
+              await readyGate.fail(cleanError)
+            }
+            let isPlannedReset = handshakeRejected
+              || error.localizedDescription.contains("(retry)")
               || error.localizedDescription.contains("(force-refresh)")
               || error.localizedDescription.contains("(idle-stale)")
             if !isPlannedReset {
@@ -753,6 +2002,159 @@ public final class HermesMuseModule: Module {
       if let accountId {
         let gw = await self.gatewayPool.gateway(for: accountId)
         await gw.cancelSubscription(id: subscriptionId)
+      }
+    }
+
+    AsyncFunction("prepareVoiceAudio") { (mode: String, loudspeaker: Bool) async -> Void in
+      await MainActor.run {
+        MuseVoiceSpeaker.shared.prepareAudioSession(mode: mode, loudspeaker: loudspeaker)
+      }
+    }
+
+    AsyncFunction("speakVoice") { (utteranceId: String, text: String, language: String, rate: Double, pitch: Double, loudspeaker: Bool) async -> Void in
+      await MainActor.run {
+        let speaker = MuseVoiceSpeaker.shared
+        speaker.onEvent = { [weak self] payload in
+          self?.sendEvent("onMuseVoiceSpeech", payload)
+        }
+        speaker.speak(
+          utteranceId: utteranceId,
+          text: text,
+          language: language,
+          rate: rate,
+          pitch: pitch,
+          loudspeaker: loudspeaker
+        )
+      }
+    }
+
+    AsyncFunction("stopVoice") { () async -> Void in
+      await MainActor.run {
+        MuseVoiceSpeaker.shared.stop()
+      }
+    }
+
+    AsyncFunction("speakMuseCloudVoice") { (accountId: String, utteranceId: String, text: String, voiceId: String?, loudspeaker: Bool) async -> Bool in
+      let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanId.isEmpty, !cleanText.isEmpty else { return false }
+
+      var resolvedVoiceId = (voiceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if resolvedVoiceId.isEmpty {
+        self.ticketLock.lock()
+        let cached = self.activeVoiceCache[cleanId]
+        self.ticketLock.unlock()
+        if let cached, Date().timeIntervalSince(cached.fetchedAt) < 30 {
+          resolvedVoiceId = cached.voiceId
+        } else if let voiceRes = try? await self.gateway(
+          accountId: cleanId,
+          path: "/api/voice/active-voice",
+          method: "GET",
+          body: nil,
+          requestId: nil,
+          timeoutSeconds: 8
+        ), let bodyStr = voiceRes["body"] as? String,
+           let jsonData = bodyStr.data(using: .utf8),
+           let root = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] {
+          let nested = (root["result"] as? [String: Any])
+            ?? (root["payload"] as? [String: Any])
+            ?? (root["data"] as? [String: Any])
+            ?? root
+          let parsedId = String(describing: nested["voice_id"] ?? nested["voiceId"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          if !parsedId.isEmpty {
+            resolvedVoiceId = parsedId
+            self.ticketLock.lock()
+            self.activeVoiceCache[cleanId] = (voiceId: parsedId, fetchedAt: Date())
+            self.ticketLock.unlock()
+          }
+        }
+      }
+
+      var payload: [String: Any] = [
+        "text": cleanText,
+        "format": "mp3",
+        "stream": false,
+      ]
+      if !resolvedVoiceId.isEmpty {
+        payload["voice_id"] = resolvedVoiceId
+      }
+      guard let bodyData = try? JSONSerialization.data(withJSONObject: payload),
+            let bodyStr = String(data: bodyData, encoding: .utf8) else {
+        return false
+      }
+      guard let res = try? await self.gatewayRaw(
+        accountId: cleanId,
+        path: "/api/voice/speak",
+        method: "POST",
+        body: bodyStr,
+        timeoutSeconds: 18,
+        maxBodyBytes: 6 * 1024 * 1024
+      ), res.status >= 200 && res.status < 300, res.data.count > 256 else {
+        return false
+      }
+
+      return await MainActor.run {
+        let speaker = MuseVoiceSpeaker.shared
+        speaker.onEvent = { [weak self] eventPayload in
+          self?.sendEvent("onMuseVoiceSpeech", eventPayload)
+        }
+        return speaker.playAudioData(utteranceId: utteranceId, data: res.data, loudspeaker: loudspeaker)
+      }
+    }
+
+    AsyncFunction("startOfficialVoiceCall") { (accountId: String, sessionId: String?) async throws -> Void in
+      let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
+      var storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId)) ?? ""
+      if UUID(uuidString: storeId) == nil {
+        storeId = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(cleanId))
+      }
+      var storedCookies: [HTTPCookie] = []
+      if let raw = self.loadCookieData(cleanId),
+         let data = raw.data(using: .utf8),
+         let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        for row in rows {
+          guard let name = row["name"] as? String,
+                let value = row["value"] as? String,
+                let domain = row["domain"] as? String else { continue }
+          var properties: [HTTPCookiePropertyKey: Any] = [
+            .domain: domain,
+            .path: (row["path"] as? String) ?? "/",
+            .name: name,
+            .value: value,
+          ]
+          if let secure = row["secure"] as? Bool, secure { properties[.secure] = "TRUE" }
+          if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
+          if let cookie = HTTPCookie(properties: properties) {
+            storedCookies.append(cookie)
+          }
+        }
+      }
+      await MainActor.run {
+        Task { @MainActor in
+          await MuseOfficialVoiceEngine.shared.start(accountId: cleanId, storeId: storeId, cookies: storedCookies) { [weak self] payload in
+            self?.sendEvent("onMuseOfficialVoiceEvent", payload)
+          }
+        }
+      }
+    }
+
+    AsyncFunction("setOfficialVoiceMuted") { (muted: Bool) async -> Void in
+      await MainActor.run {
+        MuseOfficialVoiceEngine.shared.setMuted(muted)
+      }
+    }
+
+    AsyncFunction("setOfficialVoiceSpeaker") { (enabled: Bool) async -> Void in
+      await MainActor.run {
+        MuseOfficialVoiceEngine.shared.setSpeaker(enabled)
+      }
+    }
+
+    AsyncFunction("stopOfficialVoiceCall") { () async -> Void in
+      await MainActor.run {
+        MuseOfficialVoiceEngine.shared.stop()
       }
     }
 
@@ -795,6 +2197,12 @@ public final class HermesMuseModule: Module {
         await self.gatewayPool.reset(accountId: accountId)
         self.activeAccountId = accountId
         self.activeLoginStoreId = storeId
+        for (existingKey, existingValue) in UserDefaults.standard.dictionaryRepresentation()
+          where existingKey.hasPrefix("hermes.muse.account-store.") && existingKey != self.accountStoreKey(accountId) {
+          if (existingValue as? String) == storeId {
+            UserDefaults.standard.removeObject(forKey: existingKey)
+          }
+        }
         UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
         let liveCookies = await self.cookies(storeId: storeId)
         let hasLiveSession = liveCookies.contains { $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -949,7 +2357,7 @@ public final class HermesMuseModule: Module {
       applyMuseRequestHeaders(&request, cookieHeader: cookie, accept: "text/x-component", contentType: "text/plain;charset=UTF-8", refererPath: actionPath)
       request.setValue(actionId, forHTTPHeaderField: "Next-Action")
       request.httpBody = try JSONSerialization.data(withJSONObject: [["includeAgreement": false]])
-      let (data, response) = try await accountSession.data(for: request)
+      let (data, response) = try await quotaSession.data(for: request)
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
       let body = String(decoding: data, as: UTF8.self)
       if status == 401 || status == 403 {
@@ -967,7 +2375,7 @@ public final class HermesMuseModule: Module {
       guard let url = URL(string: endpoint, relativeTo: base) else { continue }
       var request = URLRequest(url: url); request.httpMethod = "GET"; request.timeoutInterval = 8
       applyMuseRequestHeaders(&request, cookieHeader: cookie, accept: "application/json", contentType: nil, refererPath: "/")
-      guard let (data, response) = try? await accountSession.data(for: request),
+      guard let (data, response) = try? await quotaSession.data(for: request),
             let http = response as? HTTPURLResponse,
             http.statusCode >= 200 && http.statusCode < 300 else { continue }
       let body = String(decoding: data, as: UTF8.self)
@@ -1015,7 +2423,7 @@ public final class HermesMuseModule: Module {
       var pageRequest = URLRequest(url: pageUrl); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
       if #available(iOS 14.5, *) { pageRequest.assumesHTTP3Capable = false }
       pageRequest.setValue("text/html", forHTTPHeaderField: "Accept"); pageRequest.timeoutInterval = 12
-      guard let (page, response) = try? await accountSession.data(for: pageRequest), (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
+      guard let (page, response) = try? await quotaSession.data(for: pageRequest), (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
       let html = String(decoding: page, as: UTF8.self); let range = NSRange(html.startIndex..., in: html)
       for actionRegex in actionPatterns {
         if let match = actionRegex.firstMatch(in: html, range: range) {
@@ -1046,7 +2454,7 @@ public final class HermesMuseModule: Module {
             if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
             scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
             scriptRequest.timeoutInterval = 8
-            guard let (data, _) = try? await self.accountSession.data(for: scriptRequest) else { return nil }
+            guard let (data, _) = try? await self.quotaSession.data(for: scriptRequest) else { return nil }
             let script = String(decoding: data, as: UTF8.self)
             let scriptRange = NSRange(script.startIndex..., in: script)
             for actionRegex in actionPatterns {
@@ -1095,19 +2503,40 @@ public final class HermesMuseModule: Module {
           let text = String(data: data, encoding: .utf8) else { return "{}" }
     return text
   }
+  private static func serviceTypeCode(_ service: String) -> UInt64 {
+    switch service.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "sentinel": return 1
+    case "vault": return 2
+    case "authd": return 3
+    case "ssh_access": return 4
+    case "yolk": return 5
+    default: return 0 // SERVICE_DAEMON
+    }
+  }
+  private static func defaultServiceForPath(_ path: String) -> String {
+    let clean = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if clean.hasPrefix("/v1/credentials") || clean.hasPrefix("/api_key_auth/") || clean.hasPrefix("/username_password_auth/") {
+      return "authd"
+    }
+    if clean.hasPrefix("/approvals") || clean.hasPrefix("/permissions/") {
+      return "sentinel"
+    }
+    return "daemon"
+  }
   private func fetchGatewayTicket(accountId: String, forceRefresh: Bool = false) async throws -> MuseGatewayTicket {
     var leaseError: Error?
     var leaseAttempts: [String] = []
     var vmName = ""
     var gatewayUrl = ""
     var vmId = ""
+    var discoveredVmType = ""
+    var sessionStatusNone = false
     var ready = false
     let readyStatuses: Set<String> = ["assigned", "ready", "running", "active", "allocated", "provisioned", "ok", "healthy"]
     let wakingStatuses: Set<String> = ["sleeping", "stopped", "suspended", "waking", "starting", "provisioning", "pending", "creating"]
     let leaseBodies: [(label: String, body: String)] = [
       ("standard", "{\"vmType\":\"standard\"}"),
-      ("hatch_vm", "{\"vmType\":\"hatch_vm\"}"),
-      ("hatch_cvm", "{\"vmType\":\"hatch_cvm\"}"),
+      ("confidential", "{\"vmType\":\"confidential\"}"),
     ]
     func firstString(_ dicts: [[String: Any]], keys: [String]) -> String {
       for dict in dicts {
@@ -1145,13 +2574,24 @@ public final class HermesMuseModule: Module {
     }
     func applyVmDiscoveryPayload(_ rawBody: String, sourceLabel: String) throws -> (isReady: Bool, isWaking: Bool) {
       let root = try json(rawBody)
+      if let issue = root["vm_resolution_issue"] as? [String: Any],
+         let kind = (issue["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+         kind == "explicit_unavailable" {
+        let issueTitle = (issue["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let issueSummary = (issue["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let msg = [issueTitle, issueSummary].filter { !$0.isEmpty }.joined(separator: " — ")
+        throw error(msg.isEmpty ? "Muse VM workspace is explicitly unavailable." : msg, 503)
+      }
       let nested = preferredVmEntries(from: root)
       // Prefer top-level `status` / `state` over `vm_state` because live `/api/session?vm_state=live`
       // returns `status: "assigned"` alongside `vm_state: "UNKNOWN"` when the VM is fully connectable.
       let explicitStatus = firstString([root, root["data"] as? [String: Any], root["lease"] as? [String: Any]].compactMap { $0 }, keys: ["status", "state"]).lowercased()
+      if explicitStatus == "none" { sessionStatusNone = true }
       let vmState = firstString(nested, keys: ["vm_state", "vmState"]).lowercased()
       let status = !explicitStatus.isEmpty ? explicitStatus : (vmState == "unknown" ? "" : vmState)
       let candidateName = firstString(nested, keys: ["vm_name", "vmName", "name", "id"])
+      let candidateType = firstString(nested, keys: ["vm_type", "vmType"]).lowercased()
+      if !candidateType.isEmpty { discoveredVmType = candidateType }
       var candidateGateway = firstString(nested, keys: ["endpoint_url", "endpointUrl", "gatewayUrl", "gateway_url", "vmAddress", "vm_address", "vmHostname", "vm_hostname", "hostname", "url", "endpoint"])
       let explicitVmId = firstString(nested, keys: ["vm_id", "vmId"])
       let candidateId = !explicitVmId.isEmpty
@@ -1168,8 +2608,10 @@ public final class HermesMuseModule: Module {
         leaseError = error("Muse CVM verification required (\(status)). Open Muse web in Account Management once to complete verification.", 412)
         return (false, false)
       }
-      if (readyStatuses.contains(status) || status.isEmpty) && !gatewayUrl.isEmpty && !vmId.isEmpty {
-        return (true, false)
+      if !gatewayUrl.isEmpty && !vmId.isEmpty {
+        let isWaking = wakingStatuses.contains(status)
+        let isReady = readyStatuses.contains(status) || status.isEmpty || !isWaking
+        return (isReady, isWaking)
       }
       leaseAttempts.append("\(sourceLabel): status=\(status.isEmpty ? "unknown" : status)")
       if leaseError == nil {
@@ -1191,8 +2633,8 @@ public final class HermesMuseModule: Module {
         }
         if statusCode >= 200 && statusCode < 300 {
           let outcome = try applyVmDiscoveryPayload(rawBody, sourceLabel: sessionPath)
-          if outcome.isReady {
-            ready = true
+          if outcome.isReady || !vmId.isEmpty {
+            ready = outcome.isReady
             break
           }
         } else {
@@ -1201,17 +2643,59 @@ public final class HermesMuseModule: Module {
         }
       } catch {
         let ns = error as NSError
-        if ns.code == 401 || ns.code == 403 { throw error }
+        if ns.code == 401 || ns.code == 403 || (ns.domain == "HermesMuse" && ns.code == 503 && ns.localizedDescription.contains("explicitly")) { throw error }
+        if ns.domain == "HermesMuse", let explicitMsg = (error as? MuseError)?.message, !explicitMsg.isEmpty, leaseError == nil {
+          leaseError = error
+        }
         leaseAttempts.append("\(sessionPath): \(error.localizedDescription)")
       }
     }
 
-    // Proactively wake the VM (now with the real vm_id when /api/session discovered it) so a sleeping VM
-    // does not reject the Noise WebSocket upgrade with HTTP 502/503 (-1011).
-    await wakeVm(accountId: accountId, vmId: vmId.isEmpty ? nil : vmId, retryCount: 0)
+    // If /api/session already returned an assigned vmId + gatewayUrl (typical for older accounts),
+    // never fall back to POST /api/hatch/lease-vm (which rejects already-provisioned accounts with HTTP 503 lease_rejected).
+    if !vmId.isEmpty && !gatewayUrl.isEmpty {
+      if discoveredVmType.contains("cvm") || discoveredVmType.contains("confidential") {
+        let encodedVmId = vmId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? vmId
+        if let coldRes = try? await http(accountId: accountId, path: "/api/hatch/cold-lease-cvm?vmId=\(encodedVmId)", method: "GET", body: nil, timeoutInterval: 12),
+           (coldRes["status"] as? Int ?? 0) >= 200 && (coldRes["status"] as? Int ?? 0) < 300,
+           let coldRoot = try? json(coldRes["body"] as? String ?? "{}"),
+           (coldRoot["ok"] as? Bool) == true,
+           let sess = coldRoot["session"] as? [String: Any] {
+          let coldGw = firstString([sess], keys: ["gatewayUrl", "gateway_url", "endpoint_url"])
+          let coldName = firstString([sess], keys: ["vmName", "vm_name"])
+          let coldAuth = firstString([sess], keys: ["authToken", "auth_token"])
+          var coldNotary = firstString([sess], keys: ["noiseNotaryToken", "notary_token", "notaryToken"])
+          if coldNotary.hasPrefix("delegation.") { coldNotary = "" }
+          if !coldGw.isEmpty && !coldAuth.isEmpty {
+            let ticket = MuseGatewayTicket(
+              vmId: vmId,
+              vmName: coldName.isEmpty ? vmId : coldName,
+              gatewayUrl: coldGw,
+              authToken: coldAuth,
+              notaryToken: coldNotary,
+              expiresAt: Date().addingTimeInterval(75)
+            )
+            storeGatewayTicket(ticket, for: accountId)
+            return ticket
+          }
+        }
+      }
+      await wakeVm(accountId: accountId, vmId: vmId, retryCount: 0)
+      if !ready {
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if let wakeRes = try? await http(accountId: accountId, path: "/api/session?vm_state=live", method: "GET", body: nil, timeoutInterval: 10),
+           (wakeRes["status"] as? Int ?? 0) >= 200 && (wakeRes["status"] as? Int ?? 0) < 300,
+           let wakeBody = wakeRes["body"] as? String {
+          _ = try? applyVmDiscoveryPayload(wakeBody, sourceLabel: "/api/session?vm_state=live")
+        }
+        ready = true
+      }
+    } else {
+      await wakeVm(accountId: accountId, vmId: nil, retryCount: 0)
+    }
 
-    // Step 2 (Fallback for brand-new accounts with no assigned VM in /api/session yet): POST /api/hatch/lease-vm.
-    if !ready {
+    // Step 2 (Fallback only for accounts with no assigned vmId yet): POST /api/hatch/lease-vm.
+    if !ready && vmId.isEmpty {
       for attempt in 0..<2 {
         if Task.isCancelled { throw MuseError(message: "Muse 连接请求已取消，请重试。") }
         var sawWakingVm = false
@@ -1227,6 +2711,17 @@ public final class HermesMuseModule: Module {
               let snippet = rawBody.replacingOccurrences(of: "\n", with: " ").prefix(120)
               let snippetStr = String(snippet)
               leaseAttempts.append("\(entry.label): HTTP \(statusCode)\(snippetStr.isEmpty ? "" : " \(snippetStr)")")
+              if snippetStr.lowercased().contains("lease_rejected"),
+                 let retrySess = try? await http(accountId: accountId, path: "/api/session?vm_state=live", method: "GET", body: nil, timeoutInterval: 10),
+                 (retrySess["status"] as? Int ?? 0) >= 200 && (retrySess["status"] as? Int ?? 0) < 300,
+                 let retryBody = retrySess["body"] as? String {
+                let recheck = try? applyVmDiscoveryPayload(retryBody, sourceLabel: "/api/session?lease_rejected")
+                if !vmId.isEmpty && !gatewayUrl.isEmpty {
+                  await wakeVm(accountId: accountId, vmId: vmId, retryCount: 0)
+                  ready = recheck?.isReady ?? true
+                  break
+                }
+              }
               let isInvalidVmType = snippetStr.lowercased().contains("invalid vmtype")
               if leaseError == nil || !isInvalidVmType {
                 leaseError = error("Muse VM lease failed (HTTP \(statusCode)\(snippetStr.isEmpty ? "" : ": \(snippetStr)"))", statusCode > 0 ? statusCode : 503)
@@ -1254,7 +2749,9 @@ public final class HermesMuseModule: Module {
         }
         if !vmId.isEmpty {
           await wakeVm(accountId: accountId, vmId: vmId, retryCount: attempt + 1)
-        } else if !sawWakingVm {
+          ready = true
+          break
+        } else if !sawWakingVm && !sessionStatusNone {
           break
         }
         if attempt < 1 {
@@ -1301,7 +2798,7 @@ public final class HermesMuseModule: Module {
       }
     }
     if notary.hasPrefix("delegation.") { notary = "" }
-    let ticket = MuseGatewayTicket(vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, authToken: auth, notaryToken: notary, expiresAt: Date().addingTimeInterval(240))
+    let ticket = MuseGatewayTicket(vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, authToken: auth, notaryToken: notary, expiresAt: Date().addingTimeInterval(75))
     storeGatewayTicket(ticket, for: accountId)
     return ticket
   }
@@ -1374,10 +2871,173 @@ public final class HermesMuseModule: Module {
     )
     return ["status": result.status, "body": result.body]
   }
-  private func gateway(accountId: String, path: String, method: String, body: String?, requestId: String?, timeoutSeconds: UInt64 = 20) async throws -> [String: Any] {
+  private func resolveAccountAvatar(accountId: String) async throws -> [String: Any] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { return ["hasCustomAvatar": false] }
+    let identityRaw = try? await gatewayRaw(accountId: cleanId, path: "/identity", method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024)
+    guard let identityRaw,
+          identityRaw.status >= 200,
+          identityRaw.status < 300,
+          let obj = try? JSONSerialization.jsonObject(with: identityRaw.data) as? [String: Any] else {
+      return ["hasCustomAvatar": false]
+    }
+    let root = (obj["result"] as? [String: Any]) ?? (obj["data"] as? [String: Any]) ?? obj
+    let rawName = (root["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let name = (!rawName.isEmpty && rawName != "Assistant") ? rawName : "Muse"
+    let emoji = (root["emoji"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let avatar = root["avatar"] as? [String: Any]
+    let accentColor = (avatar?["chat_theme_color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let canonical = (avatar?["canonical_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let imageExists = (avatar?["image_exists"] as? Bool) ?? true
+    let videoExists = (avatar?["video_exists"] as? Bool) ?? true
+    let variants = avatar?["video_variants"] as? [String: Any]
+    let darkVariants = avatar?["darkmode_video_variants"] as? [String: Any]
+    let explicitImage = (avatar?["image_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitVideo = ((variants?["idle"] as? String) ?? (avatar?["video_path"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitDarkImage = (avatar?["darkmode_image_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitDarkVideo = (darkVariants?["idle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitWorkingVideo = (variants?["working"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitDarkWorkingVideo = (darkVariants?["working"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let imagePath: String? = !imageExists ? nil : ((explicitImage?.isEmpty == false ? explicitImage : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).webp" })
+    let videoPath: String? = !videoExists ? nil : ((explicitVideo?.isEmpty == false ? explicitVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).mp4" })
+    let darkImagePath: String? = !imageExists ? nil : (explicitDarkImage?.isEmpty == false ? explicitDarkImage : nil)
+    let darkVideoPath: String? = !videoExists ? nil : (explicitDarkVideo?.isEmpty == false ? explicitDarkVideo : nil)
+    let workingVideoPath: String? = !videoExists ? nil : ((explicitWorkingVideo?.isEmpty == false ? explicitWorkingVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0)-working.mp4" })
+    let darkWorkingVideoPath: String? = !videoExists ? nil : (explicitDarkWorkingVideo?.isEmpty == false ? explicitDarkWorkingVideo : nil)
+
+    var out: [String: Any] = ["name": name, "hasCustomAvatar": false]
+    if !emoji.isEmpty { out["emoji"] = emoji }
+    if !accentColor.isEmpty { out["accentColor"] = accentColor }
+
+    async let cachedImageUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: imagePath, fallbackExt: "webp", maxBytes: 4 * 1024 * 1024)
+    async let cachedVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: videoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
+    async let cachedDarkImageUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkImagePath, fallbackExt: "webp", maxBytes: 4 * 1024 * 1024)
+    async let cachedDarkVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
+    async let cachedWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: workingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
+    async let cachedDarkWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkWorkingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
+    let (imgUri, vidUri, darkImgUri, darkVidUri, workVidUri, darkWorkVidUri) = await (
+      cachedImageUri,
+      cachedVideoUri,
+      cachedDarkImageUri,
+      cachedDarkVideoUri,
+      cachedWorkingVideoUri,
+      cachedDarkWorkingVideoUri
+    )
+    if let imgUri {
+      out["imageUri"] = imgUri
+      out["hasCustomAvatar"] = true
+    }
+    if let vidUri {
+      out["videoUri"] = vidUri
+      out["hasCustomAvatar"] = true
+    }
+    if let darkImgUri {
+      out["darkImageUri"] = darkImgUri
+      out["hasCustomAvatar"] = true
+    }
+    if let darkVidUri {
+      out["darkVideoUri"] = darkVidUri
+      out["hasCustomAvatar"] = true
+    }
+    if let workVidUri {
+      out["workingVideoUri"] = workVidUri
+      out["hasCustomAvatar"] = true
+    }
+    if let darkWorkVidUri {
+      out["darkWorkingVideoUri"] = darkWorkVidUri
+      out["hasCustomAvatar"] = true
+    }
+    return out
+  }
+
+  private func fetchCachedAvatarMedia(accountId: String, remotePath: String?, fallbackExt: String, maxBytes: Int) async -> String? {
+    guard let raw = remotePath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+    let normalized = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard !normalized.isEmpty, !normalized.contains("..") else { return nil }
+    guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+    let dir = caches.appendingPathComponent("hermes-muse-avatars", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let ext = (normalized as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+    let safeExt = ext.isEmpty ? fallbackExt : ext.lowercased()
+    let digest = SHA256.hash(data: Data("\(accountId):\(normalized)".utf8)).map { String(format: "%02x", $0) }.joined()
+    let dest = dir.appendingPathComponent("\(digest).\(safeExt)")
+    if FileManager.default.fileExists(atPath: dest.path) {
+      return dest.absoluteString
+    }
+    let encodedSegments = normalized.split(separator: "/").compactMap { seg in
+      String(seg).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+    }.joined(separator: "/")
+    guard !encodedSegments.isEmpty else { return nil }
+    let gatewayPath = "/fs/raw/\(encodedSegments)"
+    guard let res = try? await gatewayRaw(accountId: accountId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: 18, maxBodyBytes: maxBytes),
+          res.status >= 200,
+          res.status < 300,
+          !res.data.isEmpty,
+          res.data.count <= maxBytes else {
+      return nil
+    }
+    do {
+      try res.data.write(to: dest, options: .atomic)
+      return dest.absoluteString
+    } catch {
+      return nil
+    }
+  }
+
+  private func gatewayRaw(accountId: String, path: String, method: String, body: String?, timeoutSeconds: UInt64 = 20, maxBodyBytes: Int = 4 * 1024 * 1024) async throws -> (status: Int, data: Data) {
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
+    let gw = await gatewayPool.gateway(for: accountId)
+    var lastError: Error?
+    for attempt in 0..<2 {
+      if Task.isCancelled { throw MuseError(message: "Muse 请求已取消。") }
+      do {
+        let result = try await gw.unaryRequestRaw(
+          socketUrl: gatewaySocketUrl,
+          userAgent: Self.museUserAgent,
+          path: path,
+          method: method,
+          body: body ?? "{}",
+          timeoutSeconds: timeoutSeconds,
+          maxBodyBytes: maxBodyBytes,
+          forceRefresh: attempt > 0,
+          fetchTicket: { [weak self] force in
+            guard let self else { throw MuseError(message: "Muse module released") }
+            return try await self.resolveTicket(accountId: accountId, forceRefresh: force)
+          }
+        )
+        if attempt == 0 && (result.status == 401 || result.status == 403) {
+          clearGatewayTicket(for: accountId)
+          await gw.disconnect(reason: "unauthorized")
+          continue
+        }
+        return result
+      } catch {
+        lastError = error
+        let nsError = error as NSError
+        if Task.isCancelled || nsError.code == 412 || ((nsError.code == 401 || nsError.code == 403) && !Self.isGatewayHandshakeRejection(error)) { throw error }
+        let socketAlive = await gw.isSocketAlive()
+        if !socketAlive {
+          clearGatewayTicket(for: accountId)
+          await gw.disconnect(reason: "retry")
+        }
+        if attempt == 0 {
+          await wakeVm(accountId: accountId, vmId: nil, retryCount: 1)
+          try? await Task.sleep(nanoseconds: 800_000_000)
+          continue
+        }
+        throw error
+      }
+    }
+    throw lastError ?? error("Muse gateway request failed", 503)
+  }
+
+  private func gateway(accountId: String, path: String, method: String, body: String?, requestId: String?, timeoutSeconds: UInt64 = 20, service: String? = nil) async throws -> [String: Any] {
+    guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
+    guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
+    guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
+    let serviceType = Self.serviceTypeCode(service ?? Self.defaultServiceForPath(path))
     let gw = await gatewayPool.gateway(for: accountId)
     var lastError: Error?
     for attempt in 0..<2 {
@@ -1390,6 +3050,7 @@ public final class HermesMuseModule: Module {
           method: method,
           body: body ?? "{}",
           timeoutSeconds: timeoutSeconds,
+          serviceType: serviceType,
           forceRefresh: attempt > 0,
           fetchTicket: { [weak self] force in
             guard let self else { throw MuseError(message: "Muse module released") }
@@ -1410,7 +3071,7 @@ public final class HermesMuseModule: Module {
         lastError = error
         let nsError = error as NSError
         // Do not retry explicit auth failures, CVM owner verification failures, or task cancellations.
-        if Task.isCancelled || nsError.code == 401 || nsError.code == 403 || nsError.code == 412 { throw error }
+        if Task.isCancelled || nsError.code == 412 || ((nsError.code == 401 || nsError.code == 403) && !Self.isGatewayHandshakeRejection(error)) { throw error }
         // Never tear down a healthy active subscription socket on a single unary stream timeout.
         let isStreamTimeout = error.localizedDescription.contains("response timed out")
         let socketAlive = await gw.isSocketAlive()
@@ -1469,7 +3130,7 @@ public final class HermesMuseModule: Module {
     if staged { return loadCookieHeader(accountId, host: host, path: path, staged: true) }
     if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
       let values = await cookies(storeId: storeId)
-      if !values.isEmpty, let header = Self.cookieHeader(values, host: host, path: path) {
+      if Self.hasValidSessionCookie(values), let header = Self.cookieHeader(values, host: host, path: path) {
         try? self.save(accountId, values, staged: false)
         return header
       }
@@ -1900,20 +3561,23 @@ private actor MusePersistentGateway {
     var body = Data()
     var lineBuffer = Data()
     var ackNotified = false
+    let maxBodyBytes: Int
     let isSubscription: Bool
     let resolveOnFirstAck: Bool
     let onLine: (@Sendable (String) -> Void)?
     let onAck: (@Sendable () -> Void)?
-    var finish: CheckedContinuation<(status: Int, body: String), Error>?
+    var finish: CheckedContinuation<(status: Int, data: Data), Error>?
     var timeoutTask: Task<Void, Never>?
 
     init(
+      maxBodyBytes: Int = 4 * 1024 * 1024,
       isSubscription: Bool,
       resolveOnFirstAck: Bool,
       onLine: (@Sendable (String) -> Void)?,
       onAck: (@Sendable () -> Void)?,
-      finish: CheckedContinuation<(status: Int, body: String), Error>?
+      finish: CheckedContinuation<(status: Int, data: Data), Error>?
     ) {
+      self.maxBodyBytes = maxBodyBytes
       self.isSubscription = isSubscription
       self.resolveOnFirstAck = resolveOnFirstAck
       self.onLine = onLine
@@ -2132,7 +3796,10 @@ private actor MusePersistentGateway {
         throw NSError(
           domain: "HermesMuse",
           code: httpStatus,
-          userInfo: [NSLocalizedDescriptionKey: "Muse 网关握手被拒绝（HTTP \(httpStatus)）"]
+          userInfo: [
+            NSLocalizedDescriptionKey: "Muse 网关握手被拒绝（HTTP \(httpStatus)）",
+            "museHandshakeRejected": true,
+          ]
         )
       }
       if snap.closeCode > 0 && snap.closeCode != URLSessionWebSocketTask.CloseCode.normalClosure.rawValue {
@@ -2228,9 +3895,9 @@ private actor MusePersistentGateway {
     }
   }
 
-  private func encryptFrames(serviceFrame: Data) throws -> [Data] {
+  private func encryptFrames(serviceFrame: Data, serviceType: UInt64 = 0) throws -> [Data] {
     guard var cipher = sendCipher else { throw MuseError(message: "Muse gateway cipher unavailable") }
-    let wrapped = MuseProto.bytes(2, serviceFrame)
+    let wrapped = (serviceType > 0 ? MuseProto.uint(1, serviceType) : Data()) + MuseProto.bytes(2, serviceFrame)
     let total = max(1, (wrapped.count + Self.maxChunkBytes - 1) / Self.maxChunkBytes)
     guard total <= 256 else { throw MuseError(message: "Muse request payload exceeded chunk limit") }
     let chunkId = UInt64.random(in: 1...UInt64.max)
@@ -2332,13 +3999,15 @@ private actor MusePersistentGateway {
       pending.status = status
       if let raw = responseFields[3], !raw.isEmpty {
         if !pending.isSubscription {
-          guard raw.count <= 4 * 1024 * 1024 - pending.body.count else {
-            finishStream(streamId: streamId, error: MuseError(message: "Muse gateway response exceeded 4 MiB"))
+          guard raw.count <= pending.maxBodyBytes - pending.body.count else {
+            finishStream(streamId: streamId, error: MuseError(message: "Muse gateway response exceeded limit"))
             return
           }
           pending.body.append(raw)
         }
-        processChunkLines(raw, streamId: streamId, pending: pending)
+        if pending.onLine != nil || pending.isSubscription || pending.resolveOnFirstAck {
+          processChunkLines(raw, streamId: streamId, pending: pending)
+        }
       }
       if pending.isSubscription && !pending.ackNotified && streams[streamId] != nil {
         if status >= 200 && status < 300 {
@@ -2360,15 +4029,17 @@ private actor MusePersistentGateway {
       let bodyFields = MuseProto.fields(bodyChunk)
       if let bytes = bodyFields[1], !bytes.isEmpty {
         if !pending.isSubscription && !pending.resolveOnFirstAck {
-          guard bytes.count <= 4 * 1024 * 1024 - pending.body.count else {
-            finishStream(streamId: streamId, error: MuseError(message: "Muse gateway response exceeded 4 MiB"))
+          guard bytes.count <= pending.maxBodyBytes - pending.body.count else {
+            finishStream(streamId: streamId, error: MuseError(message: "Muse gateway response exceeded limit"))
             return
           }
           pending.body.append(bytes)
         } else if pending.resolveOnFirstAck && !pending.ackNotified && pending.body.count < 512 * 1024 {
           pending.body.append(bytes)
         }
-        processChunkLines(bytes, streamId: streamId, pending: pending)
+        if pending.onLine != nil || pending.isSubscription || pending.resolveOnFirstAck {
+          processChunkLines(bytes, streamId: streamId, pending: pending)
+        }
       }
       if MuseProto.integer(bodyFields[2] ?? Data()) != 0 {
         finishStream(streamId: streamId, error: nil)
@@ -2390,7 +4061,7 @@ private actor MusePersistentGateway {
     }
     let cont = pending.finish
     pending.finish = nil
-    cont?.resume(returning: (status, body))
+    cont?.resume(returning: (status, Data(body.utf8)))
   }
 
   private func cleanupIdlePostAckStream(streamId: UInt64) {
@@ -2456,8 +4127,7 @@ private actor MusePersistentGateway {
       cont?.resume(throwing: MuseError(message: "Muse gateway ended without response headers"))
       return
     }
-    let bodyText = String(data: pending.body, encoding: .utf8) ?? "{}"
-    cont?.resume(returning: (status, bodyText))
+    cont?.resume(returning: (status, pending.body))
   }
 
   private func cancelTimedOutStream(streamId: UInt64, message: String) {
@@ -2478,12 +4148,14 @@ private actor MusePersistentGateway {
     method: String,
     body: String,
     timeoutSeconds: UInt64?,
+    serviceType: UInt64 = 0,
+    maxBodyBytes: Int = 4 * 1024 * 1024,
     isSubscription: Bool,
     resolveOnFirstAck: Bool,
     subscriptionId: String?,
     onAck: (@Sendable () -> Void)?,
     onLine: (@Sendable (String) -> Void)?
-  ) async throws -> (status: Int, body: String) {
+  ) async throws -> (status: Int, data: Data) {
     guard let socket else { throw MuseError(message: "Muse gateway is not connected") }
     let streamId = nextStreamId
     nextStreamId += 1
@@ -2497,12 +4169,13 @@ private actor MusePersistentGateway {
     ].reduce(Data(), +)
     let request = MuseProto.bytes(1, Data(upperMethod.utf8)) + MuseProto.bytes(2, Data(path.utf8)) + headers + (omitBody ? Data() : MuseProto.bytes(4, Data(body.utf8))) + MuseProto.bool(5, true)
     let service = MuseProto.uint(1, streamId) + MuseProto.bytes(2, request)
-    let frames = try encryptFrames(serviceFrame: service)
+    let frames = try encryptFrames(serviceFrame: service, serviceType: serviceType)
     let connGen = generation
 
     return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(status: Int, body: String), Error>) in
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(status: Int, data: Data), Error>) in
         let pending = PendingStream(
+          maxBodyBytes: maxBodyBytes,
           isSubscription: isSubscription,
           resolveOnFirstAck: resolveOnFirstAck,
           onLine: onLine,
@@ -2527,6 +4200,32 @@ private actor MusePersistentGateway {
     }
   }
 
+  func unaryRequestRaw(
+    socketUrl: URL,
+    userAgent: String,
+    path: String,
+    method: String,
+    body: String,
+    timeoutSeconds: UInt64,
+    maxBodyBytes: Int = 15 * 1024 * 1024,
+    forceRefresh: Bool,
+    fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
+  ) async throws -> (status: Int, data: Data) {
+    try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
+    return try await executeStreamOnActiveSocket(
+      path: path,
+      method: method,
+      body: body,
+      timeoutSeconds: timeoutSeconds,
+      maxBodyBytes: maxBodyBytes,
+      isSubscription: false,
+      resolveOnFirstAck: false,
+      subscriptionId: nil,
+      onAck: nil,
+      onLine: nil
+    )
+  }
+
   func unaryRequest(
     socketUrl: URL,
     userAgent: String,
@@ -2534,22 +4233,47 @@ private actor MusePersistentGateway {
     method: String,
     body: String,
     timeoutSeconds: UInt64,
+    serviceType: UInt64 = 0,
     forceRefresh: Bool,
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket,
     onLine: (@Sendable (String) -> Void)?
   ) async throws -> (status: Int, body: String) {
     try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
-    return try await executeStreamOnActiveSocket(
+    let result = try await executeStreamOnActiveSocket(
       path: path,
       method: method,
       body: body,
       timeoutSeconds: timeoutSeconds,
+      serviceType: serviceType,
       isSubscription: false,
       resolveOnFirstAck: false,
       subscriptionId: nil,
       onAck: nil,
       onLine: onLine
     )
+    return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
+  }
+
+  private func connectWithAutoRefresh(
+    socketUrl: URL,
+    userAgent: String,
+    fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket,
+    onWake: @escaping @Sendable (String?) async -> Void
+  ) async throws {
+    do {
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: false, fetchTicket: fetchTicket)
+    } catch {
+      let nsError = error as NSError
+      let handshakeRejected = (nsError.userInfo["museHandshakeRejected"] as? Bool) == true
+      if Task.isCancelled || nsError.code == 412 || ((nsError.code == 401 || nsError.code == 403) && !handshakeRejected) {
+        throw error
+      }
+      if !handshakeRejected {
+        await onWake(activeVmId)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+      }
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: true, fetchTicket: fetchTicket)
+    }
   }
 
   func streamRequest(
@@ -2563,16 +4287,8 @@ private actor MusePersistentGateway {
     onWake: @escaping @Sendable (String?) async -> Void,
     onLine: @escaping @Sendable (String) -> Void
   ) async throws -> (status: Int, body: String) {
-    do {
-      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: false, fetchTicket: fetchTicket)
-    } catch {
-      let nsError = error as NSError
-      if nsError.code == 401 || nsError.code == 403 || nsError.code == 412 || Task.isCancelled { throw error }
-      await onWake(activeVmId)
-      try? await Task.sleep(nanoseconds: 800_000_000)
-      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: true, fetchTicket: fetchTicket)
-    }
-    return try await executeStreamOnActiveSocket(
+    try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, fetchTicket: fetchTicket, onWake: onWake)
+    let result = try await executeStreamOnActiveSocket(
       path: path,
       method: method,
       body: body,
@@ -2583,6 +4299,7 @@ private actor MusePersistentGateway {
       onAck: nil,
       onLine: onLine
     )
+    return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
   }
 
   func subscribe(
@@ -2596,15 +4313,7 @@ private actor MusePersistentGateway {
     onSubscribed: @escaping @Sendable () -> Void,
     onLine: @escaping @Sendable (String) -> Void
   ) async throws {
-    do {
-      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: false, fetchTicket: fetchTicket)
-    } catch {
-      let nsError = error as NSError
-      if nsError.code == 401 || nsError.code == 403 || nsError.code == 412 || Task.isCancelled { throw error }
-      await onWake(activeVmId)
-      try? await Task.sleep(nanoseconds: 800_000_000)
-      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: true, fetchTicket: fetchTicket)
-    }
+    try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, fetchTicket: fetchTicket, onWake: onWake)
     connectStage = "订阅实时消息通道"
     _ = try await executeStreamOnActiveSocket(
       path: path,
