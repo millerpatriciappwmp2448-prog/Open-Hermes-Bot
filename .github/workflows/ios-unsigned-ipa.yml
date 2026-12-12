@@ -61,7 +61,16 @@ jobs:
         run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods dependencies
-        run: pod install --project-directory=ios
+        run: |
+          for attempt in 1 2 3; do
+            echo "CocoaPods install attempt $attempt/3..."
+            if pod install --project-directory=ios; then
+              exit 0
+            fi
+            rm -rf ~/.cocoapods/repos/trunk
+            sleep 10
+          done
+          exit 1
 
       - name: Build and package device app for TrollStore
         run: bash scripts/build-trollstore-ipa.sh
