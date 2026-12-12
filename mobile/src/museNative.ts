@@ -28,7 +28,7 @@ type MuseModule = {
   gatewayStream(accountId: string, path: string, method: string, body: string | null, requestId: string): Promise<{ status: number; body: string }>;
   sendCloudBrowserText?: (taskId: string, text: string) => Promise<boolean>;
   sendCloudBrowserKey?: (taskId: string, keysym: number) => Promise<boolean>;
-  resolveAccountAvatar(accountId: string): Promise<{ name?: string; emoji?: string; accentColor?: string; videoUri?: string; imageUri?: string; darkImageUri?: string; darkVideoUri?: string; workingVideoUri?: string; darkWorkingVideoUri?: string; hasCustomAvatar?: boolean }>;
+  resolveAccountAvatar(accountId: string, forceRefresh?: boolean): Promise<{ accountId?: string; resolved?: boolean; name?: string; emoji?: string; accentColor?: string; videoUri?: string; imageUri?: string; darkImageUri?: string; darkVideoUri?: string; workingVideoUri?: string; darkWorkingVideoUri?: string; hasCustomAvatar?: boolean; updatedAt?: number }>;
   prepareVoiceAudio?: (mode: 'playback' | 'record' | 'idle', loudspeaker: boolean) => Promise<void>;
   speakVoice?: (utteranceId: string, text: string, language: string, rate: number, pitch: number, loudspeaker: boolean) => Promise<void>;
   speakMuseCloudVoice?: (accountId: string, utteranceId: string, text: string, voiceId?: string | null, loudspeaker?: boolean) => Promise<boolean>;
@@ -164,12 +164,34 @@ export function museSessions(value: unknown): { id: string; title: string; previ
               : Array.isArray(payload)
                 ? payload
                 : [];
-  return rows.map((row: any) => ({
-    id: String(row.id || row.session_id || row.sessionId || row.thread_id || row.threadId || row.conversation_id || row.conversationId || ''),
-    title: String(row.title || row.name || row.display_title || row.displayTitle || 'Muse session'),
-    preview: String(row.preview || row.snippet || row.last_message_preview || row.subtitle || ''),
-    isThread: row.is_thread === true || row.isThread === true ? true : undefined,
-  })).filter((row: any) => row.id);
+  return rows.map((row: any) => {
+    const kind = String(row.type || row.kind || row.session_type || row.sessionType || '').trim().toLowerCase();
+    const isThread =
+      row.is_thread === true || row.isThread === true || kind === 'thread'
+        ? true
+        : row.is_thread === false || row.isThread === false
+          ? false
+          : undefined;
+    const explicitPrimary =
+      row.is_primary === true
+      || row.isPrimary === true
+      || row.is_main === true
+      || row.isMain === true
+      || row.is_default === true
+      || row.isDefault === true
+      || row.main === true
+      || row.primary === true
+      || kind === 'main'
+      || kind === 'primary'
+      || kind === 'default';
+    return {
+      id: String(row.id || row.session_id || row.sessionId || row.thread_id || row.threadId || row.conversation_id || row.conversationId || ''),
+      title: String(row.title || row.name || row.display_title || row.displayTitle || 'Muse session'),
+      preview: String(row.preview || row.snippet || row.last_message_preview || row.subtitle || ''),
+      isThread,
+      ...(explicitPrimary || isThread === false ? { isPrimary: true } : {}),
+    };
+  }).filter((row: any) => row.id);
 }
 
 export function extractMuseStartedSessionId(value: unknown): string | null {

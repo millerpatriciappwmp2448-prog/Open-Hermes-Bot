@@ -390,7 +390,7 @@ export function BotAvatar({
   accountId,
   avatarStyle = 'bloub',
   size = 38,
-  animated = size >= 30,
+  animated,
   active = false,
   ringColor,
   reactionKey = 0,
@@ -407,22 +407,24 @@ export function BotAvatar({
   reactionKey?: number;
 }) {
   if (avatarStyle === 'muse-live' && provider === 'muse') {
+    const museAnimated = animated ?? size >= 22;
     return (
       <MuseLiveAvatar
         accountId={accountId}
         size={size}
-        animated={animated}
+        animated={museAnimated}
         active={active}
         ringColor={ringColor}
       />
     );
   }
+  const resolvedAnimated = animated ?? size >= 30;
   if (avatarStyle === 'brand' && (provider === 'cue' || provider === 'muse')) {
     return (
       <AnimatedBrandAvatar
         provider={provider}
         size={size}
-        animated={animated}
+        animated={resolvedAnimated}
         active={active}
         ringColor={ringColor}
         reactionKey={reactionKey}
@@ -434,7 +436,7 @@ export function BotAvatar({
       shape={shape}
       color={color}
       size={size}
-      animated={animated}
+      animated={resolvedAnimated}
       active={active}
       reactionKey={reactionKey}
     />

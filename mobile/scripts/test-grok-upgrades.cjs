@@ -2369,7 +2369,7 @@ test('Muse avatar pickers rename to Muse 形象, remove Muse 图标 option, and 
   assert.match(liveSrc, /#f1ebe0/);
   assert.match(liveSrc, /Platform\.OS === 'ios' && moving/);
   assert.match(swiftSrc, /isReadyForDisplay/);
-  assert.match(swiftSrc, /layer\.isHidden = true/);
+  assert.match(swiftSrc, /layer\.opacity = 0/);
   assert.match(swiftSrc, /(?:private\s+)?static func isValidAvatarMedia/);
   assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
 
@@ -3525,4 +3525,501 @@ test('Voice call downlink audio route fix, didMoveToWindow avatar playback, glob
   assert.match(voiceSrc, /styles\.captionCard/);
   assert.match(voiceSrc, /backgroundColor:\s*'#ef3340'/);
   assert.match(voiceSrc, /<HangUpIcon\s+size=\{28\}\s+color="#ffffff"/);
+});
+
+test('Muse account email prefix, live avatar force-refresh & redesign sync, and Swift opacity/resumption guards', async () => {
+  const { nativeAccountHeadingInfo } = require('../src/nativeAccountIdentity.ts');
+  const {
+    MuseLiveAvatar,
+    refreshMuseLiveAvatarAsset,
+    looksLikeMuseAvatarRedesign,
+    clearMuseAvatarMemoryCache,
+  } = require('../src/components/MuseLiveAvatar.tsx');
+  const { BotAvatar } = require('../src/components/BotAvatar.tsx');
+  const { NativeAccountsScreen } = require('../src/screens/NativeAccountsScreen.tsx');
+  const { MuseWorkspaceSheet } = require('../src/components/MuseWorkspaceSheet.tsx');
+  const { museNative } = require('../src/museNative.ts');
+
+  // 1. nativeAccountHeadingInfo extracts email prefix and fallback botName tag
+  const withEmail = nativeAccountHeadingInfo({
+    provider: 'muse',
+    email: 'moon@gmail.com',
+    displayName: 'Meta Muse',
+    botName: 'Muse (moon)',
+    domain: 'muse.ai',
+  });
+  assert.equal(withEmail.prefix, 'moon');
+  assert.equal(withEmail.heading, 'moon');
+  assert.equal(withEmail.subtitleEmail, 'moon@gmail.com');
+
+  const withoutEmailButTagged = nativeAccountHeadingInfo({
+    provider: 'muse',
+    email: '',
+    displayName: 'Meta Muse',
+    botName: 'Muse (96)',
+    domain: 'muse.ai',
+  });
+  assert.equal(withoutEmailButTagged.prefix, '96');
+  assert.equal(withoutEmailButTagged.heading, '96');
+  assert.equal(withoutEmailButTagged.subtitleEmail, 'muse.ai');
+
+  const genericOnly = nativeAccountHeadingInfo({
+    provider: 'muse',
+    email: '',
+    displayName: 'Meta Muse',
+    botName: 'Meta Muse',
+    domain: 'muse.ai',
+  });
+  assert.equal(genericOnly.prefix, '');
+  assert.equal(genericOnly.heading, 'muse.ai');
+
+  // 2. NativeAccountsScreen displays Muse email prefix heading & animated Muse bot row avatar
+  harness.setStore({
+    bots: [
+      {
+        id: 'muse-bot-moon',
+        name: 'Muse (moon)',
+        shape: 'cercle',
+        color: '#2563eb',
+        avatarStyle: 'muse-live',
+        role: 'Muse',
+        session: 'sess-moon',
+        nativeBinding: {
+          id: 'muse-bot-moon',
+          provider: 'muse',
+          accountId: 'acc-moon',
+          agentId: 'sess-moon',
+          sessionId: 'sess-moon',
+          name: 'Muse (moon)',
+          accountEmail: 'moon@gmail.com',
+        },
+      },
+    ],
+    threads: [{ id: 'bot:muse-bot-moon', kind: 'bot', botId: 'muse-bot-moon', name: 'Muse (moon)', preview: '', time: '', threadModel: '', sessionId: 'sess-moon' }],
+    messages: { 'bot:muse-bot-moon': [] },
+    connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+    prefs: { connected: true, host: 'https://bridge.local' },
+    loadCodexStatus: async () => ({ enabled: false, state: 'stopped' }),
+    loadCodexChats: async () => ({ projects: [], sections: [], threads: [] }),
+    reloadNativeBindings: async () => {},
+  });
+  harness.savedPreferences.set('hermes.muse.accounts', JSON.stringify([
+    {
+      accountId: 'acc-moon',
+      displayName: 'Meta Muse',
+      email: 'moon@gmail.com',
+      signedInAt: Date.now(),
+      sessions: [{ id: 'sess-moon', title: 'Moon' }],
+    },
+  ]));
+  harness.savedPreferences.set('hermes.cue.accounts', JSON.stringify([]));
+
+  let accountsTree;
+  await act(async () => {
+    accountsTree = create(React.createElement(NativeAccountsScreen, {
+      navigation: { navigate: () => {}, goBack: () => {}, setOptions: () => {}, addListener: () => () => {} },
+      route: { key: 'na', name: 'NativeAccounts', params: undefined },
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(r => setTimeout(r, 40)); });
+    const headingNode = accountsTree.root.findByProps({ testID: 'native-account-heading-muse-acc-moon' });
+    assert.equal(headingNode.props.children, 'moon', 'Account heading must prominently show Muse email prefix');
+  } finally {
+    harness.savedPreferences.delete('hermes.muse.accounts');
+    harness.savedPreferences.delete('hermes.cue.accounts');
+    if (accountsTree) await act(async () => accountsTree.unmount());
+  }
+
+  // 3. Reactive refreshMuseLiveAvatarAsset updates mounted MuseLiveAvatar immediately & forceRefresh=true bypasses cache
+  clearMuseAvatarMemoryCache();
+  const origResolve = museNative.resolveAccountAvatar;
+  const resolveCalls = [];
+  let version = 1;
+  museNative.resolveAccountAvatar = async (accountId, forceRefresh) => {
+    resolveCalls.push({ accountId, forceRefresh: Boolean(forceRefresh) });
+    return {
+      name: 'Muse',
+      hasCustomAvatar: true,
+      imageUri: `file:///tmp/muse-avatar-v${version}.webp`,
+      videoUri: `file:///tmp/muse-avatar-v${version}.mp4`,
+      updatedAt: version * 1000,
+    };
+  };
+
+  let liveTree;
+  try {
+    await act(async () => {
+      liveTree = create(React.createElement(MuseLiveAvatar, {
+        accountId: 'acc-sync-test',
+        size: 48,
+        animated: true,
+      }), { createNodeMock: harness.createNodeMock });
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+    const imgBefore = liveTree.root.findByType('Image');
+    assert.equal(imgBefore.props.source.uri, 'file:///tmp/muse-avatar-v1.webp');
+
+    version = 2;
+    await act(async () => {
+      await refreshMuseLiveAvatarAsset('acc-sync-test');
+    });
+    const imgAfter = liveTree.root.findByType('Image');
+    assert.equal(imgAfter.props.source.uri, 'file:///tmp/muse-avatar-v2.webp', 'Mounted MuseLiveAvatar must update immediately after refreshMuseLiveAvatarAsset');
+    assert.equal(resolveCalls.at(-1).forceRefresh, true, 'refreshMuseLiveAvatarAsset must pass forceRefresh=true to native resolver');
+
+    // Also verify size=24 Muse BotAvatar animates while size=24 Bloub stays still
+    const { AvatarMotionProvider } = require('../src/components/AvatarMotion.tsx');
+    const prevReduceMotion = harness.native.AccessibilityInfo.isReduceMotionEnabled;
+    harness.native.AccessibilityInfo.isReduceMotionEnabled = async () => false;
+    let smallMuse;
+    let smallBloub;
+    try {
+      await act(async () => {
+        smallMuse = create(
+          React.createElement(AvatarMotionProvider, null, React.createElement(BotAvatar, {
+            provider: 'muse',
+            accountId: 'acc-sync-test',
+            avatarStyle: 'muse-live',
+            size: 24,
+          })),
+          { createNodeMock: harness.createNodeMock },
+        );
+        smallBloub = create(
+          React.createElement(AvatarMotionProvider, null, React.createElement(BotAvatar, {
+            shape: 'cercle',
+            color: '#2563eb',
+            size: 24,
+          })),
+          { createNodeMock: harness.createNodeMock },
+        );
+      });
+      await act(async () => { await new Promise(r => setTimeout(r, 15)); });
+      assert.ok(smallMuse.root.findByProps({ testID: 'muse-live-avatar-idle' }), '24pt Muse live avatar should animate by default');
+      assert.ok(smallBloub.root.findByProps({ testID: 'avatar-still' }), '24pt Bloub avatar should remain still by default');
+    } finally {
+      harness.native.AccessibilityInfo.isReduceMotionEnabled = prevReduceMotion;
+      if (smallMuse) await act(async () => smallMuse.unmount());
+      if (smallBloub) await act(async () => smallBloub.unmount());
+    }
+  } finally {
+    museNative.resolveAccountAvatar = origResolve;
+    if (liveTree) await act(async () => liveTree.unmount());
+  }
+
+  // 4. looksLikeMuseAvatarRedesign detection & MuseWorkspaceSheet sync/redesign actions
+  assert.equal(looksLikeMuseAvatarRedesign('请帮我重新设计一个新的 Muse 卡通形象'), true);
+  assert.equal(looksLikeMuseAvatarRedesign('已更新 workspace/avatars/custom.webp'), true);
+  assert.equal(looksLikeMuseAvatarRedesign('Please redesign your character avatar'), true);
+  assert.equal(looksLikeMuseAvatarRedesign('今天天气怎么样？'), false);
+
+  const promptsSent = [];
+  let closedCount = 0;
+  let sheetTree;
+  await act(async () => {
+    sheetTree = create(React.createElement(MuseWorkspaceSheet, {
+      visible: true,
+      initialTab: 'more',
+      onClose: () => { closedCount += 1; },
+      bot: {
+        id: 'muse-ws-sync',
+        name: 'Meta Muse',
+        shape: 'cercle',
+        color: '#2563eb',
+        avatarStyle: 'muse-live',
+        role: 'Muse',
+        session: 's-ws',
+        nativeBinding: { id: 'muse-ws-sync', provider: 'muse', accountId: 'acc-ws', agentId: 's-ws', sessionId: 's-ws', name: 'Meta Muse' },
+      },
+      messages: [],
+      onSendPrompt: p => { promptsSent.push(p); },
+      onPreviewImage: () => {},
+      onStartCall: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+    assert.ok(sheetTree.root.findByProps({ testID: 'muse-sync-avatar-btn' }));
+    const redesignBtn = sheetTree.root.findByProps({ testID: 'muse-redesign-avatar-btn' });
+    await act(async () => {
+      redesignBtn.props.onPress();
+    });
+    assert.equal(closedCount, 1);
+    assert.equal(promptsSent.length, 1);
+    assert.equal(looksLikeMuseAvatarRedesign(promptsSent[0]), true);
+  } finally {
+    if (sheetTree) await act(async () => sheetTree.unmount());
+  }
+
+  // 5. Swift MuseAvatarVideoView & MuseModuleOperations cache-busting guards
+  const swiftSrc = readMuseSwift();
+  assert.match(swiftSrc, /layer\.opacity = 0/);
+  assert.equal(swiftSrc.includes('layer.isHidden = true'), false, 'AVPlayerLayer must use opacity rather than layer.isHidden = true');
+  assert.match(swiftSrc, /didBecomeActiveNotification/);
+  assert.match(swiftSrc, /AVAudioSession\.interruptionNotification/);
+  assert.match(swiftSrc, /var allowDefaultVideo: Bool = true/);
+  assert.match(swiftSrc, /Prop\("allowDefaultVideo"\)/);
+  assert.match(swiftSrc, /forceRefresh: Bool\?/);
+  assert.equal(/\btry!/.test(swiftSrc), false, 'Swift must not contain try!');
+});
+
+test('Multi-account Muse avatar isolation across live updates, prop switches, mismatched payloads, and sign-out', async () => {
+  const {
+    MuseLiveAvatar,
+    refreshMuseLiveAvatarAsset,
+    clearMuseAvatarMemoryCache,
+  } = require('../src/components/MuseLiveAvatar.tsx');
+  const { MUSE_DEFAULT_AVATAR_POSTER_DATA_URI } = require('../src/museAvatarAsset.ts');
+  const { museNative } = require('../src/museNative.ts');
+
+  clearMuseAvatarMemoryCache();
+  const origResolve = museNative.resolveAccountAvatar;
+  let versionA = 1;
+  let returnMismatchedForB = false;
+  const resolveHistory = [];
+  museNative.resolveAccountAvatar = async (accountId, forceRefresh) => {
+    resolveHistory.push({ accountId, forceRefresh: Boolean(forceRefresh) });
+    if (accountId === 'acc-A') {
+      return {
+        accountId: 'acc-A',
+        resolved: true,
+        hasCustomAvatar: true,
+        imageUri: `file:///tmp/acc-A-v${versionA}.webp`,
+        videoUri: `file:///tmp/acc-A-v${versionA}.mp4`,
+        updatedAt: versionA * 1000,
+      };
+    }
+    if (accountId === 'acc-B') {
+      if (returnMismatchedForB) {
+        return {
+          accountId: 'acc-A',
+          resolved: true,
+          hasCustomAvatar: true,
+          imageUri: 'file:///tmp/acc-A-contaminated.webp',
+        };
+      }
+      return {
+        accountId: 'acc-B',
+        resolved: true,
+        hasCustomAvatar: true,
+        imageUri: 'file:///tmp/acc-B-v1.webp',
+        videoUri: 'file:///tmp/acc-B-v1.mp4',
+        updatedAt: 1000,
+      };
+    }
+    return { accountId, resolved: true, hasCustomAvatar: false };
+  };
+
+  let treeA;
+  let treeB;
+  try {
+    await act(async () => {
+      treeA = create(React.createElement(MuseLiveAvatar, { accountId: 'acc-A', size: 42, animated: false }), { createNodeMock: harness.createNodeMock });
+      treeB = create(React.createElement(MuseLiveAvatar, { accountId: 'acc-B', size: 42, animated: false }), { createNodeMock: harness.createNodeMock });
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+    assert.equal(treeA.root.findByType('Image').props.source.uri, 'file:///tmp/acc-A-v1.webp');
+    assert.equal(treeB.root.findByType('Image').props.source.uri, 'file:///tmp/acc-B-v1.webp');
+
+    // 1. Refreshing acc-A updates ONLY acc-A without touching acc-B
+    resolveHistory.length = 0;
+    versionA = 2;
+    await act(async () => {
+      await refreshMuseLiveAvatarAsset('acc-A');
+    });
+    assert.equal(treeA.root.findByType('Image').props.source.uri, 'file:///tmp/acc-A-v2.webp');
+    assert.equal(treeB.root.findByType('Image').props.source.uri, 'file:///tmp/acc-B-v1.webp', 'Updating acc-A must never change acc-B');
+    assert.deepEqual(resolveHistory, [{ accountId: 'acc-A', forceRefresh: true }]);
+
+    // 2. Clearing cache for acc-A resets ONLY acc-A; acc-B stays intact
+    await act(async () => {
+      clearMuseAvatarMemoryCache('acc-A');
+    });
+    assert.equal(treeA.root.findByType('Image').props.source.uri, MUSE_DEFAULT_AVATAR_POSTER_DATA_URI);
+    assert.equal(treeB.root.findByType('Image').props.source.uri, 'file:///tmp/acc-B-v1.webp', 'Clearing acc-A must not clear acc-B');
+
+    // 3. Re-rendering same MuseLiveAvatar component from acc-B (custom) to acc-C (default) never leaks acc-B's image onto acc-C
+    await act(async () => {
+      treeB.update(React.createElement(MuseLiveAvatar, { accountId: 'acc-C', size: 42, animated: false }));
+    });
+    assert.equal(treeB.root.findByType('Image').props.source.uri, MUSE_DEFAULT_AVATAR_POSTER_DATA_URI, 'Switching accountId must not show previous account custom avatar');
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    assert.equal(treeB.root.findByType('Image').props.source.uri, MUSE_DEFAULT_AVATAR_POSTER_DATA_URI);
+
+    // 4. Mismatched native response accountId is rejected instead of overwriting acc-B
+    clearMuseAvatarMemoryCache();
+    returnMismatchedForB = true;
+    const mismatched = await refreshMuseLiveAvatarAsset('acc-B');
+    assert.equal(mismatched.posterUri, MUSE_DEFAULT_AVATAR_POSTER_DATA_URI);
+  } finally {
+    museNative.resolveAccountAvatar = origResolve;
+    clearMuseAvatarMemoryCache();
+    if (treeA) await act(async () => treeA.unmount());
+    if (treeB) await act(async () => treeB.unmount());
+  }
+
+  // 5. Swift per-account disk cache subdirectories, accountId binding, & signOut cleanup
+  const swiftSrc = readMuseSwift();
+  assert.match(swiftSrc, /static func accountAvatarCacheDirectory\(accountId: String\) -> URL\?/);
+  assert.match(swiftSrc, /static func clearAccountAvatarCache\(accountId: String\)/);
+  assert.match(swiftSrc, /"accountId": cleanId/);
+  assert.match(swiftSrc, /"resolved": true/);
+  assert.match(swiftSrc, /Self\.clearAccountAvatarCache\(accountId: accountId\)/);
+  assert.equal(/\btry!/.test(swiftSrc), false, 'Swift must not contain try!');
+});
+
+test('Muse main session is sorted first and badged with 主 across MuseWorkspaceSheet and BotSheet', async () => {
+  const { museSessions } = require('../src/museNative.ts');
+  const { nativeAccountTargets } = require('../src/nativeAgents.ts');
+  const { MuseWorkspaceSheet } = require('../src/components/MuseWorkspaceSheet.tsx');
+  const { BotSheet } = require('../src/screens/BotSheet.tsx');
+
+  // 1. museSessions & nativeAccountTargets mark main session isPrimary=true and sort it first
+  const parsed = museSessions({
+    ok: true,
+    result: {
+      sessions: [
+        { session_id: 's-side', title: 'Side Topic', is_thread: true },
+        { session_id: 's-main', title: 'Muse Main', is_thread: false },
+      ],
+    },
+  });
+  const sideParsed = parsed.find(item => item.id === 's-side');
+  const mainParsed = parsed.find(item => item.id === 's-main');
+  assert.equal(mainParsed.isPrimary, true);
+  assert.notEqual(sideParsed.isPrimary, true);
+
+  const targets = nativeAccountTargets('muse', {
+    accountId: 'acc-main-badge',
+    displayName: 'Meta Muse',
+    sessions: parsed,
+  });
+  assert.equal(targets.length, 2);
+  assert.equal(targets[0].id, 's-main', 'Primary Muse session must sort first');
+  assert.equal(targets[0].isPrimary, true);
+  assert.equal(targets[1].id, 's-side');
+  assert.equal(targets[1].isPrimary, false);
+
+  const museBot = {
+    id: 'muse-main-badge-bot',
+    name: 'Meta Muse',
+    shape: 'cercle',
+    color: '#2563eb',
+    avatarStyle: 'muse-live',
+    role: 'Muse',
+    session: 's-main',
+    nativeBinding: {
+      id: 'muse-main-badge-bot',
+      provider: 'muse',
+      accountId: 'acc-main-badge',
+      agentId: 's-main',
+      sessionId: 's-main',
+      name: 'Meta Muse',
+    },
+  };
+  const museThread = {
+    id: 'bot:muse-main-badge-bot',
+    kind: 'bot',
+    botId: 'muse-main-badge-bot',
+    name: 'Meta Muse',
+    preview: '',
+    time: '',
+    threadModel: '',
+    sessionId: 's-main',
+  };
+  harness.setStore({
+    bots: [museBot],
+    threads: [museThread],
+    messages: { 'bot:muse-main-badge-bot': [] },
+    chatPreferences: {},
+    modelOptions: {},
+    modelPicks: {},
+    connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+    botById: id => (id === museBot.id ? museBot : undefined),
+    threadById: id => (id === museThread.id ? museThread : undefined),
+    listNativeBotTargets: async () => [targets[1], targets[0]],
+    refreshNativeBotTargets: async () => {},
+    setNativeBotTarget: async () => {},
+    createNativeBotSession: async () => ({ id: 's-new', sessionId: 's-new', title: 'New' }),
+    deleteNativeBotSession: async () => {},
+    updateBot: async () => {},
+    removeBot: async () => {},
+  });
+
+  // 2. MuseWorkspaceSheet sessions tab renders 主 badge and pins main session first even if input list is unsorted
+  let wsTree;
+  await act(async () => {
+    wsTree = create(React.createElement(MuseWorkspaceSheet, {
+      visible: true,
+      initialTab: 'sessions',
+      onClose: () => {},
+      bot: museBot,
+      thread: museThread,
+      messages: [],
+      onSendPrompt: () => {},
+      onPreviewImage: () => {},
+      onStartCall: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(r => setTimeout(r, 40)); });
+    const mainBadge = wsTree.root.findByProps({ testID: 'muse-session-primary-s-main' });
+    assert.equal(mainBadge.findByType('Text').props.children, t('主'));
+    assert.equal(wsTree.root.findAllByProps({ testID: 'muse-session-primary-s-side' }).length, 0);
+    const wsSessionIds = wsTree.root
+      .findAll(n => typeof n.props?.testID === 'string' && n.props.testID.startsWith('muse-session-row-'))
+      .map(n => n.props.testID);
+    assert.deepEqual(wsSessionIds, ['muse-session-row-s-main', 'muse-session-row-s-side'], 'MuseWorkspaceSheet must pin main session first');
+  } finally {
+    if (wsTree) await act(async () => wsTree.unmount());
+  }
+
+  // 3. BotSheet renders 主 badge and pins main session first in 账号会话 even if input list is unsorted
+  let botSheetTree;
+  await act(async () => {
+    botSheetTree = create(React.createElement(BotSheet, {
+      visible: true,
+      onClose: () => {},
+      botId: museBot.id,
+      onOpen: () => {},
+      onDeleted: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(r => setTimeout(r, 40)); });
+    const botSheetBadge = botSheetTree.root.findByProps({ testID: 'botsheet-muse-primary-s-main' });
+    assert.equal(botSheetBadge.findByType('Text').props.children, t('主'));
+    assert.equal(botSheetTree.root.findAllByProps({ testID: 'botsheet-muse-primary-s-side' }).length, 0);
+    const botSheetIds = botSheetTree.root
+      .findAll(n => typeof n.props?.testID === 'string' && n.props.testID.startsWith('botsheet-target-'))
+      .map(n => n.props.testID);
+    assert.deepEqual(botSheetIds, ['botsheet-target-s-main', 'botsheet-target-s-side'], 'BotSheet 账号会话 must pin main session first');
+  } finally {
+    if (botSheetTree) await act(async () => botSheetTree.unmount());
+  }
+
+  // 4. Creating a new side session keeps primary session pinned at index 0 in storage
+  const { createMuseBindingSession, readNativeAccountTargets } = require('../src/nativeAgents.ts');
+  const { museNative } = require('../src/museNative.ts');
+  const origGw = museNative.gatewayRequest;
+  museNative.gatewayRequest = async () => ({ status: 200, body: JSON.stringify({ ok: true, result: { session_id: 's-new-side' } }) });
+  harness.savedPreferences.set('hermes.native.agent-bindings', JSON.stringify([museBot.nativeBinding]));
+  harness.savedPreferences.set('hermes.muse.accounts', JSON.stringify([
+    {
+      accountId: 'acc-main-badge',
+      displayName: 'Meta Muse',
+      sessions: parsed,
+    },
+  ]));
+  try {
+    await createMuseBindingSession(museBot.id);
+    const updatedTargets = await readNativeAccountTargets('muse', 'acc-main-badge');
+    assert.equal(updatedTargets[0].id, 's-main', 'Main session must stay pinned first after creating a new side session');
+    assert.equal(updatedTargets[0].isPrimary, true);
+    assert.ok(updatedTargets.some(item => item.id === 's-new-side' && !item.isPrimary));
+  } finally {
+    museNative.gatewayRequest = origGw;
+    harness.savedPreferences.delete('hermes.native.agent-bindings');
+    harness.savedPreferences.delete('hermes.muse.accounts');
+  }
 });

@@ -102,7 +102,7 @@ import {
   ShieldIcon,
   SparklesIcon,
 } from './Icons';
-import { useMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { refreshMuseLiveAvatarAsset, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
 import { Sheet } from './Sheet';
 import {
   WorkspaceErrorBanner,
@@ -305,6 +305,8 @@ export function MuseWorkspaceSheet({
   const [skillBusyName, setSkillBusyName] = useState('');
   const [memoryConsolidating, setMemoryConsolidating] = useState(false);
   const [memoryNotice, setMemoryNotice] = useState('');
+  const [avatarSyncing, setAvatarSyncing] = useState(false);
+  const [avatarSyncNote, setAvatarSyncNote] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<MuseSearchResults | null>(null);
@@ -323,6 +325,13 @@ export function MuseWorkspaceSheet({
   const liveAvatarAsset = useMuseLiveAvatarAsset(accountId);
 
   const scopeRef = useRef(0);
+  const orderedTargets = useMemo(
+    () => [
+      ...targets.filter(item => item.isPrimary),
+      ...targets.filter(item => !item.isPrimary),
+    ],
+    [targets],
+  );
 
   const renderErrorBanner = (message: string, onRetry?: () => void) => (
     <View style={styles.errorCard}>
@@ -2257,11 +2266,11 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.mutedText}>{t('暂无分会话记录，可点击右上角新建分会话。')}</Text>
                   </View>
                 ) : (
-                  targets.map(target => {
+                  orderedTargets.map(target => {
                     const current = target.sessionId === nativeBinding?.sessionId || target.id === nativeBinding?.agentId;
                     const resolvedSid = target.sessionId || target.id;
                     return (
-                      <View key={target.id} style={[styles.itemRow, current && styles.itemRowActive]}>
+                      <View key={target.id} testID={`muse-session-row-${target.id}`} style={[styles.itemRow, current && styles.itemRowActive]}>
                         <Pressable
                           disabled={targetsBusy || current}
                           onPress={() => {
@@ -2277,7 +2286,14 @@ export function MuseWorkspaceSheet({
                             <ChatBubbleIcon size={15} color={current ? '#10b981' : INK.quiet} />
                           </View>
                           <View style={styles.itemCopy}>
-                            <Text numberOfLines={1} style={styles.itemTitle}>{target.name}</Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Text numberOfLines={1} style={[styles.itemTitle, { flexShrink: 1 }]}>{target.name}</Text>
+                              {target.isPrimary ? (
+                                <View testID={`muse-session-primary-${target.id}`} style={styles.primarySessionBadge}>
+                                  <Text style={styles.primarySessionBadgeText}>{t('主')}</Text>
+                                </View>
+                              ) : null}
+                            </View>
                             {target.description ? (
                               <Text numberOfLines={1} style={styles.itemSub}>{target.description}</Text>
                             ) : null}
@@ -2300,7 +2316,7 @@ export function MuseWorkspaceSheet({
                             <Text style={styles.tinyBtnText}>{t('重命名')}</Text>
                           </Pressable>
                         ) : null}
-                        {!current && targets.length > 1 && typeof deleteNativeBotSession === 'function' ? (
+                        {!current && !target.isPrimary && targets.length > 1 && typeof deleteNativeBotSession === 'function' ? (
                           <Pressable
                             onPress={() => {
                               Alert.alert(
@@ -2541,6 +2557,60 @@ export function MuseWorkspaceSheet({
                         </Text>
                       </Pressable>
                     </View>
+                    <View style={styles.avatarActionRow}>
+                      <Pressable
+                        testID="muse-sync-avatar-btn"
+                        disabled={avatarSyncing || !accountId}
+                        onPress={() => {
+                          if (!accountId || avatarSyncing) return;
+                          void Haptics.selectionAsync?.().catch(() => undefined);
+                          setAvatarSyncing(true);
+                          setAvatarSyncNote('');
+                          void refreshMuseLiveAvatarAsset(accountId)
+                            .then(res => {
+                              if (typeof updateBot === 'function' && currentAvatarStyle !== 'muse-live') {
+                                void updateBot(bot.id, { avatarStyle: 'muse-live' });
+                              }
+                              setAvatarSyncNote(res.hasCustomAvatar ? t('已同步最新 Muse 形象') : t('已刷新官方 Muse 形象'));
+                            })
+                            .catch(() => {
+                              setAvatarSyncNote(t('同步失败，请稍后重试'));
+                            })
+                            .finally(() => {
+                              setAvatarSyncing(false);
+                            });
+                        }}
+                        style={({ pressed }) => [styles.avatarActionBtn, pressed && styles.pressed, avatarSyncing && { opacity: 0.6 }]}
+                      >
+                        {avatarSyncing ? (
+                          <ActivityIndicator size="small" color="#2563eb" />
+                        ) : (
+                          <RefreshIcon size={13} color="#2563eb" />
+                        )}
+                        <Text style={styles.avatarActionPrimaryText}>
+                          {t('同步最新形象')}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        testID="muse-redesign-avatar-btn"
+                        onPress={() => {
+                          void Haptics.selectionAsync?.().catch(() => undefined);
+                          onClose();
+                          onSendPrompt(t('请帮我重新设计一个新的 Muse 卡通形象，并更新为你的默认头像形象（包含动态形象）；设计完成后告诉我。'));
+                        }}
+                        style={({ pressed }) => [styles.avatarActionBtn, styles.avatarActionSecondaryBtn, pressed && styles.pressed]}
+                      >
+                        <SparklesIcon size={13} color={C.text} />
+                        <Text style={styles.avatarActionSecondaryText}>
+                          {t('对话重新设计')}
+                        </Text>
+                      </Pressable>
+                    </View>
+                    {avatarSyncNote ? (
+                      <Text testID="muse-sync-avatar-note" style={[styles.itemSub, { marginTop: 2 }]}>
+                        {avatarSyncNote}
+                      </Text>
+                    ) : null}
                   </View>
                   );
                 })() : null}
@@ -3228,6 +3298,33 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   avatarToggleBtnOn: { backgroundColor: C.cardRaised, borderColor: '#2563eb55' },
   avatarToggleText: { color: INK.quiet, fontSize: 11, fontWeight: '500' },
   avatarToggleTextOn: { color: '#2563eb', fontWeight: '700' },
+  avatarActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  avatarActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 7.5,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#2563eb14',
+    borderWidth: 1,
+    borderColor: '#2563eb33',
+  },
+  avatarActionSecondaryBtn: {
+    backgroundColor: C.field,
+    borderColor: C.hairline,
+  },
+  avatarActionPrimaryText: { color: '#2563eb', fontSize: 11.5, fontWeight: '600' },
+  avatarActionSecondaryText: { color: C.text, fontSize: 11.5, fontWeight: '600' },
+  primarySessionBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+    backgroundColor: '#2563eb1e',
+  },
+  primarySessionBadgeText: { color: '#2563eb', fontSize: 10, fontWeight: '700' },
   searchBarRow: {
     flexDirection: 'row',
     alignItems: 'center',

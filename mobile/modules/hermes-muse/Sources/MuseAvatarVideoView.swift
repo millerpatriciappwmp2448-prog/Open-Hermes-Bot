@@ -46,6 +46,7 @@ final class MuseAvatarVideoView: ExpoView {
   var posterUri: String = ""
   var playing: Bool = true
   var cornerRadius: Double = 0
+  var allowDefaultVideo: Bool = true
 
   private final class ObserverBag: @unchecked Sendable {
     var tokens: [NSObjectProtocol] = []
@@ -62,13 +63,13 @@ final class MuseAvatarVideoView: ExpoView {
   private var queuePlayer: AVQueuePlayer?
   private var playerLooper: AVPlayerLooper?
   private var readyObservation: NSKeyValueObservation?
-  private var itemStatusObservation: NSKeyValueObservation?
+  private var looperStatusObservation: NSKeyValueObservation?
   private var loadedVideoKey = ""
   private var loadedPosterKey = ""
 
   deinit {
     readyObservation?.invalidate()
-    itemStatusObservation?.invalidate()
+    looperStatusObservation?.invalidate()
   }
 
   required init(appContext: AppContext? = nil) {
@@ -86,8 +87,29 @@ final class MuseAvatarVideoView: ExpoView {
       queue: .main
     ) { [weak self] _ in
       Task { @MainActor [weak self] in
-        guard let self, self.playing, self.window != nil else { return }
-        self.queuePlayer?.play()
+        self?.syncVisibilityAndPlayback()
+      }
+    }
+    let active = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.syncVisibilityAndPlayback()
+      }
+    }
+    let interruption = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.interruptionNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] note in
+      let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        if let rawType, AVAudioSession.InterruptionType(rawValue: rawType) == .ended {
+          self.syncVisibilityAndPlayback()
+        }
       }
     }
     let bg = NotificationCenter.default.addObserver(
@@ -99,7 +121,7 @@ final class MuseAvatarVideoView: ExpoView {
         self?.queuePlayer?.pause()
       }
     }
-    observerBag.tokens = [fg, bg]
+    observerBag.tokens = [fg, active, interruption, bg]
   }
 
   override func layoutSubviews() {
@@ -111,6 +133,7 @@ final class MuseAvatarVideoView: ExpoView {
     } else {
       layer.cornerRadius = 0
     }
+    syncVisibilityAndPlayback()
   }
 
   override func willMove(toWindow newWindow: UIWindow?) {
@@ -150,14 +173,37 @@ final class MuseAvatarVideoView: ExpoView {
        FileManager.default.fileExists(atPath: url.path) {
       return url
     }
-    return MuseAvatarResourceLoader.defaultVideoURL()
+    return allowDefaultVideo ? MuseAvatarResourceLoader.defaultVideoURL() : nil
+  }
+
+  private func syncPlayerLayerOpacity(ready: Bool) {
+    guard let playerLayer else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    playerLayer.opacity = ready ? 1 : 0
+    CATransaction.commit()
+  }
+
+  private func syncVisibilityAndPlayback() {
+    guard playing, window != nil else { return }
+    if bounds.width <= 0 || bounds.height <= 0 { return }
+    if queuePlayer == nil {
+      update()
+      return
+    }
+    if let playerLayer {
+      syncPlayerLayerOpacity(ready: playerLayer.isReadyForDisplay)
+    }
+    if queuePlayer?.timeControlStatus != .playing {
+      queuePlayer?.play()
+    }
   }
 
   private func tearDownPlayer() {
     readyObservation?.invalidate()
     readyObservation = nil
-    itemStatusObservation?.invalidate()
-    itemStatusObservation = nil
+    looperStatusObservation?.invalidate()
+    looperStatusObservation = nil
     queuePlayer?.pause()
     playerLooper?.disableLooping()
     playerLooper = nil
@@ -200,7 +246,7 @@ final class MuseAvatarVideoView: ExpoView {
       let layer = AVPlayerLayer(player: player)
       layer.videoGravity = .resizeAspectFill
       layer.backgroundColor = UIColor.clear.cgColor
-      layer.isHidden = true
+      layer.opacity = 0
       layer.frame = bounds
       self.layer.addSublayer(layer)
       self.playerLayer = layer
@@ -209,16 +255,18 @@ final class MuseAvatarVideoView: ExpoView {
       self.readyObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] observedLayer, _ in
         let isReady = observedLayer.isReadyForDisplay
         Task { @MainActor [weak self] in
-          self?.playerLayer?.isHidden = !isReady
+          self?.syncPlayerLayerOpacity(ready: isReady)
         }
       }
-      self.itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-        if observedItem.status == .failed {
+      self.looperStatusObservation = looper.observe(\.status, options: [.new]) { [weak self] observedLooper, _ in
+        if observedLooper.status == .failed {
           Task { @MainActor [weak self] in
             self?.tearDownPlayer()
           }
         }
       }
+    } else if let playerLayer {
+      syncPlayerLayerOpacity(ready: playerLayer.isReadyForDisplay)
     }
     queuePlayer?.play()
   }

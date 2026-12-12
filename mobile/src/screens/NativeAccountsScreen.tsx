@@ -10,6 +10,7 @@ import { MuseLiveAvatar } from '../components/MuseLiveAvatar';
 import { BrandGlyph, PlatformIconTile, PlatformTagPill, type BrandKind } from '../components/PlatformIcons';
 import type { BloubShape } from '../bloubFrames';
 import { isMuseLazySessionId, MUSE_LAZY_SESSION_ID } from '../museNative';
+import { nativeAccountHeadingInfo } from '../nativeAccountIdentity';
 import { useStore } from '../store';
 import { t, useTranslation } from '../i18n';
 import {
@@ -580,6 +581,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             accountId={currentDraft.accountId}
             avatarStyle={currentDraft.avatarStyle}
             size={42}
+            animated={currentDraft.provider === 'muse' && currentDraft.avatarStyle === 'muse-live'}
             ringColor={subtlePillBg}
           />
           <TextInput
@@ -954,7 +956,15 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const museBotColor = primaryBot?.color || binding?.avatarColor || '#1d4ed8';
             const museBotAvatarStyle: BotAvatarStyle = (primaryBot?.avatarStyle || binding?.avatarStyle) === 'bloub' ? 'bloub' : 'muse-live';
             const hasBotRow = (provider === 'cue' && cueAgentRows.length > 0) || (provider === 'muse' && Boolean(binding && bindingId));
-            const accountHeading = accountEmail || (baseTitle && baseTitle !== label && baseTitle !== 'Meta Muse' ? baseTitle : domain);
+            const headingInfo = nativeAccountHeadingInfo({
+              provider,
+              email: accountEmail,
+              displayName: account.displayName,
+              accountName: binding?.accountName,
+              botName: primaryBot?.name || binding?.name,
+              domain,
+            });
+            const accountHeading = headingInfo.heading;
 
             return (
               <View key={rowKey}>
@@ -979,7 +989,12 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                       />
                       <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: C.text, fontWeight: '600', fontSize: 13.5, flexShrink: 1 }}>
+                          <Text
+                            testID={`native-account-heading-${provider}-${account.accountId}`}
+                            numberOfLines={1}
+                            ellipsizeMode="middle"
+                            style={{ color: C.text, fontWeight: '600', fontSize: 13.5, flexShrink: 1 }}
+                          >
                             {accountHeading}
                           </Text>
                           {quotaPercent != null ? (
@@ -994,6 +1009,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           <Text style={{ color: connected ? emeraldInk : '#d97706', fontWeight: '600' }}>
                             {connected ? t('已连接') : t('需重新授权')}
                           </Text>
+                          {headingInfo.subtitleEmail ? ` · ${headingInfo.subtitleEmail}` : ''}
                           {provider === 'cue'
                             ? ` · ${count} ${t('个 Cue Agent')}`
                             : count > 0
@@ -1167,6 +1183,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         accountId={account.accountId}
                         avatarStyle={museBotAvatarStyle}
                         size={32}
+                        animated={museBotAvatarStyle === 'muse-live'}
                         ringColor={subtlePillBg}
                       />
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>

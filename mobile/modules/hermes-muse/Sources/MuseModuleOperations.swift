@@ -696,15 +696,15 @@ extension HermesMuseModule {
     )
     return ["status": result.status, "body": result.body]
   }
-  func resolveAccountAvatar(accountId: String) async throws -> [String: Any] {
+  func resolveAccountAvatar(accountId: String, forceRefresh: Bool = false) async throws -> [String: Any] {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !cleanId.isEmpty else { return ["hasCustomAvatar": false] }
+    guard !cleanId.isEmpty else { return ["accountId": cleanId, "hasCustomAvatar": false, "resolved": false] }
     let identityRaw = try? await gatewayRaw(accountId: cleanId, path: "/identity", method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024)
     guard let identityRaw,
           identityRaw.status >= 200,
           identityRaw.status < 300,
           let obj = try? JSONSerialization.jsonObject(with: identityRaw.data) as? [String: Any] else {
-      return ["hasCustomAvatar": false]
+      return ["accountId": cleanId, "hasCustomAvatar": false, "resolved": false]
     }
     let root = (obj["result"] as? [String: Any]) ?? (obj["data"] as? [String: Any]) ?? obj
     let rawName = (root["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -730,16 +730,22 @@ extension HermesMuseModule {
     let workingVideoPath: String? = !videoExists ? nil : ((explicitWorkingVideo?.isEmpty == false ? explicitWorkingVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0)-working.mp4" })
     let darkWorkingVideoPath: String? = !videoExists ? nil : (explicitDarkWorkingVideo?.isEmpty == false ? explicitDarkWorkingVideo : nil)
 
-    var out: [String: Any] = ["name": name, "hasCustomAvatar": false]
+    var out: [String: Any] = [
+      "accountId": cleanId,
+      "name": name,
+      "hasCustomAvatar": false,
+      "resolved": true,
+      "updatedAt": Int(Date().timeIntervalSince1970 * 1000),
+    ]
     if !emoji.isEmpty { out["emoji"] = emoji }
     if !accentColor.isEmpty { out["accentColor"] = accentColor }
 
-    async let cachedImageUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: imagePath, fallbackExt: "webp", maxBytes: 4 * 1024 * 1024)
-    async let cachedVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: videoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
-    async let cachedDarkImageUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkImagePath, fallbackExt: "webp", maxBytes: 4 * 1024 * 1024)
-    async let cachedDarkVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
-    async let cachedWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: workingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
-    async let cachedDarkWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkWorkingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024)
+    async let cachedImageUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: imagePath, fallbackExt: "webp", maxBytes: 4 * 1024 * 1024, forceRefresh: forceRefresh)
+    async let cachedVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: videoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
+    async let cachedDarkImageUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkImagePath, fallbackExt: "webp", maxBytes: 4 * 1024 * 1024, forceRefresh: forceRefresh)
+    async let cachedDarkVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
+    async let cachedWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: workingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
+    async let cachedDarkWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkWorkingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
     let (imgUri, vidUri, darkImgUri, darkVidUri, workVidUri, darkWorkVidUri) = await (
       cachedImageUri,
       cachedVideoUri,
@@ -791,12 +797,30 @@ extension HermesMuseModule {
       .appendingPathComponent("hermes-muse-avatars", isDirectory: true)
   }
 
+  static func accountAvatarCacheDirectory(accountId: String) -> URL? {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty, let root = avatarCacheDirectory() else { return nil }
+    let accountHash = SHA256.hash(data: Data(cleanId.utf8)).map { String(format: "%02x", $0) }.joined()
+    return root.appendingPathComponent(accountHash, isDirectory: true)
+  }
+
+  static func clearAccountAvatarCache(accountId: String) {
+    if let accountDir = accountAvatarCacheDirectory(accountId: accountId) {
+      try? FileManager.default.removeItem(at: accountDir)
+    }
+  }
+
   static func mediaCacheBytes() -> Int {
     var total = URLCache.shared.currentDiskUsage
     if let dir = avatarCacheDirectory(),
-       let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles) {
-      for url in files {
-        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+       let enumerator = FileManager.default.enumerator(
+         at: dir,
+         includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+         options: [.skipsHiddenFiles]
+       ) {
+      for case let url as URL in enumerator {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        if values?.isRegularFile == true, let size = values?.fileSize {
           total += max(0, size)
         }
       }
@@ -817,39 +841,67 @@ extension HermesMuseModule {
     return max(0, before - after)
   }
 
-  func fetchCachedAvatarMedia(accountId: String, remotePath: String?, fallbackExt: String, maxBytes: Int) async -> String? {
+  func fetchCachedAvatarMedia(accountId: String, remotePath: String?, fallbackExt: String, maxBytes: Int, forceRefresh: Bool = false) async -> String? {
     guard let raw = remotePath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
     let normalized = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard !normalized.isEmpty, !normalized.contains("..") else { return nil }
-    guard let dir = Self.avatarCacheDirectory() else { return nil }
+    guard let dir = Self.accountAvatarCacheDirectory(accountId: accountId) else { return nil }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let ext = (normalized as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
     let safeExt = ext.isEmpty ? fallbackExt : ext.lowercased()
     let digest = SHA256.hash(data: Data("\(accountId):\(normalized)".utf8)).map { String(format: "%02x", $0) }.joined()
-    let dest = dir.appendingPathComponent("\(digest).\(safeExt)")
-    if FileManager.default.fileExists(atPath: dest.path) {
-      if let existing = try? Data(contentsOf: dest), Self.isValidAvatarMedia(existing, ext: safeExt) {
-        return dest.absoluteString
+
+    let matchingFiles: [URL] = (try? FileManager.default.contentsOfDirectory(
+      at: dir,
+      includingPropertiesForKeys: [.contentModificationDateKey],
+      options: .skipsHiddenFiles
+    ))?.filter { url in
+      let name = url.lastPathComponent
+      return name.hasPrefix(digest) && url.pathExtension.lowercased() == safeExt
+    }.sorted { lhs, rhs in
+      let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+      let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+      return lDate > rDate
+    } ?? []
+
+    var existingValidUrl: URL?
+    for fileUrl in matchingFiles {
+      if existingValidUrl == nil,
+         let existing = try? Data(contentsOf: fileUrl),
+         Self.isValidAvatarMedia(existing, ext: safeExt) {
+        existingValidUrl = fileUrl
+      } else {
+        try? FileManager.default.removeItem(at: fileUrl)
       }
-      try? FileManager.default.removeItem(at: dest)
     }
+    if !forceRefresh, let valid = existingValidUrl {
+      return valid.absoluteString
+    }
+
     let encodedSegments = normalized.split(separator: "/").compactMap { seg in
       String(seg).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
     }.joined(separator: "/")
-    guard !encodedSegments.isEmpty else { return nil }
+    guard !encodedSegments.isEmpty else { return existingValidUrl?.absoluteString }
     let gatewayPath = "/fs/raw/\(encodedSegments)"
     guard let res = try? await gatewayRaw(accountId: accountId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: 18, maxBodyBytes: maxBytes),
           res.status >= 200,
           res.status < 300,
           res.data.count <= maxBytes,
           Self.isValidAvatarMedia(res.data, ext: safeExt) else {
-      return nil
+      return existingValidUrl?.absoluteString
     }
+    for oldUrl in matchingFiles {
+      try? FileManager.default.removeItem(at: oldUrl)
+    }
+    let filename = forceRefresh
+      ? "\(digest)-\(Int(Date().timeIntervalSince1970 * 1000)).\(safeExt)"
+      : "\(digest).\(safeExt)"
+    let dest = dir.appendingPathComponent(filename)
     do {
       try res.data.write(to: dest, options: .atomic)
       return dest.absoluteString
     } catch {
-      return nil
+      return existingValidUrl?.absoluteString
     }
   }
 

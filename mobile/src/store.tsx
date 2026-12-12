@@ -36,6 +36,7 @@ import {
 import type { BloubShape } from './bloubFrames';
 import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
+import { looksLikeMuseAvatarRedesign, refreshMuseLiveAvatarAsset } from './components/MuseLiveAvatar';
 import {
   cueNative,
   deleteCueSchedule,
@@ -174,6 +175,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const pendingBotCreatesRef = useRef<Record<string, Promise<{ botId: string; sessionId?: string } | undefined>>>({});
   const nativePendingRef = useRef<Record<string, NativePendingEntry>>({});
   const musePendingRef = useRef<Record<string, MusePendingEntry>>({});
+  const museAvatarRefreshAtRef = useRef<Record<string, number>>({});
+  const museAvatarFollowUpRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const scheduleMuseAvatarRefresh = useCallback((accountId?: string, followUpMs?: number) => {
+    const cleanId = (accountId || '').trim();
+    if (!cleanId) return;
+    const now = Date.now();
+    const last = museAvatarRefreshAtRef.current[cleanId] || 0;
+    if (now - last >= 2000) {
+      museAvatarRefreshAtRef.current[cleanId] = now;
+      void refreshMuseLiveAvatarAsset(cleanId).catch(() => undefined);
+    }
+    if (followUpMs && followUpMs > 0) {
+      if (museAvatarFollowUpRef.current[cleanId]) {
+        clearTimeout(museAvatarFollowUpRef.current[cleanId]);
+      }
+      museAvatarFollowUpRef.current[cleanId] = setTimeout(() => {
+        delete museAvatarFollowUpRef.current[cleanId];
+        museAvatarRefreshAtRef.current[cleanId] = Date.now();
+        void refreshMuseLiveAvatarAsset(cleanId).catch(() => undefined);
+      }, followUpMs);
+    }
+  }, []);
   const museEventHandlerRef = useRef<(event: { accountId?: string; requestId: string; line: string }) => void>(() => {});
   const museSubscriptionsRef = useRef<Set<string>>(new Set());
   const museSubscriptionInFlightRef = useRef<Record<string, Promise<string>>>({});
@@ -738,6 +761,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const sessionId = museEventSessionId(row);
       const eventAcc = String(event.accountId || '').trim();
       if (eventAcc) {
+        if (/identity|avatar/i.test(name)) {
+          scheduleMuseAvatarRefresh(eventAcc, 3000);
+        }
         if (name === 'widget.state_updated') {
           const completedWidgetId = museWidgetCompletedId(row);
           if (completedWidgetId) dismissMusePrompt(eventAcc, `widget:${completedWidgetId}`);
@@ -893,6 +919,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         };
         const toolInfo = museEventToolInfo(name, { ...row, ...payload } as Record<string, any>);
         if (toolInfo) {
+          if (/avatar|identity|workspace\/avatars/i.test(toolInfo.name || '')) {
+            scheduleMuseAvatarRefresh(pending.accountId, 3000);
+          }
           pending.lastDeltaAt = Date.now();
           if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
           const prevSteps = pending.toolHistory || [];
@@ -993,6 +1022,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               const completedMessages = pending.doneIds || new Set<string>();
               const hasIncompleteMessage = Object.keys(pending.assistantTexts || {}).some(id => !completedMessages.has(id));
               if (pending.text.trim() && museTurnCanSettle(pending.lastActivity || 'online', completedMessages.size, hasIncompleteMessage) && !stillBusy && !hasRunningTool) {
+                if (looksLikeMuseAvatarRedesign(pending.text)) {
+                  scheduleMuseAvatarRefresh(pending.accountId, 3500);
+                }
                 pending.resolve?.(pending.text);
               }
             }, settleDelay);
@@ -1006,7 +1038,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       subscription.remove();
       if (museEventHandlerRef.current === handleEvent) museEventHandlerRef.current = () => {};
     };
-  }, [dismissMusePrompt, patchNativeThread, scheduleMuseHistoryBackfill, upsertMusePrompts]);
+  }, [dismissMusePrompt, patchNativeThread, scheduleMuseAvatarRefresh, scheduleMuseHistoryBackfill, upsertMusePrompts]);
 
   const toggle = useCallback((key: keyof Toggles) => {
     setToggles((current) => ({ ...current, [key]: !current[key] }));
@@ -2066,7 +2098,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           delete musePendingRef.current[requestId];
         }
       });
-      if (replyText.trim()) refreshNativeQuotaInBackground('muse', binding.accountId);
+      if (replyText.trim()) {
+        refreshNativeQuotaInBackground('muse', binding.accountId);
+        if (looksLikeMuseAvatarRedesign(prompt) || looksLikeMuseAvatarRedesign(replyText)) {
+          scheduleMuseAvatarRefresh(binding.accountId, 3500);
+        }
+      }
     } else {
       throw new Error('Unsupported phone-native provider.');
     }
@@ -3297,6 +3334,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   name: thread.name || nativeBot.name,
                 });
                 refreshNativeQuotaInBackground('muse', nativeBot.accountId);
+                if (looksLikeMuseAvatarRedesign(body) || looksLikeMuseAvatarRedesign(text)) {
+                  scheduleMuseAvatarRefresh(nativeBot.accountId, 3500);
+                }
               }
               setTimeout(() => {
                 if (!turnsRef.current[threadId]) {

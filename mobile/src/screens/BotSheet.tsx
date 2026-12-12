@@ -5,7 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
 import { BotAvatar, type BotAvatarStyle } from '../components/BotAvatar';
-import { MuseLiveAvatar } from '../components/MuseLiveAvatar';
+import { MuseLiveAvatar, refreshMuseLiveAvatarAsset } from '../components/MuseLiveAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { ConfirmBlock, PrimaryButton, Field, SectionLabel, SheetHeader } from '../components/UI';
 import { COLORS, SHAPES } from '../data';
@@ -56,6 +56,8 @@ export function BotSheet({
   const [deleteError, setDeleteError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [museAvatarSyncing, setMuseAvatarSyncing] = useState(false);
+  const [museAvatarNote, setMuseAvatarNote] = useState('');
   const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>([]);
   const [targetBusy, setTargetBusy] = useState(false);
   const [previewReaction, setPreviewReaction] = useState(0);
@@ -75,6 +77,8 @@ export function BotSheet({
     setConfirming(false);
     setDeleteError('');
     setSaveError('');
+    setMuseAvatarSyncing(false);
+    setMuseAvatarNote('');
   }, [bot?.id, visible]);
 
   useEffect(() => {
@@ -95,6 +99,10 @@ export function BotSheet({
 
   const thread = threads.find((entry) => entry.kind === 'bot' && entry.botId === bot.id);
   const nativeBinding = bot.nativeBinding;
+  const orderedTargets = [
+    ...targets.filter(item => item.isPrimary),
+    ...targets.filter(item => !item.isPrimary),
+  ];
 
   async function refreshTargets() {
     if (!nativeBinding || targetBusy) return;
@@ -253,7 +261,7 @@ export function BotSheet({
                 accountId={nativeBinding.accountId}
                 avatarStyle="muse-live"
                 size={42}
-                animated={false}
+                animated
                 ringColor={C.cardRaised}
               />
             ) : (
@@ -283,10 +291,10 @@ export function BotSheet({
           })()}
           {nativeBinding.quota?.detail ? <Text style={[styles.nativeMeta, { marginTop: 6 }]}>{nativeBinding.quota.detail}</Text> : null}
           <SectionLabel>{t('账号会话')}</SectionLabel>
-          {targets.map(target => {
+          {orderedTargets.map(target => {
             const activeTarget = target.id === nativeBinding.agentId;
             return (
-              <View key={target.id} style={styles.nativeTargetWrap}>
+              <View key={target.id} testID={`botsheet-target-${target.id}`} style={styles.nativeTargetWrap}>
                 <Pressable
                   disabled={targetBusy}
                   onPress={() => void selectTarget(target.id)}
@@ -296,13 +304,18 @@ export function BotSheet({
                   <Text numberOfLines={1} style={[styles.nativeTargetText, activeTarget && styles.nativeTargetTextActive]}>
                     {target.name}
                   </Text>
-                  {nativeBinding.provider === 'cue' && target.isPrimary ? (
-                    <View style={styles.primaryBadge}>
-                      <Text style={styles.primaryBadgeText}>{t('主 Bot')}</Text>
+                  {target.isPrimary ? (
+                    <View
+                      testID={nativeBinding.provider === 'muse' ? `botsheet-muse-primary-${target.id}` : undefined}
+                      style={styles.primaryBadge}
+                    >
+                      <Text style={styles.primaryBadgeText}>
+                        {nativeBinding.provider === 'cue' ? t('主 Bot') : t('主')}
+                      </Text>
                     </View>
                   ) : null}
                 </Pressable>
-                {nativeBinding.provider === 'muse' && targets.length > 1 ? (
+                {nativeBinding.provider === 'muse' && !target.isPrimary && targets.length > 1 ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('删除分会话')}
@@ -380,6 +393,31 @@ export function BotSheet({
                 </Text>
               </Pressable>
             </View>
+            {nativeBinding.provider === 'muse' ? (
+              <View style={{ marginTop: 8, gap: 4 }}>
+                <PrimaryButton
+                  tone="quiet"
+                  label={museAvatarSyncing ? t('正在同步…') : t('同步最新形象')}
+                  disabled={busy || museAvatarSyncing}
+                  onPress={() => {
+                    setMuseAvatarSyncing(true);
+                    setMuseAvatarNote('');
+                    void refreshMuseLiveAvatarAsset(nativeBinding.accountId)
+                      .then(asset => {
+                        setAvatarStyle('muse-live');
+                        setMuseAvatarNote(asset.hasCustomAvatar ? t('已同步最新 Muse 形象') : t('已刷新官方 Muse 形象'));
+                      })
+                      .catch(() => setMuseAvatarNote(t('同步失败，请稍后重试')))
+                      .finally(() => setMuseAvatarSyncing(false));
+                  }}
+                />
+                {museAvatarNote ? (
+                  <Text testID="botsheet-sync-muse-avatar-note" style={styles.nativeMeta}>
+                    {museAvatarNote}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
           </>
         ) : null}
 

@@ -75,3 +75,64 @@ export function nativeAccountMatches(expected: string, value: Record<string, any
   const actual = nativeAccountIdentity(value);
   return !!actual && actual === expected;
 }
+
+const GENERIC_NATIVE_LABELS = new Set([
+  '',
+  'cue',
+  'muse',
+  'meta muse',
+  'cue (manus)',
+  'assistant',
+  'manus',
+  'primary',
+  'primary bot',
+]);
+
+function isGenericNativeLabel(value: string): boolean {
+  return GENERIC_NATIVE_LABELS.has(value.trim().toLowerCase());
+}
+
+function extractParenthesizedTag(value?: string): string {
+  const text = (value || '').trim();
+  if (!text) return '';
+  const match = /\(([^()]{1,40})\)\s*$/.exec(text);
+  if (!match) return '';
+  const candidate = match[1].trim();
+  if (!candidate || isGenericNativeLabel(candidate)) return '';
+  return candidate;
+}
+
+export function nativeAccountHeadingInfo(input: {
+  provider: 'cue' | 'muse';
+  email?: string;
+  displayName?: string;
+  accountName?: string;
+  botName?: string;
+  domain: string;
+}): { prefix: string; heading: string; subtitleEmail: string } {
+  const cleanEmail = (input.email || '').trim();
+  const atIndex = cleanEmail.indexOf('@');
+  const emailPrefix = atIndex > 0 ? cleanEmail.slice(0, atIndex).trim() : '';
+
+  const pickNonGeneric = (raw?: string): string => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed || isGenericNativeLabel(trimmed)) return '';
+    const rawAt = trimmed.indexOf('@');
+    return rawAt > 0 ? trimmed.slice(0, rawAt).trim() : trimmed;
+  };
+
+  const prefix =
+    emailPrefix
+    || pickNonGeneric(input.displayName)
+    || pickNonGeneric(input.accountName)
+    || extractParenthesizedTag(input.botName);
+
+  const heading = prefix || input.domain;
+  const subtitleEmail = cleanEmail && cleanEmail !== heading
+    ? cleanEmail
+    : prefix && input.domain && prefix !== input.domain
+      ? input.domain
+      : '';
+
+  return { prefix, heading, subtitleEmail };
+}

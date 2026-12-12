@@ -387,14 +387,18 @@ export function ConversationsScreen() {
       return <BloubGroup members={members} size={size} active={thread.typing} />;
     }
     const bot = botById(thread.botId);
+    const effectiveAvatarStyle = bot?.avatarStyle
+      || bot?.nativeBinding?.avatarStyle
+      || (bot?.nativeBinding?.provider === 'muse' ? 'muse-live' : undefined);
     return (
       <BotAvatar
         shape={bot?.shape}
         color={bot?.color ?? '#8b5cf6'}
         provider={bot?.nativeBinding?.provider}
         accountId={bot?.nativeBinding?.accountId}
-        avatarStyle={bot?.avatarStyle || bot?.nativeBinding?.avatarStyle}
+        avatarStyle={effectiveAvatarStyle}
         size={size}
+        animated={effectiveAvatarStyle === 'muse-live' ? true : undefined}
         active={thread.typing}
         ringColor={C.bg}
       />

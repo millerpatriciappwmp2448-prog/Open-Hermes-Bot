@@ -536,9 +536,9 @@ export function ChatScreen({ route, navigation }: Props) {
                   color={author.color}
                   provider={author.nativeBinding?.provider}
                   accountId={author.nativeBinding?.accountId}
-                  avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle}
+                  avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle || (author.nativeBinding?.provider === 'muse' ? 'muse-live' : undefined)}
                   size={24}
-                  animated={liveFaces.has(message.id)}
+                  animated={liveFaces.has(message.id) || (author.nativeBinding?.provider === 'muse' && index >= turns.length - 4)}
                   ringColor={C.bg}
                 />
               </View>
@@ -555,7 +555,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   accountId={nativeBinding.accountId}
                   avatarStyle={bot.avatarStyle || nativeBinding.avatarStyle || 'muse-live'}
                   size={24}
-                  animated={index === turns.length - 1}
+                  animated={index >= turns.length - 4}
                   ringColor={C.bg}
                 />
               </View>

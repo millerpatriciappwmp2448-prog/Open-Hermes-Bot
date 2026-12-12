@@ -135,6 +135,7 @@ public final class HermesMuseModule: Module {
       Prop("posterUri") { (view, value: String) in view.posterUri = value }
       Prop("playing") { (view, value: Bool) in view.playing = value }
       Prop("cornerRadius") { (view, value: Double) in view.cornerRadius = value }
+      Prop("allowDefaultVideo") { (view, value: Bool) in view.allowDefaultVideo = value }
       OnViewDidUpdateProps { view in view.update() }
     }
 
@@ -156,8 +157,8 @@ public final class HermesMuseModule: Module {
       }
     }
 
-    AsyncFunction("resolveAccountAvatar") { (accountId: String) async throws -> [String: Any] in
-      return try await self.resolveAccountAvatar(accountId: accountId)
+    AsyncFunction("resolveAccountAvatar") { (accountId: String, forceRefresh: Bool?) async throws -> [String: Any] in
+      return try await self.resolveAccountAvatar(accountId: accountId, forceRefresh: forceRefresh ?? false)
     }
 
     AsyncFunction("prepareAccountStore") { (accountId: String) async throws -> String in
@@ -728,6 +729,7 @@ public final class HermesMuseModule: Module {
       await self.cookieMutationGate.acquire()
       self.clearGatewayTicket(for: accountId)
       self.clearKnownVm(for: accountId)
+      Self.clearAccountAvatarCache(accountId: accountId)
       await self.gatewayPool.reset(accountId: accountId)
       self.delete(accountId)
       UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))

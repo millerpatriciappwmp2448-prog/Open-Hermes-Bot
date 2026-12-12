@@ -14,6 +14,7 @@ type MuseAvatarNativeProps = {
   posterUri: string;
   playing: boolean;
   cornerRadius: number;
+  allowDefaultVideo?: boolean;
 };
 
 let MuseAvatarNativeView: React.ComponentType<MuseAvatarNativeProps> | null = null;
@@ -35,33 +36,91 @@ export type MuseLiveAvatarAsset = {
   name?: string;
   accentColor?: string;
   hasCustomAvatar?: boolean;
+  updatedAt?: number;
+};
+
+export const DEFAULT_MUSE_AVATAR_ASSET: MuseLiveAvatarAsset = {
+  videoUri: '',
+  posterUri: MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
+  hasCustomAvatar: false,
 };
 
 const avatarCache = new Map<string, MuseLiveAvatarAsset>();
 const inFlight = new Map<string, Promise<MuseLiveAvatarAsset>>();
+const refreshInFlight = new Map<string, Promise<MuseLiveAvatarAsset>>();
+const avatarListeners = new Map<string, Set<(asset: MuseLiveAvatarAsset) => void>>();
 
-export function clearMuseAvatarMemoryCache(): void {
-  avatarCache.clear();
+function notifyAvatarListeners(accountId: string, asset: MuseLiveAvatarAsset): void {
+  const listeners = avatarListeners.get(accountId);
+  if (!listeners) return;
+  for (const listener of listeners) {
+    try {
+      listener(asset);
+    } catch {
+      // Ignore individual subscriber errors.
+    }
+  }
 }
 
-export async function resolveMuseLiveAvatarAsset(accountId?: string): Promise<MuseLiveAvatarAsset> {
+export function clearMuseAvatarMemoryCache(accountId?: string): void {
   const cleanId = (accountId || '').trim();
-  const fallback: MuseLiveAvatarAsset = {
-    videoUri: '',
-    posterUri: MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
-    hasCustomAvatar: false,
-  };
-  if (!cleanId || Platform.OS !== 'ios' || typeof museNative.resolveAccountAvatar !== 'function') {
-    return fallback;
+  if (cleanId) {
+    avatarCache.delete(cleanId);
+    notifyAvatarListeners(cleanId, DEFAULT_MUSE_AVATAR_ASSET);
+    return;
   }
-  const cached = avatarCache.get(cleanId);
-  if (cached) return cached;
-  const pending = inFlight.get(cleanId);
-  if (pending) return pending;
+  const affected = new Set<string>([...avatarCache.keys(), ...avatarListeners.keys()]);
+  avatarCache.clear();
+  for (const id of affected) {
+    notifyAvatarListeners(id, DEFAULT_MUSE_AVATAR_ASSET);
+  }
+}
 
+export function looksLikeMuseAvatarRedesign(text?: string): boolean {
+  const clean = (text || '').trim();
+  if (!clean) return false;
+  if (/workspace\/avatars\//i.test(clean)) return true;
+  if (/(重新设计|重绘|修改|更换|换个|换一个|更新|自定义|定制|生成).{0,12}(形象|头像|卡通|外观|角色|avatar|character|mascot)/i.test(clean)) {
+    return true;
+  }
+  if (/(形象|头像|卡通形象|角色外观).{0,12}(重新设计|重绘|修改|更换|更新|已更新|已替换|设计好|生成好|已完成)/i.test(clean)) {
+    return true;
+  }
+  if (/(redesign|update|change|customize|regenerate|new).{0,18}(avatar|character|mascot|identity)/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+export async function resolveMuseLiveAvatarAsset(
+  accountId?: string,
+  opts?: { forceRefresh?: boolean },
+): Promise<MuseLiveAvatarAsset> {
+  const cleanId = (accountId || '').trim();
+  const forceRefresh = Boolean(opts?.forceRefresh);
+  if (!cleanId || Platform.OS !== 'ios' || typeof museNative.resolveAccountAvatar !== 'function') {
+    return DEFAULT_MUSE_AVATAR_ASSET;
+  }
+  if (!forceRefresh) {
+    const cached = avatarCache.get(cleanId);
+    if (cached) return cached;
+    const pending = inFlight.get(cleanId);
+    if (pending) return pending;
+  } else {
+    const refreshing = refreshInFlight.get(cleanId);
+    if (refreshing) return refreshing;
+  }
+
+  const pendingMap = forceRefresh ? refreshInFlight : inFlight;
   const task = (async () => {
     try {
-      const res = await museNative.resolveAccountAvatar(cleanId);
+      const res = forceRefresh
+        ? await museNative.resolveAccountAvatar(cleanId, true)
+        : await museNative.resolveAccountAvatar(cleanId);
+      const resAccountId = typeof res?.accountId === 'string' ? res.accountId.trim() : '';
+      if (resAccountId && resAccountId !== cleanId) {
+        return avatarCache.get(cleanId) || DEFAULT_MUSE_AVATAR_ASSET;
+      }
       const asset: MuseLiveAvatarAsset = {
         videoUri: typeof res?.videoUri === 'string' ? res.videoUri : '',
         posterUri: typeof res?.imageUri === 'string' && res.imageUri ? res.imageUri : MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
@@ -72,60 +131,88 @@ export async function resolveMuseLiveAvatarAsset(accountId?: string): Promise<Mu
         ...(typeof res?.name === 'string' && res.name ? { name: res.name } : {}),
         ...(typeof res?.accentColor === 'string' && res.accentColor ? { accentColor: res.accentColor } : {}),
         hasCustomAvatar: Boolean(res?.hasCustomAvatar),
+        ...(typeof res?.updatedAt === 'number' ? { updatedAt: res.updatedAt } : {}),
       };
-      if (asset.videoUri || asset.hasCustomAvatar || (asset.posterUri && asset.posterUri !== MUSE_DEFAULT_AVATAR_POSTER_DATA_URI)) {
+      if (
+        forceRefresh
+        || res?.resolved === true
+        || typeof res?.updatedAt === 'number'
+        || asset.videoUri
+        || asset.hasCustomAvatar
+        || (asset.posterUri && asset.posterUri !== MUSE_DEFAULT_AVATAR_POSTER_DATA_URI)
+      ) {
         avatarCache.set(cleanId, asset);
+        notifyAvatarListeners(cleanId, asset);
       }
       return asset;
     } catch {
-      return fallback;
+      return avatarCache.get(cleanId) || DEFAULT_MUSE_AVATAR_ASSET;
     } finally {
-      inFlight.delete(cleanId);
+      pendingMap.delete(cleanId);
     }
   })();
-  inFlight.set(cleanId, task);
+  pendingMap.set(cleanId, task);
   return task;
+}
+
+export async function refreshMuseLiveAvatarAsset(accountId?: string): Promise<MuseLiveAvatarAsset> {
+  return resolveMuseLiveAvatarAsset(accountId, { forceRefresh: true });
 }
 
 export function useMuseLiveAvatarAsset(accountId?: string): MuseLiveAvatarAsset {
   const cleanId = (accountId || '').trim();
-  const [asset, setAsset] = useState<MuseLiveAvatarAsset>(() => (
-    (cleanId && avatarCache.get(cleanId)) || {
-      videoUri: '',
-      posterUri: MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
-      hasCustomAvatar: false,
-    }
-  ));
+  const [state, setState] = useState<{ accountId: string; asset: MuseLiveAvatarAsset }>(() => ({
+    accountId: cleanId,
+    asset: (cleanId && avatarCache.get(cleanId)) || DEFAULT_MUSE_AVATAR_ASSET,
+  }));
 
   useEffect(() => {
     let cancelled = false;
     if (!cleanId) {
-      setAsset({ videoUri: '', posterUri: MUSE_DEFAULT_AVATAR_POSTER_DATA_URI, hasCustomAvatar: false });
+      setState({ accountId: '', asset: DEFAULT_MUSE_AVATAR_ASSET });
       return;
     }
+    let setForAccount = avatarListeners.get(cleanId);
+    if (!setForAccount) {
+      setForAccount = new Set();
+      avatarListeners.set(cleanId, setForAccount);
+    }
+    const listener = (updated: MuseLiveAvatarAsset) => {
+      if (!cancelled) setState({ accountId: cleanId, asset: updated });
+    };
+    setForAccount.add(listener);
+
     const cached = avatarCache.get(cleanId);
-    if (cached) {
-      setAsset(cached);
-      return;
+    setState({ accountId: cleanId, asset: cached || DEFAULT_MUSE_AVATAR_ASSET });
+    if (!cached) {
+      void resolveMuseLiveAvatarAsset(cleanId).then(resolved => {
+        if (!cancelled) setState({ accountId: cleanId, asset: resolved });
+      });
     }
-    void resolveMuseLiveAvatarAsset(cleanId).then(resolved => {
-      if (!cancelled) setAsset(resolved);
-    });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setForAccount?.delete(listener);
+      if (setForAccount && setForAccount.size === 0) {
+        avatarListeners.delete(cleanId);
+      }
+    };
   }, [cleanId]);
 
-  return asset;
+  return state.accountId === cleanId
+    ? state.asset
+    : ((cleanId && avatarCache.get(cleanId)) || DEFAULT_MUSE_AVATAR_ASSET);
 }
 
 /**
  * Renders the authentic Muse cartoon character using the original unmodified
  * looping video from the Muse web experience (and custom avatar if configured),
- * falling back cleanly to the official static poster when reduced-motion or non-iOS.
+ * falling back cleanly to living motion on custom images or static poster when
+ * reduced-motion or non-iOS.
  */
 export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   accountId,
   size = 38,
-  animated = size >= 30,
+  animated = size >= 22,
   active = false,
   ringColor,
 }: {
@@ -138,21 +225,59 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   const allowed = useAvatarMotion();
   const focused = useSafeIsFocused();
   const moving = animated && allowed && focused;
-  const asset = useMuseLiveAvatarAsset(accountId);
+  const cleanAccountId = (accountId || '').trim();
+  const asset = useMuseLiveAvatarAsset(cleanAccountId);
   const { themeName } = useTheme();
   const isDark = themeName === 'dark';
   const selectedVideoUri = isDark
     ? (active ? (asset.darkWorkingVideoUri || asset.workingVideoUri || asset.darkVideoUri || asset.videoUri) : (asset.darkVideoUri || asset.videoUri))
     : (active ? (asset.workingVideoUri || asset.videoUri) : asset.videoUri);
   const selectedPosterUri = (isDark ? asset.darkImageUri : undefined) || asset.posterUri || MUSE_DEFAULT_AVATAR_POSTER_DATA_URI;
+  const allowDefaultVideo = !asset.hasCustomAvatar || Boolean(selectedVideoUri);
+  const hasNativeVideoComponent = typeof MuseAvatarNativeView === 'function' || typeof MuseAvatarNativeView === 'string';
+  const usesNativeVideo = Platform.OS === 'ios' && moving && allowDefaultVideo && hasNativeVideoComponent;
   const [posterFailed, setPosterFailed] = useState(false);
   useEffect(() => {
     setPosterFailed(false);
-  }, [selectedPosterUri]);
+  }, [cleanAccountId, selectedPosterUri]);
   const effectivePosterUri = posterFailed ? MUSE_DEFAULT_AVATAR_POSTER_DATA_URI : selectedPosterUri;
   const rawId = useId();
   const haloId = `muse-live-halo-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const haloSpin = useRef(new Animated.Value(0)).current;
+  const breatheAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!moving || usesNativeVideo) {
+      breatheAnim.setValue(0);
+      return;
+    }
+    const easeInOut = typeof Easing.inOut === 'function' && typeof Easing.sin === 'function'
+      ? Easing.inOut(Easing.sin)
+      : undefined;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(breatheAnim, {
+          toValue: 1,
+          duration: active ? 850 : 1700,
+          ...(easeInOut ? { easing: easeInOut } : {}),
+          useNativeDriver: Platform.OS !== 'web',
+          isInteraction: false,
+        }),
+        Animated.timing(breatheAnim, {
+          toValue: 0,
+          duration: active ? 850 : 1700,
+          ...(easeInOut ? { easing: easeInOut } : {}),
+          useNativeDriver: Platform.OS !== 'web',
+          isInteraction: false,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      breatheAnim.setValue(0);
+    };
+  }, [active, breatheAnim, moving, usesNativeVideo]);
 
   useEffect(() => {
     if (!moving || !active || size < 36) {
@@ -242,19 +367,44 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
         }}
       >
         {Image ? (
-          <Image
-            source={{ uri: effectivePosterUri }}
-            onError={() => setPosterFailed(true)}
-            style={{ width: size, height: size, borderRadius: size / 2 }}
-            resizeMode="cover"
-          />
+          <Animated.View
+            style={{
+              width: size,
+              height: size,
+              transform: moving && !usesNativeVideo
+                ? [
+                    {
+                      scale: breatheAnim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [1, active ? 1.07 : 1.045],
+                      }),
+                    },
+                    {
+                      translateY: breatheAnim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0, active ? -1.8 : -1.1],
+                      }),
+                    },
+                  ]
+                : [],
+            }}
+          >
+            <Image
+              source={{ uri: effectivePosterUri }}
+              onError={() => setPosterFailed(true)}
+              style={{ width: size, height: size, borderRadius: size / 2 }}
+              resizeMode="cover"
+            />
+          </Animated.View>
         ) : null}
-        {Platform.OS === 'ios' && moving && (typeof MuseAvatarNativeView === 'function' || typeof MuseAvatarNativeView === 'string') ? (
+        {Platform.OS === 'ios' && moving && allowDefaultVideo && hasNativeVideoComponent && MuseAvatarNativeView ? (
           <MuseAvatarNativeView
+            key={cleanAccountId || 'default'}
             videoUri={selectedVideoUri}
             posterUri={effectivePosterUri}
             playing={moving}
             cornerRadius={size / 2}
+            allowDefaultVideo={allowDefaultVideo}
             style={{ position: 'absolute', top: 0, left: 0, width: size, height: size }}
           />
         ) : null}
