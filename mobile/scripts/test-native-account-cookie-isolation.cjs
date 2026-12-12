@@ -1,10 +1,26 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readSwiftModule, readSwiftFile } = require('./swift-module-reader.cjs');
 
-const root = path.join(__dirname, '..', 'modules');
-const cue = fs.readFileSync(path.join(root, 'hermes-cue', 'HermesCueModule.swift'), 'utf8');
-const muse = fs.readFileSync(path.join(root, 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+const core = readSwiftModule('hermes-core');
+const cue = readSwiftModule('hermes-cue');
+const muse = readSwiftModule('hermes-muse');
+function readStoreFramework() {
+  const srcRoot = path.join(__dirname, '..', 'src');
+  const readDirSorted = (sub, first = []) => {
+    const dir = path.join(srcRoot, sub);
+    if (!fs.existsSync(dir)) return '';
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts') || f.endsWith('.tsx')).sort();
+    const ordered = [...first.filter((f) => files.includes(f)), ...files.filter((f) => !first.includes(f))];
+    return ordered.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  };
+  return [
+    fs.readFileSync(path.join(srcRoot, 'store.tsx'), 'utf8'),
+    readDirSorted('store'),
+    readDirSorted('providers', ['cueProvider.ts', 'museProvider.ts']),
+  ].join('\n');
+}
 const cueScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'CueAgentsScreen.tsx'), 'utf8');
 const museScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
 const museLogin = fs.readFileSync(path.join(__dirname, '..', 'src', 'museLogin.ts'), 'utf8');
@@ -29,13 +45,14 @@ assert.match(cueAccountRequest, /persistResponseCookies\(response, accountId: ac
 assert.match(cueCurrentRequest, /persistResponseCookies\(response, accountId: credentials\.accountId\)/, 'Cue current-session requests must not use a racy global active account when persisting cookies');
 assert.match(cue, /stagedHttp\([\s\S]*?persistResponseCookies\(response, accountId: accountId, staged: true\)/);
 assert.match(cue, /private func persistResponseCookies\([\s\S]*?await cookieMutationGate\.acquire\(\)[\s\S]*?if !staged, let storeId[\s\S]*?await setCookie\(cookie, storeId: storeId\)[\s\S]*?saveCookieData\(accountId: accountId, value: value, staged: staged\)/, 'Cue cookie rotation must update only the selected account partition and Keychain record');
-assert.doesNotMatch(cue, /URLSession\.shared\.data\(for: request\)/);
-assert.match(cue, /private func loadCookieHeader\(accountId: String, host: String = "api\.manus\.im", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?JSONSerialization\.jsonObject\(with: data\) as\? \[\[String: Any\]\][\s\S]*?return Self\.apiCookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
-assert.match(cue, /private static func cookieHeader\(_ cookies: \[HTTPCookie\], host: String, path: String\) -> String\?[\s\S]*?cookie\.domain\.hasPrefix\("\."\)[\s\S]*?pathMatches[\s\S]*?expiresDate[\s\S]*?sorted \{ \$0\.path\.count > \$1\.path\.count \}/);
+assert.doesNotMatch(cue + muse + core, /URLSession\.shared\.data\(for: request\)/);
+assert.match(cue, /private func loadCookieHeader\(accountId: String, host: String = "api\.manus\.im", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?HermesKeychainVault\.decodeCookies\(from: stored\)[\s\S]*?return Self\.apiCookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
+assert.match(core, /public static func cookieHeader\([\s\S]*?_ cookies: \[HTTPCookie\][\s\S]*?cookie\.domain\.hasPrefix\("\."\)[\s\S]*?pathMatches[\s\S]*?expiresDate[\s\S]*?sorted \{ \$0\.path\.count > \$1\.path\.count \}/);
 assert.match(cue, /private static func apiCookieHeader\(_ cookies: \[HTTPCookie\], host: String, path: String\) -> String\?[\s\S]*?session_id=\\\(token\)/, 'Cue mirrors .cue.im session tokens onto api.manus.im requests');
 assert.match(cue, /let credentials = await self\.currentCredentials\(host: "api\.manus\.im", path: requestPath\)/);
 assert.match(cue, /private func currentCredentials\(host: String, path: String\)[\s\S]*?cookieMutationGate\.acquire\(\)[\s\S]*?currentAccount\(\)[\s\S]*?saveCookieHeader\(accountId: accountId, cookies: values\)[\s\S]*?sessionToken\(in:/);
-assert.match(cue, /private actor CueCookieMutationGate/);
+assert.match(core, /public actor HermesAsyncMutex/);
+assert.match(cue, /private let cookieMutationGate = HermesAsyncMutex\(\)/);
 for (const method of ['captureAccount', 'activateAccount', 'clearLoginSession', 'signOut']) {
   const start = cue.indexOf(`AsyncFunction("${method}")`);
   assert.notEqual(start, -1, `Cue ${method} must exist`);
@@ -45,35 +62,35 @@ for (const method of ['captureAccount', 'activateAccount', 'clearLoginSession', 
   assert.match(body, /cookieMutationGate\.release\(\)/, `Cue ${method} must release the cookie gate`);
 }
 
-assert.match(muse, /private func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?accountStoreKey\(accountId\)[\s\S]*?cookies\(storeId: storeId\)/);
+assert.match(muse, /func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?accountStoreKey\(accountId\)[\s\S]*?cookies\(storeId: storeId\)/);
 assert.doesNotMatch(muse, /accountId == "muse-primary"\s*\{/);
-assert.match(muse, /private lazy var accountSession: URLSession[\s\S]*?URLSessionConfiguration\.ephemeral[\s\S]*?httpCookieStorage = nil[\s\S]*?httpShouldSetCookies = false/);
-assert.doesNotMatch(muse, /URLSession\.shared\.data\(for:/);
-assert.match(muse, /private func loadCookieHeader\(_ id: String, host: String = "muse\.ai", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?JSONSerialization\.jsonObject\(with: data\) as\? \[\[String: Any\]\][\s\S]*?return Self\.cookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
-assert.match(muse, /private static func cookieHeader\(_ cookies: \[HTTPCookie\], host: String, path: String\) -> String\?[\s\S]*?cookie\.domain\.hasPrefix\("\."\)[\s\S]*?pathMatches[\s\S]*?expiresDate[\s\S]*?sorted \{ \$0\.path\.count > \$1\.path\.count \}/);
+assert.match(muse, /lazy var accountSession: URLSession = Self\.makeEphemeralSession\(\)/);
+assert.match(core, /public static func configureEphemeral[\s\S]*?httpCookieStorage = nil[\s\S]*?httpShouldSetCookies = false[\s\S]*?URLSessionConfiguration\.ephemeral[\s\S]*?configureEphemeral\(configuration/);
+assert.doesNotMatch(muse + core, /URLSession\.shared\.data\(for:/);
+assert.match(muse, /func loadCookieHeader\(_ id: String, host: String = "muse\.ai", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?HermesKeychainVault\.decodeCookies\(from: stored\)[\s\S]*?return Self\.cookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
+assert.match(muse, /static func cookieHeader\(_ cookies: \[HTTPCookie\], host: String, path: String\) -> String\?[\s\S]*?HermesKeychainVault\.cookieHeader/);
 assert.match(cue, /private func accountCookieHeader\(accountId: String, host: String, path: String\) async -> String\?[\s\S]*?if let storeId = UserDefaults\.standard\.string\(forKey: accountStoreKey\(accountId\)\)[\s\S]*?if !values\.isEmpty, let header = Self\.apiCookieHeader\(values, host: host, path: path\)[\s\S]*?return loadCookieHeader\(accountId: accountId, host: host, path: path\)/);
 assert.match(cue, /private func persistResponseCookies\(_ response: HTTPURLResponse, accountId: String, staged: Bool = false\)[\s\S]*?rows\.removeAll/);
 assert.match(muse, /guard let saved = await accountCookieHeader\(accountId: accountId, host: "muse\.ai", path: requestPath, staged: staged\), !saved\.isEmpty/);
-assert.match(muse, /let configuration = URLSessionConfiguration\.ephemeral[\s\S]*?configuration\.httpCookieStorage = nil[\s\S]*?configuration\.httpShouldSetCookies = false[\s\S]*?let session = URLSession\(configuration: configuration\)[\s\S]*?session\.webSocketTask\(with: request\)/);
-assert.doesNotMatch(muse, /URLSession\.shared\.webSocketTask\(with: request\)/);
-assert.match(muse, /private func persistResponseCookies\(_ response: HTTPURLResponse, accountId: String, staged: Bool = false\) async[\s\S]*?await cookieMutationGate\.acquire\(\)[\s\S]*?if !staged, let storeId[\s\S]*?await setCookie\(cookie, storeId: storeId\)[\s\S]*?save\(accountId, data: data, staged: staged\)/);
+assert.match(muse, /let configuration = URLSessionConfiguration\.ephemeral[\s\S]*?HermesNetworkTransport\.configureEphemeral\(configuration\)[\s\S]*?let session = URLSession\(configuration: configuration\)[\s\S]*?session\.webSocketTask\(with: request\)/);
+assert.doesNotMatch(muse + core, /URLSession\.shared\.webSocketTask\(with: request\)/);
+assert.match(muse, /func persistResponseCookies\(_ response: HTTPURLResponse, accountId: String, staged: Bool = false\) async[\s\S]*?await cookieMutationGate\.acquire\(\)[\s\S]*?if !staged, let storeId[\s\S]*?await setCookie\(cookie, storeId: storeId\)[\s\S]*?save\(accountId, data: data, staged: staged\)/);
 assert.match(muse, /if let response = response as\? HTTPURLResponse \{ await persistResponseCookies\(response, accountId: accountId, staged: staged\) \}/, 'Muse staged login checks must update only staged credentials');
 assert.match(muse, /AsyncFunction\("signOut"\)[\s\S]*?delete\(accountId\)[\s\S]*?clearCurrentCookies\(storeId: storeId\)/, 'Muse sign-out clears that account partition while preserving Bot bindings');
-assert.match(muse, /private func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?let values = await cookies\(storeId: storeId\)[\s\S]*?try\? self\.save\(accountId, values, staged: false\)/);
-assert.match(muse, /private actor MuseCookieMutationGate/);
-assert.match(cue, /private enum CueAccountIdentityCheck[\s\S]*?case rejected[\s\S]*?case inconclusive/);
-assert.match(muse, /private enum MuseAccountIdentityCheck[\s\S]*?case rejected[\s\S]*?case inconclusive/);
-assert.match(cue, /private func verifyAccountIdentity\(accountId: String, storeId: String\) async -> CueAccountIdentityCheck[\s\S]*?http\.statusCode == 401 \|\| http\.statusCode == 403[\s\S]*?\.rejected/);
-assert.match(muse, /private func verifyAccountIdentity\(accountId: String, storeId: String\) async -> MuseAccountIdentityCheck[\s\S]*?http\.statusCode == 401 \|\| http\.statusCode == 403[\s\S]*?\.rejected/);
+assert.match(muse, /func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?let values = await cookies\(storeId: storeId\)[\s\S]*?try\? self\.save\(accountId, values, staged: false\)/);
+assert.match(muse, /let cookieMutationGate = HermesAsyncMutex\(\)/);
+assert.match(core, /public enum HermesAccountIdentityCheck[\s\S]*?case rejected[\s\S]*?case inconclusive/);
+assert.match(cue, /private func verifyAccountIdentity\(accountId: String, storeId: String\) async -> HermesAccountIdentityCheck[\s\S]*?http\.statusCode == 401 \|\| http\.statusCode == 403[\s\S]*?\.rejected/);
+assert.match(muse, /func verifyAccountIdentity\(accountId: String, storeId: String\) async -> HermesAccountIdentityCheck[\s\S]*?http\.statusCode == 401 \|\| http\.statusCode == 403[\s\S]*?\.rejected/);
 assert.match(cue, /private func verifyAccountIdentity[\s\S]*?if http\.statusCode == 401 \|\| http\.statusCode == 403 \{ return \.rejected \}/);
-assert.match(muse, /private func verifyAccountIdentity[\s\S]*?if http\.statusCode == 401 \|\| http\.statusCode == 403 \{ return \.rejected \}/);
-assert.doesNotMatch(muse, /try!/, 'Muse native request and encryption paths must propagate errors instead of terminating the app');
+assert.match(muse, /func verifyAccountIdentity[\s\S]*?if http\.statusCode == 401 \|\| http\.statusCode == 403 \{ return \.rejected \}/);
+assert.doesNotMatch(core + cue + muse, /try!/, 'Muse/Cue/Core native request and encryption paths must propagate errors instead of terminating the app');
 assert.match(muse, /mutating func encrypt\(_ data: Data, aad: Data\) throws -> Data[\s\S]*?let box = try AES\.GCM\.seal/);
 assert.match(muse, /let msg1 = try state\.writeMessage1/);
-assert.doesNotMatch(cue + muse, /Dictionary\(uniqueKeysWithValues:/, 'Cookie persistence must tolerate repeated HTTP response headers without trapping');
-assert.doesNotMatch(cue + muse, /URL\(string: [^\n]*\)!/, 'Native account request URLs must fail as errors instead of force-unwrapping remote input');
+assert.doesNotMatch(cue + muse + core, /Dictionary\(uniqueKeysWithValues:/, 'Cookie persistence must tolerate repeated HTTP response headers without trapping');
+assert.doesNotMatch(cue + muse + core, /URL\(string: [^\n]*\)!/, 'Native account request URLs must fail as errors instead of force-unwrapping remote input');
 assert.doesNotMatch(cue, /URLComponents\(string: [^\n]*\)!|components\.url!|existing!|expiresDate!/, 'Cue login and cookie paths must avoid force-unwrapping optional values');
-assert.doesNotMatch(muse, /URLComponents\(string: [^\n]*\)!|components\.url!|existing!|expiresDate!/, 'Muse login and cookie paths must avoid force-unwrapping optional values');
+assert.doesNotMatch(muse + core, /URLComponents\(string: [^\n]*\)!|components\.url!|existing!|expiresDate!/, 'Muse login and cookie paths must avoid force-unwrapping optional values');
 const cueActivate = cue.slice(cue.indexOf('AsyncFunction("activateAccount")'), cue.indexOf('AsyncFunction("clearLoginSession")'));
 const museActivate = muse.slice(muse.indexOf('AsyncFunction("activateAccount")'), muse.indexOf('AsyncFunction("clearLoginSession")'));
 assert.match(cueActivate, /if !existingCookies\.isEmpty \{[\s\S]*?identity == \.matching[\s\S]*?identity != \.rejected[\s\S]*?restoreCookieHeader/);
@@ -144,10 +161,8 @@ assert.match(museScreen, /updateNativeBindingsForAccount\('muse',[\s\S]*?navigat
 assert.match(cueScreen, /allowedHosts=\{\[[^\]]*'challenges\.cloudflare\.com'/, 'Cue login must load Cloudflare Turnstile resources');
 assert.match(museScreen, /allowedHosts=\{\[[^\]]*'challenges\.cloudflare\.com'/, 'Muse login must load Cloudflare challenge resources');
 assert.match(museScreen, /'meta\.ai'[\s\S]*?'metaaivm\.com'[\s\S]*?'meta\.com'[\s\S]*?'facebook\.com'[\s\S]*?'instagram\.com'/, 'Muse login allows Meta identity and OAuth hosts');
-for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
-  const viewStart = source.indexOf(`private final class ${provider}AccountWebView`);
-  const moduleStart = source.indexOf(`public final class Hermes${provider}Module`);
-  const webView = source.slice(viewStart, moduleStart);
+for (const [provider, modName] of [['Cue', 'hermes-cue'], ['Muse', 'hermes-muse']]) {
+  const webView = readSwiftFile(modName, `${provider}AccountWebView.swift`);
   assert.match(webView, /backSignal|forwardSignal|reloadSignal/, `${provider} embedded login exposes browser navigation controls`);
   assert.match(webView, /activePopup|popupViews/, `${provider} OAuth popup remains visible in the isolated login browser`);
   assert.match(webView, /closePopupSignal/, `${provider} OAuth popup can be dismissed without losing the parent login view`);
@@ -167,10 +182,11 @@ for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
 assert.match(cue, /ASWebAuthenticationSession[\s\S]*?callbackURLScheme: "cuedev"[\s\S]*?oauth\/desktop-callback/, 'Cue supports native Safari ASWebAuthenticationSession login handoff');
 assert.match(cue, /captureCueCallbackUrl[\s\S]*?\.expires: expiry/, 'Cue WebView captures cuedev:// callback tokens with persistent expiry');
 assert.match(cue, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?AsyncFunction\("startSystemBrowserLogin"\)[\s\S]*?\.expires: cookieExpiry[\s\S]*?AsyncFunction\("importSessionCookies"\)[\s\S]*?\.expires: expiry/);
-assert.match(cue, /enum CueWebsiteDataStoreRegistry[\s\S]*?cache\[identifier\][\s\S]*?CueWebsiteDataStoreRegistry\.store\(for: identifier\)/, 'Cue caches WKWebsiteDataStore per UUID to prevent iOS 17 NetworkProcess session teardowns');
+assert.match(cue, /enum HermesWebsiteDataStoreRegistry|HermesWebsiteDataStoreRegistry\.store\(for: identifier\)/, 'Cue caches WKWebsiteDataStore per UUID to prevent iOS 17 NetworkProcess session teardowns');
+assert.match(core, /public enum HermesWebsiteDataStoreRegistry[\s\S]*?cache\[identifier\]/);
 assert.match(cue, /directSessionTokens\[storeId\][\s\S]*?fallbackToken/, 'Cue retains a store-scoped session token fallback for iOS 17 ASWebAuthenticationSession handoffs');
 assert.match(muse, /AsyncFunction\("hasAuthCookie"\)[\s\S]*?hatch_sess[\s\S]*?AsyncFunction\("importSessionCookies"\)[\s\S]*?\.expires: expiry/);
-assert.match(muse, /enum MuseWebsiteDataStoreRegistry[\s\S]*?cache\[identifier\][\s\S]*?MuseWebsiteDataStoreRegistry\.store\(for: identifier\)/, 'Muse caches WKWebsiteDataStore per UUID to prevent iOS 17 NetworkProcess session teardowns');
+assert.match(muse, /HermesWebsiteDataStoreRegistry\.store\(for: identifier\)/, 'Muse caches WKWebsiteDataStore per UUID to prevent iOS 17 NetworkProcess session teardowns');
 assert.match(accountsScreen, /isNativeAccountConnected[\s\S]*?需重新授权[\s\S]*?native-quota-bar-[\s\S]*?立即同步[\s\S]*?再次点击确认退出[\s\S]*?重新登录/, 'Account Center distinguishes connected vs signed-out accounts, shows quota bars, and supports inline sync and 2-tap sign-out');
 const conversationsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
 const settingsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'SettingsScreen.tsx'), 'utf8');
@@ -204,10 +220,8 @@ assert.match(museScreen, /if \(!focused \|\| !account \|\| !sessionAuthorized \|
 assert.match(cue, /if !accountId\.isEmpty, !values\.isEmpty \{ try\? saveCookieHeader\(accountId: accountId, cookies: values\) \}/, 'Cue first-login cookies must not be written under an empty Keychain account');
 const cueCookiePersistence = cue.slice(cue.indexOf('private func persistResponseCookies'), cue.indexOf('private func stagedHttp'));
 assert.match(cueCookiePersistence, /guard !accountId\.isEmpty else \{ return \}/, 'Cue response-cookie persistence must reject anonymous login requests');
-for (const [provider, source] of [['Cue', cue], ['Muse', muse]]) {
-  const webViewStart = source.indexOf(`private final class ${provider}AccountWebView`);
-  const moduleStart = source.indexOf(`public final class Hermes${provider}Module`);
-  const webView = source.slice(webViewStart, moduleStart);
+for (const [provider, modName] of [['Cue', 'hermes-cue'], ['Muse', 'hermes-muse']]) {
+  const webView = readSwiftFile(modName, `${provider}AccountWebView.swift`);
   assert.match(webView, /override func layoutSubviews\(\)[\s\S]*?webView\?\.frame = bounds[\s\S]*?popupViews\.values\.forEach \{ \$0\.frame = bounds \}/, `${provider} account web view keeps the login form inside its native viewport`);
   assert.match(webView, /let identifier = UUID\(uuidString: storeId\)/, `${provider} popup requires a valid account store identifier`);
   assert.match(webView, /configuration\.websiteDataStore\.identifier == identifier/, `${provider} popup must use the originating account's isolated store`);
@@ -245,7 +259,7 @@ assert.match(cue, /\("\/user\.v1\.UserService\/UserInfo", "POST"\)/, 'Cue native
 assert.match(cueScreen, /\['\/user\.v1\.UserService\/UserInfo', 'POST'\]/, 'Cue screen probes live UserService/UserInfo first');
 assert.match(cueScreen, /'\/agents\.v1\.AgentsService\/ListAgents', 'POST', currentAccountId, JSON\.stringify\(\{ limit: 100 \}\)/, 'Cue ListAgents passes valid limit');
 const nativeAgentsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'nativeAgents.ts'), 'utf8');
-const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+const storeSrc = readStoreFramework();
 assert.match(nativeAgentsSrc, /'\/agents\.v1\.AgentsService\/ListAgents', 'POST', JSON\.stringify\(\{ limit: 100 \}\)/, 'Cue directory sync passes valid limit to ListAgents');
 assert.match(storeSrc, /'\/agents\.v1\.AgentsService\/ListAgents', 'POST', JSON\.stringify\(\{ limit: 100 \}\)/, 'Cue bot target refresh passes valid limit to ListAgents');
 assert.match(cue, /NSUnderlyingErrorKey[\s\S]*?ssl=\\\(underlying\.code\)/, 'Cue WebView error reporting surfaces underlying SSL status codes');
@@ -280,21 +294,21 @@ assert.match(cueScreen, /await cueNative\.activateAccount\(saved\.accountId, sto
 assert.match(museScreen, /await museNative\.activateAccount\(saved\.accountId, storeId\)/, 'Muse account restoration uses the selected account persistent store');
 
 for (const [name, source] of [['Cue', cue], ['Muse', muse]]) {
-  assert.match(source, /private func cookies\(storeId: String\? = nil\) async -> \[HTTPCookie\][\s\S]*?return await cookiesOnMainActor\(storeId: selectedStoreId\)/, `${name} cookie reads must hop to the main actor`);
-  assert.match(source, /@MainActor\s+private func cookiesOnMainActor\(storeId: String\) async -> \[HTTPCookie\][\s\S]*?httpCookieStore\.getAllCookies/);
-  assert.match(source, /@MainActor\s+private func setCookieOnMainActor\(_ cookie: HTTPCookie, storeId: String\) async[\s\S]*?httpCookieStore\.setCookie/);
-  assert.match(source, /@MainActor\s+private func deleteCookieOnMainActor\(_ cookie: HTTPCookie, storeId: String\) async[\s\S]*?httpCookieStore\.delete/);
-  assert.match(source, /@MainActor\s+private func websiteDataStore\(_ storeId: String\) -> WKWebsiteDataStore/);
-  assert.match(source, /@MainActor\s+private func removeWebsiteDataStore\(_ identifier: UUID\) async/);
-  assert.match(source, /private func cookies\(storeId: String\? = nil\) async -> \[HTTPCookie\] \{\s*guard let selectedStoreId = storeId \?\? [^{]+\{ return \[\] \}\s*return await cookiesOnMainActor\(storeId: selectedStoreId\)\s*\}/);
+  assert.match(source, /(?:private\s+)?func cookies\(storeId: String\? = nil\) async -> \[HTTPCookie\][\s\S]*?return await cookiesOnMainActor\(storeId: selectedStoreId\)/, `${name} cookie reads must hop to the main actor`);
+  assert.match(source, /@MainActor\s+(?:private\s+)?func cookiesOnMainActor\(storeId: String\) async -> \[HTTPCookie\][\s\S]*?httpCookieStore\.getAllCookies/);
+  assert.match(source, /@MainActor\s+(?:private\s+)?func setCookieOnMainActor\(_ cookie: HTTPCookie, storeId: String\) async[\s\S]*?httpCookieStore\.setCookie/);
+  assert.match(source, /@MainActor\s+(?:private\s+)?func deleteCookieOnMainActor\(_ cookie: HTTPCookie, storeId: String\) async[\s\S]*?httpCookieStore\.delete/);
+  assert.match(source, /@MainActor\s+(?:private\s+)?func websiteDataStore\(_ storeId: String\) -> WKWebsiteDataStore/);
+  assert.match(source, /@MainActor\s+(?:private\s+)?func removeWebsiteDataStore\(_ identifier: UUID\) async/);
+  assert.match(source, /(?:private\s+)?func cookies\(storeId: String\? = nil\) async -> \[HTTPCookie\] \{\s*guard let selectedStoreId = storeId \?\? [^{]+\{ return \[\] \}\s*return await cookiesOnMainActor\(storeId: selectedStoreId\)\s*\}/);
 }
 
-assert.match(muse, /private struct MuseGatewayTicket[\s\S]*?cachedGatewayTicket\(for: accountId\)[\s\S]*?clearGatewayTicket\(for: accountId\)/, 'Muse caches VM lease and gateway tokens per account and invalidates on retry or sign-out');
+assert.match(muse, /struct MuseGatewayTicket[\s\S]*?cachedGatewayTicket\(for: accountId\)[\s\S]*?clearGatewayTicket\(for: accountId\)/, 'Muse caches VM lease and gateway tokens per account and invalidates on retry or sign-out');
 assert.match(muse, /confidential[\s\S]*?\/api\/hatch\/cold-lease-cvm[\s\S]*?\/api\/hatch\/vm\/wake[\s\S]*?Task\.sleep/, 'Muse wakes sleeping VMs, resolves CVM via cold-lease-cvm, and retries VM lease across standard and confidential');
 assert.match(cue, /assumesHTTP3Capable = false/, 'Cue disables QUIC HTTP/3 for rule-mode proxy reliability');
-assert.match(cue, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Cue supports iOS 17 per-app ProxyConfiguration');
+assert.match(core + '\n' + cue, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Cue supports iOS 17 per-app ProxyConfiguration');
 assert.match(muse, /assumesHTTP3Capable = false/, 'Muse disables QUIC HTTP/3 for rule-mode proxy reliability');
-assert.match(muse, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Muse supports iOS 17 per-app ProxyConfiguration');
+assert.match(core + '\n' + muse, /proxyConfigurations[\s\S]*?AsyncFunction\("setProxyConfig"\)/, 'Muse supports iOS 17 per-app ProxyConfiguration');
 assert.match(accountsScreen, /testID="native-proxy-card"[\s\S]*?独立网络代理/, 'Account Management keeps collapsible in-app proxy controls');
 assert.doesNotMatch(accountsScreen, /复制 Quantumult X|复制 Clash \/ Stash 规则|一键复制规则模式分流/, 'Account Management hides split-rule copy buttons');
 assert.match(accountsScreen, /testID=\{`cue-account-bots-\$\{account\.accountId\}`\}/, 'Account Management displays every Cue Agent/Bot under its Cue account');

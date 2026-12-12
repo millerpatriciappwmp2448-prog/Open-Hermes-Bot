@@ -18,6 +18,8 @@ const linked = execFileSync(process.execPath, [
   require.resolve('expo-modules-autolinking/bin/expo-modules-autolinking'), 'resolve', '--platform', 'apple', '--json',
 ], { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
 const linkedModules = JSON.parse(linked);
+assert(linkedModules.modules.some(module => module.packageName === '@hermes-bot/hermes-core' && Array.isArray(module.pods) && module.pods.some(pod => pod.podName === 'HermesCore')),
+  'The shared HermesCore Swift framework must be autolinked into the iOS target');
 assert(linkedModules.modules.some(module => module.packageName === '@hermes-bot/hermes-cue' && module.modules.some(entry => entry.class === 'HermesCueModule')),
   'The direct Cue account adapter must be autolinked into the iOS target');
 assert(linkedModules.modules.some(module => module.packageName === '@hermes-bot/hermes-muse' && module.modules.some(entry => entry.class === 'HermesMuseModule')),

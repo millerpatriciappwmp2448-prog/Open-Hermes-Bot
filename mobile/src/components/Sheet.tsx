@@ -12,17 +12,17 @@ import {
   type DimensionValue,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { themedStyles } from '../theme';
+import { MOTION, RADIUS, SHADOWS, SPACE, themedStyles } from '../theme';
 
 /**
  * A bottom sheet with iOS-style spring slide-up, dimmed backdrop, and
  * grabber drag-to-dismiss.
  */
-const FADE_IN = 260;
-const FADE_OUT = 180;
-const DIM_IN = 140;
-const DIM_OUT = 100;
-const SLIDE_OFFSET = 44;
+const FADE_IN = MOTION.sheetIn;
+const FADE_OUT = MOTION.sheetOut;
+const DIM_IN = MOTION.dimIn;
+const DIM_OUT = MOTION.dimOut;
+const SLIDE_OFFSET = MOTION.slideOffset;
 
 type SheetProps = {
   visible: boolean;
@@ -114,9 +114,9 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
         }),
         Animated.spring(translateY, {
           toValue: 0,
-          damping: 24,
-          stiffness: 260,
-          mass: 0.9,
+          damping: MOTION.springDamping,
+          stiffness: MOTION.springStiffness,
+          mass: MOTION.springMass,
           useNativeDriver: true,
         }),
       ]);
@@ -208,17 +208,14 @@ const useStyles = themedStyles(({ C }) => ({
     backgroundColor: C.scrim,
   },
   sheet: {
-    marginHorizontal: 6,
-    marginBottom: 6,
+    marginHorizontal: SPACE.sm,
+    marginBottom: SPACE.sm,
     borderWidth: 1,
     borderColor: C.line,
-    borderRadius: 30,
+    borderRadius: RADIUS.sheet,
     backgroundColor: C.sheet,
     overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.28,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 12 },
+    ...SHADOWS.sheet,
   },
   grabberZone: {
     alignItems: 'center',

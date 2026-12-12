@@ -8,7 +8,7 @@ import {
   type KeyboardTypeOptions,
 } from 'react-native';
 import { ChevronIcon, CloseIcon } from './Icons';
-import { themedStyles } from '../theme';
+import { RADIUS, SPACE, themedStyles } from '../theme';
 
 /** The head of a sheet: what it is, what it says, and the way out. */
 export function SheetHeader({
@@ -244,14 +244,14 @@ export function Field({
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, T }) => ({
   head: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: 12,
-    paddingTop: 12,
-    paddingHorizontal: 16,
+    gap: T.space.xl,
+    paddingTop: T.space.xl,
+    paddingHorizontal: T.space.xxl,
   },
   headCopy: { flex: 1 },
   headTitle: { color: C.text, fontSize: 17, fontWeight: '600', letterSpacing: -0.3 },
@@ -261,12 +261,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
     height: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 20,
+    borderRadius: T.space.xxxl,
     backgroundColor: C.field2,
   },
 
   section: {
-    paddingTop: 10,
+    paddingTop: T.space.lg,
     paddingHorizontal: 5,
     paddingBottom: 3,
     color: INK.label,
@@ -277,7 +277,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   card: {
     overflow: 'hidden',
-    borderRadius: 16,
+    borderRadius: T.radius.sheetCard,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
@@ -297,15 +297,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
   rowPressed: { backgroundColor: C.field },
   line: { borderTopWidth: 1, borderTopColor: C.hairline },
   rowCopy: { flex: 1 },
-  rowName: { color: C.text, fontSize: 13, fontWeight: '500' },
-  rowMeta: { marginTop: 1, color: INK.quiet, fontSize: 10 },
-  rowValue: { color: INK.quiet, fontSize: 11.5 },
+  rowName: { color: C.text, fontSize: T.type.body, fontWeight: '500' },
+  rowMeta: { marginTop: 1, color: INK.quiet, fontSize: T.type.badge },
+  rowValue: { color: INK.quiet, fontSize: T.type.caption },
 
   button: {
     height: 46,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 999,
+    borderRadius: RADIUS.pill,
     backgroundColor: C.paper,
   },
   buttonPressed: { opacity: 0.86, transform: [{ scale: 0.985 }] },
@@ -313,29 +313,29 @@ const useStyles = themedStyles(({ C, INK }) => ({
   buttonQuiet: { backgroundColor: C.field },
   buttonText: { color: INK.onPaper, fontSize: 14, fontWeight: '600' },
 
-  hint: { marginTop: 7, color: INK.quiet, fontSize: 10, lineHeight: 14 },
+  hint: { marginTop: 7, color: INK.quiet, fontSize: T.type.badge, lineHeight: 14 },
 
-  confirm: { paddingTop: 16, paddingHorizontal: 16, paddingBottom: 20 },
+  confirm: { paddingTop: T.space.xxl, paddingHorizontal: T.space.xxl, paddingBottom: T.space.xxxl },
   confirmTitle: { color: C.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.3 },
-  confirmMessage: { marginTop: 6, color: INK.quiet, fontSize: 11, lineHeight: 16 },
-  confirmError: { marginTop: 8, color: C.red, fontSize: 11, lineHeight: 16 },
-  confirmButtons: { marginTop: 16 },
+  confirmMessage: { marginTop: T.space.sm, color: INK.quiet, fontSize: 11, lineHeight: 16 },
+  confirmError: { marginTop: T.space.md, color: C.red, fontSize: 11, lineHeight: 16 },
+  confirmButtons: { marginTop: T.space.xxl },
 
-  segmented: { flexDirection: 'row', gap: 2, padding: 2, borderRadius: 9, backgroundColor: C.field },
+  segmented: { flexDirection: 'row', gap: SPACE.xxs, padding: SPACE.xxs, borderRadius: 9, backgroundColor: C.field },
   segment: { flex: 1, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 7 },
   segmentOn: { backgroundColor: C.field2 },
-  segmentText: { color: INK.quiet, fontSize: 12, fontWeight: '500' },
+  segmentText: { color: INK.quiet, fontSize: T.type.bodySm, fontWeight: '500' },
   segmentTextOn: { color: C.text },
 
-  field: { marginTop: 10 },
-  fieldLabel: { color: INK.quiet, fontSize: 10, fontWeight: '600', marginBottom: 4 },
+  field: { marginTop: T.space.lg },
+  fieldLabel: { color: INK.quiet, fontSize: T.type.badge, fontWeight: '600', marginBottom: T.space.xs },
   fieldValue: {
     height: 42,
-    paddingHorizontal: 12,
+    paddingHorizontal: T.space.xl,
     paddingVertical: 0,
     borderWidth: 1,
     borderColor: C.line,
-    borderRadius: 12,
+    borderRadius: T.radius.lg,
     backgroundColor: C.field,
     color: C.text,
     fontSize: 13.5,

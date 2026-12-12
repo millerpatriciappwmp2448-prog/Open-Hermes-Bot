@@ -1,12 +1,52 @@
 """Check the packaged device binaries and deployment targets without Xcode."""
 
+from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import pathlib
 import plistlib
 import struct
+import subprocess
 import sys
 import zipfile
+
+
+def _git_output(*args):
+    try:
+        res = subprocess.run(
+            ['git', *args],
+            cwd=str(pathlib.Path(__file__).resolve().parent),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ''
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def source_traceability():
+    """Record commit SHA, branch, and UTC timestamp alongside packaged IPA metadata."""
+    git_sha = (
+        os.environ.get('HERMES_BUILD_GIT_SHA')
+        or os.environ.get('GITHUB_SHA')
+        or _git_output('rev-parse', 'HEAD')
+        or 'unknown'
+    )
+    git_branch = (
+        os.environ.get('HERMES_BUILD_GIT_BRANCH')
+        or os.environ.get('GITHUB_REF_NAME')
+        or _git_output('rev-parse', '--abbrev-ref', 'HEAD')
+        or 'unknown'
+    )
+    built_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return {
+        'git_sha': git_sha,
+        'git_branch': git_branch,
+        'built_at': built_at,
+    }
 
 
 def version(value):
@@ -268,10 +308,14 @@ def verify(path):
         if not any(item['path'] == main and item['mach_o_type'] == 2
                    for item in binaries):
             raise ValueError('Missing main ARM64 executable')
+        trace = source_traceability()
         return {
             'ipa': path.name,
             'bytes': path.stat().st_size,
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+            'git_sha': trace['git_sha'],
+            'git_branch': trace['git_branch'],
+            'built_at': trace['built_at'],
             'bundle_identifier': info['CFBundleIdentifier'],
             'version': info['CFBundleShortVersionString'],
             'build': info['CFBundleVersion'],

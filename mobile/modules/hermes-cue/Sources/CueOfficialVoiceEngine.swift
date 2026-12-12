@@ -1,6 +1,5 @@
-import AudioToolbox
-import AVFoundation
 import Foundation
+import HermesCore
 import UIKit
 import WebKit
 
@@ -35,22 +34,6 @@ private enum CueLiveKitResourceLoader {
   }
 }
 
-private final class WeakCueOfficialVoiceScriptHandler: NSObject, WKScriptMessageHandler {
-  weak var target: CueOfficialVoiceEngine?
-
-  init(_ target: CueOfficialVoiceEngine) {
-    self.target = target
-  }
-
-  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-    let body = message.body
-    guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
-    Task { @MainActor [weak self] in
-      self?.target?.handleScriptMessageData(data)
-    }
-  }
-}
-
 @MainActor
 final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
   static let shared = CueOfficialVoiceEngine()
@@ -63,51 +46,13 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
   private var onEndCall: ((String, String) -> Void)?
   private var connectTimer: Task<Void, Never>?
   private var isConnected = false
+  private let audioController = HermesVoiceAudioController()
   private var isMuted = false
-  private var loudspeaker = true
   private var startSeq = 0
-  private var routeObserver: NSObjectProtocol?
-  private var interruptionObserver: NSObjectProtocol?
-  private var mediaResetObserver: NSObjectProtocol?
 
-  private static func hasExternalOutputRoute(_ session: AVAudioSession) -> Bool {
-    let externalTypes: Set<AVAudioSession.Port> = [
-      .bluetoothA2DP,
-      .bluetoothHFP,
-      .bluetoothLE,
-      .headphones,
-      .airPlay,
-      .carAudio,
-      .usbAudio,
-    ]
-    return session.currentRoute.outputs.contains { externalTypes.contains($0.portType) }
-  }
 
-  private static func keyWindow() -> UIWindow? {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-    return active?.windows.first(where: \.isKeyWindow) ?? active?.windows.first
-  }
 
-  private static func requestMicrophonePermission() async -> Bool {
-    await withCheckedContinuation { continuation in
-      let finish: @Sendable (Bool) -> Void = { granted in
-        continuation.resume(returning: granted)
-      }
-      if #available(iOS 17.0, *) {
-        AVAudioApplication.requestRecordPermission(completionHandler: finish)
-      } else {
-        AVAudioSession.sharedInstance().requestRecordPermission(finish)
-      }
-    }
-  }
 
-  private static func safariUserAgent() -> String {
-    let parts = UIDevice.current.systemVersion.split(separator: ".")
-    let major = parts.first.map(String.init) ?? "18"
-    let minor = parts.count > 1 ? String(parts[1]) : "0"
-    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(major)_\(minor) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(major).\(minor) Mobile/15E148 Safari/604.1"
-  }
 
   private static func bridgeScript(livekitUrl: String, participantToken: String) -> String {
     let encodedUrl = String(data: (try? JSONEncoder().encode(livekitUrl)) ?? Data("\"\"".utf8), encoding: .utf8) ?? "\"\""
@@ -303,7 +248,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
             }
           } catch (_) {}
         },
-        setSpeaker: function() {
+        setSpeaker: function(enabled) {
           attachAgentAudio();
         },
         hangUp: function() {
@@ -366,11 +311,11 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     self.onEndCall = onEndCall
     self.isConnected = false
     self.isMuted = false
-    self.loudspeaker = true
+    audioController.loudspeaker = true
 
     emit(["type": "state", "state": "connecting", "stage": "joining_rtc"])
 
-    let granted = await Self.requestMicrophonePermission()
+    let granted = await HermesVoiceAudioController.requestMicrophonePermission()
     guard seq == startSeq else { return }
     guard granted else {
       emit(["type": "error", "code": "permission", "message": "请在系统设置中允许 Hermes Bot 使用麦克风以进行 Cue 语音通话。"])
@@ -384,22 +329,22 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       return
     }
 
-    let audioSession = AVAudioSession.sharedInstance()
-    try? audioSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
-    try? audioSession.setActive(true)
-    if loudspeaker && !Self.hasExternalOutputRoute(audioSession) {
-      try? audioSession.overrideOutputAudioPort(.speaker)
-    }
-
-    installAudioObservers()
+    audioController.activate(
+      loudspeaker: true,
+      isActive: { [weak self] in self?.webView != nil },
+      onInterruptionEnded: { [weak self] in
+        guard let self else { return }
+        self.setMuted(self.isMuted)
+      }
+    )
 
     let configuration = WKWebViewConfiguration()
     if #available(iOS 17.0, *) {
       if let cleanStoreId = storeId, let uuid = UUID(uuidString: cleanStoreId) {
-        configuration.websiteDataStore = CueWebsiteDataStoreRegistry.store(for: uuid)
+        configuration.websiteDataStore = HermesWebsiteDataStoreRegistry.store(for: uuid)
       } else {
         let ephemeralStore = WKWebsiteDataStore.nonPersistent()
-        ephemeralStore.proxyConfigurations = CueProxySettings.configurations()
+        ephemeralStore.proxyConfigurations = HermesProxySettings.configurations()
         configuration.websiteDataStore = ephemeralStore
       }
     }
@@ -409,7 +354,15 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     configuration.defaultWebpagePreferences.allowsContentJavaScript = true
     configuration.allowsInlineMediaPlayback = true
     configuration.mediaTypesRequiringUserActionForPlayback = []
-    configuration.userContentController.add(WeakCueOfficialVoiceScriptHandler(self), name: "hermesCueVoice")
+    configuration.userContentController.add(
+      HermesWeakScriptMessageHandler { [weak self] body in
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        Task { @MainActor [weak self] in
+          self?.handleScriptMessageData(data)
+        }
+      },
+      name: "hermesCueVoice"
+    )
     configuration.userContentController.addUserScript(
       WKUserScript(source: livekitSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     )
@@ -417,10 +370,10 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       WKUserScript(source: Self.bridgeScript(livekitUrl: livekitUrl, participantToken: participantToken), injectionTime: .atDocumentEnd, forMainFrameOnly: true)
     )
 
-    let window = Self.keyWindow()
+    let window = HermesWebKitUtils.keyWindow()
     let frame = window?.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844)
     let view = WKWebView(frame: frame, configuration: configuration)
-    view.customUserAgent = Self.safariUserAgent()
+    view.customUserAgent = HermesWebKitUtils.safariUserAgent()
     view.alpha = 0.01
     view.isHidden = false
     view.isUserInteractionEnabled = false
@@ -443,64 +396,6 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     }
   }
 
-  private func installAudioObservers() {
-    if routeObserver == nil {
-      routeObserver = NotificationCenter.default.addObserver(
-        forName: AVAudioSession.routeChangeNotification,
-        object: nil,
-        queue: .main
-      ) { [weak self] _ in
-        Task { @MainActor [weak self] in
-          guard let self, self.webView != nil else { return }
-          let activeSession = AVAudioSession.sharedInstance()
-          if self.loudspeaker && !Self.hasExternalOutputRoute(activeSession) {
-            try? activeSession.overrideOutputAudioPort(.speaker)
-          }
-        }
-      }
-    }
-    if interruptionObserver == nil {
-      interruptionObserver = NotificationCenter.default.addObserver(
-        forName: AVAudioSession.interruptionNotification,
-        object: nil,
-        queue: .main
-      ) { [weak self] note in
-        let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
-        Task { @MainActor [weak self] in
-          guard let self, self.webView != nil else { return }
-          guard rawType == AVAudioSession.InterruptionType.ended.rawValue else { return }
-          let activeSession = AVAudioSession.sharedInstance()
-          try? activeSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
-          try? activeSession.setActive(true)
-          if self.loudspeaker && !Self.hasExternalOutputRoute(activeSession) {
-            try? activeSession.overrideOutputAudioPort(.speaker)
-          } else {
-            try? activeSession.overrideOutputAudioPort(.none)
-          }
-          self.setMuted(self.isMuted)
-        }
-      }
-    }
-    if mediaResetObserver == nil {
-      mediaResetObserver = NotificationCenter.default.addObserver(
-        forName: AVAudioSession.mediaServicesWereResetNotification,
-        object: nil,
-        queue: .main
-      ) { [weak self] _ in
-        Task { @MainActor [weak self] in
-          guard let self, self.webView != nil else { return }
-          let activeSession = AVAudioSession.sharedInstance()
-          try? activeSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
-          try? activeSession.setActive(true)
-          if self.loudspeaker && !Self.hasExternalOutputRoute(activeSession) {
-            try? activeSession.overrideOutputAudioPort(.speaker)
-          } else {
-            try? activeSession.overrideOutputAudioPort(.none)
-          }
-        }
-      }
-    }
-  }
 
   func setMuted(_ muted: Bool) {
     self.isMuted = muted
@@ -508,13 +403,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
   }
 
   func setSpeaker(_ enabled: Bool) {
-    self.loudspeaker = enabled
-    let session = AVAudioSession.sharedInstance()
-    if enabled && !Self.hasExternalOutputRoute(session) {
-      try? session.overrideOutputAudioPort(.speaker)
-    } else {
-      try? session.overrideOutputAudioPort(.none)
-    }
+    audioController.setSpeaker(enabled)
     webView?.evaluateJavaScript("window.__hermesCueVoiceControl && window.__hermesCueVoiceControl.setSpeaker(\(enabled ? "true" : "false"));", completionHandler: nil)
   }
 
@@ -540,18 +429,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       endCallback?(endedSessionId, endedCallId)
     }
 
-    if let observer = routeObserver {
-      NotificationCenter.default.removeObserver(observer)
-      routeObserver = nil
-    }
-    if let observer = interruptionObserver {
-      NotificationCenter.default.removeObserver(observer)
-      interruptionObserver = nil
-    }
-    if let observer = mediaResetObserver {
-      NotificationCenter.default.removeObserver(observer)
-      mediaResetObserver = nil
-    }
+    audioController.deactivate(deactivateAudioSession: false)
 
     if let current = webView {
       webView = nil
@@ -569,9 +447,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     if deactivateAudio {
-      let session = AVAudioSession.sharedInstance()
-      try? session.overrideOutputAudioPort(.none)
-      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      audioController.deactivate(deactivateAudioSession: true)
     }
   }
 
@@ -579,21 +455,31 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     onEvent?(payload)
   }
 
-  fileprivate func handleScriptMessageData(_ data: Data) {
+  func handleScriptMessageData(_ data: Data) {
     guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
     let type = (dict["type"] as? String) ?? ""
     if type == "state" {
       let state = (dict["state"] as? String) ?? ""
       if state == "connected" || state == "ready" {
         let wasConnected = isConnected
+        let seq = startSeq
         isConnected = true
         connectTimer?.cancel()
         connectTimer = nil
         setMuted(isMuted)
-        setSpeaker(loudspeaker)
+        setSpeaker(audioController.loudspeaker)
         if !wasConnected {
-          AudioServicesPlaySystemSound(1113)
+          audioController.playConnectedChime()
         }
+        audioController.schedulePostConnectRouteReassert(
+          isStillActive: { [weak self] in
+            guard let self else { return false }
+            return self.startSeq == seq && self.webView != nil
+          },
+          onReassert: { [weak self] speakerEnabled in
+            self?.setSpeaker(speakerEnabled)
+          }
+        )
       } else if state == "ended" {
         connectTimer?.cancel()
         connectTimer = nil

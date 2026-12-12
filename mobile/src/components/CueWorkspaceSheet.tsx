@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Pressable,
   ScrollView,
@@ -50,32 +49,39 @@ import {
 } from '../cueNative';
 import { nativeQuotaLabel, nativeQuotaRemainingPercent } from '../nativeAgents';
 import type { Schedule } from '../schedules';
-import { themedStyles } from '../theme';
+import { ACCENTS, themedStyles } from '../theme';
 import { BotAvatar } from './BotAvatar';
 import {
   CheckIcon,
-  CloseIcon,
   ExportIcon,
   FileIcon,
   GridIcon,
   MonitorIcon,
   PhoneIcon,
   PhotoIcon,
-  RefreshIcon,
   SparklesIcon,
   VolumeIcon,
 } from './Icons';
-import { Sheet } from './Sheet';
+import {
+  WorkspaceActionPill,
+  WorkspaceEmptyState,
+  WorkspaceErrorBanner,
+  WorkspaceLoadingRow,
+  WorkspaceSectionHeader,
+  WorkspaceSheetShell,
+  WorkspaceStatusBadge,
+  WorkspaceTabStrip,
+} from './workspace';
 
 export type CueWorkspaceTab = 'files' | 'tasks' | 'memory' | 'skills' | 'connectors' | 'more';
 
 const TAB_ACCENTS: Record<CueWorkspaceTab, string> = {
-  files: '#2563eb',
-  tasks: '#ea580c',
-  memory: '#ec4899',
-  skills: '#8b5cf6',
-  connectors: '#0d9488',
-  more: '#6366f1',
+  files: ACCENTS.blue,
+  tasks: ACCENTS.orange,
+  memory: ACCENTS.pink,
+  skills: ACCENTS.violet,
+  connectors: ACCENTS.teal,
+  more: ACCENTS.indigo,
 };
 
 function formatFileSize(bytes?: number): string {
@@ -604,23 +610,16 @@ export function CueWorkspaceSheet({
   const quotaPct = nativeQuotaRemainingPercent(nativeBinding?.quota as any);
   const quotaText = nativeQuotaLabel(nativeBinding?.quota);
   const renderErrorBanner = (message: string, onRetry?: () => void) => (
-    <View style={styles.errorCard}>
-      <Text accessibilityRole="alert" style={[styles.errorText, { flex: 1 }]}>{message}</Text>
-      {onRetry ? (
-        <Pressable onPress={onRetry} style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}>
-          <Text style={styles.smallPillBtnText}>{t('重试')}</Text>
-        </Pressable>
-      ) : null}
-    </View>
+    <WorkspaceErrorBanner message={message} onRetry={onRetry} />
   );
 
-  const tabs: Array<{ id: CueWorkspaceTab; label: string; count?: number }> = [
-    { id: 'files', label: t('文件'), count: files.length || undefined },
-    { id: 'tasks', label: t('定时与触发'), count: (schedules.length + triggers.length) || undefined },
-    { id: 'memory', label: t('知识库'), count: knowledge.length || undefined },
-    { id: 'skills', label: t('技能'), count: skills.length || undefined },
-    { id: 'connectors', label: t('连接器'), count: connectors.length || undefined },
-    { id: 'more', label: t('音色与主机') },
+  const tabs: Array<{ id: CueWorkspaceTab; label: string; count?: number; accent: string }> = [
+    { id: 'files', label: t('文件'), count: files.length || undefined, accent: TAB_ACCENTS.files },
+    { id: 'tasks', label: t('定时与触发'), count: (schedules.length + triggers.length) || undefined, accent: TAB_ACCENTS.tasks },
+    { id: 'memory', label: t('知识库'), count: knowledge.length || undefined, accent: TAB_ACCENTS.memory },
+    { id: 'skills', label: t('技能'), count: skills.length || undefined, accent: TAB_ACCENTS.skills },
+    { id: 'connectors', label: t('连接器'), count: connectors.length || undefined, accent: TAB_ACCENTS.connectors },
+    { id: 'more', label: t('音色与主机'), accent: TAB_ACCENTS.more },
   ];
 
   const creditsLabel = credits
@@ -630,135 +629,92 @@ export function CueWorkspaceSheet({
     ? Math.max(0, Math.min(100, Math.round((credits.remainingCredits / credits.limitCredits) * 100)))
     : quotaPct;
 
-  return (
-    <Sheet visible={visible} onClose={onClose} height="88%">
-      <View testID="cue-workspace-sheet" style={styles.container}>
-        <View style={styles.heroCard}>
-          <View style={styles.heroTop}>
-            <BotAvatar
-              shape={bot?.shape || 'cercle'}
-              color={bot?.color || '#2563eb'}
-              provider="cue"
-              accountId={accountId}
-              avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || 'brand'}
-              size={46}
-              animated={false}
-              ringColor={C.cardRaised}
-            />
-            <View style={styles.heroCopy}>
-              <View style={styles.heroTitleRow}>
-                <Text numberOfLines={1} style={styles.heroName}>{bot?.name || thread?.name || 'Cue'}</Text>
-                <View style={styles.badgePill}>
-                  <Text style={styles.badgeText}>Cue</Text>
-                </View>
-              </View>
-              <Text numberOfLines={1} style={styles.heroMeta}>
-                {nativeBinding?.accountEmail || 'cue.im'}
-                {creditsLabel ? ` · ${creditsLabel}` : ''}
-                {sandboxStatus ? ` · ${sandboxStatus.running ? t('沙箱运行中') : t('沙箱待机')}` : ''}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('刷新')}
-              onPress={refreshActiveTab}
-              style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
-            >
-              <RefreshIcon size={15} color={C.text} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('关闭')}
-              onPress={onClose}
-              style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
-            >
-              <CloseIcon size={14} color={C.text} />
-            </Pressable>
-          </View>
+  const subtitle = [
+    nativeBinding?.accountEmail || 'cue.im',
+    creditsLabel || '',
+    sandboxStatus ? (sandboxStatus.running ? t('沙箱运行中') : t('沙箱待机')) : '',
+  ].filter(Boolean).join(' · ');
 
-          {effectiveQuotaPct != null ? (
-            <View style={styles.quotaTrack}>
-              <View
-                style={[
-                  styles.quotaFill,
-                  { width: `${Math.max(4, effectiveQuotaPct)}%`, backgroundColor: effectiveQuotaPct < 15 ? C.red : '#2563eb' },
-                ]}
+  return (
+    <WorkspaceSheetShell
+      visible={visible}
+      onClose={onClose}
+      height="88%"
+      testID="cue-workspace-sheet"
+      containerStyle={styles.container}
+      hero={{
+        avatar: (
+          <BotAvatar
+            shape={bot?.shape || 'cercle'}
+            color={bot?.color || ACCENTS.blue}
+            provider="cue"
+            accountId={accountId}
+            avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || 'brand'}
+            size={46}
+            animated={false}
+            ringColor={C.cardRaised}
+          />
+        ),
+        title: bot?.name || thread?.name || 'Cue',
+        badge: <WorkspaceStatusBadge label="Cue" accentColor={ACCENTS.violet} />,
+        subtitle,
+        quotaPercent: effectiveQuotaPct,
+        quotaTintColor: ACCENTS.blue,
+        onRefresh: refreshActiveTab,
+        onClose,
+        footer: (
+          <>
+            <View style={styles.quickActionRow}>
+              <WorkspaceActionPill
+                testID="cue-ws-call-btn"
+                primary
+                label={t('实时通话')}
+                icon={<PhoneIcon size={14} color={INK.onPaper} />}
+                onPress={onStartCall}
+              />
+              {onOpenComputer ? (
+                <WorkspaceActionPill
+                  testID="cue-ws-computer-btn"
+                  label={t('云端电脑')}
+                  icon={<MonitorIcon size={14} color={C.text} />}
+                  onPress={() => {
+                    onClose();
+                    setTimeout(() => onOpenComputer(), 120);
+                  }}
+                />
+              ) : null}
+              <WorkspaceActionPill
+                testID="cue-ws-sandbox-btn"
+                disabled={wakingSandbox}
+                label={wakingSandbox ? t('唤醒中…') : t('唤醒沙箱')}
+                icon={<SparklesIcon size={14} color={C.text} />}
+                onPress={() => void handleWakeSandbox()}
               />
             </View>
-          ) : null}
-
-          <View style={styles.quickActionRow}>
-            <Pressable
-              testID="cue-ws-call-btn"
-              accessibilityRole="button"
-              onPress={onStartCall}
-              style={({ pressed }) => [styles.quickPill, styles.quickPillPrimary, pressed && styles.pressed]}
-            >
-              <PhoneIcon size={14} color={INK.onPaper} />
-              <Text style={styles.quickPillPrimaryText}>{t('实时通话')}</Text>
-            </Pressable>
-            {onOpenComputer ? (
-              <Pressable
-                testID="cue-ws-computer-btn"
-                accessibilityRole="button"
-                onPress={() => {
-                  onClose();
-                  setTimeout(() => onOpenComputer(), 120);
-                }}
-                style={({ pressed }) => [styles.quickPill, pressed && styles.pressed]}
-              >
-                <MonitorIcon size={14} color={C.text} />
-                <Text style={styles.quickPillText}>{t('云端电脑')}</Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              testID="cue-ws-sandbox-btn"
-              accessibilityRole="button"
-              disabled={wakingSandbox}
-              onPress={() => void handleWakeSandbox()}
-              style={({ pressed }) => [styles.quickPill, pressed && styles.pressed]}
-            >
-              <SparklesIcon size={14} color={C.text} />
-              <Text style={styles.quickPillText}>{wakingSandbox ? t('唤醒中…') : t('唤醒沙箱')}</Text>
-            </Pressable>
-          </View>
-          {sandboxNotice ? <Text style={styles.noticeLine}>{sandboxNotice}</Text> : null}
-        </View>
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabStrip} contentContainerStyle={styles.tabStripContent}>
-          {tabs.map(item => {
-            const active = tab === item.id;
-            const accent = TAB_ACCENTS[item.id];
-            return (
-              <Pressable
-                key={item.id}
-                testID={`cue-ws-tab-${item.id}`}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => setTab(item.id)}
-                style={[styles.tabPill, active && { backgroundColor: accent, borderColor: accent }]}
-              >
-                <Text style={[styles.tabText, active && styles.tabTextActive]}>
-                  {item.label}{item.count ? ` · ${item.count}` : ''}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
+            {sandboxNotice ? <Text style={styles.noticeLine}>{sandboxNotice}</Text> : null}
+          </>
+        ),
+      }}
+      navigation={
+        <WorkspaceTabStrip
+          tabs={tabs}
+          activeTab={tab}
+          onSelect={setTab}
+          testIDPrefix="cue-ws-tab"
+        />
+      }
+    >
+      <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
           {tab === 'files' ? (
             <>
               {filesError ? renderErrorBanner(filesError, () => void loadFiles()) : null}
               {filesLoading ? (
-                <View style={styles.loadingRow}>
-                  <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.loadingText}>{t('正在同步 Cue 会话文件…')}</Text>
-                </View>
+                <WorkspaceLoadingRow label={t('正在同步 Cue 会话文件…')} />
               ) : files.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Text style={styles.emptyText}>{t('当前 Cue 会话暂无云端文件或产物，可通过输入框左下角加号上传图片与文档。')}</Text>
-                </View>
+                <WorkspaceEmptyState
+                  compact
+                  message={t('当前 Cue 会话暂无云端文件或产物，可通过输入框左下角加号上传图片与文档。')}
+                />
               ) : (
                 files.map(file => (
                   <View key={file.id} style={styles.itemCard}>
@@ -797,19 +753,17 @@ export function CueWorkspaceSheet({
             <>
               {tasksError ? renderErrorBanner(tasksError, () => void loadSchedules()) : null}
               {tasksLoading ? (
-                <View style={styles.loadingRow}>
-                  <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.loadingText}>{t('正在读取 Cue 定时任务…')}</Text>
-                </View>
+                <WorkspaceLoadingRow label={t('正在读取 Cue 定时任务…')} />
               ) : schedules.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Text style={styles.emptyText}>{t('当前 Cue 账号暂无定时任务。')}</Text>
-                  {onOpenAutomations ? (
+                <WorkspaceEmptyState
+                  compact
+                  message={t('当前 Cue 账号暂无定时任务。')}
+                  action={onOpenAutomations ? (
                     <Pressable onPress={() => { onClose(); setTimeout(() => onOpenAutomations(), 120); }} style={styles.smallPillBtn}>
                       <Text style={styles.smallPillBtnText}>{t('打开自动化总览')}</Text>
                     </Pressable>
                   ) : null}
-                </View>
+                />
               ) : (
                 schedules.map(job => {
                   const paused = job.state === 'paused';
@@ -845,9 +799,7 @@ export function CueWorkspaceSheet({
                 <Text style={styles.sectionHeaderCount}>{triggers.length}</Text>
               </View>
               {triggers.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Text style={styles.emptyText}>{t('当前 Cue 账号暂无事件或 Webhook 自动触发器。')}</Text>
-                </View>
+                <WorkspaceEmptyState compact message={t('当前 Cue 账号暂无事件或 Webhook 自动触发器。')} />
               ) : (
                 triggers.map(trig => (
                   <View key={trig.uid} style={styles.itemCard}>
@@ -878,16 +830,18 @@ export function CueWorkspaceSheet({
           {tab === 'memory' ? (
             <>
               {knowledgeError ? renderErrorBanner(knowledgeError, () => void loadKnowledge()) : null}
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionHeaderTitle}>{t('永久知识库')}</Text>
-                <Pressable
-                  testID="cue-knowledge-add-toggle"
-                  onPress={() => setKnowledgeFormOpen(open => !open)}
-                  style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
-                >
-                  <Text style={styles.smallPillBtnText}>{knowledgeFormOpen ? t('取消新增') : t('+ 新增知识')}</Text>
-                </Pressable>
-              </View>
+              <WorkspaceSectionHeader
+                title={t('永久知识库')}
+                right={(
+                  <Pressable
+                    testID="cue-knowledge-add-toggle"
+                    onPress={() => setKnowledgeFormOpen(open => !open)}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillBtnText}>{knowledgeFormOpen ? t('取消新增') : t('+ 新增知识')}</Text>
+                  </Pressable>
+                )}
+              />
 
               {knowledgeFormOpen ? (
                 <View testID="cue-knowledge-form" style={styles.sectionCard}>
@@ -926,14 +880,12 @@ export function CueWorkspaceSheet({
               ) : null}
 
               {knowledgeLoading ? (
-                <View style={styles.loadingRow}>
-                  <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.loadingText}>{t('正在读取 Cue 知识库…')}</Text>
-                </View>
+                <WorkspaceLoadingRow label={t('正在读取 Cue 知识库…')} />
               ) : knowledge.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Text style={styles.emptyText}>{t('当前 Cue 账号暂无持久化知识条目，可点击右上角「+ 新增知识」让智能体长期记住你的偏好。')}</Text>
-                </View>
+                <WorkspaceEmptyState
+                  compact
+                  message={t('当前 Cue 账号暂无持久化知识条目，可点击右上角「+ 新增知识」让智能体长期记住你的偏好。')}
+                />
               ) : (
                 knowledge.map(item => (
                   <View key={item.uid} style={styles.itemCard}>
@@ -965,14 +917,9 @@ export function CueWorkspaceSheet({
             <>
               {skillsError ? renderErrorBanner(skillsError, () => void loadSkills()) : null}
               {skillsLoading ? (
-                <View style={styles.loadingRow}>
-                  <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.loadingText}>{t('正在读取 Cue 技能…')}</Text>
-                </View>
+                <WorkspaceLoadingRow label={t('正在读取 Cue 技能…')} />
               ) : skills.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Text style={styles.emptyText}>{t('当前 Cue 账号暂无已配置技能。')}</Text>
-                </View>
+                <WorkspaceEmptyState compact message={t('当前 Cue 账号暂无已配置技能。')} />
               ) : (
                 skills.map(skill => (
                   <View key={skill.id} style={styles.itemCard}>
@@ -998,16 +945,18 @@ export function CueWorkspaceSheet({
           {tab === 'connectors' ? (
             <>
               {connectorsError ? renderErrorBanner(connectorsError, () => void loadConnectors()) : null}
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionHeaderTitle}>{t('已配置连接器')}</Text>
-                <Pressable
-                  testID="cue-mcp-add-toggle"
-                  onPress={() => setMcpFormOpen(open => !open)}
-                  style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
-                >
-                  <Text style={styles.smallPillBtnText}>{mcpFormOpen ? t('取消添加') : t('+ 添加远程 MCP')}</Text>
-                </Pressable>
-              </View>
+              <WorkspaceSectionHeader
+                title={t('已配置连接器')}
+                right={(
+                  <Pressable
+                    testID="cue-mcp-add-toggle"
+                    onPress={() => setMcpFormOpen(open => !open)}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillBtnText}>{mcpFormOpen ? t('取消添加') : t('+ 添加远程 MCP')}</Text>
+                  </Pressable>
+                )}
+              />
 
               {mcpFormOpen ? (
                 <View testID="cue-mcp-form" style={styles.sectionCard}>
@@ -1073,14 +1022,12 @@ export function CueWorkspaceSheet({
               ) : null}
 
               {connectorsLoading ? (
-                <View style={styles.loadingRow}>
-                  <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.loadingText}>{t('正在读取 Cue 连接器…')}</Text>
-                </View>
+                <WorkspaceLoadingRow label={t('正在读取 Cue 连接器…')} />
               ) : connectors.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Text style={styles.emptyText}>{t('当前 Cue 账号暂无外部连接器，可通过右上角「+ 添加远程 MCP」接入。')}</Text>
-                </View>
+                <WorkspaceEmptyState
+                  compact
+                  message={t('当前 Cue 账号暂无外部连接器，可通过右上角「+ 添加远程 MCP」接入。')}
+                />
               ) : (
                 connectors.map(conn => (
                   <View key={conn.uid} style={styles.itemCard}>
@@ -1119,10 +1066,7 @@ export function CueWorkspaceSheet({
                   <Text style={styles.sectionCardTitle}>{t('Cue 通话音色')}</Text>
                 </View>
                 {voicesLoading ? (
-                  <View style={styles.loadingRow}>
-                    <ActivityIndicator size="small" color={C.blue} />
-                    <Text style={styles.loadingText}>{t('正在读取官方语音音色…')}</Text>
-                  </View>
+                  <WorkspaceLoadingRow label={t('正在读取官方语音音色…')} />
                 ) : voices.length === 0 ? (
                   <Text style={styles.emptyText}>{t('已接入 Cue 官方 LiveKit 语音通道，当前账号使用默认官方音色。')}</Text>
                 ) : (
@@ -1206,105 +1150,46 @@ export function CueWorkspaceSheet({
             </>
           ) : null}
         </ScrollView>
-      </View>
-    </Sheet>
+    </WorkspaceSheetShell>
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
-  container: { gap: 10, paddingBottom: 10, maxHeight: '100%' },
-  heroCard: {
-    padding: 12,
-    borderRadius: 16,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.hairline,
-    gap: 10,
-  },
-  heroTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  heroCopy: { flex: 1, minWidth: 0, gap: 2 },
-  heroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  heroName: { color: C.text, fontSize: 15, fontWeight: '700', flexShrink: 1 },
-  badgePill: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, backgroundColor: '#8b5cf620' },
-  badgeText: { color: '#8b5cf6', fontSize: 10, fontWeight: '700' },
-  heroMeta: { color: INK.quiet, fontSize: 11.5 },
-  circleBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: C.field,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  quotaTrack: { height: 4, borderRadius: 2, backgroundColor: C.field, overflow: 'hidden' },
-  quotaFill: { height: 4, borderRadius: 2 },
-  quickActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+const useStyles = themedStyles(({ C, INK, T }) => ({
+  container: { gap: T.space.lg, paddingBottom: T.space.lg, maxHeight: '100%' },
+  quickActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: T.space.md },
   quickPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 11,
     paddingVertical: 7,
-    borderRadius: 99,
+    borderRadius: T.radius.pill,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
   },
   quickPillPrimary: { backgroundColor: C.paper, borderColor: C.paper },
-  quickPillText: { color: C.text, fontSize: 12, fontWeight: '600' },
-  quickPillPrimaryText: { color: INK.onPaper, fontSize: 12, fontWeight: '600' },
-  noticeLine: { color: C.blue, fontSize: 11.5 },
-  tabStrip: { flexGrow: 0 },
-  tabStripContent: { gap: 6, paddingHorizontal: 2 },
-  tabPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6.5,
-    borderRadius: 99,
-    backgroundColor: C.field,
-    borderWidth: 1,
-    borderColor: C.hairline,
-  },
-  tabText: { color: INK.quiet, fontSize: 12, fontWeight: '600' },
-  tabTextActive: { color: '#ffffff', fontWeight: '700' },
+  quickPillText: { color: C.text, fontSize: T.type.bodySm, fontWeight: '600' },
+  quickPillPrimaryText: { color: INK.onPaper, fontSize: T.type.bodySm, fontWeight: '600' },
+  noticeLine: { color: C.blue, fontSize: T.type.caption },
   body: { maxHeight: 420 },
-  bodyContent: { gap: 8, paddingBottom: 14 },
-  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 14, justifyContent: 'center' },
-  loadingText: { color: INK.quiet, fontSize: 12 },
-  emptyCard: {
-    padding: 14,
-    borderRadius: 14,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.hairline,
-    gap: 8,
-  },
-  emptyText: { color: INK.quiet, fontSize: 12, lineHeight: 17 },
-  errorCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 10,
-    borderRadius: 12,
-    backgroundColor: '#dc262614',
-    borderWidth: 1,
-    borderColor: '#dc262635',
-  },
-  errorText: { color: C.red, fontSize: 12 },
+  bodyContent: { gap: T.space.md, paddingBottom: 14 },
+  emptyText: { color: INK.quiet, fontSize: T.type.bodySm, lineHeight: 17 },
   smallPillBtn: {
     alignSelf: 'flex-start',
-    paddingHorizontal: 10,
+    paddingHorizontal: T.space.lg,
     paddingVertical: 5,
-    borderRadius: 99,
+    borderRadius: T.radius.pill,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.line,
   },
-  smallPillBtnText: { color: C.text, fontSize: 11.5, fontWeight: '600' },
+  smallPillBtnText: { color: C.text, fontSize: T.type.caption, fontWeight: '600' },
   itemCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    padding: 10,
+    gap: T.space.md,
+    padding: T.space.lg,
     borderRadius: 13,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
@@ -1314,72 +1199,72 @@ const useStyles = themedStyles(({ C, INK }) => ({
   itemIconBox: {
     width: 32,
     height: 32,
-    borderRadius: 10,
+    borderRadius: T.radius.md,
     backgroundColor: C.field,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  itemCopy: { flex: 1, minWidth: 0, gap: 2 },
-  itemTitle: { color: C.text, fontSize: 13, fontWeight: '600' },
-  itemSub: { color: INK.quiet, fontSize: 11.5 },
+  itemCopy: { flex: 1, minWidth: 0, gap: T.space.xxs },
+  itemTitle: { color: C.text, fontSize: T.type.body, fontWeight: '600' },
+  itemSub: { color: INK.quiet, fontSize: T.type.caption },
   tinyBtn: {
     paddingHorizontal: 9,
     paddingVertical: 5,
-    borderRadius: 99,
+    borderRadius: T.radius.pill,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
   },
-  tinyBtnOn: { borderColor: '#10b98166', backgroundColor: '#10b98114' },
+  tinyBtnOn: { borderColor: `${T.accent.emerald}66`, backgroundColor: `${T.accent.emerald}14` },
   tinyDeleteBtn: {
     paddingHorizontal: 9,
     paddingVertical: 5,
-    borderRadius: 99,
-    backgroundColor: '#dc262612',
+    borderRadius: T.radius.pill,
+    backgroundColor: `${C.red}12`,
     borderWidth: 1,
-    borderColor: '#dc262630',
+    borderColor: `${C.red}30`,
   },
   tinyBtnText: { color: INK.quiet, fontSize: 11, fontWeight: '600' },
   sectionCard: {
-    padding: 12,
-    borderRadius: 14,
+    padding: T.space.xl,
+    borderRadius: T.radius.card,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
     gap: 9,
   },
   sectionCardHead: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  sectionCardTitle: { color: C.text, fontSize: 13, fontWeight: '700' },
+  sectionCardTitle: { color: C.text, fontSize: T.type.body, fontWeight: '700' },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   voiceChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 99,
+    gap: T.space.xs,
+    paddingHorizontal: T.space.lg,
+    paddingVertical: T.space.sm,
+    borderRadius: T.radius.pill,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
     maxWidth: '48%',
   },
-  voiceChipOn: { backgroundColor: '#2563eb16', borderColor: '#2563eb' },
-  voiceChipText: { color: C.text, fontSize: 11.5, fontWeight: '500', flexShrink: 1 },
-  voiceChipTextOn: { color: '#2563eb', fontWeight: '700' },
-  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
-  sectionHeaderTitle: { color: INK.quiet, fontSize: 12, fontWeight: '700' },
+  voiceChipOn: { backgroundColor: `${T.accent.blue}16`, borderColor: T.accent.blue },
+  voiceChipText: { color: C.text, fontSize: T.type.caption, fontWeight: '500', flexShrink: 1 },
+  voiceChipTextOn: { color: T.accent.blue, fontWeight: '700' },
+  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: T.space.xs },
+  sectionHeaderTitle: { color: INK.quiet, fontSize: T.type.bodySm, fontWeight: '700' },
   sectionHeaderCount: { color: INK.quiet, fontSize: 11, fontWeight: '600' },
   formInput: {
-    borderRadius: 10,
+    borderRadius: T.radius.md,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingHorizontal: T.space.lg,
+    paddingVertical: T.space.md,
     color: C.text,
     fontSize: 12.5,
   },
-  formActionRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
-  transportRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pressed: { opacity: 0.72 },
+  formActionRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: T.space.md },
+  transportRow: { flexDirection: 'row', alignItems: 'center', gap: T.space.md },
+  pressed: { opacity: T.motion.pressOpacity },
 }));

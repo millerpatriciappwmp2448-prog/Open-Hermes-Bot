@@ -1649,6 +1649,7 @@ export const english: Readonly<Record<string, string>> = {
   "退格": "Backspace",
   "回车": "Enter",
   "最小化通话": "Minimize call",
+  "回到对话": "Back to chat",
   "通话中 · 点击返回": "In call · Tap to return",
   "免提": "Speaker",
   "听筒": "Earpiece",

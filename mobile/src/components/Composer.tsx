@@ -456,7 +456,11 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
 
         <View style={styles.composerRow} testID="chat-composer">
           <Pressable
-            style={[styles.attach, (thread.typing || pickerBusy) && { opacity: 0.4 }]}
+            style={({ pressed }) => [
+              styles.attach,
+              (thread.typing || pickerBusy) && { opacity: 0.4 },
+              pressed && !(thread.typing || pickerBusy) && styles.btnPressed,
+            ]}
             disabled={thread.typing || pickerBusy}
             onPress={() => setAttaching(true)}
             accessibilityRole="button"
@@ -482,7 +486,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             />
             {thread.typing ? (
               <Pressable
-                style={[styles.button, styles.cream]}
+                style={({ pressed }) => [styles.button, styles.cream, pressed && styles.btnPressed]}
                 onPress={() => stop(thread.id)}
                 accessibilityRole="button"
                 accessibilityLabel={t("停止")}
@@ -492,7 +496,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             ) : (
               <>
                 <Pressable
-                  style={[styles.button, styles.microphone]}
+                  style={({ pressed }) => [styles.button, styles.microphone, pressed && styles.btnPressed]}
                   onPress={startDictation}
                   accessibilityRole="button"
                   accessibilityLabel={t("语音输入")}
@@ -501,7 +505,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                 </Pressable>
                 {draft.trim() ? (
                   <Pressable
-                    style={[styles.button, styles.cream]}
+                    style={({ pressed }) => [styles.button, styles.cream, pressed && styles.btnPressed]}
                     onPress={send}
                     accessibilityRole="button"
                     accessibilityLabel={t("发送")}
@@ -511,7 +515,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
                 ) : onStartVoiceCall ? (
                   <Pressable
                     testID="composer-call-btn"
-                    style={[styles.button, styles.cream]}
+                    style={({ pressed }) => [styles.button, styles.cream, pressed && styles.btnPressed]}
                     onPress={() => {
                       void Haptics.selectionAsync?.().catch(() => undefined);
                       input.current?.blur();
@@ -660,9 +664,13 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderWidth: 1,
     borderColor: C.hairline,
     backgroundColor: C.cardRaised,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
   replyAccent: {
-    width: 3,
+    width: 3.5,
     alignSelf: 'stretch',
     borderRadius: 2,
     backgroundColor: C.paper,
@@ -688,16 +696,23 @@ const useStyles = themedStyles(({ C, INK }) => ({
     minHeight: 50,
     padding: 5,
     borderWidth: 1,
-    borderColor: C.hairline,
-    borderRadius: 26,
+    borderColor: C.line,
+    borderRadius: 27,
     backgroundColor: C.cardRaised,
-    boxShadow: '0px 3px 16px rgba(0,0,0,0.05)',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.06,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
   },
   button: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19 },
+  btnPressed: { opacity: 0.78, transform: [{ scale: 0.93 }] },
   attach: {
     width: 50, height: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 25,
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
-    boxShadow: '0px 3px 16px rgba(0,0,0,0.05)',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.06,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
   },
   cream: { backgroundColor: C.text },
   microphone: { backgroundColor: C.hover },

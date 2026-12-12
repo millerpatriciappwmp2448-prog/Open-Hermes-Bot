@@ -63,9 +63,93 @@ const darkInk = {
   onPaperQuiet: '#59584f',
 };
 
-export type Palette = { C: typeof darkColors; INK: typeof darkInk };
+export const SPACE = {
+  xxs: 2,
+  xs: 4,
+  sm: 6,
+  md: 8,
+  lg: 10,
+  xl: 12,
+  xxl: 16,
+  xxxl: 20,
+  section: 24,
+} as const;
+
+export const RADIUS = {
+  xs: 4,
+  sm: 8,
+  md: 10,
+  lg: 12,
+  card: 14,
+  sheetCard: 16,
+  sheet: 30,
+  pill: 99,
+} as const;
+
+export const TYPE = {
+  micro: 9.5,
+  badge: 10,
+  caption: 11.5,
+  bodySm: 12,
+  body: 13,
+  titleSm: 14.5,
+  title: 15.5,
+  heading: 18,
+} as const;
+
+export const MOTION = {
+  dimIn: 140,
+  dimOut: 100,
+  sheetIn: 260,
+  sheetOut: 180,
+  slideOffset: 44,
+  pressOpacity: 0.72,
+  springDamping: 24,
+  springStiffness: 260,
+  springMass: 0.9,
+} as const;
+
+export const ACCENTS = {
+  blue: '#2563eb',
+  indigo: '#6366f1',
+  violet: '#8b5cf6',
+  pink: '#ec4899',
+  orange: '#ea580c',
+  amber: '#f59e0b',
+  emerald: '#10b981',
+  teal: '#0d9488',
+  crimson: '#ef3340',
+} as const;
+
+export const SHADOWS = {
+  sheet: {
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 12 },
+  },
+  card: {
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+  },
+} as const;
+
+export const TOKENS = {
+  space: SPACE,
+  radius: RADIUS,
+  type: TYPE,
+  motion: MOTION,
+  accent: ACCENTS,
+  shadow: SHADOWS,
+} as const;
+
+export type DesignTokens = typeof TOKENS;
+
+export type Palette = { C: typeof darkColors; INK: typeof darkInk; T: DesignTokens };
 export const palettes: Record<ThemeName, Palette> = {
-  dark: { C: darkColors, INK: darkInk },
+  dark: { C: darkColors, INK: darkInk, T: TOKENS },
   light: {
     C: {
       bg: '#ffffff', sidebar: '#ffffff', divider: 'rgba(13,14,16,0.07)',
@@ -85,6 +169,7 @@ export const palettes: Record<ThemeName, Palette> = {
       label: '#5b6069', faint: '#6c727c', meta: '#6c727c',
       onPaper: '#ffffff', onPaperQuiet: '#d4d7dc',
     },
+    T: TOKENS,
   },
   ivory: {
     C: {
@@ -105,6 +190,7 @@ export const palettes: Record<ThemeName, Palette> = {
       label: '#736653', faint: '#736653', meta: '#736653',
       onPaper: '#fffbf3', onPaperQuiet: '#f1e1c7',
     },
+    T: TOKENS,
   },
 };
 

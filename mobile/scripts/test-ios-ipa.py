@@ -1,9 +1,11 @@
 """Exercise the iOS 17 loader regression without requiring macOS."""
 
 import importlib.util
+import os
 import pathlib
 import struct
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     'verify_ios_ipa', pathlib.Path(__file__).with_name('verify-ios-ipa.py'))
@@ -146,6 +148,35 @@ class Ios17ImportsTest(unittest.TestCase):
         binary = macho('/usr/lib/libc++.1.dylib', '___cxa_throw')
         with self.assertRaisesRegex(ValueError, 'symbol table'):
             verifier.inspect_macho(binary[:-6], 'Truncated')
+
+
+class SourceTraceabilityTest(unittest.TestCase):
+    def test_source_traceability_reads_github_and_explicit_overrides(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                'GITHUB_SHA': 'deadbeef1234',
+                'GITHUB_REF_NAME': 'codex/ios17-trollstore-ipa',
+            },
+            clear=True,
+        ):
+            trace = verifier.source_traceability()
+            self.assertEqual(trace['git_sha'], 'deadbeef1234')
+            self.assertEqual(trace['git_branch'], 'codex/ios17-trollstore-ipa')
+            self.assertRegex(trace['built_at'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                'HERMES_BUILD_GIT_SHA': 'cafebabe5678',
+                'HERMES_BUILD_GIT_BRANCH': 'release-branch',
+                'GITHUB_SHA': 'ignored-sha',
+            },
+            clear=True,
+        ):
+            trace = verifier.source_traceability()
+            self.assertEqual(trace['git_sha'], 'cafebabe5678')
+            self.assertEqual(trace['git_branch'], 'release-branch')
 
 
 if __name__ == '__main__':

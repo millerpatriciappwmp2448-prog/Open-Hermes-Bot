@@ -122,6 +122,7 @@ export function ChatScreen({ route, navigation }: Props) {
     musePromptsForAccount,
     dismissMusePrompt,
     refreshMusePrompts,
+    startVoiceCall,
   } = useStore();
 
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -132,6 +133,10 @@ export function ChatScreen({ route, navigation }: Props) {
   const [voiceExpandNonce, setVoiceExpandNonce] = useState(0);
   const [museSheetOpen, setMuseSheetOpen] = useState(false);
   const openOrExpandVoiceCall = () => {
+    if (startVoiceCall) {
+      startVoiceCall(threadId);
+      return;
+    }
     if (voiceCallOpen) {
       setVoiceExpandNonce(n => n + 1);
     } else {
@@ -1225,21 +1230,23 @@ export function ChatScreen({ route, navigation }: Props) {
         />
       </View>
 
-      <VoiceCallModal
-        visible={voiceCallOpen}
-        expandNonce={voiceExpandNonce}
-        onClose={() => setVoiceCallOpen(false)}
-        onCallEnded={() => {
-          if ((isMuseBot || isCueBot) && nativeBinding?.accountId) {
-            void loadNativeHistory(threadId).catch(() => undefined);
-          }
-        }}
-        thread={thread}
-        bot={bot}
-        messages={turns}
-        onSend={text => delivery({ text })}
-        onStop={() => stop(thread.id)}
-      />
+      {!startVoiceCall ? (
+        <VoiceCallModal
+          visible={voiceCallOpen}
+          expandNonce={voiceExpandNonce}
+          onClose={() => setVoiceCallOpen(false)}
+          onCallEnded={() => {
+            if ((isMuseBot || isCueBot) && nativeBinding?.accountId) {
+              void loadNativeHistory(threadId).catch(() => undefined);
+            }
+          }}
+          thread={thread}
+          bot={bot}
+          messages={turns}
+          onSend={text => delivery({ text })}
+          onStop={() => stop(thread.id)}
+        />
+      ) : null}
 
       {isMuseBot && nativeBinding ? (
         <MusePromptModal
@@ -1446,14 +1453,14 @@ const useStyles = themedStyles(({ C, INK }) => ({
   navIcon: {
     width: 40, height: 40, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderRadius: 20,
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
-    boxShadow: '0px 3px 12px rgba(0,0,0,0.04)',
+    shadowColor: '#0f172a', shadowOpacity: 0.05, shadowRadius: 10, shadowOffset: { width: 0, height: 3 },
   },
   navPressed: { opacity: 0.72, transform: [{ scale: 0.96 }] },
   chatId: {
     flexShrink: 1, minWidth: 0, maxWidth: '100%', minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 7,
     paddingHorizontal: 11, paddingVertical: 6, borderRadius: 22,
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
-    boxShadow: '0px 3px 12px rgba(0,0,0,0.04)',
+    shadowColor: '#0f172a', shadowOpacity: 0.05, shadowRadius: 10, shadowOffset: { width: 0, height: 3 },
   },
   chatTitles: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
   chatName: { color: C.text, fontSize: 15, fontWeight: '600', letterSpacing: -0.2, flexShrink: 1 },
@@ -1502,7 +1509,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.border,
-    boxShadow: '0px 4px 14px rgba(0,0,0,0.12)',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
   },
   scrollDownArrow: { transform: [{ rotate: '90deg' }] },
   scrollDownDot: {
@@ -1535,7 +1545,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
-    boxShadow: '0px 6px 18px rgba(15,23,42,0.06)',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.06,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
   },
   emptyHeroStagePressed: { transform: [{ scale: 0.94 }], opacity: 0.88 },
   emptyTitle: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3, marginTop: 4 },
@@ -1553,7 +1566,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
-    boxShadow: '0px 2px 8px rgba(15,23,42,0.03)',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
   starterChipText: { flex: 1, color: C.text, fontSize: 13, fontWeight: '500' },
   starterChipArrow: { color: INK.quiet, fontSize: 16, fontWeight: '500' },
@@ -1614,12 +1630,18 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bubbleBot: {
     borderBottomLeftRadius: 6,
     backgroundColor: C.bubble,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.hairline,
   },
   bubbleBotContTop: { borderTopLeftRadius: 8 },
   bubbleBotContBottom: { borderBottomLeftRadius: 8 },
   bubbleUser: {
     borderBottomRightRadius: 6,
     backgroundColor: C.text,
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   bubbleUserContTop: { borderTopRightRadius: 8 },
   bubbleUserContBottom: { borderBottomRightRadius: 8 },
@@ -1692,6 +1714,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.bubble,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   typingLabel: { flexShrink: 1, color: INK.quiet, fontSize: 12, fontWeight: '500' },
   toolStepBadge: {

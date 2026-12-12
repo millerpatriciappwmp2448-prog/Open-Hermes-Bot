@@ -41,6 +41,7 @@ import { useInitializeAppearance } from './src/appearance';
 import { useInitializeLanguage } from './src/i18n';
 import { AvatarMotionProvider } from './src/components/AvatarMotion';
 import { ReplyNotificationRouter } from './src/components/ReplyNotificationRouter';
+import { VoiceCallOverlay } from './src/components/VoiceCallOverlay';
 import { ShareLinkRouter } from './src/components/ShareLinkRouter';
 import { CrashGuard } from './src/components/CrashGuard';
 import { readSoundEffectsEnabled } from './src/soundEffects';
@@ -118,6 +119,7 @@ function AppRoot() {
               <Stack.Screen name="ComputerViewer" component={ComputerViewerScreen} />
             </Stack.Navigator>
           </NavigationContainer>
+          <VoiceCallOverlay navigation={navigation} ready={navigationReady} />
           <ShareLinkRouter navigation={navigation} ready={navigationReady} />
         </AvatarMotionProvider>
       </StoreProvider>

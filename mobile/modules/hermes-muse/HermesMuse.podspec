@@ -8,10 +8,11 @@ Pod::Spec.new do |s|
   s.homepage       = 'https://github.com/yjlsx/Open-Hermes-Bot'
   s.platforms      = { :ios => '17.0' }
   s.source         = { :path => '.' }
-  s.source_files   = '*.swift'
+  s.source_files   = 'Sources/**/*.swift'
   s.swift_version  = '5.9'
   s.frameworks     = 'AudioToolbox', 'AVFoundation', 'CoreGraphics', 'CryptoKit', 'Network', 'Security', 'UIKit', 'WebKit'
   s.libraries      = 'z'
   s.resource_bundles = { 'HermesMuseResources' => ['Resources/*'] }
   s.dependency 'ExpoModulesCore'
+  s.dependency 'HermesCore'
 end

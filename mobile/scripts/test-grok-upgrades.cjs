@@ -18,6 +18,24 @@ const { parseMuseSchedules, parseMuseTaskRuns } = require('../src/museNative.ts'
 const { t } = require('../src/i18n/index.ts');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readSwiftModule, readSwiftFile } = require('./swift-module-reader.cjs');
+const readMuseSwift = () => readSwiftModule('hermes-muse') + '\n' + readSwiftModule('hermes-core');
+const readCueSwift = () => readSwiftModule('hermes-cue') + '\n' + readSwiftModule('hermes-core');
+function readStoreFramework() {
+  const srcRoot = path.join(__dirname, '..', 'src');
+  const readDirSorted = (sub, first = []) => {
+    const dir = path.join(srcRoot, sub);
+    if (!fs.existsSync(dir)) return '';
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts') || f.endsWith('.tsx')).sort();
+    const ordered = [...first.filter((f) => files.includes(f)), ...files.filter((f) => !first.includes(f))];
+    return ordered.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  };
+  return [
+    fs.readFileSync(path.join(srcRoot, 'store.tsx'), 'utf8'),
+    readDirSorted('store'),
+    readDirSorted('providers', ['cueProvider.ts', 'museProvider.ts']),
+  ].join('\n');
+}
 
 test('MarkdownMessage parses headings, lists, blockquotes, tables, fenced code blocks, links and mentions', async () => {
   const sample = [
@@ -444,8 +462,8 @@ test('Muse schedules parser, AutomationsScreen Muse support, and Cue schedule no
 });
 
 test('Muse gateway Swift module coalesces subscriptions, resolves /chat/stream on first ACK, and ChatScreen avoids botById reload loops', () => {
-  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
-  assert.match(museSwift, /private actor MuseSubscriptionRegistry/, 'Muse subscriptions must be coordinated by a thread-safe actor');
+  const museSwift = readMuseSwift();
+  assert.match(museSwift, /(?:private\s+)?actor MuseSubscriptionRegistry/, 'Muse subscriptions must be coordinated by a thread-safe actor');
   assert.match(museSwift, /existingGate\(id: subscriptionId, accountId: accountId\)[\s\S]*?existingGate\.isPending\(\)/, 'Concurrent startChatSubscription calls must coalesce on in-flight gate instead of throwing CancellationError');
   assert.match(museSwift, /socket\.maximumMessageSize = 16 \* 1024 \* 1024/, 'Muse WebSocket must lift the default 1 MiB message size limit');
   assert.match(museSwift, /resolveStreamAck[\s\S]*?resolveOnFirstAck: true/, 'Muse /chat/stream must resolve immediately on the first NDJSON ACK line while keeping the stream open for events');
@@ -499,7 +517,7 @@ test('Bloub and BotAvatar render safely outside NavigationContainer when useIsFo
 });
 
 test('1-on-1 Muse/Cue stop cancellation, live tool updates, stream coalescing, and UX polish are wired', () => {
-  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  const storeSrc = readStoreFramework();
   assert.match(storeSrc, /const stopNativeTurn = \(\) => \{[\s\S]*?'\/chat\/cancel'[\s\S]*?turnsRef\.current\[threadId\] = stopNativeTurn;/, '1-on-1 Muse/Cue turns must register turnsRef stop handler and send /chat/cancel for Muse');
   assert.match(storeSrc, /const toolInfo = museEventToolInfo\(name,/, 'Muse gateway event handler must surface live tool call updates');
   assert.match(storeSrc, /const scheduleStreamUpsert = \(\) => \{[\s\S]*?50/, 'Hermes observeRun must coalesce rapid streaming token bursts');
@@ -530,12 +548,13 @@ test('History dedup, ComputerViewer Muse hosts, Cue 16MiB socket, drafts store, 
   const museLoginSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
   assert.match(museLoginSrc, /MuseAccountWebView/, 'MuseAgentsScreen login page keeps native AccountWebView for sign-in');
 
-  const cueSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCueModule.swift'), 'utf8');
+  const cueSwift = readCueSwift();
   assert.match(cueSwift, /task\.maximumMessageSize = 16 \* 1024 \* 1024/, 'Cue WebSocket must lift the default 1 MiB message size limit');
 
-  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
-  assert.match(storeSrc, /mergeNativeHistoryMessages\(history, current\[threadId\] \|\| \[\], 'muse-history:'\)/, 'Muse loadNativeHistory must deduplicate local messages');
-  assert.match(storeSrc, /mergeNativeHistoryMessages\(history, current\[threadId\] \|\| \[\], 'cue-history:'\)/, 'Cue loadNativeHistory must deduplicate local messages');
+  const storeSrc = readStoreFramework();
+  assert.match(storeSrc, /mergeNativeHistoryMessages\(loaded\.messages, current\[threadId\] \|\| \[\], loaded\.prefix\)/, 'Native loadNativeHistory must deduplicate local messages');
+  assert.match(storeSrc, /prefix:\s*'muse-history:'/, 'Muse loadNativeHistory preserves muse-history prefix for dedup');
+  assert.match(storeSrc, /prefix:\s*'cue-history:'/, 'Cue loadNativeHistory preserves cue-history prefix for dedup');
   assert.match(storeSrc, /prepareMuseAttachmentItem\(nativeBot\.accountId, payload\.attachment/, 'Muse 1-on-1 send must upload/attach images and files natively');
 
   const { getDraft, setDraftText, clearDraft, getAllDrafts, subscribeDrafts, _resetDraftsForTest } = require('../src/drafts.ts');
@@ -597,7 +616,7 @@ test('History dedup, ComputerViewer Muse hosts, Cue 16MiB socket, drafts store, 
 });
 
 test('Muse live /api/session VM discovery, quota rediscovery, side-chat create/delete, and quota parser work cleanly', async () => {
-  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const museSwift = readMuseSwift();
   assert.match(museSwift, /for sessionPath in \["\/api\/session", "\/api\/session\?vm_state=live"\]/, 'Muse VM discovery must query GET /api/session first with ?vm_state=live fallback');
   assert.match(museSwift, /"endpoint_url", "endpointUrl"/, 'Muse VM discovery must parse endpoint_url from /api/session response');
   assert.match(museSwift, /let isInvalidVmType = snippetStr\.lowercased\(\)\.contains\("invalid vmtype"\)/, 'Muse lease-vm fallback must not let Invalid vmType overwrite earlier real errors');
@@ -1075,7 +1094,7 @@ test('Muse full-feature RPC parsers, animated Muse character assets, BotAvatar/B
   assert.ok(fs.existsSync(jpgPath) && fs.statSync(jpgPath).size > 1024, 'default-avatar.jpg resource must exist');
 
   // 2. Swift MuseAvatarView, binary avatar resolver, account cookie guard, quotaSession & handshake retry wiring
-  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const swiftSrc = readMuseSwift();
   assert.match(swiftSrc, /ViewName\("MuseAvatarView"\)/);
   assert.match(swiftSrc, /AVPlayerLooper/);
   assert.match(swiftSrc, /player\.isMuted = true/);
@@ -1088,7 +1107,7 @@ test('Muse full-feature RPC parsers, animated Muse character assets, BotAvatar/B
   assert.match(swiftSrc, /consecutiveHandshakeRejections/);
 
   // 2b. Store stop sweep & post-reply subscription.error preservation wiring
-  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  const storeSrc = readStoreFramework();
   assert.match(storeSrc, /queueAbort\.abort\(\)/);
   assert.match(storeSrc, /name === 'subscription\.error'/);
 
@@ -1285,7 +1304,7 @@ test('Muse PhoneIcon parity, MuseWorkspaceSheet vector icons & layout, and Voice
   assert.doesNotMatch(sheetSrc, /['"]📦['"]|['"]💡['"]|['"]🛡️['"]/);
 
   // 3. VoiceCallModal & native MuseVoiceSpeaker audio-session routing, streaming sentences, and notice error handling
-  const swiftMuseSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const swiftMuseSrc = readMuseSwift();
   assert.match(swiftMuseSrc, /final class MuseVoiceSpeaker/);
   assert.match(swiftMuseSrc, /overrideOutputAudioPort\(\.speaker\)/);
   assert.match(swiftMuseSrc, /mode:\s*\.spokenAudio/);
@@ -1421,10 +1440,7 @@ test('Muse cloud MP3 playback, voice catalog, global search, approvals, file CRU
   const { MuseWorkspaceSheet } = require('../src/components/MuseWorkspaceSheet.tsx');
 
   // 1. Swift Cloud MP3 playback verification
-  const swiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
-    'utf8',
-  );
+  const swiftSrc = readMuseSwift();
   assert.match(swiftSrc, /AVAudioPlayerDelegate/);
   assert.match(swiftSrc, /func playAudioData\(/);
   assert.match(swiftSrc, /AsyncFunction\("speakMuseCloudVoice"\)/);
@@ -1580,10 +1596,7 @@ test('Muse VM lease fallback fix, sync truncation dedup, interactive password/OT
   const { MusePromptModal } = require('../src/components/MusePromptModal.tsx');
 
   // 1. Swift module fixes: Noise ServiceType routing, cold-lease-cvm, vm_resolution_issue, confidential lease type, zero try!
-  const swiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
-    'utf8',
-  );
+  const swiftSrc = readMuseSwift();
   assert.match(swiftSrc, /func serviceTypeCode\(/);
   assert.match(swiftSrc, /case "authd": return 3/);
   assert.match(swiftSrc, /case "sentinel": return 1/);
@@ -1796,10 +1809,7 @@ test('Muse VM lease fallback fix, sync truncation dedup, interactive password/OT
 });
 
 test('Muse live mascot supports /identity darkmode & working variants and Account Management muse-live picker', async () => {
-  const swiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
-    'utf8',
-  );
+  const swiftSrc = readMuseSwift();
   const liveAvatarSrc = fs.readFileSync(
     path.join(__dirname, '..', 'src', 'components', 'MuseLiveAvatar.tsx'),
     'utf8',
@@ -1923,14 +1933,8 @@ test('Muse live cloud browser streaming, browser_task takeover RPCs, and top-rig
   } = require('../src/museNative.ts');
 
   // 1. Swift HermesMuseModule + MuseCloudBrowserView support native bidirectional RFB websockify stream (zero webpage wrapper, zero try!)
-  const swiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
-    'utf8',
-  );
-  const vncSwiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'MuseCloudBrowserView.swift'),
-    'utf8',
-  );
+  const swiftSrc = readMuseSwift();
+  const vncSwiftSrc = readSwiftFile('hermes-muse', 'MuseCloudBrowserView.swift');
   assert.match(swiftSrc, /ViewName\("MuseCloudBrowserView"\)/);
   assert.match(swiftSrc, /openBidirectionalStream/);
   assert.match(swiftSrc, /sendStreamChunk/);
@@ -2258,10 +2262,7 @@ test('Muse Swift fast /api/session order & timeout cleanup + MusePromptModal ful
   const { MusePromptModal } = require('../src/components/MusePromptModal.tsx');
 
   // 1. Swift module avoids slow cold-lease-cvm pre-blocking and cleans up timed-out readyGate
-  const swiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
-    'utf8',
-  );
+  const swiftSrc = readMuseSwift();
   assert.match(swiftSrc, /for sessionPath in \["\/api\/session", "\/api\/session\?vm_state=live"\]/);
   assert.match(swiftSrc, /查询账号 VM 状态/);
   assert.match(swiftSrc, /申请网关令牌/);
@@ -2343,7 +2344,7 @@ test('Muse avatar pickers rename to Muse 形象, remove Muse 图标 option, and 
   const workspaceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
   const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
   const liveSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseLiveAvatar.tsx'), 'utf8');
-  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const swiftSrc = readMuseSwift();
 
   // 1. Copy renamed to 'Muse 形象' and Muse 'brand' option removed across UI surfaces
   assert.match(botSheetSrc, /t\('Muse 形象'\)/);
@@ -2369,7 +2370,7 @@ test('Muse avatar pickers rename to Muse 形象, remove Muse 图标 option, and 
   assert.match(liveSrc, /Platform\.OS === 'ios' && moving/);
   assert.match(swiftSrc, /isReadyForDisplay/);
   assert.match(swiftSrc, /layer\.isHidden = true/);
-  assert.match(swiftSrc, /private static func isValidAvatarMedia/);
+  assert.match(swiftSrc, /(?:private\s+)?static func isValidAvatarMedia/);
   assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
 
   let stillTree;
@@ -2390,11 +2391,11 @@ test('Muse avatar pickers rename to Muse 形象, remove Muse 图标 option, and 
 
 test('Muse Swift knownVms/cvm_disabled/cancel guard + Home Muse timestamp fallback & latest-reply sorting', async () => {
   const { ConversationsScreen } = require('../src/screens/ConversationsScreen.tsx');
-  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
-  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  const swiftSrc = readMuseSwift();
+  const storeSrc = readStoreFramework();
 
   // 1. Swift reliability guards
-  assert.match(swiftSrc, /private var knownVms:\s*\[String:\s*KnownMuseVm\]/);
+  assert.match(swiftSrc, /(?:private\s+)?var knownVms:\s*\[String:\s*KnownMuseVm\]/);
   assert.match(swiftSrc, /markKnownVmCvmDisabled\(for:\s*accountId\)/);
   assert.match(swiftSrc, /snippetStr\.lowercased\(\)\.contains\("cvm_disabled"\)/);
   assert.match(swiftSrc, /let cancelConnect = reason == "reset"/);
@@ -2485,13 +2486,10 @@ test('Muse Swift knownVms/cvm_disabled/cancel guard + Home Muse timestamp fallba
 });
 
 test('Multi-layer stability hardening: Swift HTTP/heartbeat/foreground probe, store watchdogs & retries, and UI recovery guards', async () => {
-  const swiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
-    'utf8',
-  );
+  const swiftSrc = readMuseSwift();
   // 1. Swift transport & foreground probe hardening
-  assert.match(swiftSrc, /private static func isIdempotentMusePath\(/);
-  assert.match(swiftSrc, /private static func isTransientHttpError\(/);
+  assert.match(swiftSrc, /(?:private\s+)?static func isIdempotentMusePath\(/);
+  assert.match(swiftSrc, /(?:private\s+)?static func isTransientHttpError\(/);
   assert.match(swiftSrc, /var consecutiveFailures = 0/);
   assert.match(swiftSrc, /func probeOnForeground\(\)/);
   assert.match(swiftSrc, /func probeAllOnForeground\(\)/);
@@ -2501,10 +2499,7 @@ test('Multi-layer stability hardening: Swift HTTP/heartbeat/foreground probe, st
   assert.equal(/\btry!/.test(swiftSrc), false, 'HermesMuseModule.swift must not contain try!');
 
   // 2. Store liveness watchdog, pre-ACK/pre-sent retries, foreground warmup, and Cue timestamps
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'src', 'store.tsx'),
-    'utf8',
-  );
+  const storeSrc = readStoreFramework();
   assert.match(storeSrc, /function createLivenessWatchdog\(/);
   assert.match(storeSrc, /function isTransientMuseGatewayError\(/);
   assert.match(storeSrc, /sendMuseStreamWithRetry/);
@@ -2535,10 +2530,7 @@ test('Multi-layer stability hardening: Swift HTTP/heartbeat/foreground probe, st
 });
 
 test('Muse official voice fixes: full viewport WebView, sessionId routing, stream MP3, and zero local robotic TTS fallback', async () => {
-  const swiftSrc = fs.readFileSync(
-    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'),
-    'utf8',
-  );
+  const swiftSrc = readMuseSwift();
   assert.match(swiftSrc, /window\?\.bounds \?\? CGRect\(x: 0, y: 0, width: 390, height: 844\)/);
   assert.match(swiftSrc, /button\[aria-label="通话"\], button\[aria-label="Call"\]/);
   assert.match(swiftSrc, /iceconnectionstatechange/);
@@ -2628,7 +2620,7 @@ test('Stale error bubble pruning, redesigned HangUpIcon, VoiceCallModal minimize
   const iconsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Icons.tsx'), 'utf8');
   assert.match(iconsSrc, /export function HangUpIcon[\s\S]*?fill=\{customColor \?\? C\.bg\}/);
   assert.match(iconsSrc, /export function ChevronDownIcon/);
-  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const swiftSrc = readMuseSwift();
   assert.match(swiftSrc, /pc\.restartIce\(\)/);
   assert.match(swiftSrc, /10000\);/);
 
@@ -2700,20 +2692,20 @@ test('Deep native/JS stability: NWPathMonitor, AVAudioSession interruption/proce
   assert.match(musePod, /'Network'/);
   assert.match(cuePod, /'Network'/);
 
-  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const museSwift = readMuseSwift();
   assert.match(museSwift, /NWPathMonitor\(\)/);
   assert.match(museSwift, /multipathServiceType\s*=\s*\.handover/);
   assert.match(museSwift, /AVAudioSession\.interruptionNotification/);
   assert.match(museSwift, /AVAudioSession\.mediaServicesWereResetNotification/);
   assert.match(museSwift, /terminationRecoveries\s*<\s*2/);
 
-  const cueSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCueModule.swift'), 'utf8');
+  const cueSwift = readCueSwift();
   assert.match(cueSwift, /NWPathMonitor\(\)/);
   assert.match(cueSwift, /willEnterForegroundNotification/);
   assert.match(cueSwift, /multipathServiceType\s*=\s*\.handover/);
   assert.match(cueSwift, /func probeActiveSockets\(\)/);
 
-  const browserSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'MuseCloudBrowserView.swift'), 'utf8');
+  const browserSwift = readSwiftFile('hermes-muse', 'MuseCloudBrowserView.swift');
   assert.match(browserSwift, /maxReconnectAttempts\s*=\s*3/);
   assert.match(browserSwift, /func scheduleReconnectOrError/);
   assert.equal(/\btry!\b/.test(browserSwift), false, 'MuseCloudBrowserView.swift must not contain try!');
@@ -2829,7 +2821,7 @@ test('Deep native/JS stability: NWPathMonitor, AVAudioSession interruption/proce
 
 test('Voice connected native chime + HermesCache 50-msg hot cache and recent-preserving cache cleanup', async () => {
   const musePod = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuse.podspec'), 'utf8');
-  const museSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const museSwift = readMuseSwift();
   assert.match(musePod, /'AudioToolbox'/);
   assert.match(museSwift, /AudioServicesPlaySystemSound\(1113\)/);
   assert.match(museSwift, /AsyncFunction\("getMediaCacheBytes"\)/);
@@ -2984,8 +2976,8 @@ test('Cue feature parity: LiveKit official voice call (zero local TTS), PhoneIco
   assert.ok(fs.existsSync(lkResource), 'livekit-client.umd.min.js must be bundled in HermesCue/Resources');
   assert.ok(fs.readFileSync(lkResource, 'utf8').includes('LivekitClient'), 'Bundled LiveKit UMD must define LivekitClient');
 
-  const cueEngineSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'CueOfficialVoiceEngine.swift'), 'utf8');
-  const cueModuleSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-cue', 'HermesCueModule.swift'), 'utf8');
+  const cueEngineSwift = readCueSwift();
+  const cueModuleSwift = readCueSwift();
   assert.doesNotMatch(cueEngineSwift, /try!/, 'CueOfficialVoiceEngine must not use try!');
   assert.doesNotMatch(cueEngineSwift, /URL\(string:[^\n]*\)!|URLComponents\(string:[^\n]*\)!|URLSession\.shared/);
   assert.match(cueEngineSwift, /"type":"answered"[\s\S]*?topic:\s*'cue\.call'/);
@@ -3071,7 +3063,7 @@ test('Cue feature parity: LiveKit official voice call (zero local TTS), PhoneIco
   assert.match(chatSrc, /testID="cue-drawer-btn"/);
   assert.match(chatSrc, /<CueWorkspaceSheet/);
   assert.match(chatSrc, /isCue=\{isCueBot\}/);
-  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  const storeSrc = readStoreFramework();
   assert.match(storeSrc, /prepareCueAttachment/);
   assert.match(storeSrc, /listCueSchedules/);
   const viewerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
@@ -3180,7 +3172,7 @@ test('Muse Connectors Noise RPCs & interactive UI + HAR wakeVm fix + Cue Credits
   const harness = require('./helpers/native-screen-harness.cjs');
 
   // 1. HermesMuseModule.swift HAR wakeVm fix & sentinel/authd/DELETE-body routing
-  const museSwiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuseModule.swift'), 'utf8');
+  const museSwiftSrc = readMuseSwift();
   assert.match(museSwiftSrc, /guard let vmId, !vmId\.isEmpty else \{ return \}/, 'wakeVm must skip calling /api/hatch/vm/wake when vmId is nil or empty');
   assert.doesNotMatch(museSwiftSrc, /wakeVm\([^)]*vmId:\s*nil/, 'HermesMuseModule must never pass literal vmId: nil to wakeVm');
   assert.match(museSwiftSrc, /let omitBody = isBidirectional \|\| upperMethod == "GET" \|\| body\.isEmpty/, 'Noise tunnel must allow non-empty JSON body on DELETE /permissions/connectors/{id}');
@@ -3424,4 +3416,113 @@ test('Muse Connectors Noise RPCs & interactive UI + HAR wakeVm fix + Cue Credits
     cueNative.request = prevCueRequest;
     if (cueWsTree) await act(async () => cueWsTree.unmount());
   }
+});
+
+test('Voice call downlink audio route fix, didMoveToWindow avatar playback, global cross-screen persistence, and call UI polish', async () => {
+  const museSwift = readMuseSwift();
+  const cueSwift = readCueSwift();
+
+  // 1. AVAudioSession must never pass .allowBluetoothA2DP with .voiceChat (-50 error); must use .mixWithOthers + deferred route re-assert
+  assert.doesNotMatch(museSwift, /mode:\s*\.voiceChat[^;\n]*\.allowBluetoothA2DP/);
+  assert.doesNotMatch(cueSwift, /mode:\s*\.voiceChat[^;\n]*\.allowBluetoothA2DP/);
+  assert.match(museSwift, /func applyCategoryAndRoute/);
+  assert.match(cueSwift, /func applyCategoryAndRoute/);
+  assert.match(museSwift, /nanoseconds:\s*250_000_000/);
+  assert.match(cueSwift, /nanoseconds:\s*250_000_000/);
+
+  // 2. Muse WebRTC downlink <audio> / AudioContext / track playback resilience
+  assert.match(museSwift, /pc\.addEventListener\('track'/);
+  assert.match(museSwift, /ensureFallbackElForTrack/);
+  assert.match(museSwift, /resumeAudioContexts/);
+  assert.match(museSwift, /el\.playsInline\s*=\s*true/);
+  assert.match(museSwift, /override func didMoveToWindow\(\)/);
+
+  // 3. Global call persistence across screens via Store + VoiceCallOverlay + App.tsx
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'App.tsx'), 'utf8');
+  const storeSrc = readStoreFramework();
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(appSrc, /<VoiceCallOverlay\s+navigation=\{navigation\}\s+ready=\{navigationReady\}/);
+  assert.match(storeSrc, /const startVoiceCall = useCallback/);
+  assert.match(storeSrc, /const endVoiceCall = useCallback/);
+  assert.match(chatSrc, /if\s*\(startVoiceCall\)\s*\{\s*startVoiceCall\(threadId\)/);
+
+  // Behavioral check: leaving ChatScreen while call is active does NOT hang up when VoiceCallOverlay owns VoiceCallModal
+  const { VoiceCallOverlay } = require('../src/components/VoiceCallOverlay.tsx');
+  const { museNative } = require('../src/museNative.ts');
+  const prevStopOfficial = museNative.stopOfficialVoiceCall;
+  let stopOfficialCount = 0;
+  museNative.stopOfficialVoiceCall = async () => { stopOfficialCount += 1; };
+
+  let activeCallState = { threadId: 'bot:muse-persist', expandNonce: 0 };
+  const navCalls = [];
+  const overlayNav = {
+    isReady: () => true,
+    navigate: (name, params) => navCalls.push({ name, params }),
+  };
+  const sharedBot = {
+    id: 'muse-persist',
+    name: 'Muse Persist',
+    shape: 'cercle',
+    color: '#2563eb',
+    avatarStyle: 'muse-live',
+    role: 'Muse',
+    session: 's-persist',
+    nativeBinding: { id: 'muse-persist', provider: 'muse', accountId: 'acc-p', agentId: 'sess-p', sessionId: 'sess-p', name: 'Muse Persist' },
+  };
+  const sharedThread = {
+    id: 'bot:muse-persist',
+    kind: 'bot',
+    botId: 'muse-persist',
+    name: 'Muse Persist',
+    preview: '',
+    time: '',
+    threadModel: '',
+    sessionId: 'sess-p',
+    typing: false,
+  };
+  harness.setStore({
+    activeCall: activeCallState,
+    startVoiceCall: id => {
+      activeCallState = activeCallState?.threadId === id
+        ? { threadId: id, expandNonce: activeCallState.expandNonce + 1 }
+        : { threadId: id, expandNonce: 0 };
+    },
+    endVoiceCall: () => {
+      activeCallState = null;
+    },
+    bots: [sharedBot],
+    threads: [sharedThread],
+    messages: { 'bot:muse-persist': [] },
+    botById: id => (id === 'muse-persist' ? sharedBot : undefined),
+    threadById: id => (id === 'bot:muse-persist' ? sharedThread : undefined),
+    loadNativeHistory: async () => {},
+    send: () => {},
+    stop: () => {},
+  });
+
+  let overlayTree;
+  await act(async () => {
+    overlayTree = create(React.createElement(VoiceCallOverlay, { navigation: overlayNav, ready: true }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    assert.ok(overlayTree.root.findByProps({ testID: 'voice-call-modal' }), 'Global VoiceCallOverlay should mount active call');
+    // Tapping voice-open-chat-btn minimizes call and navigates to Chat without hanging up
+    await act(async () => {
+      overlayTree.root.findByProps({ testID: 'voice-open-chat-btn' }).props.onPress();
+    });
+    assert.equal(stopOfficialCount, 0, 'Navigating back to chat from call must keep call alive');
+    assert.deepEqual(navCalls, [{ name: 'Chat', params: { threadId: 'bot:muse-persist' } }]);
+    assert.ok(overlayTree.root.findByProps({ testID: 'voice-minimized-bar' }));
+  } finally {
+    museNative.stopOfficialVoiceCall = prevStopOfficial;
+    if (overlayTree) await act(async () => overlayTree.unmount());
+  }
+
+  // 4. Unclipped avatar reaction & polished Call UI
+  const voiceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  assert.match(voiceSrc, /reactionKey=\{avatarReactionKey\}/);
+  assert.match(voiceSrc, /const WAVE_HEIGHTS = \[10, 18, 25, 30, 25, 18, 10\]/);
+  assert.match(voiceSrc, /styles\.captionCard/);
+  assert.match(voiceSrc, /backgroundColor:\s*'#ef3340'/);
+  assert.match(voiceSrc, /<HangUpIcon\s+size=\{28\}\s+color="#ffffff"/);
 });

@@ -77,7 +77,7 @@ import { nativeQuotaLabel, nativeQuotaRemainingPercent } from '../nativeAgents';
 import type { Schedule } from '../schedules';
 import type { BridgeSession } from '../api';
 import { useStore } from '../store';
-import { themedStyles } from '../theme';
+import { ACCENTS, themedStyles } from '../theme';
 import { Bloub } from './Bloub';
 import { BotAvatar } from './BotAvatar';
 import {
@@ -104,6 +104,12 @@ import {
 } from './Icons';
 import { useMuseLiveAvatarAsset } from './MuseLiveAvatar';
 import { Sheet } from './Sheet';
+import {
+  WorkspaceErrorBanner,
+  WorkspaceNavGrid,
+  WorkspaceQuotaBar,
+  WorkspaceStatusBadge,
+} from './workspace';
 
 export type MuseWorkspaceTab = 'artifacts' | 'files' | 'ideas' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more';
 
@@ -158,13 +164,13 @@ function parentDirOf(dirPath: string): string {
 }
 
 const TAB_ACCENTS: Record<MuseWorkspaceTab, string> = {
-  artifacts: '#6366f1',
-  files: '#2563eb',
-  sessions: '#10b981',
+  artifacts: ACCENTS.indigo,
+  files: ACCENTS.blue,
+  sessions: ACCENTS.emerald,
   ideas: '#d97706',
-  feed: '#8b5cf6',
-  tasks: '#ea580c',
-  permissions: '#0d9488',
+  feed: ACCENTS.violet,
+  tasks: ACCENTS.orange,
+  permissions: ACCENTS.teal,
   more: '#64748b',
 };
 
@@ -320,16 +326,7 @@ export function MuseWorkspaceSheet({
 
   const renderErrorBanner = (message: string, onRetry?: () => void) => (
     <View style={styles.errorCard}>
-      <Text accessibilityRole="alert" style={[styles.errorText, { flex: 1 }]}>{message}</Text>
-      {onRetry ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={onRetry}
-          style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
-        >
-          <Text style={styles.smallPillText}>{t('重试')}</Text>
-        </Pressable>
-      ) : null}
+      <WorkspaceErrorBanner message={message} onRetry={onRetry} />
     </View>
   );
 
@@ -1019,10 +1016,7 @@ export function MuseWorkspaceSheet({
           <View style={styles.headerCopy}>
             <View style={styles.headerTitleRow}>
               <Text style={styles.title} numberOfLines={1}>{thread?.name || t('Muse 空间')}</Text>
-              <View style={[styles.vmStatusPill, vmOnline && styles.vmStatusPillOnline]}>
-                <View style={[styles.vmDot, { backgroundColor: vmOnline ? '#10b981' : INK.meta }]} />
-                <Text style={[styles.vmBadgeText, vmOnline && styles.vmBadgeTextOnline]} numberOfLines={1}>{vmTypeLabel}</Text>
-              </View>
+              <WorkspaceStatusBadge label={vmTypeLabel} online={vmOnline} dot />
             </View>
             <Text style={styles.sub} numberOfLines={1}>
               {overviewLoading
@@ -1031,10 +1025,7 @@ export function MuseWorkspaceSheet({
             </Text>
             {remainingPct !== null ? (
               <View style={styles.quotaRow}>
-                <View style={styles.quotaBarTrack}>
-                  <View style={[styles.quotaBarFill, { width: `${Math.max(4, remainingPct)}%`, backgroundColor: quotaFillColor }]} />
-                </View>
-                <Text style={[styles.quotaPctText, remainingPct <= 15 && { color: C.red }]}>{remainingPct}%</Text>
+                <WorkspaceQuotaBar percent={remainingPct} showPercent tintColor={quotaFillColor} />
               </View>
             ) : null}
           </View>
@@ -1118,70 +1109,29 @@ export function MuseWorkspaceSheet({
           </Pressable>
         </View>
 
-        <View style={styles.navGrid} testID="muse-nav-grid">
-          {([
-            ['artifacts', GridIcon, t('产物'), combinedArtifacts.length],
-            ['files', FolderIcon, t('文件'), undefined],
-            ['sessions', ChatBubbleIcon, t('分会话'), targets.length || undefined],
-            ['ideas', LightbulbIcon, t('点子'), ideas.length || undefined],
-            ['feed', SparklesIcon, t('动态'), feedItems.length || undefined],
-            ['tasks', ClockIcon, t('定时'), schedules.length || undefined],
-            ['permissions', ShieldIcon, t('权限'), approvals.length + permissions.length + connectors.length || undefined],
-            ['more', MoreIcon, t('更多'), undefined],
-          ] as Array<[MuseWorkspaceTab, typeof GridIcon, string, number | undefined]>).map(([key, IconComponent, label, count]) => {
-            const active = tab === key;
-            const accent = TAB_ACCENTS[key];
-            const hasAlertBadge = key === 'permissions' && approvals.length > 0 && !active;
-            const iconColor = active ? INK.onPaper : accent;
-            return (
-              <Pressable
-                key={key}
-                testID={`muse-tab-${key}`}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => handleSelectTab(key)}
-                style={({ pressed }) => [
-                  styles.navTile,
-                  active && styles.navTileActive,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <View style={styles.navTileTop}>
-                  <View
-                    style={[
-                      styles.navTileIconWrap,
-                      { backgroundColor: active ? 'rgba(255,255,255,0.18)' : `${accent}18` },
-                    ]}
-                  >
-                    <IconComponent size={13} color={iconColor} />
-                  </View>
-                  {count ? (
-                    <View
-                      style={[
-                        styles.navTileBadge,
-                        active && styles.navTileBadgeActive,
-                        hasAlertBadge && styles.navTileBadgeAlert,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.navTileBadgeText,
-                          active && styles.navTileBadgeTextActive,
-                          hasAlertBadge && styles.navTileBadgeTextAlert,
-                        ]}
-                      >
-                        {count}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text numberOfLines={1} style={[styles.navTileLabel, active && styles.navTileLabelActive]}>
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <WorkspaceNavGrid
+          gridTestID="muse-nav-grid"
+          testIDPrefix="muse-tab"
+          activeId={tab}
+          onSelect={handleSelectTab}
+          items={[
+            { id: 'artifacts', icon: GridIcon, label: t('产物'), accent: TAB_ACCENTS.artifacts, count: combinedArtifacts.length },
+            { id: 'files', icon: FolderIcon, label: t('文件'), accent: TAB_ACCENTS.files },
+            { id: 'sessions', icon: ChatBubbleIcon, label: t('分会话'), accent: TAB_ACCENTS.sessions, count: targets.length || undefined },
+            { id: 'ideas', icon: LightbulbIcon, label: t('点子'), accent: TAB_ACCENTS.ideas, count: ideas.length || undefined },
+            { id: 'feed', icon: SparklesIcon, label: t('动态'), accent: TAB_ACCENTS.feed, count: feedItems.length || undefined },
+            { id: 'tasks', icon: ClockIcon, label: t('定时'), accent: TAB_ACCENTS.tasks, count: schedules.length || undefined },
+            {
+              id: 'permissions',
+              icon: ShieldIcon,
+              label: t('权限'),
+              accent: TAB_ACCENTS.permissions,
+              count: approvals.length + permissions.length + connectors.length || undefined,
+              alert: approvals.length > 0,
+            },
+            { id: 'more', icon: MoreIcon, label: t('更多'), accent: TAB_ACCENTS.more },
+          ]}
+        />
 
         {reader ? (
           <View style={[styles.readerBox, { height: bodyHeight }]} testID="muse-file-reader">
@@ -2942,24 +2892,24 @@ export function MuseWorkspaceSheet({
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
-  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8, gap: 10 },
+const useStyles = themedStyles(({ C, INK, T }) => ({
+  container: { paddingHorizontal: 16, paddingTop: T.space.xs, paddingBottom: T.space.md, gap: T.space.lg },
   headerCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 16,
+    gap: T.space.lg,
+    paddingHorizontal: T.space.xl,
+    paddingVertical: T.space.lg,
+    borderRadius: T.radius.sheetCard,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
   },
-  headerCopy: { flex: 1, minWidth: 0, gap: 4 },
-  headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  title: { color: C.text, fontSize: 15.5, fontWeight: '700', flexShrink: 1 },
-  sub: { color: INK.quiet, fontSize: 11.5 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  headerCopy: { flex: 1, minWidth: 0, gap: T.space.xs },
+  headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm },
+  title: { color: C.text, fontSize: T.type.title, fontWeight: '700', flexShrink: 1 },
+  sub: { color: INK.quiet, fontSize: T.type.caption },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm, flexShrink: 0 },
   iconBtn: {
     width: 32,
     height: 32,
@@ -2970,92 +2920,21 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderWidth: 1,
     borderColor: C.line,
   },
-  vmStatusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 99,
-    backgroundColor: C.field,
-    borderWidth: 1,
-    borderColor: C.hairline,
-    maxWidth: 136,
-  },
-  vmStatusPillOnline: {
-    backgroundColor: '#10b98116',
-    borderColor: '#10b98140',
-  },
   vmDot: { width: 6, height: 6, borderRadius: 3 },
-  vmBadgeText: { color: INK.quiet, fontSize: 10, fontWeight: '600', flexShrink: 1 },
-  vmBadgeTextOnline: { color: '#10b981' },
   quotaRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 1 },
-  quotaBarTrack: { flex: 1, height: 4, borderRadius: 2, backgroundColor: C.line, overflow: 'hidden' },
-  quotaBarFill: { height: 4, borderRadius: 2 },
-  quotaPctText: { color: INK.quiet, fontSize: 10, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  summaryTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  navGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  navTile: {
-    width: '23.3%',
-    flexGrow: 1,
-    minWidth: 70,
-    paddingHorizontal: 8,
-    paddingVertical: 7,
-    borderRadius: 13,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.hairline,
-    gap: 4,
-  },
-  navTileActive: {
-    backgroundColor: C.paper,
-    borderColor: C.paper,
-  },
-  navTileTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  navTileIconWrap: {
-    width: 24,
-    height: 24,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  navTileBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 99,
-    backgroundColor: C.field,
-  },
-  navTileBadgeActive: {
-    backgroundColor: 'rgba(255,255,255,0.2)',
-  },
-  navTileBadgeAlert: {
-    backgroundColor: '#f59e0b24',
-  },
-  navTileBadgeText: { color: INK.quiet, fontSize: 9.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  navTileBadgeTextActive: { color: INK.onPaper },
-  navTileBadgeTextAlert: { color: '#d97706' },
-  navTileLabel: { color: C.text, fontSize: 11.5, fontWeight: '600' },
-  navTileLabelActive: { color: INK.onPaper, fontWeight: '700' },
+  summaryTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: T.space.md },
   bodyScroll: { flexGrow: 0 },
-  bodyContent: { gap: 8, paddingBottom: 16 },
+  bodyContent: { gap: T.space.md, paddingBottom: T.space.xxl },
   emptyCard: {
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 26,
     paddingHorizontal: 18,
-    borderRadius: 16,
+    borderRadius: T.radius.sheetCard,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
-    gap: 10,
+    gap: T.space.lg,
   },
   emptyIconRing: {
     width: 46,
@@ -3074,26 +2953,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
   },
   mutedText: { color: INK.quiet, fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
-  errorText: { color: C.red, fontSize: 12, lineHeight: 17 },
-  errorCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 12,
-    backgroundColor: `${C.red}12`,
-    borderWidth: 1,
-    borderColor: `${C.red}38`,
-  },
+  errorText: { color: C.red, fontSize: T.type.bodySm, lineHeight: 17 },
+  errorCard: {},
   itemRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: T.space.lg,
     paddingHorizontal: 11,
-    paddingVertical: 10,
-    borderRadius: 14,
+    paddingVertical: T.space.lg,
+    borderRadius: T.radius.card,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,

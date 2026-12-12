@@ -1,0 +1,63 @@
+import { useEffect } from 'react';
+import type { NavigationContainerRefWithCurrent } from '@react-navigation/native';
+import type { RootStackParamList } from '../nav';
+import { getProviderForBot } from '../providers';
+import { useStore } from '../store';
+import { VoiceCallModal } from './VoiceCallModal';
+
+export function VoiceCallOverlay({
+  navigation,
+  ready,
+}: {
+  navigation: NavigationContainerRefWithCurrent<RootStackParamList>;
+  ready: boolean;
+}) {
+  const {
+    activeCall,
+    endVoiceCall,
+    threadById,
+    botById,
+    messages,
+    send,
+    stop,
+    loadNativeHistory,
+  } = useStore();
+
+  const thread = activeCall ? threadById(activeCall.threadId) : undefined;
+  const bot = thread?.kind === 'bot' ? botById(thread.botId) : undefined;
+  const turns = activeCall ? (messages[activeCall.threadId] ?? []) : [];
+  const providerDesc = getProviderForBot(bot);
+  const accountId = bot?.nativeBinding?.accountId;
+
+  useEffect(() => {
+    if (activeCall && !thread) {
+      endVoiceCall?.();
+    }
+  }, [activeCall, thread, endVoiceCall]);
+
+  if (!activeCall || !thread) return null;
+
+  return (
+    <VoiceCallModal
+      key={activeCall.threadId}
+      visible
+      expandNonce={activeCall.expandNonce}
+      onClose={() => endVoiceCall?.()}
+      onCallEnded={() => {
+        if (providerDesc.capabilities.supportsOfficialVoiceCall && accountId) {
+          void loadNativeHistory(thread.id).catch(() => undefined);
+        }
+      }}
+      onOpenChat={() => {
+        if (ready && navigation.isReady()) {
+          navigation.navigate('Chat', { threadId: thread.id });
+        }
+      }}
+      thread={thread}
+      bot={bot}
+      messages={turns}
+      onSend={text => send(thread.id, { text })}
+      onStop={() => stop(thread.id)}
+    />
+  );
+}

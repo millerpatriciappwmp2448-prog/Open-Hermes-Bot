@@ -9,6 +9,7 @@ import { BackIcon, CloseIcon, FolderIcon } from './Icons';
 import { CodexChatPicker } from './CodexChatPicker';
 import { Sheet } from './Sheet';
 import { PrimaryButton } from './UI';
+import { WorkspaceErrorBanner } from './workspace';
 
 const STATES: Record<string, string> = {
   stopped: '尚未开始',
@@ -451,9 +452,9 @@ export function CodexDesktopSheet({
               )}
             </ScrollView>
 
-            {messageError ? <Text accessibilityRole="alert" style={styles.errorText}>{messageError}</Text> : null}
-            {sendError ? <Text accessibilityRole="alert" style={styles.errorText}>{sendError}</Text> : null}
-            {watchError ? <Text accessibilityRole="alert" style={styles.errorText}>{watchError}</Text> : null}
+            {messageError ? <WorkspaceErrorBanner message={messageError} /> : null}
+            {sendError ? <WorkspaceErrorBanner message={sendError} /> : null}
+            {watchError ? <WorkspaceErrorBanner message={watchError} /> : null}
             {sendFeedback ? <Text style={styles.feedbackText}>{sendFeedback}</Text> : null}
 
             {/* One-tap continue + editable quick prompts */}
@@ -626,13 +627,13 @@ export function CodexDesktopSheet({
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
-  root: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 14, gap: 10 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  headerTitleCol: { flex: 1, minWidth: 0, gap: 2 },
+const useStyles = themedStyles(({ C, INK, T }) => ({
+  root: { paddingHorizontal: T.space.xxl, paddingTop: T.space.xl, paddingBottom: 14, gap: T.space.lg },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: T.space.lg },
+  headerTitleCol: { flex: 1, minWidth: 0, gap: T.space.xxs },
   title: { color: C.text, fontSize: 16, lineHeight: 21, fontWeight: '700', letterSpacing: -0.25 },
-  subtitle: { color: INK.quiet, fontSize: 12, lineHeight: 16 },
-  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 6, paddingRight: 8 },
+  subtitle: { color: INK.quiet, fontSize: T.type.bodySm, lineHeight: 16 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: T.space.sm, paddingRight: T.space.md },
   backText: { color: C.text, fontSize: 14, fontWeight: '600' },
   closeBtn: {
     width: 32,
@@ -642,20 +643,20 @@ const useStyles = themedStyles(({ C, INK }) => ({
     justifyContent: 'center',
     backgroundColor: C.field,
   },
-  pressed: { opacity: 0.7 },
+  pressed: { opacity: T.motion.pressOpacity },
   disabled: { opacity: 0.45 },
 
-  offlineBox: { gap: 12, paddingVertical: 14 },
+  offlineBox: { gap: T.space.xl, paddingVertical: 14 },
   offlineText: { color: C.text2, fontSize: 13.5, lineHeight: 20 },
 
-  browserStage: { gap: 10 },
+  browserStage: { gap: T.space.lg },
   watchedBanner: {
-    padding: 12,
-    borderRadius: 14,
+    padding: T.space.xl,
+    borderRadius: T.radius.card,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
-    gap: 6,
+    gap: T.space.sm,
   },
   watchedTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   statusDot: { width: 7, height: 7, borderRadius: 3.5 },
