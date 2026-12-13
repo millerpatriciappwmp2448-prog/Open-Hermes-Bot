@@ -173,87 +173,158 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
   historyPrefix: 'muse-history:' | 'cue-history:',
 ): T[] {
   const live = existing.filter(row => !row.id.startsWith(historyPrefix));
-  if (!live.length) return history;
-  // Build multiset counts from the tail of cloud history so repeated identical prompts
-  // (e.g., two separate "ok" messages) only deduplicate as many times as history contains them.
-  const counts = new Map<string, number>();
-  let lastHistoryAssistantCreatedAt = 0;
-  for (const row of history) {
-    if (row.from !== 'user' && !row.failed && !row.notice && typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)) {
-      if (row.createdAt > lastHistoryAssistantCreatedAt) lastHistoryAssistantCreatedAt = row.createdAt;
-    }
-    const norm = normalizeNativeCompareText(row.text);
-    if (!norm) continue;
-    const key = `${row.from}::${norm}`;
-    counts.set(key, (counts.get(key) || 0) + 1);
-  }
-  let lastLiveSuccessIdx = -1;
-  let lastFailedIdx = -1;
-  for (let i = 0; i < live.length; i += 1) {
-    const item = live[i];
-    if (item.failed) lastFailedIdx = i;
-    else if (item.from !== 'user' && !item.notice && normalizeNativeCompareText(item.text).length > 0) {
-      lastLiveSuccessIdx = i;
+  let lastHistoryUserIdx = -1;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (history[i].from === 'user') {
+      lastHistoryUserIdx = i;
+      break;
     }
   }
+  const trailingHistory = history.slice(lastHistoryUserIdx + 1);
+  const trailingAssistantTexts = trailingHistory
+    .filter(h => h.from !== 'user')
+    .map(h => normalizeNativeCompareText(h.text))
+    .filter(Boolean);
+
+  let lastExistingUserIdx = -1;
+  for (let i = existing.length - 1; i >= 0; i -= 1) {
+    if (existing[i].from === 'user') {
+      lastExistingUserIdx = i;
+      break;
+    }
+  }
+  const existingTrailingHistory = existing
+    .slice(lastExistingUserIdx + 1)
+    .filter(
+      row =>
+        row.id.startsWith(historyPrefix) &&
+        row.from !== 'user' &&
+        !row.failed &&
+        !row.notice &&
+        normalizeNativeCompareText(row.text).length > 0,
+    );
+
   const remainingLive: T[] = [];
-  const recentHistoryByFrom = new Map<string, string[]>();
-  for (const h of history) {
-    const hNorm = normalizeNativeCompareText(h.text);
-    if (!hNorm) continue;
-    const list = recentHistoryByFrom.get(h.from) || [];
-    list.push(hNorm);
-    recentHistoryByFrom.set(h.from, list);
-  }
-  for (let i = 0; i < live.length; i += 1) {
-    const row = live[i];
-    if (row.notice) {
-      remainingLive.push(row);
-      continue;
+  if (live.length) {
+    // Build multiset counts from cloud history so repeated identical prompts
+    // only deduplicate as many times as history contains them.
+    const counts = new Map<string, number>();
+    let lastHistoryAssistantCreatedAt = 0;
+    for (const row of history) {
+      if (row.from !== 'user' && !row.failed && !row.notice && typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)) {
+        if (row.createdAt > lastHistoryAssistantCreatedAt) lastHistoryAssistantCreatedAt = row.createdAt;
+      }
+      const norm = normalizeNativeCompareText(row.text);
+      if (!norm) continue;
+      const key = `${row.from}::${norm}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
     }
-    if (row.failed) {
-      // Drop stale failure bubbles once a newer successful reply exists (locally or in cloud history),
-      // and collapse multiple stacked error cards down to the single latest failure.
-      if (lastLiveSuccessIdx > i) continue;
-      if (
-        lastHistoryAssistantCreatedAt > 0 &&
-        typeof row.createdAt === 'number' &&
-        Number.isFinite(row.createdAt) &&
-        row.createdAt < lastHistoryAssistantCreatedAt
-      ) {
+    let lastLiveSuccessIdx = -1;
+    let lastFailedIdx = -1;
+    for (let i = 0; i < live.length; i += 1) {
+      const item = live[i];
+      if (item.failed) lastFailedIdx = i;
+      else if (item.from !== 'user' && !item.notice && normalizeNativeCompareText(item.text).length > 0) {
+        lastLiveSuccessIdx = i;
+      }
+    }
+    let seenUnsyncedUserTurn = false;
+    for (let i = 0; i < live.length; i += 1) {
+      const row = live[i];
+      if (row.notice) {
+        remainingLive.push(row);
         continue;
       }
-      if (i < lastFailedIdx) continue;
+      if (row.failed) {
+        // Drop stale failure bubbles once a newer successful reply exists (locally or in cloud history),
+        // and collapse multiple stacked error cards down to the single latest failure.
+        if (lastLiveSuccessIdx > i) continue;
+        if (
+          lastHistoryAssistantCreatedAt > 0 &&
+          typeof row.createdAt === 'number' &&
+          Number.isFinite(row.createdAt) &&
+          row.createdAt < lastHistoryAssistantCreatedAt
+        ) {
+          continue;
+        }
+        if (i < lastFailedIdx) continue;
+        remainingLive.push(row);
+        continue;
+      }
+      const norm = normalizeNativeCompareText(row.text);
+      if (row.from === 'user') {
+        const key = `${row.from}::${norm}`;
+        const available = counts.get(key) || 0;
+        if (available > 0) {
+          counts.set(key, available - 1);
+          continue;
+        }
+        seenUnsyncedUserTurn = true;
+        remainingLive.push(row);
+        continue;
+      }
+      if (!seenUnsyncedUserTurn) {
+        const key = `${row.from}::${norm}`;
+        const available = counts.get(key) || 0;
+        if (available > 0) {
+          counts.set(key, available - 1);
+          continue;
+        }
+        if (norm) {
+          const supersededByFullReply = trailingAssistantTexts.some(
+            hNorm =>
+              hNorm.length > norm.length &&
+              ((norm.length >= 2 && hNorm.startsWith(norm)) || (norm.length >= 6 && hNorm.includes(norm))),
+          );
+          if (supersededByFullReply) continue;
+        }
+      }
+      // Also match attachment bubbles whose prompt text was echoed into history
+      if (row.kind === 'attachment' && row.attachment?.name) {
+        const attachName = normalizeNativeCompareText(row.attachment.name);
+        const matchedAttach = history.some(
+          h => h.from === row.from && normalizeNativeCompareText(h.text).includes(attachName),
+        );
+        if (matchedAttach) continue;
+      }
       remainingLive.push(row);
-      continue;
     }
-    const norm = normalizeNativeCompareText(row.text);
-    const key = `${row.from}::${norm}`;
-    const available = counts.get(key) || 0;
-    if (available > 0) {
-      counts.set(key, available - 1);
-      continue;
-    }
-    if (row.from !== 'user' && norm) {
-      const recentCloud = (recentHistoryByFrom.get(row.from) || []).slice(-12);
-      const supersededByFullReply = recentCloud.some(
-        hNorm =>
-          hNorm.length > norm.length &&
-          ((norm.length >= 2 && hNorm.startsWith(norm)) || (norm.length >= 6 && hNorm.includes(norm))),
-      );
-      if (supersededByFullReply) continue;
-    }
-    // Also match attachment bubbles whose prompt text was echoed into history
-    if (row.kind === 'attachment' && row.attachment?.name) {
-      const attachName = normalizeNativeCompareText(row.attachment.name);
-      const matchedAttach = history.some(
-        h => h.from === row.from && normalizeNativeCompareText(h.text).includes(attachName),
-      );
-      if (matchedAttach) continue;
-    }
-    remainingLive.push(row);
   }
-  return [...history, ...remainingLive];
+
+  const preservedSyncedTrailing: T[] = [];
+  if (existingTrailingHistory.length > 0) {
+    const maxHistoryCreatedAt = history.reduce(
+      (max, row) => (typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) && row.createdAt > max ? row.createdAt : max),
+      0,
+    );
+    const maxExistingTrailingCreatedAt = existingTrailingHistory.reduce(
+      (max, row) => (typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) && row.createdAt > max ? row.createdAt : max),
+      0,
+    );
+    const lastExistingUserText = lastExistingUserIdx >= 0 ? normalizeNativeCompareText(existing[lastExistingUserIdx].text) : '';
+    const lastHistoryUserText = lastHistoryUserIdx >= 0 ? normalizeNativeCompareText(history[lastHistoryUserIdx].text) : '';
+    const endsOnMatchingUser =
+      history.length > 0 &&
+      history[history.length - 1].from === 'user' &&
+      (!lastExistingUserText || !lastHistoryUserText || lastExistingUserText === lastHistoryUserText);
+    const isLagging =
+      history.length === 0 ||
+      endsOnMatchingUser ||
+      (maxExistingTrailingCreatedAt > 0 && maxHistoryCreatedAt > 0 && maxExistingTrailingCreatedAt > maxHistoryCreatedAt);
+    if (isLagging) {
+      const trailingHistoryIds = new Set(trailingHistory.map(row => row.id));
+      const existingLiveIds = new Set(remainingLive.map(row => row.id));
+      const existingLiveTexts = new Set(remainingLive.map(row => normalizeNativeCompareText(row.text)).filter(Boolean));
+      for (const row of existingTrailingHistory) {
+        const norm = normalizeNativeCompareText(row.text);
+        if (trailingHistoryIds.has(row.id) || trailingAssistantTexts.includes(norm)) continue;
+        if (existingLiveIds.has(row.id) || (norm && existingLiveTexts.has(norm))) continue;
+        preservedSyncedTrailing.push(row);
+      }
+    }
+  }
+
+  return [...history, ...preservedSyncedTrailing, ...remainingLive];
 }
 
 export function museEventText(name: string, payload: Record<string, any>): string {
@@ -573,6 +644,28 @@ export type MuseInteractivePrompt =
   | MuseOptionsPrompt
   | MuseApiKeyPrompt;
 
+function isOptionWidgetCompleted(state: Record<string, any>, stateData: Record<string, any>): boolean {
+  if (
+    (typeof state.selectedText === 'string' && state.selectedText.trim()) ||
+    (typeof stateData.selectedText === 'string' && stateData.selectedText.trim()) ||
+    (typeof state.selectedValue === 'string' && state.selectedValue.trim()) ||
+    (typeof state.selectedOption === 'string' && state.selectedOption.trim()) ||
+    (typeof state.selected === 'string' && state.selected.trim()) ||
+    (state.selectedIndex !== undefined && state.selectedIndex !== null) ||
+    state.completed === true ||
+    state.submitted === true ||
+    state.answered === true ||
+    state.dismissed === true ||
+    stateData.completed === true ||
+    stateData.submitted === true ||
+    stateData.answered === true
+  ) {
+    return true;
+  }
+  const status = String(state.status || stateData.status || '').trim().toLowerCase();
+  return ['completed', 'submitted', 'answered', 'resolved', 'dismissed'].includes(status);
+}
+
 export function museWidgetCompletedId(value: Record<string, any>): string | null {
   const name = museEventName(value);
   if (name !== 'widget.state_updated') return null;
@@ -581,7 +674,7 @@ export function museWidgetCompletedId(value: Record<string, any>): string | null
   if (!widgetId) return null;
   const state = nestedObject(row.state);
   const data = nestedObject(state.data);
-  if (data.credential_capture_completed === true || (typeof state.selectedText === 'string' && state.selectedText.trim())) {
+  if (data.credential_capture_completed === true || isOptionWidgetCompleted(state, data)) {
     return widgetId;
   }
   return null;
@@ -734,7 +827,7 @@ export function museEventInteractivePrompts(
           });
         }
       } else if (kind === 'option' || kind === 'image_options') {
-        if (typeof state.selectedText === 'string' && state.selectedText.trim()) continue;
+        if (isOptionWidgetCompleted(state, stateData)) continue;
         const rawOptions = Array.isArray(data.options)
           ? data.options
           : Array.isArray(data.images)

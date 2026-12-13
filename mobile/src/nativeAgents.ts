@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { BloubShape } from './bloubFrames';
 import { parseCueQuota } from './cueAdapter';
 import { parseMuseQuota } from './museQuota';
-import { nativeAccountEmail } from './nativeAccountIdentity';
+import { isGenericNativeLabel, nativeAccountEmail, pickPreferredAccountEmail } from './nativeAccountIdentity';
 
 export type NativeProvider = 'cue' | 'muse';
 
@@ -43,6 +43,7 @@ export type NativeAccountSnapshot = {
   accountId: string;
   displayName: string;
   email?: string;
+  note?: string;
   sessionStoreId?: string;
   signedOut?: boolean;
   signedInAt?: number;
@@ -169,15 +170,34 @@ export function canonicalizeNativeBindings(bindings: readonly NativeBinding[]): 
   return [...canonical.values()];
 }
 
+const inFlightJsonReads = new Map<string, Promise<unknown>>();
+
 async function readJson<T>(key: string, fallback: T): Promise<T> {
-  try {
-    const raw = await SecureStore.getItemAsync(key);
-    if (!raw) return fallback;
-    const value = JSON.parse(raw) as T;
-    return value ?? fallback;
-  } catch {
-    return fallback;
+  const existing = inFlightJsonReads.get(key);
+  if (existing) {
+    try {
+      const value = await existing;
+      return (value === undefined ? fallback : value) as T;
+    } catch {
+      return fallback;
+    }
   }
+  const task = (async (): Promise<unknown> => {
+    try {
+      const raw = await SecureStore.getItemAsync(key);
+      if (!raw) return undefined;
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return undefined;
+    }
+  })().finally(() => {
+    if (inFlightJsonReads.get(key) === task) {
+      inFlightJsonReads.delete(key);
+    }
+  });
+  inFlightJsonReads.set(key, task);
+  const value = await task;
+  return (value === undefined ? fallback : value) as T;
 }
 
 export async function readNativeBindings(): Promise<NativeBinding[]> {
@@ -1067,36 +1087,34 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   const authData = museJson(authRes.body);
   const existingLinkedEmail = (await readNativeBindings().catch(() => []))
     .find(row => row.provider === 'muse' && row.accountId === accountId && row.accountEmail)?.accountEmail || '';
-  let museEmail = nativeAccountEmail(authData) || saved.email || existingLinkedEmail || undefined;
-  if (!museEmail) {
-    for (const extraPath of ['/api/session', '/api/auth/session', '/api/auth/me', '/api/me', '/api/user', '/api/account', '/api/profile']) {
-      const extraRes = await museNative.request(accountId, extraPath, 'GET', null).catch(() => null);
-      if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
-        const found = nativeAccountEmail(museJson(extraRes.body));
-        if (found) { museEmail = found; break; }
-      }
-    }
-  }
-  if (!museEmail) {
-    const idRes = await museNative.gatewayRequest(accountId, '/identity', 'GET', null).catch(() => null);
-    if (idRes && idRes.status >= 200 && idRes.status < 300) {
-      const found = nativeAccountEmail(museJson(idRes.body));
-      if (found) museEmail = found;
-    }
-  }
-  const museName = String(authData.name || authData.displayName || authData.display_name || authData.user?.name || '').trim() || (museEmail ? museEmail.split('@')[0] : '') || saved.displayName;
   let sessionWarning = '';
-  const [listedSessions, quotaRes] = await Promise.all([
+  const [listedSessions, quotaRes, discoveredEmailInfo] = await Promise.all([
     listMuseAccountSessions(accountId).catch(err => {
       sessionWarning = err instanceof Error ? err.message : String(err);
       return null;
     }),
     museNative.quotaAction(accountId).catch(() => ({ status: 0, body: '' })),
+    discoverMuseAccountEmail(accountId, {
+      authData,
+      hintEmail: saved.email || existingLinkedEmail,
+    }).catch((): { email?: string; displayName?: string } => ({})),
   ]);
   const parsedQuota = quotaRes.status >= 200 && quotaRes.status < 300 ? parseMuseQuota(quotaRes.body) : null;
-  if (!museEmail && parsedQuota) {
-    museEmail = nativeAccountEmail(parsedQuota) || museEmail;
-  }
+  const noteEmail = saved.note && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(saved.note.trim()) ? saved.note.trim() : undefined;
+  const museEmail = pickPreferredAccountEmail([
+    noteEmail,
+    discoveredEmailInfo.email,
+    nativeAccountEmail(parsedQuota || undefined),
+    saved.email,
+    existingLinkedEmail,
+  ]);
+  const rawAuthName = String(authData.name || authData.displayName || authData.display_name || authData.user?.name || '').trim();
+  const nonGenericAuthName = rawAuthName && !isGenericNativeLabel(rawAuthName) ? rawAuthName : '';
+  const nonGenericDiscoveredName = discoveredEmailInfo.displayName && !isGenericNativeLabel(discoveredEmailInfo.displayName)
+    ? discoveredEmailInfo.displayName
+    : '';
+  const nonGenericSavedName = saved.displayName && !isGenericNativeLabel(saved.displayName) ? saved.displayName : '';
+  const museName = nonGenericAuthName || nonGenericDiscoveredName || (museEmail ? museEmail.split('@')[0] : '') || nonGenericSavedName || saved.displayName;
   let sessions = preserveMuseSessionPresentation(listedSessions || saved.sessions || [], saved.sessions);
   if (!sessions.length) {
     try {
@@ -1182,4 +1200,204 @@ export async function saveCrossSpaceMuseSessionId(accountId: string, sessionId: 
 
 export function nativeBindingForBot(bindings: NativeBinding[], botId: string): NativeBinding | undefined {
   return bindings.find(row => row.id === botId);
+}
+
+const MUSE_MAILBOX_EMAIL_RE = /@(?:[^@]*\.)?muse\.ai$/i;
+
+function pickDisplayNameFromPayload(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const obj = payload as Record<string, any>;
+  const root = obj.result && typeof obj.result === 'object' ? obj.result : obj.data && typeof obj.data === 'object' ? obj.data : obj;
+  const rows = Array.isArray(root) ? root : Array.isArray(root.owners) ? root.owners : Array.isArray(root.accounts) ? root.accounts : Array.isArray(root.candidates) ? root.candidates : [root];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as Record<string, any>;
+    for (const candidate of [rec.owner_name, rec.ownerName, rec.display_name, rec.displayName, rec.full_name, rec.fullName, rec.name]) {
+      if (typeof candidate !== 'string') continue;
+      const trimmed = candidate.trim();
+      if (trimmed && !isGenericNativeLabel(trimmed)) return trimmed;
+    }
+  }
+  return undefined;
+}
+
+export async function discoverMuseAccountEmail(
+  accountId: string,
+  opts: { authData?: Record<string, any>; quotaData?: Record<string, any>; hintEmail?: string } = {},
+): Promise<{ email?: string; displayName?: string }> {
+  const cleanId = (accountId || '').trim();
+  const seedCandidates: Array<string | undefined> = [
+    opts.hintEmail,
+    nativeAccountEmail(opts.authData),
+    nativeAccountEmail(opts.quotaData),
+  ];
+  let bestDisplayName = pickDisplayNameFromPayload(opts.authData);
+  const directPersonal = pickPreferredAccountEmail(seedCandidates, { allowMuseDomain: false });
+  if (directPersonal || !cleanId) {
+    const email = directPersonal || pickPreferredAccountEmail(seedCandidates);
+    return {
+      ...(email ? { email } : {}),
+      ...(bestDisplayName ? { displayName: bestDisplayName } : {}),
+    };
+  }
+
+  const { museNative, museJson } = await import('./museNative');
+  const daemonGet = (path: string) =>
+    typeof museNative.gatewayServiceRequest === 'function'
+      ? museNative.gatewayServiceRequest(cleanId, 'daemon', path, 'GET', null).catch(() => null)
+      : museNative.gatewayRequest(cleanId, path, 'GET', null).catch(() => null);
+
+  const [ownersRes, candidatesRes, mailboxRes, foaHttpRes, identityRes] = await Promise.all([
+    daemonGet('/api/email/owners'),
+    daemonGet('/api/email/owner-candidates'),
+    daemonGet('/api/email/mailbox'),
+    museNative.request(cleanId, '/api/foa/accounts', 'GET', null).catch(() => null),
+    museNative.gatewayRequest(cleanId, '/identity', 'GET', null).catch(() => null),
+  ]);
+
+  const responses: Array<{ status?: number; body?: string } | null> = [
+    ownersRes,
+    candidatesRes,
+    mailboxRes,
+    foaHttpRes,
+    identityRes,
+  ];
+  const foaOkEmail =
+    foaHttpRes && foaHttpRes.status >= 200 && foaHttpRes.status < 300
+      ? nativeAccountEmail(museJson(foaHttpRes.body))
+      : undefined;
+  if (!foaOkEmail) {
+    const foaGwRes = await museNative.gatewayRequest(cleanId, '/api/foa/accounts', 'GET', null).catch(() => null);
+    if (foaGwRes) responses.push(foaGwRes);
+  }
+
+  for (const res of responses) {
+    if (!res || typeof res.status !== 'number' || res.status < 200 || res.status >= 300 || !res.body) continue;
+    const parsed = museJson(res.body);
+    const found = nativeAccountEmail(parsed);
+    if (found) seedCandidates.push(found);
+    if (!bestDisplayName) bestDisplayName = pickDisplayNameFromPayload(parsed);
+  }
+
+  const email = pickPreferredAccountEmail(seedCandidates);
+  return {
+    ...(email ? { email } : {}),
+    ...(bestDisplayName ? { displayName: bestDisplayName } : {}),
+  };
+}
+
+const museEmailBackfills = new Map<string, Promise<string | undefined>>();
+
+export async function backfillMuseAccountEmail(accountId: string): Promise<string | undefined> {
+  const cleanId = (accountId || '').trim();
+  if (!cleanId) return undefined;
+  const pending = museEmailBackfills.get(cleanId);
+  if (pending) return pending;
+
+  const task = (async (): Promise<string | undefined> => {
+    const accounts = await readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+    const saved = accounts.find(row => row.accountId === cleanId);
+    if (!saved || saved.signedOut) return saved?.email;
+    const hasPersonalEmail = Boolean(saved.email && !MUSE_MAILBOX_EMAIL_RE.test(saved.email));
+    if (hasPersonalEmail && !isGenericNativeLabel(saved.displayName || '')) {
+      return saved.email;
+    }
+
+    const discovered = await discoverMuseAccountEmail(cleanId, { hintEmail: saved.email }).catch(() => ({ email: undefined, displayName: undefined }));
+    const nextEmail = pickPreferredAccountEmail([discovered.email, saved.email]);
+    const shouldUpgradeDisplayName = isGenericNativeLabel(saved.displayName || '');
+    const candidateName = (discovered.displayName && !isGenericNativeLabel(discovered.displayName) ? discovered.displayName : '')
+      || (nextEmail ? nextEmail.split('@')[0] : '');
+    const nextDisplayName = shouldUpgradeDisplayName && candidateName ? candidateName : saved.displayName;
+    if (!nextEmail && nextDisplayName === saved.displayName) return saved.email;
+    if (nextEmail === saved.email && nextDisplayName === saved.displayName) return saved.email;
+
+    await serializeBindingMutation(async () => {
+      const latest = await readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+      const target = latest.find(row => row.accountId === cleanId);
+      if (!target || target.signedOut) return;
+      const updated: NativeAccountSnapshot = {
+        ...target,
+        ...(nextEmail ? { email: nextEmail } : {}),
+        ...(nextDisplayName ? { displayName: nextDisplayName } : {}),
+      };
+      await SecureStore.setItemAsync(
+        MUSE_ACCOUNTS_KEY,
+        JSON.stringify([...latest.filter(row => row.accountId !== cleanId), updated]),
+      );
+      const active = await readJson<NativeAccountSnapshot | null>(MUSE_KEY, null);
+      if (active?.accountId === cleanId) {
+        await SecureStore.setItemAsync(MUSE_KEY, JSON.stringify(updated));
+      }
+    });
+    await updateNativeBindingsForAccount('muse', cleanId, {
+      ...(nextEmail ? { accountEmail: nextEmail } : {}),
+      ...(shouldUpgradeDisplayName && candidateName ? { accountName: candidateName } : {}),
+    });
+    return nextEmail || saved.email;
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      museEmailBackfills.delete(cleanId);
+    });
+
+  museEmailBackfills.set(cleanId, task);
+  return task;
+}
+
+export async function updateNativeAccountNote(
+  provider: NativeProvider,
+  accountId: string,
+  rawNote: string,
+): Promise<{ note?: string; email?: string }> {
+  const cleanId = (accountId || '').trim();
+  if (!cleanId) return {};
+  const trimmed = (rawNote || '').trim();
+  const noteIsEmail = Boolean(trimmed && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed));
+  const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
+  const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
+
+  let persistedEmail: string | undefined;
+  let upgradedDisplayName: string | undefined;
+
+  await serializeBindingMutation(async () => {
+    const accounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
+    const target = accounts.find(row => row.accountId === cleanId);
+    if (!target) return;
+    const nextEmail = noteIsEmail ? trimmed : target.email;
+    persistedEmail = nextEmail;
+    let nextDisplayName = target.displayName;
+    if (trimmed && isGenericNativeLabel(target.displayName || '')) {
+      nextDisplayName = noteIsEmail ? trimmed.split('@')[0] : trimmed;
+      upgradedDisplayName = nextDisplayName;
+    }
+    const updated: NativeAccountSnapshot = {
+      ...target,
+      note: trimmed || undefined,
+      email: nextEmail,
+      displayName: nextDisplayName,
+    };
+    if (!trimmed) {
+      delete updated.note;
+    }
+    await SecureStore.setItemAsync(
+      accountKey,
+      JSON.stringify([...accounts.filter(row => row.accountId !== cleanId), updated]),
+    );
+    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
+    if (active?.accountId === cleanId) {
+      await SecureStore.setItemAsync(activeKey, JSON.stringify(updated));
+    }
+  });
+
+  if (persistedEmail || upgradedDisplayName) {
+    await updateNativeBindingsForAccount(provider, cleanId, {
+      ...(persistedEmail ? { accountEmail: persistedEmail } : {}),
+      ...(upgradedDisplayName ? { accountName: upgradedDisplayName } : {}),
+    });
+  }
+  return {
+    ...(trimmed ? { note: trimmed } : {}),
+    ...(persistedEmail ? { email: persistedEmail } : {}),
+  };
 }

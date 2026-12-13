@@ -99,18 +99,20 @@ export function ConversationsScreen() {
 
   useEffect(() => {
     void hydrateDrafts();
-    setDraftsByThread(getAllDrafts());
-    return subscribeDrafts(() => setDraftsByThread(getAllDrafts()));
   }, []);
 
   useEffect(() => {
     if (!focused) return;
     setDraftsByThread(getAllDrafts());
+    const unsubDrafts = subscribeDrafts(() => setDraftsByThread(getAllDrafts()));
     let active = true;
     void readCollapsedSections().then(saved => {
       if (active) setCollapsed(saved);
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      unsubDrafts();
+    };
   }, [focused]);
 
   useEffect(() => {

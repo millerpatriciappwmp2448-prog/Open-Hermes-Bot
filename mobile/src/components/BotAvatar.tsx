@@ -394,6 +394,7 @@ export function BotAvatar({
   active = false,
   ringColor,
   reactionKey = 0,
+  surface = 'auto',
 }: {
   shape?: BloubShape;
   color?: string;
@@ -405,6 +406,7 @@ export function BotAvatar({
   active?: boolean;
   ringColor?: string;
   reactionKey?: number;
+  surface?: 'auto' | 'dark' | 'light';
 }) {
   if (avatarStyle === 'muse-live' && provider === 'muse') {
     const museAnimated = animated ?? size >= 22;
@@ -415,6 +417,7 @@ export function BotAvatar({
         animated={museAnimated}
         active={active}
         ringColor={ringColor}
+        surface={surface}
       />
     );
   }

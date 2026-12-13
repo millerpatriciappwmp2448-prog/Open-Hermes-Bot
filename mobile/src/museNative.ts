@@ -10,6 +10,26 @@ export { museEventName, museEventText, museEventArtifacts, museEventPayload, mus
 type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
 type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };
 
+export type MuseAccountAvatarPayload = {
+  accountId?: string;
+  resolved?: boolean;
+  name?: string;
+  emoji?: string;
+  accentColor?: string;
+  videoUri?: string;
+  imageUri?: string;
+  darkImageUri?: string;
+  darkVideoUri?: string;
+  workingVideoUri?: string;
+  darkWorkingVideoUri?: string;
+  hasCustomAvatar?: boolean;
+  activeAvatarId?: string;
+  selectedAvatarStem?: string;
+  switchingTo?: string;
+  waitingFor?: string[];
+  updatedAt?: number;
+};
+
 type MuseModule = {
   request(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   currentRequest(path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
@@ -28,7 +48,9 @@ type MuseModule = {
   gatewayStream(accountId: string, path: string, method: string, body: string | null, requestId: string): Promise<{ status: number; body: string }>;
   sendCloudBrowserText?: (taskId: string, text: string) => Promise<boolean>;
   sendCloudBrowserKey?: (taskId: string, keysym: number) => Promise<boolean>;
-  resolveAccountAvatar(accountId: string, forceRefresh?: boolean): Promise<{ accountId?: string; resolved?: boolean; name?: string; emoji?: string; accentColor?: string; videoUri?: string; imageUri?: string; darkImageUri?: string; darkVideoUri?: string; workingVideoUri?: string; darkWorkingVideoUri?: string; hasCustomAvatar?: boolean; updatedAt?: number }>;
+  resolveAccountAvatar(accountId: string, forceRefresh?: boolean): Promise<MuseAccountAvatarPayload>;
+  listAccountAvatars(accountId: string): Promise<{ accountId?: string; activeAvatarId?: string; selectedAvatarStem?: string; switchingTo?: string; waitingFor?: string[]; items?: { stem: string; label?: string; imageUri?: string; videoPath?: string; hasVideo?: boolean; isActive?: boolean; isSelected?: boolean; modifiedAt?: number }[] }>;
+  setAccountAvatarOverride(accountId: string, stem: string): Promise<MuseAccountAvatarPayload>;
   prepareVoiceAudio?: (mode: 'playback' | 'record' | 'idle', loudspeaker: boolean) => Promise<void>;
   speakVoice?: (utteranceId: string, text: string, language: string, rate: number, pitch: number, loudspeaker: boolean) => Promise<void>;
   speakMuseCloudVoice?: (accountId: string, utteranceId: string, text: string, voiceId?: string | null, loudspeaker?: boolean) => Promise<boolean>;
@@ -61,6 +83,8 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   sendCloudBrowserText: async () => false,
   sendCloudBrowserKey: async () => false,
   resolveAccountAvatar: async () => ({ hasCustomAvatar: false }),
+  listAccountAvatars: async () => ({ items: [] }),
+  setAccountAvatarOverride: async () => ({ hasCustomAvatar: false }),
   prepareVoiceAudio: async () => undefined,
   speakVoice: async () => undefined,
   speakMuseCloudVoice: async () => false,
@@ -2835,3 +2859,65 @@ export async function listMuseCredentials(
     return [{ name, domains }];
   });
 }
+
+export interface MuseAccountAvatarOption {
+  stem: string;
+  label: string;
+  imageUri?: string;
+  videoPath?: string;
+  hasVideo: boolean;
+  isActive: boolean;
+  isSelected: boolean;
+  modifiedAt?: number;
+}
+
+export interface MuseAccountAvatarGallery {
+  accountId: string;
+  activeAvatarId?: string;
+  selectedAvatarStem?: string;
+  switchingTo?: string;
+  waitingFor?: string[];
+  items: MuseAccountAvatarOption[];
+}
+
+export async function listMuseAccountAvatars(accountId: string): Promise<MuseAccountAvatarGallery> {
+  const cleanId = (accountId || '').trim();
+  if (!cleanId) return { accountId: '', items: [] };
+  const raw = await museNative.listAccountAvatars(cleanId);
+  const rawItems = Array.isArray(raw?.items) ? raw.items : [];
+  const items: MuseAccountAvatarOption[] = rawItems.flatMap((row) => {
+    const stem = String(row?.stem || '').trim();
+    if (!stem) return [];
+    const imageUri = typeof row?.imageUri === 'string' && row.imageUri.trim() ? row.imageUri.trim() : undefined;
+    const videoPath = typeof row?.videoPath === 'string' && row.videoPath.trim() ? row.videoPath.trim() : undefined;
+    return [{
+      stem,
+      label: String(row?.label || stem).trim() || stem,
+      imageUri,
+      videoPath,
+      hasVideo: Boolean(row?.hasVideo),
+      isActive: Boolean(row?.isActive),
+      isSelected: Boolean(row?.isSelected),
+      modifiedAt: typeof row?.modifiedAt === 'number' && Number.isFinite(row.modifiedAt) ? row.modifiedAt : undefined,
+    }];
+  });
+  return {
+    accountId: String(raw?.accountId || cleanId),
+    activeAvatarId: typeof raw?.activeAvatarId === 'string' && raw.activeAvatarId.trim() ? raw.activeAvatarId.trim() : undefined,
+    selectedAvatarStem: typeof raw?.selectedAvatarStem === 'string' && raw.selectedAvatarStem.trim() ? raw.selectedAvatarStem.trim() : undefined,
+    switchingTo: typeof raw?.switchingTo === 'string' && raw.switchingTo.trim() ? raw.switchingTo.trim() : undefined,
+    waitingFor: Array.isArray(raw?.waitingFor) ? raw.waitingFor.map((w) => String(w || '').trim()).filter(Boolean) : undefined,
+    items,
+  };
+}
+
+export async function selectMuseAccountAvatar(
+  accountId: string,
+  stem: string,
+): Promise<MuseAccountAvatarPayload> {
+  const cleanId = (accountId || '').trim();
+  const cleanStem = (stem || '').trim();
+  if (!cleanId) return { hasCustomAvatar: false };
+  return await museNative.setAccountAvatarOverride(cleanId, cleanStem);
+}
+

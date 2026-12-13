@@ -9,6 +9,7 @@ const MAX_CACHED_MESSAGES_PER_THREAD = 50;
 export const KEEP_RECENT_THREADS_ON_CLEAN = 8;
 export const KEEP_RECENT_MESSAGES_ON_CLEAN = 20;
 let storageQueue: Promise<unknown> = Promise.resolve();
+let cachedSnapshot: HermesSnapshot | null = null;
 
 export type HermesSnapshot = {
   hostUrl: string;
@@ -49,9 +50,12 @@ export async function readHermesSnapshot(): Promise<HermesSnapshot> {
   const operation = storageQueue.then(async () => {
     try {
       const target = file();
-      if (!target.exists) return { ...EMPTY };
+      if (!target.exists) {
+        cachedSnapshot = null;
+        return { ...EMPTY };
+      }
       const value = JSON.parse(await target.text()) as Partial<HermesSnapshot>;
-      return {
+      const parsed: HermesSnapshot = {
         hostUrl: typeof value.hostUrl === 'string' ? value.hostUrl : '',
         bots: Array.isArray(value.bots) ? value.bots : [],
         threads: Array.isArray(value.threads) ? value.threads : [],
@@ -61,7 +65,10 @@ export async function readHermesSnapshot(): Promise<HermesSnapshot> {
         modelPicks: value.modelPicks && typeof value.modelPicks === 'object' ? value.modelPicks : {},
         chatPreferences: value.chatPreferences && typeof value.chatPreferences === 'object' ? value.chatPreferences : {},
       };
+      cachedSnapshot = parsed;
+      return parsed;
     } catch {
+      cachedSnapshot = null;
       return { ...EMPTY };
     }
   });
@@ -73,8 +80,12 @@ export async function writeHermesSnapshot(patch: Partial<HermesSnapshot>): Promi
   const operation = storageQueue.then(async () => {
     const destination = file();
     let previous: HermesSnapshot = { ...EMPTY };
-    try {
-      if (destination.exists) {
+    if (!destination.exists) {
+      cachedSnapshot = null;
+    } else if (cachedSnapshot) {
+      previous = cachedSnapshot;
+    } else {
+      try {
         const parsed = JSON.parse(await destination.text()) as Partial<HermesSnapshot>;
         previous = {
           hostUrl: typeof parsed.hostUrl === 'string' ? parsed.hostUrl : '',
@@ -86,9 +97,9 @@ export async function writeHermesSnapshot(patch: Partial<HermesSnapshot>): Promi
           modelPicks: parsed.modelPicks && typeof parsed.modelPicks === 'object' ? parsed.modelPicks : {},
           chatPreferences: parsed.chatPreferences && typeof parsed.chatPreferences === 'object' ? parsed.chatPreferences : {},
         };
+      } catch {
+        previous = { ...EMPTY };
       }
-    } catch {
-      previous = { ...EMPTY };
     }
     const next: HermesSnapshot = {
       ...previous,
@@ -98,12 +109,14 @@ export async function writeHermesSnapshot(patch: Partial<HermesSnapshot>): Promi
     const temporary = new File(Paths.document, `${FILE_NAME}.${Date.now()}.tmp`);
     await temporary.write(JSON.stringify(next));
     await temporary.move(destination, { overwrite: true });
+    cachedSnapshot = next;
   });
   storageQueue = operation.catch(() => undefined);
   await operation;
 }
 
 export async function clearHermesHostSnapshot(): Promise<void> {
+  cachedSnapshot = null;
   const previous = await readHermesSnapshot();
   await writeHermesSnapshot({
     hostUrl: '',

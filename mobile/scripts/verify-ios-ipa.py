@@ -294,8 +294,14 @@ def verify(path):
             raise ValueError('Missing bundled JavaScript')
         binaries = []
         images = {}
+        default_avatar_videos = []
         for item in archive.infolist():
             if item.is_dir() or not item.filename.startswith(root):
+                continue
+            if item.filename.lower().endswith('/default-avatar.mp4'):
+                vid = archive.read(item)
+                if len(vid) >= 10_000 and b'ftyp' in vid[:64]:
+                    default_avatar_videos.append(item.filename)
                 continue
             with archive.open(item) as entry:
                 magic = entry.read(4)
@@ -304,6 +310,8 @@ def verify(path):
                 data = archive.read(item)
                 binaries.append(inspect_macho(data, item.filename))
                 images[item.filename] = data
+        if not default_avatar_videos:
+            raise ValueError('Missing bundled HermesMuse default-avatar.mp4 video asset')
         bundled_imports_checked = check_bundled_framework_imports(images)
         if not any(item['path'] == main and item['mach_o_type'] == 2
                    for item in binaries):
@@ -327,6 +335,8 @@ def verify(path):
             'microphone_permission': microphone_permission,
             'speech_permission': speech_permission,
             'javascript_bundled': True,
+            'muse_default_avatar_bundled': True,
+            'muse_default_avatar_path': default_avatar_videos[0],
             'ios17_libcxx_imports_checked': True,
             'bundled_framework_imports_checked': bundled_imports_checked,
             'binaries': binaries,

@@ -30,6 +30,8 @@ public final class HermesCueModule: Module {
   private var socketSessions: [ObjectIdentifier: String] = [:]
   private var socketTokens: [ObjectIdentifier: String] = [:]
   private var socketReady: Set<String> = []
+  private var cookieCache: [String: (cookies: [HTTPCookie], fetchedAt: Date)] = [:]
+  private var lastSavedCookieSignature: [String: String] = [:]
   private var foregroundObserver: NSObjectProtocol?
   private let networkWatcher = HermesNetworkPathWatcher(label: "hermes.cue.network.path")
   deinit {
@@ -206,6 +208,7 @@ public final class HermesCueModule: Module {
         }
         guard !cookies.isEmpty else { throw self.error("No Cue website session found. Sign in first.", code: 401) }
         try self.saveCookieHeader(accountId: accountId, cookies: cookies, staged: true)
+        self.invalidateCookieCache(storeId: storeId, accountId: accountId)
         await self.cookieMutationGate.release()
       } catch {
         await self.cookieMutationGate.release()
@@ -228,6 +231,7 @@ public final class HermesCueModule: Module {
         let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
         try self.saveCookieData(accountId: accountId, value: staged, staged: false)
         self.deleteCookieHeader(accountId: accountId, staged: true)
+        self.invalidateCookieCache(storeId: storeId, accountId: accountId)
         self.lock.withLock {
           self.activeLoginStoreId = storeId
           self.activeAccountId = accountId
@@ -456,6 +460,7 @@ public final class HermesCueModule: Module {
       for cookie in cookiesToSet {
         await self.setCookie(cookie, storeId: storeId)
       }
+      self.invalidateCookieCache(storeId: storeId)
       await self.cookieMutationGate.release()
     }
 
@@ -561,6 +566,7 @@ public final class HermesCueModule: Module {
 
     AsyncFunction("signOut") { (accountId: String, storeId: String?) async -> Void in
       self.stopSockets(for: accountId)
+      self.invalidateCookieCache(storeId: storeId, accountId: accountId)
       await self.cookieMutationGate.acquire()
       self.lock.withLock {
         if let storeId { self.directSessionTokens.removeValue(forKey: storeId) }
@@ -623,12 +629,27 @@ public final class HermesCueModule: Module {
         let nested = (parsedErr?["error"] as? [String: Any])?["message"] as? String ?? parsedErr?["message"] as? String
         throw self.error(nested ?? (rawBody.isEmpty ? "Cue voice call start failed (HTTP \(status))" : rawBody), code: status > 0 ? status : 500)
       }
-      guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-            let livekitUrl = json["livekitUrl"] as? String, !livekitUrl.isEmpty,
-            let participantToken = json["participantToken"] as? String, !participantToken.isEmpty else {
+      guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
         throw self.error("Cue server did not return LiveKit call credentials.", code: 502)
       }
-      let callId = (json["callId"] as? String) ?? ""
+      let dicts = [json, json["data"] as? [String: Any], json["result"] as? [String: Any]].compactMap { $0 }
+      func pickString(_ keys: [String]) -> String {
+        for dict in dicts {
+          for key in keys {
+            if let val = dict[key] as? String {
+              let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+              if !trimmed.isEmpty { return trimmed }
+            }
+          }
+        }
+        return ""
+      }
+      let livekitUrl = pickString(["livekitUrl", "livekit_url", "wsUrl", "ws_url", "url"])
+      let participantToken = pickString(["participantToken", "participant_token", "token", "accessToken", "access_token", "roomToken", "room_token"])
+      guard !livekitUrl.isEmpty, !participantToken.isEmpty else {
+        throw self.error("Cue server did not return LiveKit call credentials.", code: 502)
+      }
+      let callId = pickString(["callId", "call_id", "id"])
       let storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanAccountId))
       _ = await MainActor.run {
         Task { @MainActor in
@@ -769,6 +790,7 @@ public final class HermesCueModule: Module {
   }
 
   private func setCookie(_ cookie: HTTPCookie, storeId: String) async {
+    invalidateCookieCache(storeId: storeId)
     await setCookieOnMainActor(cookie, storeId: storeId)
   }
 
@@ -781,6 +803,7 @@ public final class HermesCueModule: Module {
   }
 
   private func deleteCookie(_ cookie: HTTPCookie, storeId: String) async {
+    invalidateCookieCache(storeId: storeId)
     await deleteCookieOnMainActor(cookie, storeId: storeId)
   }
 
@@ -942,11 +965,47 @@ public final class HermesCueModule: Module {
     return .inconclusive
   }
 
+  private func invalidateCookieCache(storeId: String? = nil, accountId: String? = nil) {
+    lock.withLock {
+      if let storeId, !storeId.isEmpty {
+        cookieCache.removeValue(forKey: storeId)
+      } else if storeId == nil {
+        cookieCache.removeAll()
+      }
+      if let accountId, !accountId.isEmpty {
+        lastSavedCookieSignature.removeValue(forKey: accountId)
+      }
+    }
+  }
+
+  private static func cookieSnapshotSignature(_ cookies: [HTTPCookie]) -> String {
+    cookies
+      .map { "\($0.name)|\($0.domain)|\($0.path)|\($0.value)" }
+      .sorted()
+      .joined(separator: "\n")
+  }
+
   private func accountCookieHeader(accountId: String, host: String, path: String) async -> String? {
     if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+      let now = Date()
+      let cached = lock.withLock { cookieCache[storeId] }
+      if let cached, now.timeIntervalSince(cached.fetchedAt) < 8,
+         !cached.cookies.isEmpty,
+         let header = Self.apiCookieHeader(cached.cookies, host: host, path: path) {
+        return header
+      }
       let values = await cookies(storeId: storeId)
       if !values.isEmpty, let header = Self.apiCookieHeader(values, host: host, path: path) {
-        try? saveCookieHeader(accountId: accountId, cookies: values)
+        let sig = Self.cookieSnapshotSignature(values)
+        let shouldSave = lock.withLock {
+          cookieCache[storeId] = (cookies: values, fetchedAt: Date())
+          let changed = lastSavedCookieSignature[accountId] != sig
+          if changed { lastSavedCookieSignature[accountId] = sig }
+          return changed
+        }
+        if shouldSave {
+          try? saveCookieHeader(accountId: accountId, cookies: values)
+        }
         return header
       }
     }
@@ -1056,6 +1115,7 @@ public final class HermesCueModule: Module {
     if let data = encoded, let value = String(data: data, encoding: .utf8), staged || nextHeader != nil || headerBefore == nil {
       try? saveCookieData(accountId: accountId, value: value, staged: staged)
     }
+    invalidateCookieCache(storeId: storeId, accountId: accountId)
     await cookieMutationGate.release()
   }
 
@@ -1096,6 +1156,7 @@ public final class HermesCueModule: Module {
 
   private func restoreCookieHeader(_ header: String, storeId: String? = nil, clearExisting: Bool = true) async {
     guard let selectedStoreId = storeId ?? currentLoginStore() else { return }
+    invalidateCookieCache(storeId: selectedStoreId)
     if clearExisting {
       for cookie in await cookies(storeId: selectedStoreId) {
         await deleteCookie(cookie, storeId: selectedStoreId)
@@ -1127,6 +1188,7 @@ public final class HermesCueModule: Module {
     let selectedId = storeId ?? currentLoginStore()
     guard selectedId != nil else { return }
     guard let selectedId else { return }
+    invalidateCookieCache(storeId: selectedId)
     for cookie in await cookies(storeId: selectedId) {
       await deleteCookie(cookie, storeId: selectedId)
     }
@@ -1290,6 +1352,9 @@ public final class HermesCueModule: Module {
     HermesKeychainVault.loadString(service: keychainKey(accountId, staged: staged), account: accountId)
   }
   private func deleteCookieHeader(accountId: String, staged: Bool = false) {
+    if !staged {
+      invalidateCookieCache(storeId: UserDefaults.standard.string(forKey: accountStoreKey(accountId)), accountId: accountId)
+    }
     HermesKeychainVault.delete(service: keychainKey(accountId, staged: staged), account: accountId)
   }
 

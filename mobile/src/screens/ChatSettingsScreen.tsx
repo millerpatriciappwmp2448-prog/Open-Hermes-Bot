@@ -357,7 +357,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                   color={bot?.color ?? C.green}
                   provider={nativeBinding?.provider}
                   accountId={nativeBinding?.accountId}
-                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || (nativeBinding?.provider === 'muse' ? 'muse-live' : undefined)}
                   size={66}
                   animated
                   reactionKey={avatarReaction}
@@ -485,7 +485,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                 <Text style={styles.label}>{t('账号会话')}</Text>
                 <View style={styles.nativeCard}>
                   <View style={styles.nativeTop}>
-                    {nativeBinding.provider === 'muse' && (bot?.avatarStyle || nativeBinding.avatarStyle) === 'muse-live' ? (
+                    {nativeBinding.provider === 'muse' && (bot?.avatarStyle || nativeBinding.avatarStyle) !== 'bloub' ? (
                       <BotAvatar
                         shape={bot?.shape}
                         color={bot?.color ?? '#2563eb'}
@@ -493,7 +493,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                         accountId={nativeBinding.accountId}
                         avatarStyle="muse-live"
                         size={40}
-                        animated={false}
+                        animated
                         ringColor={C.cardRaised}
                       />
                     ) : (

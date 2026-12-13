@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -386,21 +386,32 @@ function MathBlock({
   );
 }
 
-export function MarkdownMessage({
-  text,
-  users,
-  mine = false,
-  failed = false,
-  baseStyle,
-  onPreviewImage,
-}: {
+type MarkdownMessageProps = {
   text: string;
   users: Bot[];
   mine?: boolean;
   failed?: boolean;
   baseStyle: object;
   onPreviewImage?: (url: string, alt?: string) => void;
-}) {
+};
+
+function sameMarkdownUsers(prev: Bot[], next: Bot[]): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i].id !== next[i].id || prev[i].name !== next[i].name) return false;
+  }
+  return true;
+}
+
+export const MarkdownMessage = memo(function MarkdownMessage({
+  text,
+  users,
+  mine = false,
+  failed = false,
+  baseStyle,
+  onPreviewImage,
+}: MarkdownMessageProps) {
   const { styles, themeName } = useStyles();
   const userBubbleIsLight = themeName === 'dark';
   const mineTintBg = userBubbleIsLight ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.18)';
@@ -576,7 +587,14 @@ export function MarkdownMessage({
       })}
     </View>
   );
-}
+}, (prev, next) => (
+  prev.text === next.text
+  && prev.mine === next.mine
+  && prev.failed === next.failed
+  && prev.baseStyle === next.baseStyle
+  && prev.onPreviewImage === next.onPreviewImage
+  && sameMarkdownUsers(prev.users, next.users)
+));
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 const MATH_FONT = Platform.select({ ios: 'Georgia', default: 'serif' });

@@ -153,18 +153,74 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
       configuration.allowsInlineMediaPlayback = true
       configuration.mediaTypesRequiringUserActionForPlayback = []
-      if browserMode {
+      if browserMode || !voiceMode {
         configuration.userContentController.add(
-        HermesWeakScriptMessageHandler { [weak self] body in
-          guard let dict = body as? [String: Any],
-                let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
-          Task { @MainActor [weak self] in
-            self?.handleBrowserScriptData(data)
-          }
-        },
-        name: "museBrowserBridge"
-      )
+          HermesWeakScriptMessageHandler { [weak self] body in
+            guard let dict = body as? [String: Any],
+                  let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+            Task { @MainActor [weak self] in
+              self?.handleBrowserScriptData(data)
+            }
+          },
+          name: "museBrowserBridge"
+        )
         browserScriptRegistered = true
+        if !browserMode && !voiceMode {
+          let emailCaptureSource = """
+          (function(){
+            var lastReported = '';
+            var re = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+            function report(raw){
+              var v = String(raw || '').trim();
+              if (!v || v.length > 160 || !re.test(v)) return;
+              if (v === lastReported) return;
+              lastReported = v;
+              try {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.museBrowserBridge) {
+                  window.webkit.messageHandlers.museBrowserBridge.postMessage({ type: 'login_email', email: v });
+                }
+              } catch (_) {}
+            }
+            function isEmailInput(el){
+              if (!el || !el.tagName) return false;
+              var tag = el.tagName.toUpperCase();
+              if (tag !== 'INPUT') return false;
+              var t = String(el.type || '').toLowerCase();
+              if (t === 'password' || t === 'hidden') return false;
+              if (t === 'email') return true;
+              var hints = [el.name, el.id, el.autocomplete, el.getAttribute('placeholder'), el.getAttribute('aria-label')].join(' ').toLowerCase();
+              return /email|mail|user|account|login|identifier/.test(hints);
+            }
+            function scanTarget(el){
+              if (isEmailInput(el)) report(el.value);
+            }
+            document.addEventListener('input', function(e){ scanTarget(e.target); }, true);
+            document.addEventListener('change', function(e){ scanTarget(e.target); }, true);
+            document.addEventListener('blur', function(e){ scanTarget(e.target); }, true);
+            document.addEventListener('submit', function(e){
+              var form = e.target;
+              if (!form || !form.querySelectorAll) return;
+              var inputs = form.querySelectorAll('input');
+              for (var i = 0; i < inputs.length; i++) scanTarget(inputs[i]);
+            }, true);
+            document.addEventListener('click', function(e){
+              var node = e.target;
+              for (var depth = 0; node && depth < 5; depth++, node = node.parentElement) {
+                var tag = String(node.tagName || '').toUpperCase();
+                if (tag === 'INPUT' || tag === 'TEXTAREA') break;
+                var txt = String(node.innerText || '').trim();
+                if (txt.length > 0 && txt.length < 180) {
+                  var m = txt.match(/[^\\s@]+@[^\\s@]+\\.[^\\s@]+/);
+                  if (m && m[0]) { report(m[0]); break; }
+                }
+              }
+            }, true);
+          })();
+          """
+          configuration.userContentController.addUserScript(
+            WKUserScript(source: emailCaptureSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+          )
+        }
       }
       let next = WKWebView(frame: bounds, configuration: configuration)
       if #available(iOS 16.4, *) { next.isInspectable = true }

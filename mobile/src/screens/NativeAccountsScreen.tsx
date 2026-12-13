@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Page } from '../components/Page';
@@ -14,6 +14,7 @@ import { nativeAccountHeadingInfo } from '../nativeAccountIdentity';
 import { useStore } from '../store';
 import { t, useTranslation } from '../i18n';
 import {
+  backfillMuseAccountEmail,
   canonicalNativeBindingId,
   ensureNativeBindingsForAccount,
   hasNativeSession,
@@ -26,6 +27,7 @@ import {
   readNativeBindings,
   signOutNativeAccountDirectoryItem,
   syncNativeAccountDirectoryItem,
+  updateNativeAccountNote,
   updateNativeBotPresentation,
   type NativeBinding,
   type NativeProvider,
@@ -84,6 +86,9 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const [syncingAccountKey, setSyncingAccountKey] = useState<string | null>(null);
   const [confirmSignOutKey, setConfirmSignOutKey] = useState<string | null>(null);
   const [accountStatusMessage, setAccountStatusMessage] = useState('');
+  const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
   const [draft, setDraft] = useState<BotDraft | null>(null);
   const [departmentOptions, setDepartmentOptions] = useState<string[]>([]);
   const [savingDraft, setSavingDraft] = useState(false);
@@ -106,6 +111,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const liveCodexScope = useRef<typeof codexScope | null>(null);
   const codexChatsPending = useRef<symbol | null>(null);
   const codexStatusPending = useRef<symbol | null>(null);
+  const museEmailBackfillAttemptedRef = useRef<Set<string>>(new Set());
+  const hasLoadedOnceRef = useRef(false);
 
   const surface = C.cardRaised;
   const activePillBg = isDark ? '#f3f4f6' : '#111315';
@@ -124,7 +131,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     : { shadowColor: '#0f172a', shadowOpacity: 0.035, shadowRadius: 6, shadowOffset: { width: 0, height: 1 } };
 
   const refresh = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedOnceRef.current) setLoading(true);
     try {
       const [directory, savedProxy] = await Promise.all([
         readNativeAccountDirectory(),
@@ -134,6 +141,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       setProxyConfig(savedProxy);
       setProxyScheme(savedProxy.scheme);
       setProxyInput(savedProxy.host ? formatNativeProxyAddress(savedProxy) : '');
+      hasLoadedOnceRef.current = true;
     } finally {
       setLoading(false);
     }
@@ -142,6 +150,27 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   useEffect(() => {
     if (focused) void refresh();
   }, [focused, refresh]);
+
+  useEffect(() => {
+    if (!focused || Platform.OS !== 'ios' || !accounts.length) return;
+    const missing = accounts.filter(row =>
+      row.provider === 'muse'
+      && isNativeAccountConnected(row)
+      && !row.email
+      && !row.linkedBots?.some(b => b.accountEmail)
+      && !museEmailBackfillAttemptedRef.current.has(row.accountId),
+    );
+    if (!missing.length) return;
+    let active = true;
+    missing.forEach(row => museEmailBackfillAttemptedRef.current.add(row.accountId));
+    void Promise.all(missing.map(row => backfillMuseAccountEmail(row.accountId).catch(() => undefined)))
+      .then(results => {
+        if (active && results.some(Boolean)) {
+          void readNativeAccountDirectory().then(setAccounts).catch(() => undefined);
+        }
+      });
+    return () => { active = false; };
+  }, [accounts, focused]);
 
   const refreshCodexChats = useCallback(async (cursor?: string) => {
     if (!codexScope.active || liveCodexScope.current !== codexScope || codexChatsPending.current || typeof loadCodexChats !== 'function') return;
@@ -235,6 +264,19 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       });
     }
   };
+
+  const saveAccountNote = useCallback((provider: NativeProvider, accountId: string) => {
+    if (savingNote) return;
+    setSavingNote(true);
+    void updateNativeAccountNote(provider, accountId, noteDraft)
+      .then(async () => {
+        await reloadNativeBindings();
+        setAccounts(await readNativeAccountDirectory());
+        setEditingNoteKey(null);
+        setNoteDraft('');
+      })
+      .finally(() => setSavingNote(false));
+  }, [noteDraft, reloadNativeBindings, savingNote]);
 
   const findExistingBotForDraft = useCallback((candidate: Pick<BotDraft, 'provider' | 'accountId' | 'binding'>) => {
     return bots.find(row =>
@@ -890,7 +932,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const primaryBinding = linkedBindings.find(hasNativeSession) || linkedBindings[0];
             const primaryBot = primaryBinding
               ? (bots.find(row => row.id === primaryBinding.id) || bots.find(row => row.nativeBinding?.provider === provider && row.nativeBinding.accountId === account.accountId))
-              : (account.botId ? bots.find(row => row.id === account.botId) : undefined);
+              : ((account.botId ? bots.find(row => row.id === account.botId) : undefined)
+                || bots.find(row => row.nativeBinding?.provider === provider && row.nativeBinding.accountId === account.accountId));
             const binding = primaryBot?.nativeBinding || primaryBinding;
             const bindingId = primaryBot?.id || binding?.id;
             const canOpenBot = Boolean(binding && bindingId && hasNativeSession(binding));
@@ -898,7 +941,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const canCreateBot = targets.length > 0 || (provider === 'muse' && connected);
             const busyRow = creatingAccountId === rowKey || syncingAccountKey === rowKey;
             const confirmingSignOut = confirmSignOutKey === rowKey;
-            const accountEmail = account.email || linkedBindings.find(row => row.accountEmail)?.accountEmail || '';
+            const accountEmail = account.email || primaryBot?.nativeBinding?.accountEmail || linkedBindings.find(row => row.accountEmail)?.accountEmail || '';
             const genericName = !account.displayName || account.displayName === 'Cue' || account.displayName === 'Muse' || (accountEmail && account.displayName === accountEmail);
             const baseTitle = !genericName
               ? account.displayName
@@ -959,6 +1002,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const headingInfo = nativeAccountHeadingInfo({
               provider,
               email: accountEmail,
+              note: account.note,
               displayName: account.displayName,
               accountName: binding?.accountName,
               botName: primaryBot?.name || binding?.name,
@@ -1027,28 +1071,120 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         ) : null}
                       </View>
                     </Pressable>
-                    {busyRow ? (
-                      <ActivityIndicator size="small" color={bluePillInk} />
-                    ) : canOpenBot && !hasBotRow ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('打开 Bot')}
-                        onPress={() => navigation.navigate('Chat', { threadId: `bot:${bindingId}` })}
-                        style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
-                      >
-                        <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('打开 Bot')}</Text>
-                      </Pressable>
-                    ) : !canOpenBot && canCreateBot ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('为 {0} 创建 Bot', { '0': account.displayName || label })}
-                        onPress={() => void openBot(provider, account)}
-                        style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
-                      >
-                        <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('为 {0} 创建 Bot', { '0': account.displayName || label })}</Text>
-                      </Pressable>
-                    ) : null}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      {!busyRow ? (
+                        <Pressable
+                          testID={`native-account-note-btn-${provider}-${account.accountId}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('备注')}
+                          onPress={() => {
+                            if (editingNoteKey === rowKey) {
+                              setEditingNoteKey(null);
+                              setNoteDraft('');
+                            } else {
+                              setEditingNoteKey(rowKey);
+                              setNoteDraft(account.note || accountEmail || '');
+                            }
+                          }}
+                          style={({ pressed }) => ({
+                            paddingHorizontal: 8,
+                            paddingVertical: 4.5,
+                            borderRadius: 999,
+                            backgroundColor: editingNoteKey === rowKey ? bluePillBg : subtlePillBg,
+                            opacity: pressed ? 0.72 : 1,
+                          })}
+                        >
+                          <Text style={{ color: editingNoteKey === rowKey ? bluePillInk : C.text2, fontSize: 11, fontWeight: '600' }}>
+                            {t('备注')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {busyRow ? (
+                        <ActivityIndicator size="small" color={bluePillInk} />
+                      ) : canOpenBot && !hasBotRow ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('打开 Bot')}
+                          onPress={() => navigation.navigate('Chat', { threadId: `bot:${bindingId}` })}
+                          style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                        >
+                          <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('打开 Bot')}</Text>
+                        </Pressable>
+                      ) : !canOpenBot && canCreateBot ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('为 {0} 创建 Bot', { '0': account.displayName || label })}
+                          onPress={() => void openBot(provider, account)}
+                          style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
+                        >
+                          <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('为 {0} 创建 Bot', { '0': account.displayName || label })}</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   </View>
+
+                  {editingNoteKey === rowKey ? (
+                    <View
+                      testID={`native-account-note-editor-${provider}-${account.accountId}`}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, borderRadius: 12, backgroundColor: subtlePillBg }}
+                    >
+                      <TextInput
+                        testID={`native-account-note-input-${provider}-${account.accountId}`}
+                        value={noteDraft}
+                        onChangeText={setNoteDraft}
+                        placeholder={t('输入邮箱或备注（如 moon）')}
+                        placeholderTextColor={C.text2}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!savingNote}
+                        returnKeyType="done"
+                        onSubmitEditing={() => saveAccountNote(provider, account.accountId)}
+                        style={{
+                          flex: 1,
+                          minHeight: 32,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 9,
+                          backgroundColor: surface,
+                          borderWidth: 1,
+                          borderColor: C.line,
+                          color: C.text,
+                          fontSize: 12,
+                        }}
+                      />
+                      <Pressable
+                        testID={`native-account-note-save-${provider}-${account.accountId}`}
+                        accessibilityRole="button"
+                        disabled={savingNote}
+                        onPress={() => saveAccountNote(provider, account.accountId)}
+                        style={({ pressed }) => ({
+                          paddingHorizontal: 10,
+                          paddingVertical: 6.5,
+                          borderRadius: 9,
+                          backgroundColor: bluePillBg,
+                          opacity: savingNote ? 0.55 : pressed ? 0.72 : 1,
+                        })}
+                      >
+                        <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('保存')}</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={savingNote}
+                        onPress={() => { setEditingNoteKey(null); setNoteDraft(''); }}
+                        style={({ pressed }) => ({
+                          paddingHorizontal: 8,
+                          paddingVertical: 6.5,
+                          borderRadius: 9,
+                          backgroundColor: surface,
+                          borderWidth: 1,
+                          borderColor: C.line,
+                          opacity: pressed ? 0.72 : 1,
+                        })}
+                      >
+                        <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t('取消')}</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
 
                   {creatingAccountId === rowKey && creatingHint ? (
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11, paddingVertical: 8, borderRadius: 12, backgroundColor: bluePillBg }}>

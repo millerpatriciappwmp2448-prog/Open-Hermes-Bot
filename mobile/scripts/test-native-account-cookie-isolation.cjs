@@ -314,7 +314,7 @@ assert.doesNotMatch(accountsScreen, /复制 Quantumult X|复制 Clash \/ Stash �
 assert.match(accountsScreen, /testID=\{`cue-account-bots-\$\{account\.accountId\}`\}/, 'Account Management displays every Cue Agent/Bot under its Cue account');
 assert.doesNotMatch(conversationsScreen, /PlatformIconTile/, 'Home screen keeps its original Bloub conversation list instead of Account Management cards');
 assert.match(storeSrc, /Pre-warm Cue Socket\.IO connection[\s\S]*?Pre-warm Muse subscription/, 'Chat history loader pre-warms native Cue and Muse connections');
-assert.match(storeSrc, /const settleDelay = name === 'agent\.status'[\s\S]*?450[\s\S]*?1500/, 'Muse replies settle cleanly after ensuring output completion');
+assert.match(storeSrc, /const settleDelay = name === 'agent\.status'[\s\S]*?180[\s\S]*?650/, 'Muse replies settle cleanly after ensuring output completion');
 
 const Module = require('node:module');
 const origLoad = Module._load;

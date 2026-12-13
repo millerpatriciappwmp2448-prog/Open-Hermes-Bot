@@ -3,8 +3,11 @@
 import importlib.util
 import os
 import pathlib
+import plistlib
 import struct
+import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
@@ -177,6 +180,50 @@ class SourceTraceabilityTest(unittest.TestCase):
             trace = verifier.source_traceability()
             self.assertEqual(trace['git_sha'], 'cafebabe5678')
             self.assertEqual(trace['git_branch'], 'release-branch')
+
+
+class VerifyIpaAssetsTest(unittest.TestCase):
+    def _write_synthetic_ipa(self, ipa_path: pathlib.Path, *, include_default_avatar: bool):
+        main_bin = bytearray(macho('/usr/lib/libc++.1.dylib', '___cxa_throw', defined=True))
+        # macho() builds MH_DYLIB (6); flip mach_o_type to MH_EXECUTE (2) for the main app binary.
+        struct.pack_into('<I', main_bin, 12, 2)
+        info = plistlib.dumps({
+            'CFBundleIdentifier': 'com.hermesbot.mobile',
+            'CFBundleShortVersionString': '1.0.0',
+            'CFBundleVersion': '64',
+            'MinimumOSVersion': '17.0',
+            'CFBundleSupportedPlatforms': ['iPhoneOS'],
+            'UIUserInterfaceStyle': 'Automatic',
+            'CFBundleExecutable': 'HermesBot',
+            'NSPhotoLibraryUsageDescription': 'Photo access',
+            'NSCameraUsageDescription': 'Camera access',
+            'NSMicrophoneUsageDescription': 'Microphone access',
+            'NSSpeechRecognitionUsageDescription': 'Speech recognition access',
+        })
+        with zipfile.ZipFile(ipa_path, 'w') as zf:
+            zf.writestr('Payload/HermesBot.app/Info.plist', info)
+            zf.writestr('Payload/HermesBot.app/HermesBot', bytes(main_bin))
+            zf.writestr('Payload/HermesBot.app/main.jsbundle', b'console.log("hermes");')
+            if include_default_avatar:
+                zf.writestr(
+                    'Payload/HermesBot.app/Frameworks/HermesMuse.framework/HermesMuseResources.bundle/default-avatar.mp4',
+                    b'\x00\x00\x00\x18ftypmp42' + b'\x00' * 12000,
+                )
+
+    def test_verify_accepts_ipa_with_bundled_muse_default_avatar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ipa = pathlib.Path(tmp) / 'ok.ipa'
+            self._write_synthetic_ipa(ipa, include_default_avatar=True)
+            report = verifier.verify(ipa)
+            self.assertEqual(report['muse_default_avatar_bundled'], True)
+            self.assertIn('default-avatar.mp4', report['muse_default_avatar_path'])
+
+    def test_verify_rejects_ipa_missing_muse_default_avatar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ipa = pathlib.Path(tmp) / 'missing.ipa'
+            self._write_synthetic_ipa(ipa, include_default_avatar=False)
+            with self.assertRaisesRegex(ValueError, 'default-avatar\\.mp4'):
+                verifier.verify(ipa)
 
 
 if __name__ == '__main__':

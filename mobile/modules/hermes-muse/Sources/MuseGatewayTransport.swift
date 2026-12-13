@@ -41,6 +41,7 @@ actor MuseSubscriptionRegistry {
 
   private var entries: [String: Entry] = [:]
   private var generations: [String: Int] = [:]
+  private var identityTasks: [String: Task<Void, Never>] = [:]
 
   func existingGate(id: String, accountId: String) -> MuseAsyncGate? {
     guard let entry = entries[id], entry.accountId == accountId, !entry.task.isCancelled else { return nil }
@@ -60,6 +61,22 @@ actor MuseSubscriptionRegistry {
     entries[id] = Entry(accountId: accountId, generation: generation, task: task, readyGate: readyGate)
   }
 
+  func hasIdentityTask(forAccount accountId: String) -> Bool {
+    guard let existing = identityTasks[accountId] else { return false }
+    return !existing.isCancelled
+  }
+
+  func registerIdentityTask(forAccount accountId: String, task: Task<Void, Never>) {
+    identityTasks[accountId]?.cancel()
+    identityTasks[accountId] = task
+  }
+
+  func clearIdentityTaskIfSame(forAccount accountId: String, task: Task<Void, Never>) {
+    if identityTasks[accountId] == task {
+      identityTasks.removeValue(forKey: accountId)
+    }
+  }
+
   func clearIfGeneration(id: String, generation: Int) {
     if entries[id]?.generation == generation {
       entries.removeValue(forKey: id)
@@ -70,6 +87,10 @@ actor MuseSubscriptionRegistry {
     generations[id] = (generations[id] ?? 0) + 1
     guard let entry = entries.removeValue(forKey: id) else { return nil }
     entry.task.cancel()
+    let hasOther = entries.values.contains { $0.accountId == entry.accountId && !$0.task.isCancelled }
+    if !hasOther {
+      identityTasks.removeValue(forKey: entry.accountId)?.cancel()
+    }
     return entry.accountId
   }
 
@@ -79,6 +100,7 @@ actor MuseSubscriptionRegistry {
       generations[id] = (generations[id] ?? 0) + 1
       entries.removeValue(forKey: id)?.task.cancel()
     }
+    identityTasks.removeValue(forKey: accountId)?.cancel()
   }
 
   func removeAll() {
@@ -87,6 +109,10 @@ actor MuseSubscriptionRegistry {
       entry.task.cancel()
     }
     entries.removeAll()
+    for (_, task) in identityTasks {
+      task.cancel()
+    }
+    identityTasks.removeAll()
   }
 }
 
@@ -479,6 +505,7 @@ actor MusePersistentGateway {
       queryPairs.append("notary_token=\(Self.encodeQueryValue(ticket.notaryToken))")
     }
     queryPairs.append("app_id=hatch-web")
+    queryPairs.append("app_version=2")
     queryPairs.append("request_id=\(Self.encodeQueryValue(UUID().uuidString))")
     guard var components = URLComponents(url: socketUrl, resolvingAgainstBaseURL: false) else {
       throw MuseError(message: "Muse gateway URL is invalid")

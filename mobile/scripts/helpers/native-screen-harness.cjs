@@ -196,7 +196,7 @@ const modules = {
   '@react-navigation/native': { useIsFocused: () => focused, useNavigation: () => navigation },
   'react-native-svg': {
     __esModule: true, default: 'Svg',
-    ...Object.fromEntries(['Svg', 'Circle', 'Defs', 'G', 'LinearGradient', 'Mask', 'Path', 'Rect', 'Stop'].map((name) => [name, name])),
+    ...Object.fromEntries(['Svg', 'Circle', 'Defs', 'G', 'LinearGradient', 'Mask', 'Path', 'RadialGradient', 'Rect', 'Stop'].map((name) => [name, name])),
   },
   'expo-secure-store': {
     getItemAsync: async (key) => savedPreferences.get(key) ?? null,

@@ -1,5 +1,5 @@
 import { localeTag, t, useTranslation } from '../i18n';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Image,
@@ -122,6 +122,7 @@ export function ChatScreen({ route, navigation }: Props) {
     musePromptsForAccount,
     dismissMusePrompt,
     refreshMusePrompts,
+    activeCall,
     startVoiceCall,
   } = useStore();
 
@@ -162,6 +163,21 @@ export function ChatScreen({ route, navigation }: Props) {
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const scroll = useRef<ScrollViewInstance>(null);
   const nearBottomRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const handlePreviewImage = useCallback((url: string, alt?: string) => {
+    setPreviewImage({ url, title: alt || t('图片预览') });
+  }, []);
+  const threadByBotIdMap = useMemo(
+    () => new Map((threads || []).filter(entry => entry.kind === 'bot' && entry.botId).map(entry => [entry.botId!, entry])),
+    [threads],
+  );
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     const show = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboardVisible(true));
@@ -198,10 +214,10 @@ export function ChatScreen({ route, navigation }: Props) {
   const nativeHistoryAccountId = nativeBotBinding?.accountId;
   const nativeHistorySessionId = nativeBotBinding?.sessionId;
   useEffect(() => {
-    if (thread?.kind === 'bot' && (nativeHistoryProvider === 'muse' || nativeHistoryProvider === 'cue') && nativeHistoryAccountId && nativeHistorySessionId) {
+    if (focused && thread?.kind === 'bot' && (nativeHistoryProvider === 'muse' || nativeHistoryProvider === 'cue') && nativeHistoryAccountId && nativeHistorySessionId) {
       void loadNativeHistory(threadId).catch(() => undefined);
     }
-  }, [loadNativeHistory, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind, threadId]);
+  }, [focused, loadNativeHistory, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind, threadId]);
 
   const groupId = thread?.groupId;
   useEffect(() => {
@@ -268,17 +284,46 @@ export function ChatScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     const typingNow = Boolean(thread?.typing);
-    if (prevTypingRef.current && !typingNow && focused) {
+    if (prevTypingRef.current && !typingNow && focused && !activeCall) {
       playReceiveFeedback();
     }
     prevTypingRef.current = typingNow;
-  }, [thread?.typing, focused]);
+  }, [thread?.typing, focused, activeCall]);
 
   useEffect(() => {
     const known = knownMessageIdsRef.current;
     if (!known) return;
     for (const item of activeTurns) known.add(item.id);
   }, [activeTurns]);
+
+  const rawThread = thread;
+  const rawThreadMembers = rawThread?.members;
+  const rawThreadNativeMembers = rawThread?.nativeMembers;
+  const members = useMemo(
+    () => (rawThreadMembers ?? []).map((id) => botById(id)).filter(Boolean) as Bot[],
+    [botById, rawThreadMembers],
+  );
+  const groupMembers = useMemo<Bot[]>(() => [
+    ...members,
+    ...(rawThreadNativeMembers || []).map(member => ({
+      id: member.id,
+      name: member.name,
+      shape: member.avatarShape || 'cercle' as const,
+      color: member.avatarColor || '#8b5cf6',
+      avatarStyle: member.avatarStyle,
+      role: member.provider === 'cue' ? 'Cue' : 'Muse',
+      nativeBinding: member,
+    } as Bot)),
+  ], [members, rawThreadNativeMembers]);
+  const groupMemberMap = useMemo(
+    () => new Map(groupMembers.map(member => [member.id, member])),
+    [groupMembers],
+  );
+  const isGroupThread = rawThread?.kind === 'group';
+  const mentionUsers = useMemo(
+    () => (isGroupThread ? groupMembers : bots),
+    [bots, groupMembers, isGroupThread],
+  );
 
   if (!thread) {
     return (
@@ -301,21 +346,6 @@ export function ChatScreen({ route, navigation }: Props) {
 
   const bot = botById(thread.botId);
   const tapbacks = chatPreferences[thread.botId]?.tapbacks !== false;
-  const members = (thread.members ?? [])
-    .map((id) => botById(id))
-    .filter(Boolean) as Bot[];
-  const groupMembers = [
-    ...members,
-    ...(thread.nativeMembers || []).map(member => ({
-      id: member.id,
-      name: member.name,
-      shape: member.avatarShape || 'cercle' as const,
-      color: member.avatarColor || '#8b5cf6',
-      avatarStyle: member.avatarStyle,
-      role: member.provider === 'cue' ? 'Cue' : 'Muse',
-      nativeBinding: member,
-    } as Bot)),
-  ];
   const faces =
     thread.kind === 'group' ? [
       ...members.map((entry) => ({ shape: entry.shape, color: entry.color })),
@@ -380,7 +410,18 @@ export function ChatScreen({ route, navigation }: Props) {
   function delivery(payload: Outgoing) {
     nearBottomRef.current = true;
     setShowScrollDown(false);
-    playSendFeedback();
+    if (!activeCall) playSendFeedback();
+    if (isMuseBot && nativeBinding?.accountId) {
+      const optionIds = activeMusePrompts.filter(item => item.kind === 'options').map(item => item.id);
+      if (optionIds.length) {
+        for (const id of optionIds) {
+          dismissMusePrompt?.(nativeBinding.accountId, id);
+        }
+        if (musePromptModalId && optionIds.includes(musePromptModalId)) {
+          setMusePromptModalId(null);
+        }
+      }
+    }
     send(threadId, payload);
     setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 40);
   }
@@ -480,7 +521,7 @@ export function ChatScreen({ route, navigation }: Props) {
       </View>
     </View>;
     const mine = message.from === 'user';
-    const author = mine ? null : groupMembers.find(member => member.id === message.from) || botById(message.from);
+    const author = mine ? null : groupMemberMap.get(message.from) || botById(message.from);
     const failed = !mine && message.failed;
     const ink = mine ? styles.bubbleUserText : failed ? styles.bubbleFailedText : styles.bubbleBotText;
     const NativeImage = Image;
@@ -663,11 +704,11 @@ export function ChatScreen({ route, navigation }: Props) {
               ) : (
                 <MarkdownMessage
                   text={message.text}
-                  users={isGroup ? groupMembers : bots}
+                  users={mentionUsers}
                   mine={mine}
                   failed={Boolean(failed)}
                   baseStyle={ink}
-                  onPreviewImage={(url, alt) => setPreviewImage({ url, title: alt || t('图片预览') })}
+                  onPreviewImage={handlePreviewImage}
                 />
               )}
             </Pressable>
@@ -708,7 +749,7 @@ export function ChatScreen({ route, navigation }: Props) {
             {handoffTargets.length > 0 ? (
               <View style={styles.handoffRow}>
                 {handoffTargets.map(target => {
-                  const targetThread = (threads || []).find(entry => entry.kind === 'bot' && entry.botId === target.id);
+                  const targetThread = threadByBotIdMap.get(target.id);
                   if (!targetThread) return null;
                   return (
                     <Pressable
@@ -784,7 +825,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   color={bot?.color ?? '#8b5cf6'}
                   provider={nativeBinding?.provider}
                   accountId={nativeBinding?.accountId}
-                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || (isMuseBot ? 'muse-live' : undefined)}
                   size={23}
                   animated
                   active={thread.typing}
@@ -921,7 +962,16 @@ export function ChatScreen({ route, navigation }: Props) {
           }
           onScroll={handleScroll}
           onContentSizeChange={() => {
-            if (nearBottomRef.current) scroll.current?.scrollToEnd({ animated: !thread.typing });
+            if (!nearBottomRef.current) return;
+            if (typeof requestAnimationFrame === 'function') {
+              if (scrollRafRef.current !== null) return;
+              scrollRafRef.current = requestAnimationFrame(() => {
+                scrollRafRef.current = null;
+                if (nearBottomRef.current) scroll.current?.scrollToEnd({ animated: !thread.typing });
+              });
+            } else {
+              scroll.current?.scrollToEnd({ animated: !thread.typing });
+            }
           }}
         >
           {meta ? (
@@ -980,7 +1030,7 @@ export function ChatScreen({ route, navigation }: Props) {
                     color={bot?.color ?? '#8b5cf6'}
                     provider={nativeBinding?.provider}
                     accountId={nativeBinding?.accountId}
-                    avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                    avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || (isMuseBot ? 'muse-live' : undefined)}
                     size={isMuseBot ? 86 : 66}
                     animated
                     active={thread.typing}
@@ -1126,7 +1176,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   color={bot?.color ?? '#4f9d8f'}
                   provider={nativeBinding?.provider}
                   accountId={nativeBinding?.accountId}
-                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle}
+                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || (isMuseBot ? 'muse-live' : undefined)}
                   size={18}
                   animated
                   active
@@ -1254,10 +1304,13 @@ export function ChatScreen({ route, navigation }: Props) {
           prompt={openMusePrompt}
           onClose={() => setMusePromptModalId(null)}
           onCompleted={promptId => {
+            const isOptionsPrompt = openMusePrompt?.id === promptId && openMusePrompt.kind === 'options';
             setMusePromptModalId(null);
             dismissMusePrompt?.(nativeBinding.accountId, promptId);
-            void loadNativeHistory(threadId).catch(() => undefined);
-            void refreshMusePrompts?.(nativeBinding.accountId).catch(() => undefined);
+            if (!isOptionsPrompt) {
+              void loadNativeHistory(threadId).catch(() => undefined);
+              void refreshMusePrompts?.(nativeBinding.accountId).catch(() => undefined);
+            }
           }}
           onSendPrompt={promptText => delivery({ text: promptText })}
         />

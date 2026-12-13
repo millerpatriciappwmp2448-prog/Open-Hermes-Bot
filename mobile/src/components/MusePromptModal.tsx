@@ -204,9 +204,10 @@ export function MusePromptModal({
 
   const submitOptionChoice = (choice: string) => {
     const clean = choice.trim();
-    if (!clean) return;
-    onSendPrompt?.(clean);
+    if (!clean || busy) return;
+    void Haptics.selectionAsync?.().catch(() => undefined);
     onCompleted(prompt.id);
+    onSendPrompt?.(clean);
   };
 
   const allowDecisions = prompt.kind === 'approval'

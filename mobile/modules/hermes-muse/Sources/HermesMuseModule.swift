@@ -16,6 +16,8 @@ public final class HermesMuseModule: Module {
   var gatewayTickets: [String: MuseGatewayTicket] = [:]
   var knownVms: [String: KnownMuseVm] = [:]
   var activeVoiceCache: [String: (voiceId: String, fetchedAt: Date)] = [:]
+  var cookieCache: [String: (cookies: [HTTPCookie], fetchedAt: Date)] = [:]
+  var lastSavedCookieSignature: [String: String] = [:]
   var cachedQuotaActionId: String?
   let gatewayPool = MuseGatewayPool()
   let subscriptionRegistry = MuseSubscriptionRegistry()
@@ -161,6 +163,14 @@ public final class HermesMuseModule: Module {
       return try await self.resolveAccountAvatar(accountId: accountId, forceRefresh: forceRefresh ?? false)
     }
 
+    AsyncFunction("listAccountAvatars") { (accountId: String) async throws -> [String: Any] in
+      return try await self.listAccountAvatars(accountId: accountId)
+    }
+
+    AsyncFunction("setAccountAvatarOverride") { (accountId: String, stem: String) async throws -> [String: Any] in
+      return try await self.setAccountAvatarOverride(accountId: accountId, stem: stem)
+    }
+
     AsyncFunction("prepareAccountStore") { (accountId: String) async throws -> String in
       let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
@@ -264,6 +274,7 @@ public final class HermesMuseModule: Module {
       for cookie in cookiesToSet {
         await self.setCookie(cookie, storeId: storeId)
       }
+      self.invalidateCookieCache(storeId: storeId)
       await self.cookieMutationGate.release()
     }
 
@@ -331,6 +342,7 @@ public final class HermesMuseModule: Module {
                 Task {
                   await subState.markSubscribed()
                   await readyGate.succeed()
+                  await self.startIdentitySubscriptionIfNeeded(accountId: accountId, subscriptionId: subscriptionId)
                 }
               }
             )
@@ -346,7 +358,9 @@ public final class HermesMuseModule: Module {
             if handshakeRejected {
               consecutiveHandshakeRejections += 1
               self.clearGatewayTicket(for: accountId)
-      self.clearKnownVm(for: accountId)
+              if consecutiveHandshakeRejections >= 2 {
+                self.clearKnownVm(for: accountId)
+              }
             } else {
               consecutiveHandshakeRejections = 0
             }
@@ -510,6 +524,13 @@ public final class HermesMuseModule: Module {
     AsyncFunction("startOfficialVoiceCall") { (accountId: String, sessionId: String?) async throws -> Void in
       let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
+      // Warm up / wake the VM in parallel without delaying WebRTC launch.
+      Task { [weak self] in
+        guard let self else { return }
+        if let ticket = try? await self.resolveTicket(accountId: cleanId, forceRefresh: false) {
+          await self.wakeVm(accountId: cleanId, vmId: ticket.vmId, retryCount: 0)
+        }
+      }
       var storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId)) ?? ""
       if UUID(uuidString: storeId) == nil {
         storeId = UUID().uuidString.lowercased()
@@ -538,9 +559,19 @@ public final class HermesMuseModule: Module {
       }
       await MainActor.run {
         Task { @MainActor in
-          await MuseOfficialVoiceEngine.shared.start(accountId: cleanId, sessionId: sessionId, storeId: storeId, cookies: storedCookies) { [weak self] payload in
-            self?.sendEvent("onMuseOfficialVoiceEvent", payload)
-          }
+          await MuseOfficialVoiceEngine.shared.start(
+            accountId: cleanId,
+            sessionId: sessionId,
+            storeId: storeId,
+            cookies: storedCookies,
+            onClearStaleVmCookies: { [weak self] in
+              guard let self else { return }
+              await self.deleteStaleVmCookies(accountId: cleanId)
+            },
+            onEvent: { [weak self] payload in
+              self?.sendEvent("onMuseOfficialVoiceEvent", payload)
+            }
+          )
         }
       }
     }
@@ -616,6 +647,7 @@ public final class HermesMuseModule: Module {
         }
         guard !cookies.isEmpty else { throw self.error("No Muse website session found. Sign in first.", 401) }
         try self.save(accountId, cookies, staged: true)
+        self.invalidateCookieCache(storeId: storeId, accountId: accountId)
         await self.cookieMutationGate.release()
       } catch {
         await self.cookieMutationGate.release()
@@ -640,7 +672,8 @@ public final class HermesMuseModule: Module {
         try self.save(accountId, data: stagedData, staged: false)
         self.deleteStaged(accountId)
         self.clearGatewayTicket(for: accountId)
-      self.clearKnownVm(for: accountId)
+        self.clearKnownVm(for: accountId)
+        self.invalidateCookieCache(storeId: storeId, accountId: accountId)
         await self.gatewayPool.reset(accountId: accountId)
         self.activeAccountId = accountId
         self.activeLoginStoreId = storeId
@@ -720,6 +753,7 @@ public final class HermesMuseModule: Module {
     }
 
     AsyncFunction("removeLoginStore") { (storeId: String) async -> Void in
+      self.invalidateCookieCache(storeId: storeId)
       guard let identifier = UUID(uuidString: storeId) else { return }
       if #available(iOS 17.0, *) { await self.removeWebsiteDataStore(identifier) }
     }
@@ -729,7 +763,9 @@ public final class HermesMuseModule: Module {
       await self.cookieMutationGate.acquire()
       self.clearGatewayTicket(for: accountId)
       self.clearKnownVm(for: accountId)
+      self.invalidateCookieCache(storeId: storeId, accountId: accountId)
       Self.clearAccountAvatarCache(accountId: accountId)
+      UserDefaults.standard.removeObject(forKey: self.accountAvatarOverrideKey(accountId))
       await self.gatewayPool.reset(accountId: accountId)
       self.delete(accountId)
       UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))

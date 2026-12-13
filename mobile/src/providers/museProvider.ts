@@ -15,6 +15,7 @@ import {
   museHistoryEvents,
   museJson,
   museNative,
+  museWidgetCompletedId,
   type MuseInteractivePrompt,
 } from '../museNative';
 import { attachMuseBindingSession, type NativeBinding } from '../nativeAgents';
@@ -111,7 +112,7 @@ export async function loadMuseThreadHistory(
   }
   const result = await deps.museNative.gatewayRequest(
     binding.accountId,
-    '/chat/history?session_id=' + encodeURIComponent(museSessionId) + '&limit=50',
+    '/chat/history?session_id=' + encodeURIComponent(museSessionId) + '&limit=120',
     'GET',
     null,
   );
@@ -121,24 +122,65 @@ export async function loadMuseThreadHistory(
   const parsed = museJson(result.body);
   const events = museHistoryEvents(parsed);
   const history: Message[] = [];
-  const extractedFromHistory: MuseInteractivePrompt[] = [];
+  const historyIdxByMsgId = new Map<string, number>();
+  const extractedById = new Map<string, MuseInteractivePrompt>();
+  const completedWidgetIds = new Set<string>();
+  let lastUserIndex = -1;
   for (const [index, item] of events.entries()) {
     if (!item || typeof item !== 'object') continue;
     const event = item as Record<string, unknown>;
     const name = museEventName(event);
-    if (index >= Math.max(0, events.length - 5)) {
-      extractedFromHistory.push(...museEventInteractivePrompts(event, binding.accountId, museSessionId));
-    }
-    if (name !== 'message.user' && name !== 'message.assistant' && name !== 'delta.message_done') continue;
     const payload = museEventPayload(event);
-    const content = museEventText(name, { ...event, ...payload });
+    const role = String(payload.role || payload.author_role || '').trim().toLowerCase();
+    if (name === 'message.user' || role === 'user') {
+      lastUserIndex = index;
+    }
+    const completedId = museWidgetCompletedId(event);
+    if (completedId) completedWidgetIds.add(completedId);
+  }
+  const trailingStart = Math.max(0, events.length - 8);
+  for (const [index, item] of events.entries()) {
+    if (!item || typeof item !== 'object') continue;
+    const event = item as Record<string, unknown>;
+    const name = museEventName(event);
+    const rawType = String(name || event.type || '').trim().toLowerCase();
+    const payload = museEventPayload(event);
+    const role = String(payload.role || payload.author_role || '').trim().toLowerCase();
+    if (index >= trailingStart) {
+      for (const prompt of museEventInteractivePrompts(event, binding.accountId, museSessionId)) {
+        if ('widgetId' in prompt && prompt.widgetId && completedWidgetIds.has(prompt.widgetId)) continue;
+        // Options prompts before or at the latest user turn have already been answered/superseded.
+        if (prompt.kind === 'options' && index <= lastUserIndex) continue;
+        extractedById.set(prompt.id, prompt);
+      }
+    }
+    const isUser = rawType === 'message.user' || (!rawType && role === 'user');
+    const isAssistant = rawType === 'message.assistant' || rawType === 'delta.message_done' || (!rawType && role === 'assistant');
+    if (!isUser && !isAssistant) continue;
+    const textMode = rawType === 'delta.message_done' ? 'delta.message_done' : isUser ? 'message.user' : 'message.assistant';
+    const content = museEventText(textMode, { ...event, ...payload });
     const artifacts = museEventArtifacts({ ...event, ...payload });
     if (!content && !artifacts.length) continue;
+    const msgId = museEventMessageId(event);
     const createdAt = museEventTimestampMs(event);
+    const textVal = content || artifacts.map(a => a.name).join(', ');
+    const dedupKey = msgId ? `${isUser ? 'user' : 'assistant'}:${msgId}` : '';
+    const existingIdx = dedupKey ? historyIdxByMsgId.get(dedupKey) : undefined;
+    if (existingIdx !== undefined) {
+      const prev = history[existingIdx];
+      history[existingIdx] = {
+        ...prev,
+        text: textVal.length >= prev.text.length ? textVal : prev.text,
+        ...(artifacts.length ? { artifacts } : prev.artifacts ? { artifacts: prev.artifacts } : {}),
+        ...(createdAt && !prev.createdAt ? { createdAt } : {}),
+      };
+      continue;
+    }
+    if (dedupKey) historyIdxByMsgId.set(dedupKey, history.length);
     history.push({
-      id: `muse-history:${museEventMessageId(event) || index}`,
-      from: name === 'message.user' ? 'user' : binding.id,
-      text: content || artifacts.map(a => a.name).join(', '),
+      id: `muse-history:${msgId || index}`,
+      from: isUser ? 'user' : binding.id,
+      text: textVal,
       ...(artifacts.length ? { artifacts } : {}),
       ...(createdAt ? { createdAt } : {}),
     });
@@ -147,6 +189,6 @@ export async function loadMuseThreadHistory(
     messages: history,
     prefix: 'muse-history:',
     resolvedSessionId: museSessionId,
-    extractedPrompts: extractedFromHistory,
+    extractedPrompts: Array.from(extractedById.values()),
   };
 }

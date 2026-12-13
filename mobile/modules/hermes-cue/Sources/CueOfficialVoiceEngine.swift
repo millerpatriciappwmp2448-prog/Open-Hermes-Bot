@@ -73,6 +73,41 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
         } catch (_) {}
       }
 
+      var closed = false;
+      var answered = false;
+
+      window.addEventListener('error', function(ev) {
+        if (closed || answered) return;
+        var msg = (ev && ev.message) ? String(ev.message).trim() : '';
+        if (msg) post({ type: 'error', code: 'livekit_runtime', message: 'Cue 语音运行异常：' + msg });
+      });
+
+      window.addEventListener('unhandledrejection', function(ev) {
+        if (closed || answered) return;
+        var reason = ev && ev.reason;
+        var msg = reason && reason.message ? String(reason.message).trim() : (reason ? String(reason).trim() : '');
+        if (msg) post({ type: 'error', code: 'livekit_runtime', message: 'Cue 语音运行异常：' + msg });
+      });
+
+      var trackedAudioContexts = [];
+      ['AudioContext', 'webkitAudioContext'].forEach(function(key) {
+        try {
+          var OrigCtx = window[key];
+          if (typeof OrigCtx !== 'function') return;
+          window[key] = function() {
+            var ctx = new (Function.prototype.bind.apply(OrigCtx, [null].concat([].slice.call(arguments))))();
+            if (trackedAudioContexts.indexOf(ctx) === -1) trackedAudioContexts.push(ctx);
+            try {
+              if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+                ctx.resume().catch(function() {});
+              }
+            } catch (_) {}
+            return ctx;
+          };
+          window[key].prototype = OrigCtx.prototype;
+        } catch (_) {}
+      });
+
       var LK = window.LivekitClient;
       if (!LK || !LK.Room) {
         post({ type: 'error', code: 'livekit_missing', message: 'Cue LiveKit 语音组件未就绪，请重新安装应用或检查资源包。' });
@@ -83,14 +118,15 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       var RoomEvent = LK.RoomEvent || {};
       var Track = LK.Track || {};
       var desiredMuted = false;
-      var closed = false;
-      var answered = false;
-      var remoteAudioEl = null;
-      var agentTrack = null;
+      var answeredSentToAgent = false;
+      var attachedTracks = {};
+      var trackSeq = 0;
       var lastPhase = '';
       var lastUserText = '';
       var lastBotText = '';
       var connectAt = Date.now();
+      var disconnectGraceTimer = null;
+      var audioKeepAliveTimer = null;
 
       post({ type: 'state', state: 'connecting', stage: 'joining_rtc' });
 
@@ -104,32 +140,116 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
         }
       });
 
-      function ensureAudioEl() {
-        if (!remoteAudioEl) {
-          remoteAudioEl = document.createElement('audio');
-          remoteAudioEl.setAttribute('autoplay', '');
-          remoteAudioEl.setAttribute('playsinline', '');
-          remoteAudioEl.autoplay = true;
-          remoteAudioEl.playsInline = true;
-          remoteAudioEl.muted = false;
-          remoteAudioEl.volume = 1.0;
-          remoteAudioEl.style.display = 'none';
-          (document.body || document.documentElement).appendChild(remoteAudioEl);
+      function resumeAudioContexts() {
+        for (var i = 0; i < trackedAudioContexts.length; i++) {
+          var ctx = trackedAudioContexts[i];
+          try {
+            if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+              ctx.resume().catch(function() {});
+            }
+          } catch (_) {}
         }
-        return remoteAudioEl;
       }
 
-      function attachAgentAudio() {
-        var el = ensureAudioEl();
-        if (agentTrack && typeof agentTrack.attach === 'function') {
-          try { agentTrack.attach(el); } catch (_) {}
-        }
+      function unlockRoomAudio() {
+        resumeAudioContexts();
         try {
+          if (room && typeof room.startAudio === 'function') {
+            Promise.resolve(room.startAudio()).catch(function() {});
+          }
+        } catch (_) {}
+      }
+
+      function trackKey(track) {
+        return (track && (track.sid || (track.mediaStreamTrack && track.mediaStreamTrack.id))) || String(++trackSeq);
+      }
+
+      function attachRemoteTrack(track) {
+        if (!track || closed) return;
+        var key = trackKey(track);
+        var entry = attachedTracks[key];
+        if (!entry) {
+          var el = document.createElement('audio');
+          el.setAttribute('autoplay', '');
+          el.setAttribute('playsinline', '');
+          el.autoplay = true;
+          el.playsInline = true;
           el.muted = false;
           el.volume = 1.0;
-          var p = el.play();
+          el.style.display = 'none';
+          (document.body || document.documentElement).appendChild(el);
+          if (typeof track.attach === 'function') {
+            try { track.attach(el); } catch (_) {}
+          }
+          entry = { track: track, el: el };
+          attachedTracks[key] = entry;
+        }
+        try {
+          entry.el.muted = false;
+          entry.el.volume = 1.0;
+          var p = entry.el.play();
           if (p && typeof p.catch === 'function') p.catch(function() {});
         } catch (_) {}
+        unlockRoomAudio();
+      }
+
+      function detachRemoteTrack(track) {
+        if (!track) return;
+        var key = track.sid || (track.mediaStreamTrack && track.mediaStreamTrack.id);
+        if (!key || !attachedTracks[key]) return;
+        var entry = attachedTracks[key];
+        delete attachedTracks[key];
+        try {
+          if (entry.track && typeof entry.track.detach === 'function') entry.track.detach(entry.el);
+        } catch (_) {}
+        try {
+          if (entry.el && entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+        } catch (_) {}
+      }
+
+      function keepAliveAudio() {
+        if (closed) return;
+        unlockRoomAudio();
+        var keys = Object.keys(attachedTracks);
+        for (var i = 0; i < keys.length; i++) {
+          var entry = attachedTracks[keys[i]];
+          if (!entry || !entry.el) continue;
+          try {
+            entry.el.muted = false;
+            entry.el.volume = 1.0;
+            if (entry.el.paused) {
+              var p = entry.el.play();
+              if (p && typeof p.catch === 'function') p.catch(function() {});
+            }
+          } catch (_) {}
+        }
+      }
+
+      function clearDisconnectGrace() {
+        if (disconnectGraceTimer) {
+          clearTimeout(disconnectGraceTimer);
+          disconnectGraceTimer = null;
+        }
+      }
+
+      function cleanupAllTimersAndTracks() {
+        clearDisconnectGrace();
+        if (audioKeepAliveTimer) {
+          clearInterval(audioKeepAliveTimer);
+          audioKeepAliveTimer = null;
+        }
+        var keys = Object.keys(attachedTracks);
+        for (var i = 0; i < keys.length; i++) {
+          var entry = attachedTracks[keys[i]];
+          if (!entry) continue;
+          try {
+            if (entry.track && typeof entry.track.detach === 'function') entry.track.detach(entry.el);
+          } catch (_) {}
+          try {
+            if (entry.el && entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+          } catch (_) {}
+        }
+        attachedTracks = {};
       }
 
       function findAgentParticipant() {
@@ -160,24 +280,48 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
         }
       }
 
+      function sendAnsweredSignal() {
+        if (closed) return;
+        try {
+          if (room && room.localParticipant && typeof room.localParticipant.publishData === 'function') {
+            var bytes = new TextEncoder().encode('{"type":"answered"}');
+            Promise.resolve(room.localParticipant.publishData(bytes, { reliable: true, topic: 'cue.call' })).catch(function() {});
+          }
+        } catch (_) {}
+      }
+
+      function enableMicWithRetry(attempt) {
+        if (closed || !room || !room.localParticipant) return;
+        try {
+          Promise.resolve(room.localParticipant.setMicrophoneEnabled(!desiredMuted)).catch(function(err) {
+            if (closed) return;
+            if (attempt < 1) {
+              setTimeout(function() { enableMicWithRetry(attempt + 1); }, 400);
+              return;
+            }
+            post({ type: 'error', code: 'microphone', message: '无法启用通话麦克风：' + (err && err.message ? err.message : String(err)) });
+          });
+        } catch (err) {
+          if (attempt < 1) {
+            setTimeout(function() { enableMicWithRetry(attempt + 1); }, 400);
+          }
+        }
+      }
+
       function completeAnswer() {
         if (answered || closed) return;
-        var delayMs = Math.max(0, 600 - (Date.now() - connectAt));
+        var delayMs = Math.max(0, 300 - (Date.now() - connectAt));
         setTimeout(function() {
           if (answered || closed) return;
           answered = true;
-          attachAgentAudio();
+          keepAliveAudio();
           post({ type: 'state', state: 'connected' });
           updateAgentPhase();
-          try {
-            Promise.resolve(room.localParticipant.setMicrophoneEnabled(!desiredMuted)).catch(function(err) {
-              post({ type: 'error', code: 'microphone', message: '无法启用通话麦克风：' + (err && err.message ? err.message : String(err)) });
-            });
-          } catch (_) {}
-          try {
-            var bytes = new TextEncoder().encode('{"type":"answered"}');
-            Promise.resolve(room.localParticipant.publishData(bytes, { reliable: true, topic: 'cue.call' })).catch(function() {});
-          } catch (_) {}
+          enableMicWithRetry(0);
+          sendAnsweredSignal();
+          if (findAgentParticipant()) {
+            answeredSentToAgent = true;
+          }
         }, delayMs);
       }
 
@@ -185,13 +329,28 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
         if (closed || !track) return;
         var audioKind = (Track.Kind && Track.Kind.Audio) || 'audio';
         if (track.kind === audioKind && (!participant || participant.isAgent || !participant.isLocal)) {
-          agentTrack = track;
-          if (answered) {
-            attachAgentAudio();
-          } else {
-            completeAnswer();
-          }
+          clearDisconnectGrace();
+          attachRemoteTrack(track);
+          if (!answered) completeAnswer();
         }
+      });
+
+      room.on(RoomEvent.TrackUnsubscribed || 'trackUnsubscribed', function(track) {
+        if (track) detachRemoteTrack(track);
+      });
+
+      room.on(RoomEvent.AudioPlaybackStatusChanged || 'audioPlaybackStatusChanged', function() {
+        if (!closed) keepAliveAudio();
+      });
+
+      room.on(RoomEvent.ParticipantConnected || 'participantConnected', function(participant) {
+        if (closed) return;
+        clearDisconnectGrace();
+        if (answered && !answeredSentToAgent && (!participant || participant.isAgent)) {
+          answeredSentToAgent = true;
+          sendAnsweredSignal();
+        }
+        updateAgentPhase();
       });
 
       room.on(RoomEvent.ActiveSpeakersChanged || 'activeSpeakersChanged', updateAgentPhase);
@@ -215,9 +374,30 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
 
       room.on(RoomEvent.ParticipantDisconnected || 'participantDisconnected', function(participant) {
         if (closed) return;
-        if (!participant || participant.isAgent || (room.remoteParticipants && room.remoteParticipants.size === 0)) {
-          closed = true;
-          post({ type: 'state', state: 'ended' });
+        if (participant && !participant.isAgent && room.remoteParticipants && room.remoteParticipants.size > 0) {
+          return;
+        }
+        if (!disconnectGraceTimer) {
+          disconnectGraceTimer = setTimeout(function() {
+            disconnectGraceTimer = null;
+            if (closed) return;
+            if (!findAgentParticipant()) {
+              closed = true;
+              cleanupAllTimersAndTracks();
+              post({ type: 'state', state: 'ended' });
+            }
+          }, 3500);
+        }
+      });
+
+      room.on(RoomEvent.ConnectionStateChanged || 'connectionStateChanged', function(connState) {
+        if (closed) return;
+        var s = String(connState || '').toLowerCase();
+        if (s === 'connected' && answered) {
+          clearDisconnectGrace();
+          keepAliveAudio();
+          post({ type: 'state', state: 'connected' });
+          updateAgentPhase();
         }
       });
 
@@ -227,6 +407,8 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
 
       room.on(RoomEvent.Reconnected || 'reconnected', function() {
         if (!closed) {
+          clearDisconnectGrace();
+          keepAliveAudio();
           post({ type: 'state', state: 'connected' });
           updateAgentPhase();
         }
@@ -235,9 +417,14 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       room.on(RoomEvent.Disconnected || 'disconnected', function() {
         if (!closed) {
           closed = true;
+          cleanupAllTimersAndTracks();
           post({ type: 'state', state: 'ended' });
         }
       });
+
+      audioKeepAliveTimer = setInterval(function() {
+        keepAliveAudio();
+      }, 1200);
 
       window.__hermesCueVoiceControl = {
         setMuted: function(m) {
@@ -249,13 +436,11 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
           } catch (_) {}
         },
         setSpeaker: function(enabled) {
-          attachAgentAudio();
+          keepAliveAudio();
         },
         hangUp: function() {
           closed = true;
-          try {
-            if (agentTrack && typeof agentTrack.detach === 'function') agentTrack.detach();
-          } catch (_) {}
+          cleanupAllTimersAndTracks();
           try {
             if (room && typeof room.disconnect === 'function') Promise.resolve(room.disconnect()).catch(function() {});
           } catch (_) {}
@@ -265,25 +450,23 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       Promise.resolve(room.connect(LIVEKIT_URL, PARTICIPANT_TOKEN)).then(function() {
         if (closed) return;
         try {
+          unlockRoomAudio();
           if (room.remoteParticipants) {
             room.remoteParticipants.forEach(function(participant) {
               if (!participant || !participant.trackPublications) return;
               participant.trackPublications.forEach(function(pub) {
                 var audioKind = (Track.Kind && Track.Kind.Audio) || 'audio';
                 if (pub && pub.track && pub.track.kind === audioKind) {
-                  agentTrack = pub.track;
+                  attachRemoteTrack(pub.track);
                 }
               });
             });
           }
-          if (agentTrack) {
-            completeAnswer();
-          } else {
-            Promise.resolve(room.localParticipant.setMicrophoneEnabled(!desiredMuted)).catch(function() {});
-          }
+          completeAnswer();
         } catch (_) {}
       }).catch(function(err) {
         if (closed) return;
+        cleanupAllTimersAndTracks();
         post({ type: 'error', code: 'livekit_connect', message: 'Cue LiveKit 连接失败：' + (err && err.message ? err.message : String(err)) });
       });
     })();
@@ -461,16 +644,12 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     if type == "state" {
       let state = (dict["state"] as? String) ?? ""
       if state == "connected" || state == "ready" {
-        let wasConnected = isConnected
         let seq = startSeq
         isConnected = true
         connectTimer?.cancel()
         connectTimer = nil
         setMuted(isMuted)
         setSpeaker(audioController.loudspeaker)
-        if !wasConnected {
-          audioController.playConnectedChime()
-        }
         audioController.schedulePostConnectRouteReassert(
           isStillActive: { [weak self] in
             guard let self else { return false }
@@ -505,7 +684,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     decisionHandler: @escaping (WKPermissionDecision) -> Void
   ) {
     let host = origin.host.lowercased()
-    let trusted = host == "cue.im" || host.hasSuffix(".cue.im")
+    let trusted = host.isEmpty || host == "cue.im" || host.hasSuffix(".cue.im")
       || host == "manus.im" || host.hasSuffix(".manus.im")
     decisionHandler(trusted ? .grant : .prompt)
   }

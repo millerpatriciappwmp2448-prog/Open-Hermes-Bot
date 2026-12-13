@@ -33,6 +33,10 @@ export type MuseLiveAvatarAsset = {
   darkImageUri?: string;
   workingVideoUri?: string;
   darkWorkingVideoUri?: string;
+  activeAvatarId?: string;
+  selectedAvatarStem?: string;
+  switchingTo?: string;
+  waitingFor?: string[];
   name?: string;
   accentColor?: string;
   hasCustomAvatar?: boolean;
@@ -80,13 +84,13 @@ export function looksLikeMuseAvatarRedesign(text?: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return false;
   if (/workspace\/avatars\//i.test(clean)) return true;
-  if (/(重新设计|重绘|修改|更换|换个|换一个|更新|自定义|定制|生成).{0,12}(形象|头像|卡通|外观|角色|avatar|character|mascot)/i.test(clean)) {
+  if (/(重新设计|重绘|修改|更换|换个|换一个|更新|自定义|定制|生成|增加|新增|画个|画一个|设计).{0,14}(形象|头像|卡通|外观|角色|avatar|character|mascot)/i.test(clean)) {
     return true;
   }
-  if (/(形象|头像|卡通形象|角色外观).{0,12}(重新设计|重绘|修改|更换|更新|已更新|已替换|设计好|生成好|已完成)/i.test(clean)) {
+  if (/(形象|头像|卡通形象|角色外观).{0,14}(重新设计|重绘|修改|更换|更新|已更新|已替换|设计好|生成好|已完成|新增|增加)/i.test(clean)) {
     return true;
   }
-  if (/(redesign|update|change|customize|regenerate|new).{0,18}(avatar|character|mascot|identity)/i.test(clean)) {
+  if (/(redesign|update|change|customize|regenerate|design|add|create|new).{0,18}(avatar|character|mascot|identity)/i.test(clean)) {
     return true;
   }
   return false;
@@ -128,6 +132,10 @@ export async function resolveMuseLiveAvatarAsset(
         ...(typeof res?.darkImageUri === 'string' && res.darkImageUri ? { darkImageUri: res.darkImageUri } : {}),
         ...(typeof res?.workingVideoUri === 'string' && res.workingVideoUri ? { workingVideoUri: res.workingVideoUri } : {}),
         ...(typeof res?.darkWorkingVideoUri === 'string' && res.darkWorkingVideoUri ? { darkWorkingVideoUri: res.darkWorkingVideoUri } : {}),
+        ...(typeof res?.activeAvatarId === 'string' && res.activeAvatarId ? { activeAvatarId: res.activeAvatarId } : {}),
+        ...(typeof res?.selectedAvatarStem === 'string' && res.selectedAvatarStem ? { selectedAvatarStem: res.selectedAvatarStem } : {}),
+        ...(typeof res?.switchingTo === 'string' && res.switchingTo ? { switchingTo: res.switchingTo } : {}),
+        ...(Array.isArray(res?.waitingFor) && res.waitingFor.length > 0 ? { waitingFor: res.waitingFor.map((item: unknown) => String(item)) } : {}),
         ...(typeof res?.name === 'string' && res.name ? { name: res.name } : {}),
         ...(typeof res?.accentColor === 'string' && res.accentColor ? { accentColor: res.accentColor } : {}),
         hasCustomAvatar: Boolean(res?.hasCustomAvatar),
@@ -153,6 +161,38 @@ export async function resolveMuseLiveAvatarAsset(
   })();
   pendingMap.set(cleanId, task);
   return task;
+}
+
+export async function selectMuseLiveAvatarStem(accountId: string, stem: string): Promise<MuseLiveAvatarAsset> {
+  const cleanId = (accountId || '').trim();
+  const cleanStem = (stem || '').trim();
+  if (!cleanId || Platform.OS !== 'ios' || typeof museNative.setAccountAvatarOverride !== 'function') {
+    return DEFAULT_MUSE_AVATAR_ASSET;
+  }
+  const res = await museNative.setAccountAvatarOverride(cleanId, cleanStem);
+  const resAccountId = typeof res?.accountId === 'string' ? res.accountId.trim() : '';
+  if (resAccountId && resAccountId !== cleanId) {
+    return avatarCache.get(cleanId) || DEFAULT_MUSE_AVATAR_ASSET;
+  }
+  const asset: MuseLiveAvatarAsset = {
+    videoUri: typeof res?.videoUri === 'string' ? res.videoUri : '',
+    posterUri: typeof res?.imageUri === 'string' && res.imageUri ? res.imageUri : MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
+    ...(typeof res?.darkVideoUri === 'string' && res.darkVideoUri ? { darkVideoUri: res.darkVideoUri } : {}),
+    ...(typeof res?.darkImageUri === 'string' && res.darkImageUri ? { darkImageUri: res.darkImageUri } : {}),
+    ...(typeof res?.workingVideoUri === 'string' && res.workingVideoUri ? { workingVideoUri: res.workingVideoUri } : {}),
+    ...(typeof res?.darkWorkingVideoUri === 'string' && res.darkWorkingVideoUri ? { darkWorkingVideoUri: res.darkWorkingVideoUri } : {}),
+    ...(typeof res?.activeAvatarId === 'string' && res.activeAvatarId ? { activeAvatarId: res.activeAvatarId } : {}),
+    ...(typeof res?.selectedAvatarStem === 'string' && res.selectedAvatarStem ? { selectedAvatarStem: res.selectedAvatarStem } : {}),
+    ...(typeof res?.switchingTo === 'string' && res.switchingTo ? { switchingTo: res.switchingTo } : {}),
+    ...(Array.isArray(res?.waitingFor) && res.waitingFor.length > 0 ? { waitingFor: res.waitingFor.map((item: unknown) => String(item)) } : {}),
+    ...(typeof res?.name === 'string' && res.name ? { name: res.name } : {}),
+    ...(typeof res?.accentColor === 'string' && res.accentColor ? { accentColor: res.accentColor } : {}),
+    hasCustomAvatar: Boolean(res?.hasCustomAvatar),
+    updatedAt: typeof res?.updatedAt === 'number' ? res.updatedAt : Date.now(),
+  };
+  avatarCache.set(cleanId, asset);
+  notifyAvatarListeners(cleanId, asset);
+  return asset;
 }
 
 export async function refreshMuseLiveAvatarAsset(accountId?: string): Promise<MuseLiveAvatarAsset> {
@@ -215,12 +255,14 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   animated = size >= 22,
   active = false,
   ringColor,
+  surface = 'auto',
 }: {
   accountId?: string;
   size?: number;
   animated?: boolean;
   active?: boolean;
   ringColor?: string;
+  surface?: 'auto' | 'dark' | 'light';
 }) {
   const allowed = useAvatarMotion();
   const focused = useSafeIsFocused();
@@ -228,7 +270,7 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   const cleanAccountId = (accountId || '').trim();
   const asset = useMuseLiveAvatarAsset(cleanAccountId);
   const { themeName } = useTheme();
-  const isDark = themeName === 'dark';
+  const isDark = surface === 'dark' ? true : surface === 'light' ? false : themeName === 'dark';
   const selectedVideoUri = isDark
     ? (active ? (asset.darkWorkingVideoUri || asset.workingVideoUri || asset.darkVideoUri || asset.videoUri) : (asset.darkVideoUri || asset.videoUri))
     : (active ? (asset.workingVideoUri || asset.videoUri) : asset.videoUri);
@@ -371,22 +413,31 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
             style={{
               width: size,
               height: size,
-              transform: moving && !usesNativeVideo
-                ? [
-                    {
-                      scale: breatheAnim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [1, active ? 1.07 : 1.045],
-                      }),
-                    },
-                    {
-                      translateY: breatheAnim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0, active ? -1.8 : -1.1],
-                      }),
-                    },
-                  ]
-                : [],
+                transform: moving && !usesNativeVideo
+                  ? [
+                      {
+                        scale: breatheAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [1, active ? 1.075 : 1.055],
+                        }),
+                      },
+                      {
+                        translateY: breatheAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [
+                            0,
+                            size >= 96 ? (active ? -3.5 : -2.2) : (active ? -2.0 : -1.2),
+                          ],
+                        }),
+                      },
+                      {
+                        rotate: breatheAnim.interpolate({
+                          inputRange: [0, 0.5, 1],
+                          outputRange: size >= 96 ? ['-2.4deg', '0deg', '2.4deg'] : ['-1.8deg', '0deg', '1.8deg'],
+                        }),
+                      },
+                    ]
+                  : [],
             }}
           >
             <Image

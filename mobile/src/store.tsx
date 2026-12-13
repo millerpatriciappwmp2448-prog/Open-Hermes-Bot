@@ -180,21 +180,40 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const scheduleMuseAvatarRefresh = useCallback((accountId?: string, followUpMs?: number) => {
     const cleanId = (accountId || '').trim();
     if (!cleanId) return;
-    const now = Date.now();
-    const last = museAvatarRefreshAtRef.current[cleanId] || 0;
-    if (now - last >= 2000) {
-      museAvatarRefreshAtRef.current[cleanId] = now;
-      void refreshMuseLiveAvatarAsset(cleanId).catch(() => undefined);
-    }
-    if (followUpMs && followUpMs > 0) {
+    const isGenerating = (asset?: { switchingTo?: string; waitingFor?: string[] } | null) =>
+      Boolean(asset?.switchingTo || (asset?.waitingFor && asset.waitingFor.length > 0));
+    const scheduleStage = (delays: number[], index: number) => {
+      if (index >= delays.length) return;
       if (museAvatarFollowUpRef.current[cleanId]) {
         clearTimeout(museAvatarFollowUpRef.current[cleanId]);
       }
       museAvatarFollowUpRef.current[cleanId] = setTimeout(() => {
         delete museAvatarFollowUpRef.current[cleanId];
         museAvatarRefreshAtRef.current[cleanId] = Date.now();
-        void refreshMuseLiveAvatarAsset(cleanId).catch(() => undefined);
-      }, followUpMs);
+        void refreshMuseLiveAvatarAsset(cleanId)
+          .then((asset) => {
+            if (isGenerating(asset)) {
+              scheduleStage(delays, index + 1);
+            }
+          })
+          .catch(() => undefined);
+      }, delays[index]);
+    };
+    const now = Date.now();
+    const last = museAvatarRefreshAtRef.current[cleanId] || 0;
+    const extraDelays = followUpMs && followUpMs > 0 ? [followUpMs, 15000, 40000] : [6000, 20000, 50000];
+    if (now - last >= 2000) {
+      museAvatarRefreshAtRef.current[cleanId] = now;
+      void refreshMuseLiveAvatarAsset(cleanId)
+        .then((asset) => {
+          if (isGenerating(asset) && !(followUpMs && followUpMs > 0)) {
+            scheduleStage([6000, 20000, 50000], 0);
+          }
+        })
+        .catch(() => undefined);
+    }
+    if (followUpMs && followUpMs > 0) {
+      scheduleStage(extraDelays, 0);
     }
   }, []);
   const museEventHandlerRef = useRef<(event: { accountId?: string; requestId: string; line: string }) => void>(() => {});
@@ -204,6 +223,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     upsertMusePrompts,
     musePromptsForAccount,
     dismissMusePrompt,
+    dismissMuseOptionsForSession,
     refreshMusePrompts,
   } = useMusePrompts(listMuseApprovals);
   const museIdleSyncTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -248,7 +268,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (thread.kind === 'bot') {
           const bot = botsRef.current.find(item => item.id === thread.botId);
           const binding = (bot?.nativeBinding ? byId.get(bot.nativeBinding.id) : undefined) || byId.get(thread.botId);
-          return binding ? { ...thread, name: binding.name, section: binding.section, sessionId: binding.sessionId || thread.sessionId, preview: nativeBindingPreview(binding) } : thread;
+          return binding ? {
+            ...thread,
+            name: binding.name,
+            section: binding.section,
+            sessionId: binding.sessionId || thread.sessionId,
+            preview: (thread.lastActivityAt || (messagesRef.current[thread.id]?.length ?? 0) > 0)
+              ? thread.preview
+              : nativeBindingPreview(binding),
+          } : thread;
         }
         const nativeMembers = (thread.nativeMembers || []).map(member => byId.get(member.id) || member);
         return nativeMembers.length ? { ...thread, nativeMembers } : thread;
@@ -419,6 +447,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const hostUrl = active?.baseUrl || savedRef.current?.url || '';
     if (!hostUrl && !bots.some(bot => bot.nativeBinding)) return;
     if (snapshotCacheTimerRef.current) clearTimeout(snapshotCacheTimerRef.current);
+    const streamingNow = threads.some(thread => thread.typing);
     snapshotCacheTimerRef.current = setTimeout(() => {
       const serverBots = active ? botsRef.current.filter(bot => !bot.nativeBinding) : undefined;
       const serverThreads = active
@@ -430,7 +459,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         pinnedOrder: pinnedOrderRef.current,
         localPinned: localPinnedRef.current,
       }).catch(() => undefined);
-    }, 350);
+    }, streamingNow ? 1800 : 450);
     return () => {
       if (snapshotCacheTimerRef.current) clearTimeout(snapshotCacheTimerRef.current);
     };
@@ -679,7 +708,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     accountId: string,
     sessionId: string,
     targetUserMessageId: string,
-    delayMs = 4000,
+    delayMs = 2500,
   ) => {
     const current = musePendingRef.current[requestId];
     if (!current || !targetUserMessageId || isMuseLazySessionId(sessionId)) return;
@@ -690,13 +719,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const now = Date.now();
       const silentFor = activePending.lastDeltaAt ? now - activePending.lastDeltaAt : Number.POSITIVE_INFINITY;
       // While live deltas are actively streaming, defer history polling.
-      if (silentFor < 5000) {
-        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3500);
+      if (silentFor < 3500) {
+        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 2500);
         return;
       }
       // If partial live text already arrived, wait briefly before polling history to verify completeness.
-      if (activePending.text.trim() && silentFor < 7500) {
-        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 3000);
+      if (activePending.text.trim() && silentFor < 5000) {
+        scheduleMuseHistoryBackfill(requestId, accountId, sessionId, targetUserMessageId, 2200);
         return;
       }
       void museNative.gatewayRequest(
@@ -764,7 +793,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (/identity|avatar/i.test(name)) {
           scheduleMuseAvatarRefresh(eventAcc, 3000);
         }
-        if (name === 'widget.state_updated') {
+        if (name === 'message.user') {
+          dismissMuseOptionsForSession(eventAcc, sessionId);
+        } else if (name === 'widget.state_updated') {
           const completedWidgetId = museWidgetCompletedId(row);
           if (completedWidgetId) dismissMusePrompt(eventAcc, `widget:${completedWidgetId}`);
         } else {
@@ -800,6 +831,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         : acknowledgedCandidates.length === 1 ? acknowledgedCandidates : [];
       if (!pendingRows.length && eventAcc && !acknowledgedCandidates.length) {
         const idleStatus = museEventActivityCode({ ...row, ...payload } as Record<string, any>);
+        const isIdleReplyEvent = name === 'delta.message_done' || name === 'message.assistant';
+        const idleText = isIdleReplyEvent ? museEventText(name, { ...row, ...payload } as Record<string, any>) : '';
+        const idleArtifacts = isIdleReplyEvent ? museEventArtifacts({ ...row, ...payload } as Record<string, any>) : [];
+        const idleMsgId = isIdleReplyEvent ? museEventMessageId(row) : '';
+        const idleTsMs = museEventTimestampMs(row) || Date.now();
         const shouldSyncIdle =
           ['delta.message_done', 'message.assistant', 'delta.presentation'].includes(name) ||
           (name === 'agent.status' && !museActivityBusy(idleStatus, payload.busy));
@@ -810,6 +846,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return b?.provider === 'muse' && b.accountId === eventAcc && (!sessionId || isMuseLazySessionId(b.sessionId) || b.sessionId === sessionId);
           });
           for (const th of matchingThreads) {
+            if (isIdleReplyEvent && (idleText || idleArtifacts.length)) {
+              const displayIdleText = idleText || idleArtifacts.map(a => a.name).join(', ');
+              const msgId = `muse-history:${idleMsgId || idleTsMs}`;
+              setMessages(current => {
+                const rows = current[th.id] || [];
+                const normIdle = displayIdleText.replace(/\s+/g, ' ').trim();
+                const last = rows[rows.length - 1];
+                if (last && last.from === th.botId && last.text.replace(/\s+/g, ' ').trim() === normIdle) {
+                  return current;
+                }
+                const existingIdx = idleMsgId ? rows.findIndex(r => r.id === msgId) : -1;
+                const nextMsg: Message = {
+                  id: msgId,
+                  from: th.botId,
+                  text: displayIdleText,
+                  createdAt: idleTsMs,
+                  ...(idleArtifacts.length ? { artifacts: idleArtifacts } : {}),
+                };
+                if (existingIdx >= 0) {
+                  const prev = rows[existingIdx];
+                  if (prev.text.length >= nextMsg.text.length && !idleArtifacts.length) return current;
+                  const copy = [...rows];
+                  copy[existingIdx] = { ...prev, ...nextMsg };
+                  return { ...current, [th.id]: copy };
+                }
+                return { ...current, [th.id]: [...rows.filter(r => !r.failed), nextMsg] };
+              });
+              patchNativeThread(th.id, displayIdleText, true, Math.floor(idleTsMs / 1000));
+            }
             if (museIdleSyncTimersRef.current[th.id]) clearTimeout(museIdleSyncTimersRef.current[th.id]);
             museIdleSyncTimersRef.current[th.id] = setTimeout(() => {
               delete museIdleSyncTimersRef.current[th.id];
@@ -875,6 +940,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             mergedArtifacts.set(key, existing ? { ...existing, ...item } : item);
           }
           pending.assistantArtifacts[targetId] = Array.from(mergedArtifacts.values());
+          if (eventArtifacts.some((item) => /workspace\/avatars|\/avatars?\b|\bavatar\b/i.test(`${item.path || ''} ${item.url || ''} ${item.name || ''}`))) {
+            scheduleMuseAvatarRefresh(pending.accountId, 2500);
+          }
         }
         const flushMusePendingText = (immediate: boolean) => {
           if (!pending.threadId) return;
@@ -1014,7 +1082,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               scheduleMuseHistoryBackfill(reqKey, pending.accountId, pending.sessionId, pending.userMessageId, 4500);
             }
           } else {
-            const settleDelay = name === 'agent.status' ? 450 : 1500;
+            const settleDelay = name === 'agent.status' ? 180 : 650;
             pending.doneTimer = setTimeout(() => {
               pending.doneTimer = undefined;
               const stillBusy = museActivityBusy(pending.lastActivity || '');
@@ -1038,7 +1106,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       subscription.remove();
       if (museEventHandlerRef.current === handleEvent) museEventHandlerRef.current = () => {};
     };
-  }, [dismissMusePrompt, patchNativeThread, scheduleMuseAvatarRefresh, scheduleMuseHistoryBackfill, upsertMusePrompts]);
+  }, [dismissMuseOptionsForSession, dismissMusePrompt, patchNativeThread, scheduleMuseAvatarRefresh, scheduleMuseHistoryBackfill, upsertMusePrompts]);
 
   const toggle = useCallback((key: keyof Toggles) => {
     setToggles((current) => ({ ...current, [key]: !current[key] }));
@@ -1053,11 +1121,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return client.current ? view : localizeDemo(view, demo.current, t);
   }, [bots, threads, messages, language, connection.status]);
 
-  const botById = useCallback((id: string) => display.bots.find((bot) => bot.id === id), [display.bots]);
-  const threadById = useCallback(
-    (id: string) => display.threads.find((thread) => thread.id === id),
-    [display.threads],
-  );
+  const botsByIdMap = useMemo(() => new Map(display.bots.map(bot => [bot.id, bot])), [display.bots]);
+  const threadsByIdMap = useMemo(() => new Map(display.threads.map(thread => [thread.id, thread])), [display.threads]);
+  const botById = useCallback((id: string) => botsByIdMap.get(id), [botsByIdMap]);
+  const threadById = useCallback((id: string) => threadsByIdMap.get(id), [threadsByIdMap]);
 
   /* --------------------------------------------------------- the bridge */
 
@@ -2087,7 +2154,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             for (const event of earlyEvents) museEventHandlerRef.current(event);
           }
           if (pending?.userMessageId && !pending.text.trim() && sessionId && !isMuseLazySessionId(sessionId)) {
-            scheduleMuseHistoryBackfill(requestId, binding.accountId, sessionId, pending.userMessageId, 4000);
+            scheduleMuseHistoryBackfill(requestId, binding.accountId, sessionId, pending.userMessageId, 2500);
           }
           return await reply;
         } finally {
@@ -2513,6 +2580,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     nativeHistoryGeneration.current[threadId] = generation;
     const thread = threadsRef.current.find(row => row.id === threadId);
     const binding = thread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding : undefined;
+    if (binding?.provider === 'muse' && binding.accountId) {
+      void ensureMuseSubscription(binding.accountId).catch(() => undefined);
+    } else if (binding?.provider === 'cue' && binding.accountId && binding.sessionId && typeof cueNative.startSocket === 'function') {
+      void cueNative.startSocket(binding.accountId, binding.sessionId).catch(() => undefined);
+    }
     if (!binding?.sessionId || (binding.provider !== 'muse' && binding.provider !== 'cue')) return;
     const expectedAccountId = binding.accountId;
     const expectedSessionId = binding.sessionId;
@@ -2557,8 +2629,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void refreshMusePrompts(binding.accountId).catch(() => undefined);
     const currentThread = threadsRef.current.find(row => row.id === threadId);
     const currentBinding = currentThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === currentThread.botId)?.nativeBinding : undefined;
+    const generationMatches =
+      nativeHistoryGeneration.current[threadId] === generation ||
+      (isMuseLazySessionId(expectedSessionId) && currentBinding?.sessionId === museSessionId);
     if (
-      nativeHistoryGeneration.current[threadId] !== generation ||
+      !generationMatches ||
       currentBinding?.provider !== 'muse' ||
       currentBinding.accountId !== expectedAccountId ||
       (currentBinding.sessionId !== expectedSessionId && currentBinding.sessionId !== museSessionId) ||
@@ -2567,12 +2642,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return;
     }
     const existingRows = messagesRef.current[threadId] || [];
-    const existingLastCreatedAt = existingRows.length ? existingRows[existingRows.length - 1]?.createdAt : undefined;
+    const mergedNow = mergeNativeHistoryMessages(loaded.messages, existingRows, loaded.prefix);
     setMessages(current => ({
       ...current,
       [threadId]: mergeNativeHistoryMessages(loaded.messages, current[threadId] || [], loaded.prefix),
     }));
-    const last = loaded.messages[loaded.messages.length - 1];
+    const last = mergedNow[mergedNow.length - 1] || loaded.messages[loaded.messages.length - 1];
+    const existingLastCreatedAt = existingRows.length ? existingRows[existingRows.length - 1]?.createdAt : undefined;
     const lastEpoch = normalizeEpochSec(last?.createdAt) || normalizeEpochSec(existingLastCreatedAt) || currentThread?.lastActivityAt || undefined;
     if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
   }, [patchNativeThread, refreshMusePrompts, reloadNativeBindings, upsertMusePrompts]);
@@ -3113,6 +3189,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const museRequestId = `muse-${assistantId}`;
         let nativeStopped = false;
         let activeMuseSessionId = nativeBot.provider === 'muse' ? (nativeBot.sessionId || '') : '';
+        if (nativeBot.provider === 'muse') {
+          dismissMuseOptionsForSession(nativeBot.accountId, activeMuseSessionId);
+        }
         const queueAbort = createNativeQueueAbortSignal();
         const stopNativeTurn = () => {
           if (nativeStopped) return;
@@ -3209,6 +3288,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               });
               refreshNativeQuotaInBackground('cue', nativeBot.accountId);
             } else if (nativeBot.provider === 'muse' && nativeBot.sessionId) {
+              void ensureMuseSubscription(nativeBot.accountId).catch(() => undefined);
               const queueKey = isMuseLazySessionId(nativeBot.sessionId) ? `lazy:${nativeBot.accountId}` : nativeBot.sessionId;
               const text = await withNativeSessionQueue(nativeBot.accountId, queueKey, async () => {
                 if (nativeStopped) return '';
@@ -3311,7 +3391,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     for (const event of earlyEvents) museEventHandlerRef.current(event);
                   }
                   if (pending?.userMessageId && !pending.text.trim() && !isMuseLazySessionId(activeSessionId)) {
-                    scheduleMuseHistoryBackfill(requestId, nativeBot.accountId, activeSessionId, pending.userMessageId, 4000);
+                    scheduleMuseHistoryBackfill(requestId, nativeBot.accountId, activeSessionId, pending.userMessageId, 2500);
                   }
                   return await reply;
                 } finally { stopWatchdog(); const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; }
@@ -3554,7 +3634,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                       for (const event of earlyEvents) museEventHandlerRef.current(event);
                     }
                     if (pending?.userMessageId && !pending.text.trim() && groupSessionId && !isMuseLazySessionId(groupSessionId)) {
-                      scheduleMuseHistoryBackfill(requestId, native.accountId, groupSessionId, pending.userMessageId, 4000);
+                      scheduleMuseHistoryBackfill(requestId, native.accountId, groupSessionId, pending.userMessageId, 2500);
                     }
                     const text = await reply;
                     if (text) refreshNativeQuotaInBackground('muse', native.accountId);
@@ -3770,7 +3850,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       })();
     },
-    [patchThread, observeRun, observeGroup, scheduleMuseHistoryBackfill],
+    [patchThread, observeRun, observeGroup, scheduleMuseHistoryBackfill, dismissMuseOptionsForSession],
   );
 
   const stop = useCallback<Store['stop']>((threadId) => {

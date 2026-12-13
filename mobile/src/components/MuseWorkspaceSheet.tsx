@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Linking,
   Pressable,
   ScrollView,
@@ -35,6 +36,7 @@ import {
   listMuseFeed,
   listMuseIdeas,
   listMusePermissionsAndConnectors,
+  listMuseAccountAvatars,
   listMusePodcasts,
   listMuseSchedules,
   listMuseSharedAgents,
@@ -66,6 +68,7 @@ import {
   type MuseIdeaCard,
   type MuseOverviewSnapshot,
   type MusePermissionItem,
+  type MuseAccountAvatarOption,
   type MusePodcastEpisode,
   type MuseSearchResults,
   type MuseSharedAgentSummary,
@@ -102,7 +105,7 @@ import {
   ShieldIcon,
   SparklesIcon,
 } from './Icons';
-import { refreshMuseLiveAvatarAsset, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
 import { Sheet } from './Sheet';
 import {
   WorkspaceErrorBanner,
@@ -307,6 +310,8 @@ export function MuseWorkspaceSheet({
   const [memoryNotice, setMemoryNotice] = useState('');
   const [avatarSyncing, setAvatarSyncing] = useState(false);
   const [avatarSyncNote, setAvatarSyncNote] = useState('');
+  const [avatarGallery, setAvatarGallery] = useState<MuseAccountAvatarOption[]>([]);
+  const [avatarSelectingStem, setAvatarSelectingStem] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<MuseSearchResults | null>(null);
@@ -323,6 +328,12 @@ export function MuseWorkspaceSheet({
   const [saveError, setSaveError] = useState('');
   const [copiedNotice, setCopiedNotice] = useState(false);
   const liveAvatarAsset = useMuseLiveAvatarAsset(accountId);
+
+  useEffect(() => {
+    setAvatarGallery([]);
+    setAvatarSyncNote('');
+    setAvatarSelectingStem(null);
+  }, [accountId]);
 
   const scopeRef = useRef(0);
   const orderedTargets = useMemo(
@@ -632,11 +643,12 @@ export function MuseWorkspaceSheet({
     const token = scopeRef.current;
     setVoicesLoading(true);
     try {
-      const [agents, eps, currentVoice, catalog] = await Promise.all([
+      const [agents, eps, currentVoice, catalog, avatarList] = await Promise.all([
         listMuseSharedAgents(accountId).catch(() => []),
         listMusePodcasts(accountId).catch(() => []),
         fetchMuseActiveVoice(accountId).catch(() => ''),
         listMuseAvailableVoices(accountId).catch(() => ({ voices: [], sampleLine: undefined })),
+        listMuseAccountAvatars(accountId).catch(() => ({ accountId, items: [] })),
       ]);
       if (scopeRef.current === token) {
         if (agents.length > 0) setSharedAgents(agents);
@@ -644,6 +656,7 @@ export function MuseWorkspaceSheet({
         if (currentVoice) setActiveVoiceId(currentVoice);
         if (catalog.voices.length > 0) setVoices(catalog.voices);
         if (catalog.sampleLine) setVoiceSampleLine(catalog.sampleLine);
+        setAvatarGallery(avatarList.items || []);
       }
     } catch { /* non-fatal */ }
     finally {
@@ -2557,6 +2570,118 @@ export function MuseWorkspaceSheet({
                         </Text>
                       </Pressable>
                     </View>
+                    {(liveAvatarAsset.switchingTo || (liveAvatarAsset.waitingFor && liveAvatarAsset.waitingFor.length > 0)) ? (
+                      <View testID="muse-avatar-generating-banner" style={styles.avatarGeneratingRow}>
+                        <ActivityIndicator size="small" color="#2563eb" />
+                        <Text style={styles.avatarGeneratingText}>
+                          {t('动态形象生成中，完成后将自动同步…')}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {(avatarGallery.length > 0 || Boolean(liveAvatarAsset.selectedAvatarStem)) ? (
+                      <View testID="muse-avatar-gallery">
+                        <Text style={styles.avatarGalleryHeader}>{t('账号头像库')}</Text>
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={styles.avatarGalleryRow}
+                        >
+                          <Pressable
+                            testID="muse-avatar-option-default"
+                            disabled={avatarSelectingStem !== null}
+                            onPress={() => {
+                              if (!accountId || avatarSelectingStem !== null) return;
+                              void Haptics.selectionAsync?.().catch(() => undefined);
+                              setAvatarSelectingStem('');
+                              setAvatarSyncNote('');
+                              void selectMuseLiveAvatarStem(accountId, '')
+                                .then(() => {
+                                  if (typeof updateBot === 'function' && currentAvatarStyle !== 'muse-live') {
+                                    void updateBot(bot.id, { avatarStyle: 'muse-live' });
+                                  }
+                                  return listMuseAccountAvatars(accountId).catch(() => null);
+                                })
+                                .then((gallery) => {
+                                  if (gallery) setAvatarGallery(gallery.items || []);
+                                  setAvatarSyncNote(t('已恢复默认 Muse 形象'));
+                                })
+                                .catch(() => setAvatarSyncNote(t('切换失败，请稍后重试')))
+                                .finally(() => setAvatarSelectingStem(null));
+                            }}
+                            style={({ pressed }) => [
+                              styles.avatarGalleryChip,
+                              !liveAvatarAsset.selectedAvatarStem && styles.avatarGalleryChipOn,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.avatarGalleryLabel,
+                                !liveAvatarAsset.selectedAvatarStem && styles.avatarGalleryLabelOn,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {t('Muse 形象')}
+                            </Text>
+                          </Pressable>
+                          {avatarGallery.map((item) => {
+                            const selected = liveAvatarAsset.selectedAvatarStem
+                              ? liveAvatarAsset.selectedAvatarStem === item.stem
+                              : Boolean(item.isSelected || item.isActive);
+                            return (
+                              <Pressable
+                                key={item.stem}
+                                testID={`muse-avatar-option-${item.stem}`}
+                                disabled={avatarSelectingStem !== null}
+                                onPress={() => {
+                                  if (!accountId || avatarSelectingStem !== null) return;
+                                  void Haptics.selectionAsync?.().catch(() => undefined);
+                                  setAvatarSelectingStem(item.stem);
+                                  setAvatarSyncNote('');
+                                  void selectMuseLiveAvatarStem(accountId, item.stem)
+                                    .then(() => {
+                                      if (typeof updateBot === 'function' && currentAvatarStyle !== 'muse-live') {
+                                        void updateBot(bot.id, { avatarStyle: 'muse-live' });
+                                      }
+                                      return listMuseAccountAvatars(accountId).catch(() => null);
+                                    })
+                                    .then((gallery) => {
+                                      if (gallery) setAvatarGallery(gallery.items || []);
+                                      setAvatarSyncNote(t('已切换为所选 Muse 形象'));
+                                    })
+                                    .catch(() => setAvatarSyncNote(t('切换失败，请稍后重试')))
+                                    .finally(() => setAvatarSelectingStem(null));
+                                }}
+                                style={({ pressed }) => [
+                                  styles.avatarGalleryChip,
+                                  selected && styles.avatarGalleryChipOn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                {item.imageUri ? (
+                                  <Image source={{ uri: item.imageUri }} style={styles.avatarGalleryThumb} />
+                                ) : (
+                                  <View style={styles.avatarGalleryFallback}>
+                                    <SparklesIcon size={11} color="#2563eb" />
+                                  </View>
+                                )}
+                                <Text
+                                  style={[styles.avatarGalleryLabel, selected && styles.avatarGalleryLabelOn]}
+                                  numberOfLines={1}
+                                >
+                                  {item.label}
+                                </Text>
+                                {item.hasVideo ? (
+                                  <View style={styles.avatarVideoTag}>
+                                    <Text style={styles.avatarVideoTagText}>{t('动态视频')}</Text>
+                                  </View>
+                                ) : null}
+                              </Pressable>
+                            );
+                          })}
+                        </ScrollView>
+                      </View>
+                    ) : null}
                     <View style={styles.avatarActionRow}>
                       <Pressable
                         testID="muse-sync-avatar-btn"
@@ -2566,12 +2691,21 @@ export function MuseWorkspaceSheet({
                           void Haptics.selectionAsync?.().catch(() => undefined);
                           setAvatarSyncing(true);
                           setAvatarSyncNote('');
-                          void refreshMuseLiveAvatarAsset(accountId)
-                            .then(res => {
+                          void Promise.all([
+                            refreshMuseLiveAvatarAsset(accountId),
+                            listMuseAccountAvatars(accountId).catch(() => null),
+                          ])
+                            .then(([res, gallery]) => {
+                              if (gallery) setAvatarGallery(gallery.items || []);
                               if (typeof updateBot === 'function' && currentAvatarStyle !== 'muse-live') {
                                 void updateBot(bot.id, { avatarStyle: 'muse-live' });
                               }
-                              setAvatarSyncNote(res.hasCustomAvatar ? t('已同步最新 Muse 形象') : t('已刷新官方 Muse 形象'));
+                              const generating = Boolean(res.switchingTo || (res.waitingFor && res.waitingFor.length > 0));
+                              setAvatarSyncNote(
+                                generating
+                                  ? t('动态形象生成中，完成后将自动同步…')
+                                  : (res.hasCustomAvatar ? t('已同步最新 Muse 形象') : t('已刷新官方 Muse 形象')),
+                              );
                             })
                             .catch(() => {
                               setAvatarSyncNote(t('同步失败，请稍后重试'));
@@ -3318,6 +3452,53 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   avatarActionPrimaryText: { color: '#2563eb', fontSize: 11.5, fontWeight: '600' },
   avatarActionSecondaryText: { color: C.text, fontSize: 11.5, fontWeight: '600' },
+  avatarGeneratingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: '#2563eb12',
+  },
+  avatarGeneratingText: { color: '#2563eb', fontSize: 11.5, fontWeight: '600', flex: 1 },
+  avatarGalleryHeader: { color: INK.quiet, fontSize: 11, fontWeight: '600', marginTop: 8, marginBottom: 4 },
+  avatarGalleryRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingBottom: 2 },
+  avatarGalleryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 5,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    maxWidth: 170,
+  },
+  avatarGalleryChipOn: {
+    backgroundColor: '#2563eb16',
+    borderColor: '#2563eb',
+  },
+  avatarGalleryThumb: { width: 20, height: 20, borderRadius: 10, backgroundColor: C.card },
+  avatarGalleryFallback: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#2563eb18',
+  },
+  avatarGalleryLabel: { color: C.text, fontSize: 11.5, fontWeight: '500', flexShrink: 1 },
+  avatarGalleryLabelOn: { color: '#2563eb', fontWeight: '700' },
+  avatarVideoTag: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 999,
+    backgroundColor: '#2563eb20',
+  },
+  avatarVideoTagText: { color: '#2563eb', fontSize: 9.5, fontWeight: '700' },
   primarySessionBadge: {
     paddingHorizontal: 6,
     paddingVertical: 1.5,

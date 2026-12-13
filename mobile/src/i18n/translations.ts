@@ -1875,5 +1875,13 @@ export const english: Readonly<Record<string, string>> = {
   "断开 Muse 连接器失败（HTTP {0}）。": "Failed to disconnect Muse connector (HTTP {0}).",
   "读取 Muse 连接器权限失败（HTTP {0}）。": "Failed to load Muse connector permissions (HTTP {0}).",
   "更新 Muse 连接器权限失败（HTTP {0}）。": "Failed to update Muse connector permission (HTTP {0}).",
-  "重置 Muse 连接器默认权限失败（HTTP {0}）。": "Failed to reset Muse connector default permissions (HTTP {0})."
+  "重置 Muse 连接器默认权限失败（HTTP {0}）。": "Failed to reset Muse connector default permissions (HTTP {0}).",
+  "账号头像库": "Account avatar library",
+  "动态视频": "Animated",
+  "动态形象生成中，完成后将自动同步…": "Generating animated avatar; it will sync automatically when ready…",
+  "已恢复默认 Muse 形象": "Restored default Muse avatar",
+  "已切换为所选 Muse 形象": "Switched to selected Muse avatar",
+  "切换失败，请稍后重试": "Switch failed, please try again",
+  "备注": "Note",
+  "输入邮箱或备注（如 moon）": "Enter email or note (e.g. moon)"
 };

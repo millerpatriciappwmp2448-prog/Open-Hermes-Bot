@@ -11,9 +11,9 @@ import { t, useTranslation } from '../i18n';
 import { museNative, museJson, museSessions } from '../museNative';
 import { parseMuseCredentialCookies } from '../nativeCredentials';
 import { parseMuseQuota } from '../museQuota';
-import { ensureNativeBindingForAccount, nativeQuotaRemainingPercent, preserveMuseSessionPresentation, updateNativeBindingsForAccount, type NativeAccountSnapshot } from '../nativeAgents';
+import { discoverMuseAccountEmail, ensureNativeBindingForAccount, nativeQuotaRemainingPercent, preserveMuseSessionPresentation, updateNativeBindingsForAccount, type NativeAccountSnapshot } from '../nativeAgents';
 import { isMuseCheckpointUrl, isMuseLoginNavigationAllowed } from '../museLogin';
-import { nativeAccountEmail, nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
+import { isGenericNativeLabel, nativeAccountEmail, nativeAccountHeadingInfo, nativeAccountIdentity, nativeAccountMatches, pickPreferredAccountEmail } from '../nativeAccountIdentity';
 import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
 import { useStore } from '../store';
@@ -45,6 +45,7 @@ type AccountWebViewProps = {
   onProgress?: (event: AccountWebProgressEvent) => void;
   onError?: (event: { nativeEvent?: { message?: string } }) => void;
   onLoadEnd?: () => void;
+  onBrowserState?: (event: { nativeEvent?: { type?: string; email?: string } }) => void;
   backSignal: number;
   forwardSignal: number;
   reloadSignal: number;
@@ -53,7 +54,7 @@ type AccountWebViewProps = {
 const MuseAccountWebView = Platform.OS === 'ios'
   ? requireNativeViewManager<AccountWebViewProps>('HermesMuse', 'AccountWebView')
   : null;
-type Account = { accountId: string; displayName: string; email?: string; sessionStoreId?: string; signedOut?: boolean; sessions: NonNullable<NativeAccountSnapshot['sessions']>; quota?: Record<string, any>; quotaError?: string };
+type Account = { accountId: string; displayName: string; email?: string; note?: string; sessionStoreId?: string; signedOut?: boolean; sessions: NonNullable<NativeAccountSnapshot['sessions']>; quota?: Record<string, any>; quotaError?: string };
 
 export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackParamList, 'MuseAgents'>) {
   useTranslation();
@@ -95,11 +96,13 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
   const autoSyncState = useRef<{ storeId: string; attempts: number; lastAt: number }>({ storeId: '', attempts: 0, lastAt: 0 });
   const currentUrlRef = useRef(currentUrl);
   currentUrlRef.current = currentUrl;
+  const capturedLoginEmailRef = useRef('');
   const syncRef = useRef<() => Promise<boolean>>(async () => false);
   useEffect(() => {
     setLoginCookieReady(false);
     setAuthCookieReady(false);
     setLoginIdentityReady(false);
+    capturedLoginEmailRef.current = '';
     autoSyncState.current = { storeId: loginStoreId, attempts: 0, lastAt: 0 };
   }, [loginStoreId]);
 
@@ -316,12 +319,21 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       });
       if (!capturedIdentity) throw new Error(t('暂未能确认账号身份，未替换已保存的授权。请重试。'));
       const previous = accounts.find(row => row.accountId === accountId);
-      const email = nativeAccountEmail(capturedIdentity) || nativeAccountEmail(auth) || previous?.email;
-      const resolvedDisplayName = String(auth.name || auth.displayName || auth.display_name || auth.user?.name || capturedIdentity.name || (email ? email.split('@')[0] : '') || previous?.displayName || 'Muse').trim() || 'Muse';
+      const hintEmail = pickPreferredAccountEmail([
+        nativeAccountEmail(capturedIdentity),
+        nativeAccountEmail(auth),
+        capturedLoginEmailRef.current,
+        previous?.email,
+      ]);
+      const rawCandidateName = String(auth.name || auth.displayName || auth.display_name || auth.user?.name || capturedIdentity.name || '').trim();
+      const nonGenericCandidateName = rawCandidateName && !isGenericNativeLabel(rawCandidateName) ? rawCandidateName : '';
+      const nonGenericPrevName = previous?.displayName && !isGenericNativeLabel(previous.displayName) ? previous.displayName : '';
+      const resolvedDisplayName = nonGenericCandidateName || (hintEmail ? hintEmail.split('@')[0] : '') || nonGenericPrevName || 'Muse';
       const verifiedAccount: Account = {
         accountId,
         displayName: resolvedDisplayName,
-        email,
+        email: hintEmail,
+        ...(previous?.note ? { note: previous.note } : {}),
         sessionStoreId: loginStoreId,
         signedOut: false,
         sessions: previous?.sessions || [],
@@ -377,7 +389,27 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           if (!sessionSyncNote) sessionSyncNote = createErr instanceof Error ? createErr.message : String(createErr);
         }
       }
-      const next: Account = { accountId, displayName: resolvedDisplayName, email, sessionStoreId: loginStoreId, signedOut: false, sessions: nextSessions, quota, quotaError: quotaError || sessionSyncNote || undefined };
+      const discoveredEmail = await discoverMuseAccountEmail(accountId, {
+        authData: capturedIdentity || auth,
+        quotaData: quota,
+        hintEmail,
+      }).catch(() => ({ email: undefined, displayName: undefined }));
+      const finalEmail = pickPreferredAccountEmail([discoveredEmail.email, hintEmail, nativeAccountEmail(quota)]);
+      const nonGenericDiscoveredName = discoveredEmail.displayName && !isGenericNativeLabel(discoveredEmail.displayName)
+        ? discoveredEmail.displayName
+        : '';
+      const finalDisplayName = nonGenericCandidateName || nonGenericDiscoveredName || (finalEmail ? finalEmail.split('@')[0] : '') || nonGenericPrevName || resolvedDisplayName;
+      const next: Account = {
+        accountId,
+        displayName: finalDisplayName,
+        email: finalEmail,
+        ...(previous?.note ? { note: previous.note } : {}),
+        sessionStoreId: loginStoreId,
+        signedOut: false,
+        sessions: nextSessions,
+        quota,
+        quotaError: quotaError || sessionSyncNote || undefined,
+      };
       const registry = [...accounts.filter(row => row.accountId !== accountId), next];
       await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(registry)); await SecureStore.setItemAsync(KEY, JSON.stringify(next));
       setAccount(next); setAccounts(registry);
@@ -456,28 +488,28 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       const authId = nativeAccountIdentity(auth) || '';
       if (auth.ok !== true || !nativeAccountMatches(saved.accountId, { ...auth, userId: authId })) return;
       const { listMuseAccountSessions } = await import('../museNative');
-      let refreshedEmail = nativeAccountEmail(auth) || saved.email;
-      if (!refreshedEmail) {
-        for (const extraPath of ['/api/session', '/api/auth/session', '/api/auth/me', '/api/me', '/api/user']) {
-          const extraRes = await museNative.request(saved.accountId, extraPath, 'GET', null).catch(() => null);
-          if (extraRes && extraRes.status >= 200 && extraRes.status < 300) {
-            const found = nativeAccountEmail(museJson(extraRes.body));
-            if (found) { refreshedEmail = found; break; }
-          }
-        }
-      }
+      const discoveredEmail = await discoverMuseAccountEmail(saved.accountId, {
+        authData: auth,
+        hintEmail: capturedLoginEmailRef.current || saved.email,
+      }).catch(() => ({ email: undefined, displayName: undefined }));
+      const refreshedEmail = pickPreferredAccountEmail([discoveredEmail.email, nativeAccountEmail(auth), capturedLoginEmailRef.current, saved.email]);
       const [listedSessions, quotaResult] = await Promise.all([
         listMuseAccountSessions(saved.accountId).catch(() => null),
         museNative.quotaAction(saved.accountId).catch(() => ({ status: 0, body: '' })),
       ]);
       const parsedQuota = quotaResult.status >= 200 && quotaResult.status < 300 ? parseMuseQuota(quotaResult.body) : null;
+      const resolvedRefreshedEmail = pickPreferredAccountEmail([refreshedEmail, nativeAccountEmail(parsedQuota || undefined)]);
       const registryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY).catch(() => null);
       const registry = registryRaw ? JSON.parse(registryRaw) as Account[] : [];
       const latestSaved = registry.find(row => row.accountId === saved.accountId) || (accountRef.current?.accountId === saved.accountId ? accountRef.current : undefined) || saved;
+      const rawAuthName = String(auth.name || auth.displayName || auth.display_name || '').trim();
+      const nonGenericAuthName = rawAuthName && !isGenericNativeLabel(rawAuthName) ? rawAuthName : '';
+      const nonGenericDiscoveredName = discoveredEmail.displayName && !isGenericNativeLabel(discoveredEmail.displayName) ? discoveredEmail.displayName : '';
+      const nonGenericLatestName = latestSaved.displayName && !isGenericNativeLabel(latestSaved.displayName) ? latestSaved.displayName : '';
       const next: Account = {
         ...latestSaved,
-        displayName: String(auth.name || auth.displayName || auth.display_name || (refreshedEmail ? refreshedEmail.split('@')[0] : '') || latestSaved.displayName),
-        email: refreshedEmail || latestSaved.email,
+        displayName: nonGenericAuthName || nonGenericDiscoveredName || (resolvedRefreshedEmail ? resolvedRefreshedEmail.split('@')[0] : '') || nonGenericLatestName || latestSaved.displayName,
+        email: resolvedRefreshedEmail || latestSaved.email,
         sessions: preserveMuseSessionPresentation(listedSessions || latestSaved.sessions, latestSaved.sessions),
         quota: parsedQuota || latestSaved.quota,
       };
@@ -594,7 +626,9 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           <PlatformIconTile kind="muse" size={46} status="online" ringColor={C.cardRaised} />
           <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15.5, flexShrink: 1 }}>{account.displayName}</Text>
+              <Text numberOfLines={1} style={{ color: C.text, fontWeight: '700', fontSize: 15.5, flexShrink: 1 }}>
+                {nativeAccountHeadingInfo({ provider: 'muse', email: account.email, note: account.note, displayName: account.displayName, domain: 'muse.ai' }).heading}
+              </Text>
               <PlatformTagPill kind="muse" label="Muse" />
             </View>
             <Text numberOfLines={1} style={{ color: C.text2, fontSize: 12 }}>
@@ -644,7 +678,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       </View>
       {loading && loadProgress < 0.99 ? <View style={{ height: 2, backgroundColor: C.line }}><View style={{ height: 2, width: `${Math.max(12, Math.round(loadProgress * 100))}%`, backgroundColor: '#2563eb' }} /></View> : null}
       {onCheckpoint ? <View testID="muse-checkpoint-banner" style={{ paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#f59e0b1a', borderBottomWidth: 1, borderBottomColor: '#f59e0b44' }}><Text style={{ color: '#f59e0b', fontSize: 11.5, fontWeight: '600' }}>{t('正在进行 Meta 安全验证，请在页面内完成验证后等待自动同步。')}</Text></View> : null}
-      {Platform.OS !== 'ios' || !MuseAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Muse 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="muse-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <MuseAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl="https://muse.ai/" backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={['muse.ai', 'meta.ai', 'metaaivm.com', 'meta.com', 'facebook.com', 'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'hcaptcha.com', 'cloudflare.com', 'challenges.cloudflare.com']} onLoadEnd={() => { setLoading(false); setLoadProgress(1); }} onProgress={handleMuseProgress} onNavigation={handleMuseNavigation} onOpenWindow={handleMuseOpenWindow} onError={(event: { nativeEvent?: { message?: string } }) => { setLoading(false); setError(event.nativeEvent?.message || t('Muse 登录页加载失败，请检查网络。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
+      {Platform.OS !== 'ios' || !MuseAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Muse 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="muse-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <MuseAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl="https://muse.ai/" backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={['muse.ai', 'meta.ai', 'metaaivm.com', 'meta.com', 'facebook.com', 'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'hcaptcha.com', 'cloudflare.com', 'challenges.cloudflare.com']} onLoadEnd={() => { setLoading(false); setLoadProgress(1); }} onProgress={handleMuseProgress} onNavigation={handleMuseNavigation} onOpenWindow={handleMuseOpenWindow} onBrowserState={(event: { nativeEvent?: { type?: string; email?: string } }) => { const ev = event?.nativeEvent; if (ev?.type === 'login_email' && typeof ev.email === 'string' && ev.email.includes('@')) { capturedLoginEmailRef.current = ev.email.trim(); } }} onError={(event: { nativeEvent?: { message?: string } }) => { setLoading(false); setError(event.nativeEvent?.message || t('Muse 登录页加载失败，请检查网络。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
       {showImport ? <View testID="muse-credential-import" style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('导入 Muse 会话 Cookie')}</Text>

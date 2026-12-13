@@ -1,4 +1,3 @@
-import AudioToolbox
 import AVFoundation
 import Foundation
 
@@ -38,7 +37,10 @@ public final class HermesVoiceAudioController {
   }
 
   public func applyCategoryAndRoute(_ session: AVAudioSession = AVAudioSession.sharedInstance()) {
-    try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+    let options: AVAudioSession.CategoryOptions = loudspeaker
+      ? [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
+      : [.allowBluetooth, .mixWithOthers]
+    try? session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
     try? session.setActive(true)
     if loudspeaker && !Self.hasExternalOutputRoute(session) {
       try? session.overrideOutputAudioPort(.speaker)
@@ -127,7 +129,7 @@ public final class HermesVoiceAudioController {
   }
 
   public func playConnectedChime() {
-    AudioServicesPlaySystemSound(1113)
+    // Call connect system beep disabled to keep in-call audio distraction-free.
   }
 
   public func deactivate(deactivateAudioSession: Bool = true) {

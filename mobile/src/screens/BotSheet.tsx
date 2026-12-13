@@ -1,11 +1,12 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
 import { BotAvatar, type BotAvatarStyle } from '../components/BotAvatar';
-import { MuseLiveAvatar, refreshMuseLiveAvatarAsset } from '../components/MuseLiveAvatar';
+import { MuseLiveAvatar, refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from '../components/MuseLiveAvatar';
+import { listMuseAccountAvatars, type MuseAccountAvatarOption } from '../museNative';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { ConfirmBlock, PrimaryButton, Field, SectionLabel, SheetHeader } from '../components/UI';
 import { COLORS, SHAPES } from '../data';
@@ -58,6 +59,9 @@ export function BotSheet({
   const [saveError, setSaveError] = useState('');
   const [museAvatarSyncing, setMuseAvatarSyncing] = useState(false);
   const [museAvatarNote, setMuseAvatarNote] = useState('');
+  const [museAvatarGallery, setMuseAvatarGallery] = useState<MuseAccountAvatarOption[]>([]);
+  const [museAvatarSelecting, setMuseAvatarSelecting] = useState<string | null>(null);
+  const museLiveAsset = useMuseLiveAvatarAsset(bot?.nativeBinding?.provider === 'muse' ? bot.nativeBinding.accountId : undefined);
   const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>([]);
   const [targetBusy, setTargetBusy] = useState(false);
   const [previewReaction, setPreviewReaction] = useState(0);
@@ -79,7 +83,22 @@ export function BotSheet({
     setSaveError('');
     setMuseAvatarSyncing(false);
     setMuseAvatarNote('');
+    setMuseAvatarGallery([]);
+    setMuseAvatarSelecting(null);
   }, [bot?.id, visible]);
+
+  useEffect(() => {
+    const accId = bot?.nativeBinding?.provider === 'muse' ? bot.nativeBinding.accountId : '';
+    if (!visible || !accId) {
+      setMuseAvatarGallery([]);
+      return;
+    }
+    let active = true;
+    void listMuseAccountAvatars(accId)
+      .then(gallery => { if (active) setMuseAvatarGallery(gallery.items || []); })
+      .catch(() => { if (active) setMuseAvatarGallery([]); });
+    return () => { active = false; };
+  }, [bot?.nativeBinding?.accountId, bot?.nativeBinding?.provider, visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -394,7 +413,85 @@ export function BotSheet({
               </Pressable>
             </View>
             {nativeBinding.provider === 'muse' ? (
-              <View style={{ marginTop: 8, gap: 4 }}>
+              <View style={{ marginTop: 8, gap: 6 }}>
+                {(museLiveAsset.switchingTo || (museLiveAsset.waitingFor && museLiveAsset.waitingFor.length > 0)) ? (
+                  <Text testID="botsheet-muse-avatar-generating" style={styles.nativeMeta}>
+                    {t('动态形象生成中，完成后将自动同步…')}
+                  </Text>
+                ) : null}
+                {(museAvatarGallery.length > 0 || Boolean(museLiveAsset.selectedAvatarStem)) ? (
+                  <View testID="botsheet-muse-avatar-gallery" style={{ gap: 4 }}>
+                    <Text style={styles.nativeMeta}>{t('账号头像库')}</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.museGalleryRow}>
+                      <Pressable
+                        testID="botsheet-muse-avatar-default"
+                        disabled={busy || museAvatarSelecting !== null}
+                        onPress={() => {
+                          if (museAvatarSelecting !== null) return;
+                          setMuseAvatarSelecting('');
+                          setMuseAvatarNote('');
+                          void selectMuseLiveAvatarStem(nativeBinding.accountId, '')
+                            .then(() => {
+                              setAvatarStyle('muse-live');
+                              return listMuseAccountAvatars(nativeBinding.accountId).catch(() => null);
+                            })
+                            .then(gallery => {
+                              if (gallery) setMuseAvatarGallery(gallery.items || []);
+                              setMuseAvatarNote(t('已恢复默认 Muse 形象'));
+                            })
+                            .catch(() => setMuseAvatarNote(t('切换失败，请稍后重试')))
+                            .finally(() => setMuseAvatarSelecting(null));
+                        }}
+                        style={[styles.museGalleryChip, !museLiveAsset.selectedAvatarStem && styles.museGalleryChipOn]}
+                      >
+                        <Text style={[styles.museGalleryLabel, !museLiveAsset.selectedAvatarStem && styles.museGalleryLabelOn]} numberOfLines={1}>
+                          {t('Muse 形象')}
+                        </Text>
+                      </Pressable>
+                      {museAvatarGallery.map(item => {
+                        const selected = museLiveAsset.selectedAvatarStem
+                          ? museLiveAsset.selectedAvatarStem === item.stem
+                          : Boolean(item.isSelected || item.isActive);
+                        return (
+                          <Pressable
+                            key={item.stem}
+                            testID={`botsheet-muse-avatar-${item.stem}`}
+                            disabled={busy || museAvatarSelecting !== null}
+                            onPress={() => {
+                              if (museAvatarSelecting !== null) return;
+                              setMuseAvatarSelecting(item.stem);
+                              setMuseAvatarNote('');
+                              void selectMuseLiveAvatarStem(nativeBinding.accountId, item.stem)
+                                .then(() => {
+                                  setAvatarStyle('muse-live');
+                                  return listMuseAccountAvatars(nativeBinding.accountId).catch(() => null);
+                                })
+                                .then(gallery => {
+                                  if (gallery) setMuseAvatarGallery(gallery.items || []);
+                                  setMuseAvatarNote(t('已切换为所选 Muse 形象'));
+                                })
+                                .catch(() => setMuseAvatarNote(t('切换失败，请稍后重试')))
+                                .finally(() => setMuseAvatarSelecting(null));
+                            }}
+                            style={[styles.museGalleryChip, selected && styles.museGalleryChipOn]}
+                          >
+                            {item.imageUri ? (
+                              <Image source={{ uri: item.imageUri }} style={styles.museGalleryThumb} />
+                            ) : null}
+                            <Text style={[styles.museGalleryLabel, selected && styles.museGalleryLabelOn]} numberOfLines={1}>
+                              {item.label}
+                            </Text>
+                            {item.hasVideo ? (
+                              <View style={styles.museVideoBadge}>
+                                <Text style={styles.museVideoBadgeText}>{t('动态视频')}</Text>
+                              </View>
+                            ) : null}
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                ) : null}
                 <PrimaryButton
                   tone="quiet"
                   label={museAvatarSyncing ? t('正在同步…') : t('同步最新形象')}
@@ -402,10 +499,19 @@ export function BotSheet({
                   onPress={() => {
                     setMuseAvatarSyncing(true);
                     setMuseAvatarNote('');
-                    void refreshMuseLiveAvatarAsset(nativeBinding.accountId)
-                      .then(asset => {
+                    void Promise.all([
+                      refreshMuseLiveAvatarAsset(nativeBinding.accountId),
+                      listMuseAccountAvatars(nativeBinding.accountId).catch(() => null),
+                    ])
+                      .then(([asset, gallery]) => {
+                        if (gallery) setMuseAvatarGallery(gallery.items || []);
                         setAvatarStyle('muse-live');
-                        setMuseAvatarNote(asset.hasCustomAvatar ? t('已同步最新 Muse 形象') : t('已刷新官方 Muse 形象'));
+                        const generating = Boolean(asset.switchingTo || (asset.waitingFor && asset.waitingFor.length > 0));
+                        setMuseAvatarNote(
+                          generating
+                            ? t('动态形象生成中，完成后将自动同步…')
+                            : (asset.hasCustomAvatar ? t('已同步最新 Muse 形象') : t('已刷新官方 Muse 形象')),
+                        );
                       })
                       .catch(() => setMuseAvatarNote(t('同步失败，请稍后重试')))
                       .finally(() => setMuseAvatarSyncing(false));
@@ -562,4 +668,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   departmentChipDot: { width: 6, height: 6, borderRadius: 3 },
   departmentChipText: { color: C.text2, fontSize: 11.5, fontWeight: '500' },
+  museGalleryRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingBottom: 2 },
+  museGalleryChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 5, paddingHorizontal: 8, borderRadius: 999, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, maxWidth: 165 },
+  museGalleryChipOn: { backgroundColor: '#2563eb14', borderColor: '#2563eb' },
+  museGalleryThumb: { width: 18, height: 18, borderRadius: 9, backgroundColor: C.field },
+  museGalleryLabel: { color: INK.quiet, fontSize: 11.5, fontWeight: '500', flexShrink: 1 },
+  museGalleryLabelOn: { color: '#2563eb', fontWeight: '700' },
+  museVideoBadge: { paddingHorizontal: 4, paddingVertical: 1, borderRadius: 999, backgroundColor: '#2563eb1e' },
+  museVideoBadgeText: { color: '#2563eb', fontSize: 9.5, fontWeight: '700' },
 }));

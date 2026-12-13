@@ -225,30 +225,69 @@ extension HermesMuseModule {
     gatewayTickets.removeValue(forKey: accountId)
     ticketLock.unlock()
   }
+  func knownVmDefaultsKey(_ accountId: String) -> String {
+    "hermes.muse.known-vm.\(accountId)"
+  }
   func cachedKnownVm(for accountId: String) -> KnownMuseVm? {
     ticketLock.lock()
-    defer { ticketLock.unlock() }
-    return knownVms[accountId]
+    let inMemory = knownVms[accountId]
+    ticketLock.unlock()
+    if let inMemory, !inMemory.vmId.isEmpty, !inMemory.gatewayUrl.isEmpty {
+      return inMemory
+    }
+    if let saved = UserDefaults.standard.dictionary(forKey: knownVmDefaultsKey(accountId)) {
+      let vmId = (saved["vmId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let vmName = (saved["vmName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let gatewayUrl = (saved["gatewayUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let vmType = (saved["vmType"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let cvmDisabled = (saved["cvmDisabled"] as? Bool) ?? (inMemory?.cvmDisabled ?? false)
+      if !vmId.isEmpty && !gatewayUrl.isEmpty {
+        let hydrated = KnownMuseVm(
+          vmId: vmId,
+          vmName: vmName.isEmpty ? vmId : vmName,
+          gatewayUrl: gatewayUrl,
+          vmType: vmType,
+          cvmDisabled: cvmDisabled
+        )
+        ticketLock.lock()
+        knownVms[accountId] = hydrated
+        ticketLock.unlock()
+        return hydrated
+      }
+    }
+    return inMemory
   }
   func storeKnownVm(for accountId: String, vmId: String, vmName: String, gatewayUrl: String, vmType: String, cvmDisabled: Bool? = nil) {
     let cleanId = vmId.trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanUrl = gatewayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty, !cleanUrl.isEmpty else { return }
+    let cleanName = vmName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedName = cleanName.isEmpty ? cleanId : cleanName
     ticketLock.lock()
     let existing = knownVms[accountId]
+    let resolvedType = vmType.isEmpty ? (existing?.vmType ?? "") : vmType
+    let resolvedCvmDisabled = cvmDisabled ?? existing?.cvmDisabled ?? false
     knownVms[accountId] = KnownMuseVm(
       vmId: cleanId,
-      vmName: vmName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cleanId : vmName,
+      vmName: resolvedName,
       gatewayUrl: cleanUrl,
-      vmType: vmType.isEmpty ? (existing?.vmType ?? "") : vmType,
-      cvmDisabled: cvmDisabled ?? existing?.cvmDisabled ?? false
+      vmType: resolvedType,
+      cvmDisabled: resolvedCvmDisabled
     )
     ticketLock.unlock()
+    UserDefaults.standard.set([
+      "vmId": cleanId,
+      "vmName": resolvedName,
+      "gatewayUrl": cleanUrl,
+      "vmType": resolvedType,
+      "cvmDisabled": resolvedCvmDisabled,
+    ], forKey: knownVmDefaultsKey(accountId))
   }
   func markKnownVmCvmDisabled(for accountId: String) {
     ticketLock.lock()
+    let updated: KnownMuseVm
     if let existing = knownVms[accountId] {
-      knownVms[accountId] = KnownMuseVm(
+      updated = KnownMuseVm(
         vmId: existing.vmId,
         vmName: existing.vmName,
         gatewayUrl: existing.gatewayUrl,
@@ -256,14 +295,102 @@ extension HermesMuseModule {
         cvmDisabled: true
       )
     } else {
-      knownVms[accountId] = KnownMuseVm(vmId: "", vmName: "", gatewayUrl: "", vmType: "", cvmDisabled: true)
+      updated = KnownMuseVm(vmId: "", vmName: "", gatewayUrl: "", vmType: "", cvmDisabled: true)
     }
+    knownVms[accountId] = updated
     ticketLock.unlock()
+    if !updated.vmId.isEmpty && !updated.gatewayUrl.isEmpty {
+      UserDefaults.standard.set([
+        "vmId": updated.vmId,
+        "vmName": updated.vmName,
+        "gatewayUrl": updated.gatewayUrl,
+        "vmType": updated.vmType,
+        "cvmDisabled": true,
+      ], forKey: knownVmDefaultsKey(accountId))
+    }
   }
   func clearKnownVm(for accountId: String) {
     ticketLock.lock()
     knownVms.removeValue(forKey: accountId)
     ticketLock.unlock()
+    UserDefaults.standard.removeObject(forKey: knownVmDefaultsKey(accountId))
+  }
+  func deleteStaleVmCookies(accountId: String) async {
+    let staleNames: Set<String> = ["hatch_gw", "hatch_vml"]
+    await cookieMutationGate.acquire()
+    if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+      let existing = await cookies(storeId: storeId)
+      for cookie in existing where staleNames.contains(cookie.name.lowercased()) {
+        await deleteCookie(cookie, storeId: storeId)
+      }
+    }
+    if let stored = loadCookieData(accountId, staged: false),
+       let data = stored.data(using: .utf8),
+       var rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+      let before = rows.count
+      rows.removeAll { row in
+        guard let name = (row["name"] as? String)?.lowercased() else { return false }
+        return staleNames.contains(name)
+      }
+      if rows.count != before, let updated = try? JSONSerialization.data(withJSONObject: rows) {
+        try? save(accountId, data: updated, staged: false)
+      }
+    }
+    await cookieMutationGate.release()
+  }
+  func fetchSsrTrustedCookieBootstrap(accountId: String) async -> (vmId: String, vmName: String, gatewayUrl: String, authToken: String, notaryToken: String)? {
+    guard let cookieHeader = await accountCookieHeader(accountId: accountId, host: "muse.ai", path: "/", staged: false),
+          !cookieHeader.isEmpty,
+          let url = URL(string: "https://muse.ai/") else {
+      return nil
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = "GET"
+    request.timeoutInterval = 12
+    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader, accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", contentType: nil, refererPath: "/")
+    request.setValue("navigate", forHTTPHeaderField: "Sec-Fetch-Mode")
+    request.setValue("document", forHTTPHeaderField: "Sec-Fetch-Dest")
+    request.setValue("none", forHTTPHeaderField: "Sec-Fetch-Site")
+    guard let (data, response) = try? await accountSession.data(for: request),
+          let httpRes = response as? HTTPURLResponse,
+          httpRes.statusCode >= 200 && httpRes.statusCode < 300 else {
+      return nil
+    }
+    await persistResponseCookies(httpRes, accountId: accountId, staged: false)
+    let rawHtml = String(decoding: data, as: UTF8.self)
+    let normalized = rawHtml
+      .replacingOccurrences(of: "\\\"", with: "\"")
+      .replacingOccurrences(of: "\\/", with: "/")
+    guard let gwRegex = try? NSRegularExpression(pattern: "\"gatewayUrl\"\\s*:\\s*\"(wss?://[^\"\\\\]+)\""),
+          let match = gwRegex.matches(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)).last,
+          let gwRange = Range(match.range(at: 1), in: normalized) else {
+      return nil
+    }
+    let gwUrl = String(normalized[gwRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !gwUrl.isEmpty else { return nil }
+    let windowStart = normalized.index(gwRange.lowerBound, offsetBy: -220, limitedBy: normalized.startIndex) ?? normalized.startIndex
+    let windowEnd = normalized.index(gwRange.upperBound, offsetBy: 1400, limitedBy: normalized.endIndex) ?? normalized.endIndex
+    let window = String(normalized[windowStart..<windowEnd])
+    func extractField(_ key: String) -> String {
+      guard let rx = try? NSRegularExpression(pattern: "\"\(key)\"\\s*:\\s*\"([^\"\\\\]+)\""),
+            let m = rx.firstMatch(in: window, range: NSRange(window.startIndex..., in: window)),
+            let r = Range(m.range(at: 1), in: window) else { return "" }
+      let v = String(window[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+      return (v == "null" || v == "$undefined") ? "" : v
+    }
+    let vmName = extractField("vmName")
+    let parsedVmId = extractField("vmId")
+    let resolvedVmId = !parsedVmId.isEmpty ? parsedVmId : (Self.vmId(gwUrl) ?? vmName)
+    guard !resolvedVmId.isEmpty else { return nil }
+    let authToken = extractField("authToken")
+    let notaryToken = extractField("noiseNotaryToken")
+    return (
+      vmId: resolvedVmId,
+      vmName: vmName.isEmpty ? resolvedVmId : vmName,
+      gatewayUrl: gwUrl,
+      authToken: authToken,
+      notaryToken: notaryToken
+    )
   }
   static func jsonString(_ object: [String: Any]) -> String {
     guard let data = try? JSONSerialization.data(withJSONObject: object),
@@ -302,6 +429,9 @@ extension HermesMuseModule {
     var vmId = ""
     var discoveredVmType = ""
     var sessionStatusNone = false
+    var sessionRetryableUnavailable = false
+    var bootstrapAuthToken = ""
+    var bootstrapNotaryToken = ""
     var ready = false
     let readyStatuses: Set<String> = ["assigned", "ready", "running", "active", "allocated", "provisioned", "ok", "healthy"]
     let wakingStatuses: Set<String> = ["sleeping", "stopped", "suspended", "waking", "starting", "provisioning", "pending", "creating"]
@@ -346,18 +476,23 @@ extension HermesMuseModule {
     func applyVmDiscoveryPayload(_ rawBody: String, sourceLabel: String) throws -> (isReady: Bool, isWaking: Bool) {
       let root = try json(rawBody)
       if let issue = root["vm_resolution_issue"] as? [String: Any],
-         let kind = (issue["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-         kind == "explicit_unavailable" {
-        let issueTitle = (issue["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let issueSummary = (issue["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let msg = [issueTitle, issueSummary].filter { !$0.isEmpty }.joined(separator: " — ")
-        throw error(msg.isEmpty ? "Muse VM workspace is explicitly unavailable." : msg, 503)
+         let kind = (issue["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        if kind == "explicit_unavailable" {
+          let issueTitle = (issue["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          let issueSummary = (issue["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          let msg = [issueTitle, issueSummary].filter { !$0.isEmpty }.joined(separator: " — ")
+          throw error(msg.isEmpty ? "Muse VM workspace is explicitly unavailable." : msg, 503)
+        }
+        if kind == "retryable" {
+          sessionRetryableUnavailable = true
+        }
       }
       let nested = preferredVmEntries(from: root)
       // Prefer top-level `status` / `state` over `vm_state` because live `/api/session?vm_state=live`
       // returns `status: "assigned"` alongside `vm_state: "UNKNOWN"` when the VM is fully connectable.
       let explicitStatus = firstString([root, root["data"] as? [String: Any], root["lease"] as? [String: Any]].compactMap { $0 }, keys: ["status", "state"]).lowercased()
       if explicitStatus == "none" { sessionStatusNone = true }
+      if explicitStatus == "unavailable" { sessionRetryableUnavailable = true }
       let vmState = firstString(nested, keys: ["vm_state", "vmState"]).lowercased()
       let status = !explicitStatus.isEmpty ? explicitStatus : (vmState == "unknown" ? "" : vmState)
       let candidateName = firstString(nested, keys: ["vm_name", "vmName", "name", "id"])
@@ -385,14 +520,97 @@ extension HermesMuseModule {
         return (isReady, isWaking)
       }
       leaseAttempts.append("\(sourceLabel): status=\(status.isEmpty ? "unknown" : status)")
-      if leaseError == nil {
+      if leaseError == nil && explicitStatus != "unavailable" {
         leaseError = error("Muse VM lease status: \(status.isEmpty ? "unknown" : status)", 503)
       }
       return (false, wakingStatuses.contains(status) && !vmId.isEmpty)
     }
 
+    func requestTokenForAddresses(addresses: [String], vmNameHint: String, attemptForceRefresh: Bool, timeoutInterval: TimeInterval = 10) async throws -> (response: [String: Any], status: Int, usedAddress: String) {
+      var lastRes: [String: Any] = [:]
+      var lastStatus = 0
+      var used = addresses.first ?? gatewayUrl
+      for (idx, addr) in addresses.enumerated() {
+        var tokenPayload: [String: Any] = ["vmAddress": addr, "vmName": vmNameHint]
+        if attemptForceRefresh { tokenPayload["force_refresh"] = true }
+        let res = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(tokenPayload), timeoutInterval: timeoutInterval)
+        lastRes = res
+        lastStatus = res["status"] as? Int ?? 0
+        used = addr
+        if lastStatus == 401 || lastStatus == 403 {
+          let rawTokenBody = (res["body"] as? String ?? "").lowercased()
+          if lastStatus == 401 && rawTokenBody.contains("hatch_vm_auth_no_match") {
+            return (lastRes, lastStatus, used)
+          }
+          throw error("Muse 登录已过期（HTTP \(lastStatus)），请重新登录账号。", lastStatus)
+        }
+        if lastStatus >= 200 && lastStatus < 300 {
+          return (lastRes, lastStatus, used)
+        }
+        if lastStatus != 400 || idx + 1 >= addresses.count { break }
+      }
+      return (lastRes, lastStatus, used)
+    }
+
+    func resolveNotaryToken(from tokenDicts: [[String: Any]], vmNameHint: String, timeoutInterval: TimeInterval = 2.5) async -> String {
+      var notary = firstString(tokenDicts, keys: ["notary_token", "notaryToken"])
+      if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: Self.jsonString(["vmName": vmNameHint]), timeoutInterval: timeoutInterval) {
+        if (fallback["status"] as? Int ?? 0) >= 200 && (fallback["status"] as? Int ?? 0) < 300 {
+          let fallbackObj = (try? json(fallback["body"] as? String ?? "{}")) ?? [:]
+          notary = firstString([fallbackObj["data"] as? [String: Any], fallbackObj].compactMap { $0 }, keys: ["notary_token", "notaryToken"])
+        }
+      }
+      if notary.hasPrefix("delegation.") { notary = "" }
+      return notary
+    }
+
+    // Fast path: reuse cachedKnownVm directly with /api/hatch/token when not force-refreshing,
+    // skipping sequential /api/session control-plane roundtrips on cold-start/reconnect.
+    if !forceRefresh,
+       let cachedVm = cachedKnownVm(for: accountId),
+       !cachedVm.vmId.isEmpty,
+       !cachedVm.gatewayUrl.isEmpty {
+      await onStage?("申请网关令牌")
+      var fastAddresses = [cachedVm.gatewayUrl]
+      let fastAlt = cachedVm.gatewayUrl.hasSuffix("/") ? String(cachedVm.gatewayUrl.dropLast()) : "\(cachedVm.gatewayUrl)/"
+      if !fastAlt.isEmpty && fastAlt != cachedVm.gatewayUrl { fastAddresses.append(fastAlt) }
+      do {
+        let fastResult = try await requestTokenForAddresses(addresses: fastAddresses, vmNameHint: cachedVm.vmName, attemptForceRefresh: false, timeoutInterval: 8)
+        let fastStatus = fastResult.status
+        let fastBody = fastResult.response["body"] as? String ?? "{}"
+        if fastStatus == 401 && fastBody.lowercased().contains("hatch_vm_auth_no_match") {
+          clearKnownVm(for: accountId)
+          await deleteStaleVmCookies(accountId: accountId)
+        } else if fastStatus >= 200 && fastStatus < 300,
+                  let tokenRoot = try? json(fastBody) {
+          let tokenDicts = [tokenRoot["data"] as? [String: Any], tokenRoot].compactMap { $0 }
+          let auth = firstString(tokenDicts, keys: ["token", "accessToken", "access_token", "gatewayToken", "gateway_token"])
+          if !auth.isEmpty {
+            let assignedVmId = cachedVm.vmId
+            Task { [weak self] in
+              await self?.wakeVm(accountId: accountId, vmId: assignedVmId, retryCount: 0)
+            }
+            let notary = await resolveNotaryToken(from: tokenDicts, vmNameHint: cachedVm.vmName, timeoutInterval: 2.5)
+            let fastTicket = MuseGatewayTicket(
+              vmId: cachedVm.vmId,
+              vmName: cachedVm.vmName,
+              gatewayUrl: fastResult.usedAddress,
+              authToken: auth,
+              notaryToken: notary,
+              expiresAt: Date().addingTimeInterval(240)
+            )
+            storeGatewayTicket(fastTicket, for: accountId)
+            return fastTicket
+          }
+        }
+      } catch {
+        let ns = error as NSError
+        if ns.code == 401 || ns.code == 403 { throw error }
+      }
+    }
+
     // Step 1 (Official live muse.ai control plane): query GET /api/session first (fastest), then /api/session?vm_state=live
-    // to obtain the user's already-assigned VM (endpoint_url / vm_id / vm_name) before falling back to lease-vm.
+    // to obtain the user's already-assigned VM (endpoint_url / vm_id / vm_name).
     await onStage?("查询账号 VM 状态")
     for sessionPath in ["/api/session", "/api/session?vm_state=live"] {
       if Task.isCancelled { throw MuseError(message: "Muse 连接请求已取消，请重试。") }
@@ -426,17 +644,50 @@ extension HermesMuseModule {
 
     if !vmId.isEmpty && !gatewayUrl.isEmpty {
       storeKnownVm(for: accountId, vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, vmType: discoveredVmType)
-    } else if vmId.isEmpty, let cachedVm = cachedKnownVm(for: accountId), !cachedVm.vmId.isEmpty, !cachedVm.gatewayUrl.isEmpty {
-      vmId = cachedVm.vmId
-      vmName = cachedVm.vmName
-      gatewayUrl = cachedVm.gatewayUrl
-      if discoveredVmType.isEmpty { discoveredVmType = cachedVm.vmType }
-      ready = false
+    } else if vmId.isEmpty {
+      // Recovery matching muse.ai web (`trusted_cookie` SSR bootstrap + persisted known VM):
+      // when `/api/session` returns `unavailable / retryable`, NEVER call `lease-vm`; recover via SSR bootstrap / persisted VM first.
+      if sessionRetryableUnavailable || !sessionStatusNone {
+        await onStage?("读取云端引导配置")
+        if let bs = await fetchSsrTrustedCookieBootstrap(accountId: accountId) {
+          vmId = bs.vmId
+          vmName = bs.vmName
+          gatewayUrl = bs.gatewayUrl
+          bootstrapAuthToken = bs.authToken
+          bootstrapNotaryToken = bs.notaryToken
+          storeKnownVm(for: accountId, vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, vmType: discoveredVmType)
+          ready = false
+        }
+      }
+      if vmId.isEmpty, let cachedVm = cachedKnownVm(for: accountId), !cachedVm.vmId.isEmpty, !cachedVm.gatewayUrl.isEmpty {
+        vmId = cachedVm.vmId
+        vmName = cachedVm.vmName
+        gatewayUrl = cachedVm.gatewayUrl
+        if discoveredVmType.isEmpty { discoveredVmType = cachedVm.vmType }
+        ready = false
+      }
+      if vmId.isEmpty && sessionRetryableUnavailable {
+        if let authRes = try? await http(accountId: accountId, path: "/api/auth/check", method: "POST", body: "{}", timeoutInterval: 8) {
+          let authStatus = authRes["status"] as? Int ?? 0
+          if authStatus == 401 || authStatus == 403 {
+            throw error("Muse 登录已过期（HTTP \(authStatus)），请重新登录账号。", authStatus)
+          }
+        }
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        if !Task.isCancelled,
+           let retrySess = try? await http(accountId: accountId, path: "/api/session?vm_state=live", method: "GET", body: nil, timeoutInterval: 10),
+           (retrySess["status"] as? Int ?? 0) >= 200 && (retrySess["status"] as? Int ?? 0) < 300,
+           let retryBody = retrySess["body"] as? String {
+          if let outcome = try? applyVmDiscoveryPayload(retryBody, sourceLabel: "/api/session?retry"), !vmId.isEmpty && !gatewayUrl.isEmpty {
+            storeKnownVm(for: accountId, vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, vmType: discoveredVmType)
+            ready = outcome.isReady
+          }
+        }
+      }
     }
 
-    // If /api/session already returned an assigned vmId + gatewayUrl (typical for older accounts),
-    // avoid blocking on cold-lease-cvm upfront; kick off wakeVm asynchronously when already ready,
-    // or wait briefly once if sleeping/stopped, then try /api/hatch/token directly.
+    // If /api/session (or SSR bootstrap / persisted cache) returned an assigned vmId + gatewayUrl,
+    // wakeVm asynchronously when ready or wait once before requesting /api/hatch/token.
     if !vmId.isEmpty && !gatewayUrl.isEmpty {
       if ready {
         let assignedVmId = vmId
@@ -448,12 +699,13 @@ extension HermesMuseModule {
         await wakeVm(accountId: accountId, vmId: vmId, retryCount: 0)
         ready = true
       }
-    } else {
+    } else if sessionStatusNone {
       await onStage?("唤醒并申请云端 VM")
     }
 
-    // Step 2 (Fallback only for accounts with no assigned vmId yet): POST /api/hatch/lease-vm.
-    if !ready && vmId.isEmpty {
+    // Step 2: POST /api/hatch/lease-vm ONLY when `/api/session` explicitly reported `status === "none"`.
+    // Calling `/api/hatch/lease-vm` when `/api/session` returned `unavailable / retryable` always triggers HTTP 503 `lease_rejected`.
+    if !ready && vmId.isEmpty && sessionStatusNone {
       for attempt in 0..<2 {
         if Task.isCancelled { throw MuseError(message: "Muse 连接请求已取消，请重试。") }
         var sawWakingVm = false
@@ -528,33 +780,56 @@ extension HermesMuseModule {
       }
     }
     guard ready, !gatewayUrl.isEmpty, !vmId.isEmpty else {
+      if vmId.isEmpty && sessionRetryableUnavailable && leaseError == nil {
+        throw error("Muse 云端工作区暂时不可用（服务正忙），请稍后重试或切换代理节点。", 503)
+      }
       if let leaseError { throw leaseError }
       let detail = leaseAttempts.prefix(3).joined(separator: "; ")
       throw error(detail.isEmpty ? "Muse VM is unavailable" : "Muse VM is unavailable (\(detail))", 503)
     }
-    // Step 3: POST /api/hatch/token — try exact gatewayUrl first, toggling trailing slash once on HTTP 400.
-    // Only fall back to cold-lease-cvm if token fails on CVM / transient sleeping VM errors.
+    // Step 3: POST /api/hatch/token — handle stale hatch_gw/hatch_vml (`hatch_vm_auth_no_match`) cleanly.
     await onStage?("申请网关令牌")
+
     var tokenAddresses = [gatewayUrl]
     let altAddress = gatewayUrl.hasSuffix("/") ? String(gatewayUrl.dropLast()) : "\(gatewayUrl)/"
     if !altAddress.isEmpty && altAddress != gatewayUrl { tokenAddresses.append(altAddress) }
-    var token: [String: Any] = [:]
-    var tokenStatus = 0
-    for (idx, addr) in tokenAddresses.enumerated() {
-      var tokenPayload: [String: Any] = ["vmAddress": addr, "vmName": vmName]
-      if forceRefresh { tokenPayload["force_refresh"] = true }
-      let res = try await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(tokenPayload), timeoutInterval: 10)
-      token = res
-      tokenStatus = res["status"] as? Int ?? 0
-      if tokenStatus == 401 || tokenStatus == 403 {
-        throw error("Muse 登录已过期（HTTP \(tokenStatus)），请重新登录账号。", tokenStatus)
+    var tokenResult = try await requestTokenForAddresses(addresses: tokenAddresses, vmNameHint: vmName, attemptForceRefresh: forceRefresh)
+    var token = tokenResult.response
+    var tokenStatus = tokenResult.status
+    if tokenStatus >= 200 && tokenStatus < 300 {
+      gatewayUrl = tokenResult.usedAddress
+    } else if tokenStatus == 401 && ((token["body"] as? String ?? "").lowercased().contains("hatch_vm_auth_no_match")) {
+      // Stale `hatch_gw` / `hatch_vml` cookie points to an older VM than `/api/session`; clear only stale VM cookies and retry once.
+      clearKnownVm(for: accountId)
+      await deleteStaleVmCookies(accountId: accountId)
+      if let freshSess = try? await http(accountId: accountId, path: "/api/session?vm_state=live", method: "GET", body: nil, timeoutInterval: 10) {
+        let freshCode = freshSess["status"] as? Int ?? 0
+        if freshCode == 401 || freshCode == 403 {
+          throw error("Muse 登录已过期（HTTP \(freshCode)），请重新登录账号。", freshCode)
+        }
+        if freshCode >= 200 && freshCode < 300,
+           let freshBody = freshSess["body"] as? String {
+          _ = try? applyVmDiscoveryPayload(freshBody, sourceLabel: "/api/session?auth_no_match")
+          if !vmId.isEmpty && !gatewayUrl.isEmpty {
+            storeKnownVm(for: accountId, vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, vmType: discoveredVmType)
+            await wakeVm(accountId: accountId, vmId: vmId, retryCount: 0)
+            var nextAddresses = [gatewayUrl]
+            let nextAlt = gatewayUrl.hasSuffix("/") ? String(gatewayUrl.dropLast()) : "\(gatewayUrl)/"
+            if !nextAlt.isEmpty && nextAlt != gatewayUrl { nextAddresses.append(nextAlt) }
+            tokenResult = try await requestTokenForAddresses(addresses: nextAddresses, vmNameHint: vmName, attemptForceRefresh: true)
+            token = tokenResult.response
+            tokenStatus = tokenResult.status
+            if tokenStatus >= 200 && tokenStatus < 300 {
+              gatewayUrl = tokenResult.usedAddress
+            }
+          }
+        }
       }
-      if tokenStatus >= 200 && tokenStatus < 300 {
-        gatewayUrl = addr
-        break
+      if !(tokenStatus >= 200 && tokenStatus < 300) {
+        throw error("Muse 云端工作区令牌暂未同步，请稍后重试或前往账号管理重新验证 Muse 登录态。", 503)
       }
-      if tokenStatus != 400 || idx + 1 >= tokenAddresses.count { break }
     }
+
     if !(tokenStatus >= 200 && tokenStatus < 300) && !vmId.isEmpty {
       let cvmBlocked = cachedKnownVm(for: accountId)?.cvmDisabled == true
       let shouldTryColdLease = !cvmBlocked && (
@@ -584,41 +859,40 @@ extension HermesMuseModule {
               gatewayUrl: coldGw,
               authToken: coldAuth,
               notaryToken: coldNotary,
-              expiresAt: Date().addingTimeInterval(75)
+              expiresAt: Date().addingTimeInterval(240)
             )
             storeGatewayTicket(ticket, for: accountId)
             return ticket
           }
         }
         await wakeVm(accountId: accountId, vmId: vmId, retryCount: 1)
-        var retryPayload: [String: Any] = ["vmAddress": gatewayUrl, "vmName": vmName]
-        if forceRefresh { retryPayload["force_refresh"] = true }
-        if let retryRes = try? await http(accountId: accountId, path: "/api/hatch/token", method: "POST", body: Self.jsonString(retryPayload), timeoutInterval: 10) {
-          let retryStatus = retryRes["status"] as? Int ?? 0
-          if retryStatus == 401 || retryStatus == 403 {
-            throw error("Muse 登录已过期（HTTP \(retryStatus)），请重新登录账号。", retryStatus)
-          }
-          if retryStatus >= 200 && retryStatus < 300 {
-            token = retryRes
-            tokenStatus = retryStatus
-          }
+        let retryResult = try await requestTokenForAddresses(addresses: [gatewayUrl], vmNameHint: vmName, attemptForceRefresh: forceRefresh)
+        if retryResult.status >= 200 && retryResult.status < 300 {
+          token = retryResult.response
+          tokenStatus = retryResult.status
         }
       }
+    }
+    if !(tokenStatus >= 200 && tokenStatus < 300), !forceRefresh, !bootstrapAuthToken.isEmpty {
+      let cleanNotary = bootstrapNotaryToken.hasPrefix("delegation.") ? "" : bootstrapNotaryToken
+      let fallbackTicket = MuseGatewayTicket(
+        vmId: vmId,
+        vmName: vmName,
+        gatewayUrl: gatewayUrl,
+        authToken: bootstrapAuthToken,
+        notaryToken: cleanNotary,
+        expiresAt: Date().addingTimeInterval(45)
+      )
+      storeGatewayTicket(fallbackTicket, for: accountId)
+      return fallbackTicket
     }
     guard tokenStatus >= 200, tokenStatus < 300 else { throw error("Muse gateway token request failed (HTTP \(tokenStatus))", tokenStatus > 0 ? tokenStatus : 502) }
     let tokenRoot = try json(token["body"] as? String ?? "{}")
     let tokenDicts = [tokenRoot["data"] as? [String: Any], tokenRoot].compactMap { $0 }
     let auth = firstString(tokenDicts, keys: ["token", "accessToken", "access_token", "gatewayToken", "gateway_token"])
     guard !auth.isEmpty else { throw error("Muse gateway token unavailable", 502) }
-    var notary = firstString(tokenDicts, keys: ["notary_token", "notaryToken"])
-    if notary.isEmpty, let fallback = try? await http(accountId: accountId, path: "/api/hatch/noise-notary-token", method: "POST", body: Self.jsonString(["vmName": vmName]), timeoutInterval: 4) {
-      if (fallback["status"] as? Int ?? 0) >= 200 && (fallback["status"] as? Int ?? 0) < 300 {
-        let fallbackObj = (try? json(fallback["body"] as? String ?? "{}")) ?? [:]
-        notary = firstString([fallbackObj["data"] as? [String: Any], fallbackObj].compactMap { $0 }, keys: ["notary_token", "notaryToken"])
-      }
-    }
-    if notary.hasPrefix("delegation.") { notary = "" }
-    let ticket = MuseGatewayTicket(vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, authToken: auth, notaryToken: notary, expiresAt: Date().addingTimeInterval(75))
+    let notary = await resolveNotaryToken(from: tokenDicts, vmNameHint: vmName, timeoutInterval: 2.5)
+    let ticket = MuseGatewayTicket(vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, authToken: auth, notaryToken: notary, expiresAt: Date().addingTimeInterval(240))
     storeGatewayTicket(ticket, for: accountId)
     return ticket
   }
@@ -696,23 +970,122 @@ extension HermesMuseModule {
     )
     return ["status": result.status, "body": result.body]
   }
+  func startIdentitySubscriptionIfNeeded(accountId: String, subscriptionId: String) async {
+    guard !(await subscriptionRegistry.hasIdentityTask(forAccount: accountId)),
+          let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { return }
+    let identitySubId = "identity:\(accountId)"
+    let gw = await gatewayPool.gateway(for: accountId)
+    let task = Task<Void, Never> { [weak self] in
+      guard let self else { return }
+      while !Task.isCancelled {
+        do {
+          try await gw.subscribe(
+            id: identitySubId,
+            socketUrl: gatewaySocketUrl,
+            userAgent: Self.museUserAgent,
+            path: "/identity/subscribe",
+            body: "{}",
+            fetchTicket: { [weak self] force in
+              guard let self else { throw MuseError(message: "Muse module released") }
+              return try await self.resolveTicket(accountId: accountId, forceRefresh: force)
+            },
+            onWake: { _ in },
+            onSubscribed: {},
+            onLine: { [weak self] line in
+              self?.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": subscriptionId, "line": line])
+            }
+          )
+          if Task.isCancelled { break }
+          try? await Task.sleep(nanoseconds: 2_000_000_000)
+        } catch {
+          if Task.isCancelled { break }
+          let code = (error as NSError).code
+          if code == 401 || code == 403 || code == 404 || code == 405 || code == 412 {
+            break
+          }
+          try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+      }
+      await gw.cancelSubscription(id: identitySubId)
+    }
+    await subscriptionRegistry.registerIdentityTask(forAccount: accountId, task: task)
+  }
+  func accountAvatarOverrideKey(_ accountId: String) -> String {
+    "hermes.muse.avatar-override.\(accountId)"
+  }
+  struct ParsedAvatarManifest {
+    let activeId: String
+    let displayId: String
+    let switchingTo: String
+    let waitingFor: [String]
+    let lightImagePath: String?
+    let darkImagePath: String?
+    let lightIdlePath: String?
+    let darkIdlePath: String?
+    let lightWorkingPath: String?
+    let darkWorkingPath: String?
+  }
+  static func parseAvatarAssetsManifest(_ data: Data) -> ParsedAvatarManifest? {
+    guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+    let obj = (raw["result"] as? [String: Any]) ?? (raw["data"] as? [String: Any]) ?? raw
+    guard let avatar = obj["avatar"] as? [String: Any],
+          let assets = obj["assets"] as? [[String: Any]] else { return nil }
+    let activeId = (avatar["active_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let displayId = (avatar["display_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let switching = avatar["switching"] as? [String: Any]
+    let switchingTo = (switching?["to"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let waitingFor = (switching?["waiting_for"] as? [Any])?.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } ?? []
+    func assetPath(id: String, mediaKey: String, appearance: String) -> String? {
+      guard let entry = assets.first(where: { ($0["id"] as? String) == id }),
+            let media = entry[mediaKey] as? [String: Any],
+            let appearances = media["appearances"] as? [String: Any],
+            let app = appearances[appearance] as? [String: Any],
+            (app["status"] as? String) == "ready",
+            let files = app["files"] as? [[String: Any]],
+            let firstPath = (files.first?["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !firstPath.isEmpty else {
+        return nil
+      }
+      return firstPath
+    }
+    return ParsedAvatarManifest(
+      activeId: activeId,
+      displayId: displayId,
+      switchingTo: switchingTo,
+      waitingFor: waitingFor,
+      lightImagePath: assetPath(id: "portrait.base", mediaKey: "still", appearance: "light"),
+      darkImagePath: assetPath(id: "portrait.base", mediaKey: "still", appearance: "dark"),
+      lightIdlePath: assetPath(id: "status.idle", mediaKey: "video", appearance: "light"),
+      darkIdlePath: assetPath(id: "status.idle", mediaKey: "video", appearance: "dark"),
+      lightWorkingPath: assetPath(id: "status.working", mediaKey: "video", appearance: "light"),
+      darkWorkingPath: assetPath(id: "status.working", mediaKey: "video", appearance: "dark")
+    )
+  }
   func resolveAccountAvatar(accountId: String, forceRefresh: Bool = false) async throws -> [String: Any] {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty else { return ["accountId": cleanId, "hasCustomAvatar": false, "resolved": false] }
-    let identityRaw = try? await gatewayRaw(accountId: cleanId, path: "/identity", method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024)
-    guard let identityRaw,
-          identityRaw.status >= 200,
-          identityRaw.status < 300,
-          let obj = try? JSONSerialization.jsonObject(with: identityRaw.data) as? [String: Any] else {
+    async let identityRawTask = gatewayRaw(accountId: cleanId, path: "/identity", method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024)
+    async let manifestRawTask = gatewayRaw(accountId: cleanId, path: "/avatar/assets", method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024)
+    let identityRaw = try? await identityRawTask
+    let manifestRaw = try? await manifestRawTask
+    let manifest: ParsedAvatarManifest? = (manifestRaw != nil && manifestRaw!.status >= 200 && manifestRaw!.status < 300)
+      ? Self.parseAvatarAssetsManifest(manifestRaw!.data)
+      : nil
+    let obj: [String: Any]? = (identityRaw != nil && identityRaw!.status >= 200 && identityRaw!.status < 300)
+      ? (try? JSONSerialization.jsonObject(with: identityRaw!.data) as? [String: Any])
+      : nil
+    let overrideStem = (UserDefaults.standard.string(forKey: accountAvatarOverrideKey(cleanId)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if obj == nil && manifest == nil && overrideStem.isEmpty {
       return ["accountId": cleanId, "hasCustomAvatar": false, "resolved": false]
     }
-    let root = (obj["result"] as? [String: Any]) ?? (obj["data"] as? [String: Any]) ?? obj
+    let root = (obj?["result"] as? [String: Any]) ?? (obj?["data"] as? [String: Any]) ?? obj ?? [:]
     let rawName = (root["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let name = (!rawName.isEmpty && rawName != "Assistant") ? rawName : "Muse"
     let emoji = (root["emoji"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let avatar = root["avatar"] as? [String: Any]
     let accentColor = (avatar?["chat_theme_color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let canonical = (avatar?["canonical_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let activeId = (manifest?.activeId.isEmpty == false ? manifest?.activeId : canonical) ?? ""
     let imageExists = (avatar?["image_exists"] as? Bool) ?? true
     let videoExists = (avatar?["video_exists"] as? Bool) ?? true
     let variants = avatar?["video_variants"] as? [String: Any]
@@ -723,12 +1096,29 @@ extension HermesMuseModule {
     let explicitDarkVideo = (darkVariants?["idle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     let explicitWorkingVideo = (variants?["working"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     let explicitDarkWorkingVideo = (darkVariants?["working"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let imagePath: String? = !imageExists ? nil : ((explicitImage?.isEmpty == false ? explicitImage : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).webp" })
-    let videoPath: String? = !videoExists ? nil : ((explicitVideo?.isEmpty == false ? explicitVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).mp4" })
-    let darkImagePath: String? = !imageExists ? nil : (explicitDarkImage?.isEmpty == false ? explicitDarkImage : nil)
-    let darkVideoPath: String? = !videoExists ? nil : (explicitDarkVideo?.isEmpty == false ? explicitDarkVideo : nil)
-    let workingVideoPath: String? = !videoExists ? nil : ((explicitWorkingVideo?.isEmpty == false ? explicitWorkingVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0)-working.mp4" })
-    let darkWorkingVideoPath: String? = !videoExists ? nil : (explicitDarkWorkingVideo?.isEmpty == false ? explicitDarkWorkingVideo : nil)
+
+    let imagePath: String?
+    let videoPath: String?
+    let darkImagePath: String?
+    let darkVideoPath: String?
+    let workingVideoPath: String?
+    let darkWorkingVideoPath: String?
+    if !overrideStem.isEmpty && !overrideStem.contains("..") && !overrideStem.contains("/") {
+      imagePath = "workspace/avatars/\(overrideStem).webp"
+      videoPath = "workspace/avatars/\(overrideStem).mp4"
+      darkImagePath = nil
+      darkVideoPath = nil
+      workingVideoPath = "workspace/avatars/\(overrideStem)-working.mp4"
+      darkWorkingVideoPath = nil
+    } else {
+      let useManifest = manifest != nil && (canonical == nil || canonical?.isEmpty == true || manifest?.activeId == canonical)
+      imagePath = !imageExists ? nil : ((useManifest ? manifest?.lightImagePath : nil) ?? (explicitImage?.isEmpty == false ? explicitImage : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).webp" })
+      videoPath = !videoExists ? nil : ((useManifest ? manifest?.lightIdlePath : nil) ?? (explicitVideo?.isEmpty == false ? explicitVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).mp4" })
+      darkImagePath = !imageExists ? nil : ((useManifest ? manifest?.darkImagePath : nil) ?? (explicitDarkImage?.isEmpty == false ? explicitDarkImage : nil))
+      darkVideoPath = !videoExists ? nil : ((useManifest ? manifest?.darkIdlePath : nil) ?? (explicitDarkVideo?.isEmpty == false ? explicitDarkVideo : nil))
+      workingVideoPath = !videoExists ? nil : ((useManifest ? manifest?.lightWorkingPath : nil) ?? (explicitWorkingVideo?.isEmpty == false ? explicitWorkingVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0)-working.mp4" })
+      darkWorkingVideoPath = !videoExists ? nil : ((useManifest ? manifest?.darkWorkingPath : nil) ?? (explicitDarkWorkingVideo?.isEmpty == false ? explicitDarkWorkingVideo : nil))
+    }
 
     var out: [String: Any] = [
       "accountId": cleanId,
@@ -739,6 +1129,10 @@ extension HermesMuseModule {
     ]
     if !emoji.isEmpty { out["emoji"] = emoji }
     if !accentColor.isEmpty { out["accentColor"] = accentColor }
+    if !activeId.isEmpty { out["activeAvatarId"] = activeId }
+    if !overrideStem.isEmpty { out["selectedAvatarStem"] = overrideStem }
+    if let switchingTo = manifest?.switchingTo, !switchingTo.isEmpty { out["switchingTo"] = switchingTo }
+    if let waitingFor = manifest?.waitingFor, !waitingFor.isEmpty { out["waitingFor"] = waitingFor }
 
     async let cachedImageUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: imagePath, fallbackExt: "webp", maxBytes: 4 * 1024 * 1024, forceRefresh: forceRefresh)
     async let cachedVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: videoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
@@ -746,7 +1140,7 @@ extension HermesMuseModule {
     async let cachedDarkVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
     async let cachedWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: workingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
     async let cachedDarkWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkWorkingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
-    let (imgUri, vidUri, darkImgUri, darkVidUri, workVidUri, darkWorkVidUri) = await (
+    var (imgUri, vidUri, darkImgUri, darkVidUri, workVidUri, darkWorkVidUri) = await (
       cachedImageUri,
       cachedVideoUri,
       cachedDarkImageUri,
@@ -754,6 +1148,14 @@ extension HermesMuseModule {
       cachedWorkingVideoUri,
       cachedDarkWorkingVideoUri
     )
+    if imgUri == nil && !overrideStem.isEmpty && !overrideStem.contains("..") && !overrideStem.contains("/") {
+      for altExt in ["png", "jpg", "jpeg"] {
+        if let fallbackUri = await fetchCachedAvatarMedia(accountId: cleanId, remotePath: "workspace/avatars/\(overrideStem).\(altExt)", fallbackExt: altExt, maxBytes: 4 * 1024 * 1024, forceRefresh: forceRefresh) {
+          imgUri = fallbackUri
+          break
+        }
+      }
+    }
     if let imgUri {
       out["imageUri"] = imgUri
       out["hasCustomAvatar"] = true
@@ -779,6 +1181,202 @@ extension HermesMuseModule {
       out["hasCustomAvatar"] = true
     }
     return out
+  }
+
+  private static func avatarStemFromFilename(_ name: String) -> (stem: String, isImage: Bool, isVideo: Bool, isWorking: Bool, isPrimaryIdle: Bool)? {
+    let lower = name.lowercased()
+    let isImage = lower.hasSuffix(".webp") || lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
+    let isVideo = lower.hasSuffix(".mp4") || lower.hasSuffix(".mov")
+    guard isImage || isVideo else { return nil }
+    let ns = name as NSString
+    let withoutExt = ns.deletingPathExtension
+    guard !withoutExt.isEmpty, !withoutExt.hasPrefix(".") else { return nil }
+    let suffixes = [
+      "-waiting_for_subagents", "_waiting_for_subagents",
+      "-milestone_achievement", "_milestone_achievement",
+      "-milestone_level_up", "_milestone_level_up",
+      "-making_something", "_making_something",
+      "-milestone", "_milestone",
+      "-connecting", "_connecting",
+      "-darkmode", "_darkmode",
+      "-working", "_working",
+      "-dark", "_dark",
+      "-idle", "_idle",
+      "-call", "_call",
+    ]
+    var stem = withoutExt
+    var stripped = true
+    while stripped {
+      stripped = false
+      let sLower = stem.lowercased()
+      for suffix in suffixes where sLower.hasSuffix(suffix) && stem.count > suffix.count {
+        stem = String(stem.dropLast(suffix.count))
+        stripped = true
+        break
+      }
+    }
+    let cleanStem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanStem.isEmpty else { return nil }
+    let noExtLower = withoutExt.lowercased()
+    let isWorking = noExtLower.hasSuffix("-working") || noExtLower.hasSuffix("_working")
+    let isPrimaryIdle = isVideo && (noExtLower == cleanStem.lowercased() || noExtLower.hasSuffix("-idle") || noExtLower.hasSuffix("_idle"))
+    return (cleanStem, isImage, isVideo, isWorking, isPrimaryIdle)
+  }
+
+  func listAccountAvatars(accountId: String) async throws -> [String: Any] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { throw error("Missing Muse account id", 400) }
+    async let fsResTask = gateway(accountId: cleanId, path: "/fs/list", method: "POST", body: "{\"path\":\"workspace/avatars\"}", requestId: nil, timeoutSeconds: 12)
+    async let identityRawTask = gatewayRaw(accountId: cleanId, path: "/identity", method: "GET", body: nil, timeoutSeconds: 10, maxBodyBytes: 2 * 1024 * 1024)
+    async let manifestRawTask = gatewayRaw(accountId: cleanId, path: "/avatar/assets", method: "GET", body: nil, timeoutSeconds: 10, maxBodyBytes: 2 * 1024 * 1024)
+    let fsRes = try? await fsResTask
+    let identityRaw = try? await identityRawTask
+    let manifestRaw = try? await manifestRawTask
+
+    var canonical = ""
+    if let identityRaw, identityRaw.status >= 200, identityRaw.status < 300,
+       let obj = try? JSONSerialization.jsonObject(with: identityRaw.data) as? [String: Any] {
+      let root = (obj["result"] as? [String: Any]) ?? (obj["data"] as? [String: Any]) ?? obj
+      let avatar = root["avatar"] as? [String: Any]
+      canonical = (avatar?["canonical_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+    let manifest = (manifestRaw != nil && manifestRaw!.status >= 200 && manifestRaw!.status < 300)
+      ? Self.parseAvatarAssetsManifest(manifestRaw!.data)
+      : nil
+    let activeId = (manifest?.activeId.isEmpty == false ? manifest?.activeId : nil) ?? canonical
+    let overrideStem = (UserDefaults.standard.string(forKey: accountAvatarOverrideKey(cleanId)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+    struct StemBucket {
+      var stem: String
+      var imagePath: String?
+      var videoPath: String?
+      var hasVideo: Bool = false
+      var modifiedAt: Double = 0
+    }
+    var buckets: [String: StemBucket] = [:]
+    if let fsRes, (fsRes["status"] as? Int ?? 0) >= 200, (fsRes["status"] as? Int ?? 0) < 300,
+       let fsBody = fsRes["body"] as? String,
+       let fsData = fsBody.data(using: .utf8),
+       let fsJson = try? JSONSerialization.jsonObject(with: fsData) {
+      let rows: [[String: Any]]
+      if let arr = fsJson as? [[String: Any]] {
+        rows = arr
+      } else if let dict = fsJson as? [String: Any] {
+        let inner = (dict["result"] as? [String: Any]) ?? (dict["data"] as? [String: Any]) ?? dict
+        rows = (inner["entries"] as? [[String: Any]])
+          ?? (inner["files"] as? [[String: Any]])
+          ?? (inner["items"] as? [[String: Any]])
+          ?? []
+      } else {
+        rows = []
+      }
+      for row in rows {
+        if (row["is_dir"] as? Bool) == true || (row["isDir"] as? Bool) == true || (row["type"] as? String)?.lowercased() == "dir" {
+          continue
+        }
+        let rawName = ((row["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPath = ((row["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = rawName.isEmpty ? (rawPath as NSString).lastPathComponent : rawName
+        guard let parsed = Self.avatarStemFromFilename(filename) else { continue }
+        let fullPath = rawPath.isEmpty ? "workspace/avatars/\(filename)" : rawPath
+        let mtime = (row["mtime"] as? Double)
+          ?? (row["modified_at"] as? Double)
+          ?? (row["updated_at"] as? Double)
+          ?? 0
+        var bucket = buckets[parsed.stem] ?? StemBucket(stem: parsed.stem)
+        if mtime > bucket.modifiedAt { bucket.modifiedAt = mtime }
+        if parsed.isImage {
+          if bucket.imagePath == nil || (!filename.lowercased().contains("-dark") && !filename.lowercased().contains("_dark")) {
+            bucket.imagePath = fullPath
+          }
+        }
+        if parsed.isVideo {
+          bucket.hasVideo = true
+          if parsed.isPrimaryIdle || bucket.videoPath == nil {
+            bucket.videoPath = fullPath
+          }
+        }
+        buckets[parsed.stem] = bucket
+      }
+    }
+    if !activeId.isEmpty && buckets[activeId] == nil {
+      buckets[activeId] = StemBucket(
+        stem: activeId,
+        imagePath: manifest?.lightImagePath ?? "workspace/avatars/\(activeId).webp",
+        videoPath: manifest?.lightIdlePath ?? "workspace/avatars/\(activeId).mp4",
+        hasVideo: manifest?.lightIdlePath != nil,
+        modifiedAt: Date().timeIntervalSince1970
+      )
+    }
+
+    let sorted = buckets.values.sorted { lhs, rhs in
+      let lhsSel = !overrideStem.isEmpty ? (lhs.stem == overrideStem) : (lhs.stem == activeId)
+      let rhsSel = !overrideStem.isEmpty ? (rhs.stem == overrideStem) : (rhs.stem == activeId)
+      if lhsSel != rhsSel { return lhsSel }
+      let lhsAct = lhs.stem == activeId
+      let rhsAct = rhs.stem == activeId
+      if lhsAct != rhsAct { return lhsAct }
+      if lhs.hasVideo != rhs.hasVideo { return lhs.hasVideo }
+      if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt }
+      return lhs.stem < rhs.stem
+    }
+    let topBuckets = Array(sorted.prefix(12))
+    let thumbMap = await withTaskGroup(of: (String, String?).self, returning: [String: String].self) { group in
+      for bucket in topBuckets {
+        group.addTask {
+          let uri = await self.fetchCachedAvatarMedia(
+            accountId: cleanId,
+            remotePath: bucket.imagePath ?? "workspace/avatars/\(bucket.stem).webp",
+            fallbackExt: "webp",
+            maxBytes: 4 * 1024 * 1024,
+            forceRefresh: false
+          )
+          return (bucket.stem, uri)
+        }
+      }
+      var collected: [String: String] = [:]
+      for await (stem, uri) in group {
+        if let uri { collected[stem] = uri }
+      }
+      return collected
+    }
+
+    let items: [[String: Any]] = topBuckets.map { bucket in
+      let isActive = !activeId.isEmpty && bucket.stem == activeId
+      let isSelected = !overrideStem.isEmpty ? (bucket.stem == overrideStem) : isActive
+      var entry: [String: Any] = [
+        "stem": bucket.stem,
+        "label": bucket.stem.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " "),
+        "hasVideo": bucket.hasVideo,
+        "isActive": isActive,
+        "isSelected": isSelected,
+        "modifiedAt": bucket.modifiedAt,
+      ]
+      if let thumb = thumbMap[bucket.stem] { entry["imageUri"] = thumb }
+      if let vPath = bucket.videoPath { entry["videoPath"] = vPath }
+      return entry
+    }
+    var result: [String: Any] = [
+      "accountId": cleanId,
+      "activeAvatarId": activeId,
+      "selectedAvatarStem": overrideStem,
+      "items": items,
+    ]
+    if let switchingTo = manifest?.switchingTo, !switchingTo.isEmpty { result["switchingTo"] = switchingTo }
+    if let waitingFor = manifest?.waitingFor, !waitingFor.isEmpty { result["waitingFor"] = waitingFor }
+    return result
+  }
+
+  func setAccountAvatarOverride(accountId: String, stem: String) async throws -> [String: Any] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { throw error("Missing Muse account id", 400) }
+    let cleanStem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleanStem.isEmpty {
+      UserDefaults.standard.removeObject(forKey: accountAvatarOverrideKey(cleanId))
+    } else {
+      UserDefaults.standard.set(cleanStem, forKey: accountAvatarOverrideKey(cleanId))
+    }
+    return try await resolveAccountAvatar(accountId: cleanId, forceRefresh: true)
   }
 
   static func isValidAvatarMedia(_ data: Data, ext: String) -> Bool {
@@ -1154,12 +1752,49 @@ extension HermesMuseModule {
     }
     return .inconclusive
   }
+  func invalidateCookieCache(storeId: String? = nil, accountId: String? = nil) {
+    ticketLock.lock()
+    if let storeId, !storeId.isEmpty {
+      cookieCache.removeValue(forKey: storeId)
+    } else if storeId == nil {
+      cookieCache.removeAll()
+    }
+    if let accountId, !accountId.isEmpty {
+      lastSavedCookieSignature.removeValue(forKey: accountId)
+    }
+    ticketLock.unlock()
+  }
+
+  static func cookieSnapshotSignature(_ cookies: [HTTPCookie]) -> String {
+    cookies
+      .map { "\($0.name)|\($0.domain)|\($0.path)|\($0.value)" }
+      .sorted()
+      .joined(separator: "\n")
+  }
+
   func accountCookieHeader(accountId: String, host: String, path: String, staged: Bool = false) async -> String? {
     if staged { return loadCookieHeader(accountId, host: host, path: path, staged: true) }
     if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+      let now = Date()
+      ticketLock.lock()
+      let cached = cookieCache[storeId]
+      ticketLock.unlock()
+      if let cached, now.timeIntervalSince(cached.fetchedAt) < 8,
+         Self.hasValidSessionCookie(cached.cookies),
+         let header = Self.cookieHeader(cached.cookies, host: host, path: path) {
+        return header
+      }
       let values = await cookies(storeId: storeId)
       if Self.hasValidSessionCookie(values), let header = Self.cookieHeader(values, host: host, path: path) {
-        try? self.save(accountId, values, staged: false)
+        let sig = Self.cookieSnapshotSignature(values)
+        ticketLock.lock()
+        cookieCache[storeId] = (cookies: values, fetchedAt: Date())
+        let shouldSave = lastSavedCookieSignature[accountId] != sig
+        if shouldSave { lastSavedCookieSignature[accountId] = sig }
+        ticketLock.unlock()
+        if shouldSave {
+          try? self.save(accountId, values, staged: false)
+        }
         return header
       }
     }
@@ -1207,6 +1842,7 @@ extension HermesMuseModule {
     if let data = try? JSONSerialization.data(withJSONObject: rows) {
       try? save(accountId, data: data, staged: staged)
     }
+    invalidateCookieCache(storeId: UserDefaults.standard.string(forKey: accountStoreKey(accountId)), accountId: accountId)
     await cookieMutationGate.release()
   }
   func cookies(storeId: String? = nil) async -> [HTTPCookie] {
@@ -1225,6 +1861,7 @@ extension HermesMuseModule {
   }
 
   func setCookie(_ cookie: HTTPCookie, storeId: String) async {
+    invalidateCookieCache(storeId: storeId)
     await setCookieOnMainActor(cookie, storeId: storeId)
   }
 
@@ -1237,6 +1874,7 @@ extension HermesMuseModule {
   }
 
   func deleteCookie(_ cookie: HTTPCookie, storeId: String) async {
+    invalidateCookieCache(storeId: storeId)
     await deleteCookieOnMainActor(cookie, storeId: storeId)
   }
 
@@ -1250,6 +1888,7 @@ extension HermesMuseModule {
 
   func clearCurrentCookies(storeId: String? = nil) async {
     guard let selectedStoreId = storeId ?? activeLoginStoreId else { return }
+    invalidateCookieCache(storeId: selectedStoreId)
     for cookie in await cookies(storeId: selectedStoreId) {
       await deleteCookie(cookie, storeId: selectedStoreId)
     }
@@ -1283,10 +1922,14 @@ extension HermesMuseModule {
   func loadCookieData(_ id: String, staged: Bool = false) -> String? {
     HermesKeychainVault.loadString(service: service(id, staged: staged), account: id)
   }
-  func delete(_ id: String) { HermesKeychainVault.delete(service: service(id), account: id) }
+  func delete(_ id: String) {
+    invalidateCookieCache(storeId: UserDefaults.standard.string(forKey: accountStoreKey(id)), accountId: id)
+    HermesKeychainVault.delete(service: service(id), account: id)
+  }
   func deleteStaged(_ id: String) { HermesKeychainVault.delete(service: service(id, staged: true), account: id) }
   func restore(_ header: String, storeId: String? = nil, clearExisting: Bool = true) async {
     guard let selectedStoreId = storeId ?? activeLoginStoreId else { return }
+    invalidateCookieCache(storeId: selectedStoreId)
     if clearExisting {
       for cookie in await cookies(storeId: selectedStoreId) { await deleteCookie(cookie, storeId: selectedStoreId) }
     }
