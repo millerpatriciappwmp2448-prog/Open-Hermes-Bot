@@ -4797,7 +4797,7 @@ test('Cue & Muse official voice call reliability + earpiece routing + Muse reply
   assert.equal(museModuleSrc.includes('6_000_000_000'), false, 'Muse startOfficialVoiceCall must not sleep-block up to 6s before starting WKWebView');
   assert.match(museVoiceSrc, /getOwnPropertyDescriptor\(HTMLMediaElement\.prototype, 'srcObject'\)/);
   assert.match(museVoiceSrc, /function hasOtherLivePeer\(excludePc\)/);
-  assert.match(museVoiceSrc, /bootTries >= 112/);
+  assert.match(museVoiceSrc, /bootTries >= 135/);
 
   // 5. Muse reply latency fast-path: cachedKnownVm token lookup before /api/session, 240s TTL, parallel subscription & tighter settle/backfill
   const fastPathIdx = museOpsSrc.search(/if !forceRefresh,\s+let cachedVm = cachedKnownVm\(for: accountId\)/);
@@ -4812,4 +4812,40 @@ test('Cue & Muse official voice call reliability + earpiece routing + Muse reply
   assert.match(avatarViewSrc, /let cgBitmapInfo = CGBitmapInfo\(rawValue: bitmapInfoRaw\)/);
   assert.match(avatarViewSrc, /bitmapInfo: cgBitmapInfo,/);
   assert.match(avatarViewSrc, /bitmapInfo: bitmapInfoRaw/);
+  assert.match(avatarViewSrc, /kCVPixelBufferPixelFormatTypeKey/);
+  assert.equal(avatarViewSrc.includes('kCVPixelFormatTypeKey'), false, 'MuseAvatarVideoView must use kCVPixelBufferPixelFormatTypeKey');
+
+  // 7. Build 66 audio route safety + Muse voice mic/caption enhancements + lagging timestamp-less history protection
+  assert.match(coreAudioSrc, /public func reassertOutputRouteOnly\(/);
+  assert.match(coreAudioSrc, /schedulePostConnectRouteReassert[\s\S]*?self\.reassertOutputRouteOnly\(\)/);
+  assert.match(museVoiceSrc, /pc\.addTrack = function/);
+  assert.match(museVoiceSrc, /function ensureWebMicUnmuted\(/);
+  assert.match(museVoiceSrc, /function handleTextChannelMessage\(/);
+  assert.match(museVoiceSrc, /function extractFirstUtf8String\(/);
+  assert.match(museVoiceSrc, /captionObserverTimer = setInterval/);
+  assert.match(museVoiceSrc, /Date\.now\(\) - lastCallClickAt > 1600/);
+
+  const { mergeNativeHistoryMessages } = require('../src/museEvents.ts');
+  const preservedTimestampLess = mergeNativeHistoryMessages(
+    [
+      { id: 'muse-history:u1', from: 'user', text: '旧问题' },
+      { id: 'muse-history:a1', from: 'muse-1', text: '旧回复' },
+    ],
+    [
+      { id: 'muse-history:u1', from: 'user', text: '旧问题' },
+      { id: 'muse-history:a1', from: 'muse-1', text: '旧回复' },
+      { id: 'muse-history:u2', from: 'user', text: '新问题' },
+      { id: 'muse-history:a2', from: 'muse-1', text: '新问题的完整回复' },
+    ],
+    'muse-history:',
+  );
+  assert.deepEqual(
+    preservedTimestampLess.map(m => `${m.id}:${m.text}`),
+    [
+      'muse-history:u1:旧问题',
+      'muse-history:a1:旧回复',
+      'muse-history:a2:新问题的完整回复',
+    ],
+    'Lagging cloud history without createdAt timestamps must preserve newer synced assistant replies',
+  );
 });

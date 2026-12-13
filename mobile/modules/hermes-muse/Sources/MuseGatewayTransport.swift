@@ -1071,7 +1071,10 @@ actor MusePersistentGateway {
     } else {
       try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, fetchTicket: fetchTicket, onWake: onWake)
     }
-    var capturedId: UInt64 = 0
+    final class StreamIdBox: @unchecked Sendable {
+      var value: UInt64 = 0
+    }
+    let capturedId = StreamIdBox()
     _ = try await executeStreamOnActiveSocket(
       path: path,
       method: method,
@@ -1087,9 +1090,9 @@ actor MusePersistentGateway {
       onLine: nil,
       onBinaryChunk: onBinaryChunk,
       onClosed: onClosed,
-      assignedStreamId: { capturedId = $0 }
+      assignedStreamId: { capturedId.value = $0 }
     )
-    return capturedId
+    return capturedId.value
   }
 
   func sendStreamChunk(streamId: UInt64, data: Data, endBody: Bool = false, serviceType: UInt64 = 0) throws {

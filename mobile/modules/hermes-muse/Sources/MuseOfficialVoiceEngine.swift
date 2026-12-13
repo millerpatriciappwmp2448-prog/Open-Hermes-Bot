@@ -62,7 +62,14 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     var callObserver = null;
     var disconnectGraceTimer = null;
     var audioKeepAliveTimer = null;
+    var captionObserverTimer = null;
+    var isWebRtcConnected = false;
+    var connectedAtMs = 0;
+    var lastDataCaptionAt = 0;
     var lastCallClickAt = 0;
+    var lastUnmuteClickAt = 0;
+    var lastDomUserText = '';
+    var lastDomBotText = '';
     var reportedPageError = false;
 
     if (typeof window.fetch === 'function') {
@@ -184,9 +191,31 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       } catch (_) {}
     }
 
+    function ensureWebMicUnmuted() {
+      if (desiredMuted) return;
+      var now = Date.now();
+      if (lastUnmuteClickAt > 0 && now - lastUnmuteClickAt < 1000) return;
+      try {
+        var selector = 'button[aria-label="Unmute"], button[aria-label="取消静音"], button[aria-label^="Unmute"]';
+        var unmuteBtns = document.querySelectorAll(selector);
+        for (var i = 0; i < unmuteBtns.length; i++) {
+          var btn = unmuteBtns[i];
+          if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+          var rect = btn.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          lastUnmuteClickAt = now;
+          btn.click();
+          break;
+        }
+      } catch (_) {}
+    }
+
     function applyMuteToTracks() {
       for (var i = 0; i < localAudioTracks.length; i++) {
         try { localAudioTracks[i].enabled = !desiredMuted; } catch (_) {}
+      }
+      if (!desiredMuted) {
+        ensureWebMicUnmuted();
       }
     }
 
@@ -491,6 +520,27 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       }
     }
 
+    function extractFirstUtf8String(node, depth) {
+      if (!node || depth > 4) return '';
+      if (typeof node === 'string') return node.trim();
+      if (node instanceof Uint8Array) return bytesToUtf8(node).trim();
+      if (Array.isArray(node)) {
+        for (var i = 0; i < node.length; i++) {
+          var arrMatch = extractFirstUtf8String(node[i], depth + 1);
+          if (arrMatch) return arrMatch;
+        }
+        return '';
+      }
+      if (typeof node === 'object') {
+        var keys = Object.keys(node);
+        for (var k = 0; k < keys.length; k++) {
+          var objMatch = extractFirstUtf8String(node[keys[k]], depth + 1);
+          if (objMatch) return objMatch;
+        }
+      }
+      return '';
+    }
+
     function handleStateMessage(raw) {
       var st = parseStateBytes(raw);
       if (!st) return;
@@ -501,23 +551,63 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         post({ type: 'phase', phase: phase });
       }
       var userBox = st[2] && st[2][1];
+      var ut = '';
       if (userBox && userBox[1]) {
-        var ut = bytesToUtf8(userBox[1]).trim();
-        if (ut && ut !== lastUserText) {
-          lastUserText = ut;
-          post({ type: 'transcript', role: 'user', text: ut, isFinal: code !== 2 });
-        }
+        ut = bytesToUtf8(userBox[1]).trim();
+      }
+      if (!ut && st[2]) {
+        ut = extractFirstUtf8String(st[2], 0);
+      }
+      if (ut && ut !== lastUserText) {
+        lastUserText = ut;
+        lastDataCaptionAt = Date.now();
+        post({ type: 'transcript', role: 'user', text: ut, isFinal: code !== 2 });
       }
       var botStruct = st[3];
       var botCaption = botStruct && botStruct[1];
+      var bt = '';
       if (botCaption && botCaption[1]) {
-        var bt = bytesToUtf8(botCaption[1]).trim();
-        var isLast = Boolean(botStruct && botStruct[11]);
-        if (bt && (bt !== lastBotText || isLast)) {
-          lastBotText = bt;
-          post({ type: 'transcript', role: 'assistant', text: bt, isFinal: isLast });
-        }
+        bt = bytesToUtf8(botCaption[1]).trim();
       }
+      if (!bt && botStruct) {
+        bt = extractFirstUtf8String(botCaption || botStruct, 0);
+      }
+      var isLast = Boolean(botStruct && botStruct[11]);
+      if (bt && (bt !== lastBotText || isLast)) {
+        lastBotText = bt;
+        lastDataCaptionAt = Date.now();
+        post({ type: 'transcript', role: 'assistant', text: bt, isFinal: isLast });
+      }
+    }
+
+    function handleTextChannelMessage(rawStr) {
+      if (typeof rawStr !== 'string') return;
+      var trimmed = rawStr.trim();
+      if (!trimmed || trimmed.charAt(0) !== '{') return;
+      try {
+        var obj = JSON.parse(trimmed);
+        if (!obj || typeof obj !== 'object') return;
+        var rawPhase = String(obj.phase || obj.state || obj.agent_state || obj.status || '').toLowerCase();
+        var mappedPhase = rawPhase === 'listening' || rawPhase === 'thinking' || rawPhase === 'speaking' ? rawPhase : '';
+        if (mappedPhase && mappedPhase !== lastPhase) {
+          lastPhase = mappedPhase;
+          post({ type: 'phase', phase: mappedPhase });
+        }
+        var role = String(obj.role || obj.speaker || obj.sender || '').toLowerCase();
+        var userText = String(obj.user_text || obj.userText || obj.user_transcript || obj.userTranscript || (role === 'user' ? (obj.text || obj.transcript || obj.content || '') : '')).trim();
+        var botText = String(obj.assistant_text || obj.assistantText || obj.bot_text || obj.botText || (role !== 'user' ? (obj.text || obj.transcript || obj.content || '') : '')).trim();
+        var isFinal = Boolean(obj.is_final || obj.isFinal || obj.final);
+        if (userText && userText !== lastUserText) {
+          lastUserText = userText;
+          lastDataCaptionAt = Date.now();
+          post({ type: 'transcript', role: 'user', text: userText, isFinal: isFinal });
+        }
+        if (botText && (botText !== lastBotText || isFinal)) {
+          lastBotText = botText;
+          lastDataCaptionAt = Date.now();
+          post({ type: 'transcript', role: 'assistant', text: botText, isFinal: isFinal });
+        }
+      } catch (_) {}
     }
 
     function attachChannel(ch) {
@@ -528,12 +618,14 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         ch.addEventListener('message', function() {
           post({ type: 'state', state: 'ready' });
         });
-      } else if (label === 'genai_state_delivery') {
+      } else if (/genai_state_delivery|transcript|caption|state/i.test(label)) {
         ch.addEventListener('message', function(ev) {
           if (!ev || !ev.data) return;
-          if (typeof Blob !== 'undefined' && ev.data instanceof Blob && typeof ev.data.arrayBuffer === 'function') {
+          if (typeof ev.data === 'string') {
+            handleTextChannelMessage(ev.data);
+          } else if (typeof Blob !== 'undefined' && ev.data instanceof Blob && typeof ev.data.arrayBuffer === 'function') {
             ev.data.arrayBuffer().then(handleStateMessage).catch(function() {});
-          } else if (typeof ev.data !== 'string') {
+          } else {
             handleStateMessage(ev.data);
           }
         });
@@ -567,6 +659,16 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         var pc = new (Function.prototype.bind.apply(OrigPC, [null].concat([].slice.call(arguments))))();
         peerConnections.push(pc);
         try {
+          if (typeof pc.addTrack === 'function') {
+            var origAddTrack = pc.addTrack.bind(pc);
+            pc.addTrack = function(track) {
+              if (track && track.kind === 'audio' && localAudioTracks.indexOf(track) === -1) {
+                localAudioTracks.push(track);
+                applyMuteToTracks();
+              }
+              return origAddTrack.apply(pc, arguments);
+            };
+          }
           var origCreateDC = pc.createDataChannel.bind(pc);
           pc.createDataChannel = function() {
             var ch = origCreateDC.apply(pc, arguments);
@@ -593,9 +695,19 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           pc.addEventListener('connectionstatechange', function() {
             var state = pc.connectionState;
             if (state === 'connected') {
+              isWebRtcConnected = true;
+              if (!connectedAtMs) connectedAtMs = Date.now();
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
-              try { clearInterval(bootTimer); } catch (_) {}
-              if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+              if (localAudioTracks.length > 0) {
+                try { clearInterval(bootTimer); } catch (_) {}
+                if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+              } else {
+                setTimeout(function() {
+                  try { clearInterval(bootTimer); } catch (_) {}
+                  if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+                }, 4000);
+              }
+              ensureWebMicUnmuted();
               applySpeakerToAudio();
               post({ type: 'state', state: 'connected' });
             } else if (state === 'connecting') {
@@ -625,9 +737,19 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
             if (ice === 'checking') {
               reportStage('joining_rtc');
             } else if (ice === 'connected' || ice === 'completed') {
+              isWebRtcConnected = true;
+              if (!connectedAtMs) connectedAtMs = Date.now();
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
-              try { clearInterval(bootTimer); } catch (_) {}
-              if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+              if (localAudioTracks.length > 0) {
+                try { clearInterval(bootTimer); } catch (_) {}
+                if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+              } else {
+                setTimeout(function() {
+                  try { clearInterval(bootTimer); } catch (_) {}
+                  if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+                }, 4000);
+              }
+              ensureWebMicUnmuted();
               applySpeakerToAudio();
               post({ type: 'state', state: 'connected' });
             } else if (ice === 'disconnected') {
@@ -689,8 +811,9 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         return true;
       }
       if (detectVoiceErrorBanner()) return true;
+      ensureWebMicUnmuted();
       if (!clickStageDone.call) reportStage('waiting_button');
-      if (clickStageDone.call && peerConnections.length === 0 && lastCallClickAt > 0 && (Date.now() - lastCallClickAt > 4200)) {
+      if (clickStageDone.call && peerConnections.length === 0 && lastCallClickAt > 0 && (Date.now() - lastCallClickAt > 1600)) {
         clickStageDone.call = false;
         lastCallClickAt = 0;
       }
@@ -760,11 +883,16 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     var bootTimer = setInterval(function() {
       bootTries += 1;
       var finished = scanCallStart();
-      if (finished || bootTries >= 112) clearInterval(bootTimer);
-    }, 300);
+      if (finished || bootTries >= 135) clearInterval(bootTimer);
+    }, 250);
 
     if (typeof document.addEventListener === 'function') {
       document.addEventListener('DOMContentLoaded', function() {
+        scanCallStart();
+      });
+    }
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('load', function() {
         scanCallStart();
       });
     }
@@ -780,6 +908,35 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       applySpeakerToAudio();
     }, 1200);
 
+    captionObserverTimer = setInterval(function() {
+      if (!isWebRtcConnected) return;
+      if (Date.now() - lastDataCaptionAt <= 2000) return;
+      try {
+        var nodes = document.querySelectorAll('[data-testid*="transcript"], [data-testid*="caption"], [aria-live="polite"]');
+        for (var i = 0; i < nodes.length; i++) {
+          var node = nodes[i];
+          var txt = (node.innerText || '').trim();
+          if (!txt || txt.length > 400) continue;
+          if (/^(connected|connecting|listening|thinking|speaking|正在|已接通|静音|mute|unmute)/i.test(txt)) continue;
+          var hint = ((node.getAttribute('data-testid') || '') + ' ' + (node.className || '') + ' ' + (node.getAttribute('aria-label') || '')).toLowerCase();
+          var isUser = /user|you|self|mine|outgoing|local/.test(hint);
+          if (isUser) {
+            if (txt !== lastUserText && txt !== lastDomUserText) {
+              lastDomUserText = txt;
+              lastUserText = txt;
+              post({ type: 'transcript', role: 'user', text: txt, isFinal: false });
+            }
+          } else {
+            if (txt !== lastBotText && txt !== lastDomBotText) {
+              lastDomBotText = txt;
+              lastBotText = txt;
+              post({ type: 'transcript', role: 'assistant', text: txt, isFinal: false });
+            }
+          }
+        }
+      } catch (_) {}
+    }, 450);
+
     window.__hermesMuseVoiceControl = {
       setMuted: function(m) {
         desiredMuted = !!m;
@@ -792,6 +949,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       hangUp: function() {
         try { clearInterval(bootTimer); } catch (_) {}
         try { if (audioKeepAliveTimer) { clearInterval(audioKeepAliveTimer); audioKeepAliveTimer = null; } } catch (_) {}
+        try { if (captionObserverTimer) { clearInterval(captionObserverTimer); captionObserverTimer = null; } } catch (_) {}
         try { if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; } } catch (_) {}
         try { if (callObserver) { callObserver.disconnect(); callObserver = null; } } catch (_) {}
         try {

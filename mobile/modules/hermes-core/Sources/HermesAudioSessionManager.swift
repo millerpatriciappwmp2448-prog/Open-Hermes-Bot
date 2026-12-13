@@ -40,12 +40,22 @@ public final class HermesVoiceAudioController {
     let options: AVAudioSession.CategoryOptions = loudspeaker
       ? [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
       : [.allowBluetooth, .mixWithOthers]
-    try? session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+    if session.category != .playAndRecord || session.mode != .voiceChat || session.categoryOptions != options {
+      try? session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+    }
     try? session.setActive(true)
     if loudspeaker && !Self.hasExternalOutputRoute(session) {
       try? session.overrideOutputAudioPort(.speaker)
     } else {
       try? session.overrideOutputAudioPort(.none)
+    }
+  }
+
+  public func reassertOutputRouteOnly(_ session: AVAudioSession = AVAudioSession.sharedInstance()) {
+    guard loudspeaker && !Self.hasExternalOutputRoute(session) else { return }
+    let alreadySpeaker = session.currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+    if !alreadySpeaker {
+      try? session.overrideOutputAudioPort(.speaker)
     }
   }
 
@@ -119,11 +129,11 @@ public final class HermesVoiceAudioController {
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 250_000_000)
       guard let self, isStillActive() else { return }
-      self.applyCategoryAndRoute()
+      self.reassertOutputRouteOnly()
       onReassert?(self.loudspeaker)
       try? await Task.sleep(nanoseconds: 750_000_000)
       guard isStillActive() else { return }
-      self.applyCategoryAndRoute()
+      self.reassertOutputRouteOnly()
       onReassert?(self.loudspeaker)
     }
   }

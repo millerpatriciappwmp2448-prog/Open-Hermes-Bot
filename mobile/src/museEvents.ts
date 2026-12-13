@@ -307,10 +307,14 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
       history.length > 0 &&
       history[history.length - 1].from === 'user' &&
       (!lastExistingUserText || !lastHistoryUserText || lastExistingUserText === lastHistoryUserText);
+    const hasUnsyncedUserTurnMismatch = Boolean(lastExistingUserText && lastHistoryUserText && lastExistingUserText !== lastHistoryUserText);
+    const hasMissingTimestampSnapshotLag = maxHistoryCreatedAt === 0 && existing.length > history.length;
     const isLagging =
       history.length === 0 ||
       endsOnMatchingUser ||
-      (maxExistingTrailingCreatedAt > 0 && maxHistoryCreatedAt > 0 && maxExistingTrailingCreatedAt > maxHistoryCreatedAt);
+      (maxExistingTrailingCreatedAt > 0 && maxHistoryCreatedAt > 0 && maxExistingTrailingCreatedAt > maxHistoryCreatedAt) ||
+      hasUnsyncedUserTurnMismatch ||
+      hasMissingTimestampSnapshotLag;
     if (isLagging) {
       const trailingHistoryIds = new Set(trailingHistory.map(row => row.id));
       const existingLiveIds = new Set(remainingLive.map(row => row.id));

@@ -3400,8 +3400,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (turnsRef.current[threadId] === stopNativeTurn) delete turnsRef.current[threadId];
               if (text) setMessages(current => {
                 const rows = current[threadId] || [];
+                const prevRow = rows.find(row => row.id === assistantId);
                 const cleanRows = rows.filter(row => !row.failed && row.id !== assistantId && !row.id.startsWith(`${assistantId}:`));
-                return { ...current, [threadId]: [...cleanRows, { id: assistantId, from: thread.botId, text, createdAt: Date.now() }] };
+                return {
+                  ...current,
+                  [threadId]: [
+                    ...cleanRows,
+                    {
+                      id: assistantId,
+                      from: thread.botId,
+                      text,
+                      createdAt: Date.now(),
+                      ...(prevRow?.artifacts?.length ? { artifacts: prevRow.artifacts } : {}),
+                    },
+                  ],
+                };
               });
               patchNativeThread(threadId, text || t('Muse 已接受消息。'), true, Math.floor(Date.now() / 1000));
               if (text) {

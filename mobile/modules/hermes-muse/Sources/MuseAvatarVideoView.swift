@@ -197,7 +197,7 @@ final class MuseSharedAvatarPlayerPool {
       while !Task.isCancelled {
         guard let reader = try? AVAssetReader(asset: asset) else { break }
         let outputSettings: [String: Any] = [
-          kCVPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
         output.alwaysCopiesSampleData = false
