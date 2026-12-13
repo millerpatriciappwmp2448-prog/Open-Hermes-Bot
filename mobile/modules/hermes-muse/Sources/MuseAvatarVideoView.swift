@@ -276,7 +276,8 @@ final class MuseSharedAvatarPlayerPool {
     let copiedData = Data(bytes: baseAddress, count: bytesPerRow * height)
     guard let provider = CGDataProvider(data: copiedData as CFData) else { return nil }
     let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+    let bitmapInfoRaw = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+    let cgBitmapInfo = CGBitmapInfo(rawValue: bitmapInfoRaw)
     guard let rawImage = CGImage(
       width: width,
       height: height,
@@ -284,7 +285,7 @@ final class MuseSharedAvatarPlayerPool {
       bitsPerPixel: 32,
       bytesPerRow: bytesPerRow,
       space: colorSpace,
-      bitmapInfo: bitmapInfo,
+      bitmapInfo: cgBitmapInfo,
       provider: provider,
       decode: nil,
       shouldInterpolate: true,
@@ -310,7 +311,7 @@ final class MuseSharedAvatarPlayerPool {
       bitsPerComponent: 8,
       bytesPerRow: 0,
       space: colorSpace,
-      bitmapInfo: bitmapInfo
+      bitmapInfo: bitmapInfoRaw
     ) else {
       return rawImage
     }

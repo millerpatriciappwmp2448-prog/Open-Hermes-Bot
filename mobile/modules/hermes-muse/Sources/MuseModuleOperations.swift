@@ -529,7 +529,7 @@ extension HermesMuseModule {
     func requestTokenForAddresses(addresses: [String], vmNameHint: String, attemptForceRefresh: Bool, timeoutInterval: TimeInterval = 10) async throws -> (response: [String: Any], status: Int, usedAddress: String) {
       var lastRes: [String: Any] = [:]
       var lastStatus = 0
-      var used = addresses.first ?? gatewayUrl
+      var used = addresses.first ?? ""
       for (idx, addr) in addresses.enumerated() {
         var tokenPayload: [String: Any] = ["vmAddress": addr, "vmName": vmNameHint]
         if attemptForceRefresh { tokenPayload["force_refresh"] = true }
@@ -1140,7 +1140,7 @@ extension HermesMuseModule {
     async let cachedDarkVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
     async let cachedWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: workingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
     async let cachedDarkWorkingVideoUri = fetchCachedAvatarMedia(accountId: cleanId, remotePath: darkWorkingVideoPath, fallbackExt: "mp4", maxBytes: 15 * 1024 * 1024, forceRefresh: forceRefresh)
-    var (imgUri, vidUri, darkImgUri, darkVidUri, workVidUri, darkWorkVidUri) = await (
+    let (initialImgUri, vidUri, darkImgUri, darkVidUri, workVidUri, darkWorkVidUri) = await (
       cachedImageUri,
       cachedVideoUri,
       cachedDarkImageUri,
@@ -1148,6 +1148,7 @@ extension HermesMuseModule {
       cachedWorkingVideoUri,
       cachedDarkWorkingVideoUri
     )
+    var imgUri = initialImgUri
     if imgUri == nil && !overrideStem.isEmpty && !overrideStem.contains("..") && !overrideStem.contains("/") {
       for altExt in ["png", "jpg", "jpeg"] {
         if let fallbackUri = await fetchCachedAvatarMedia(accountId: cleanId, remotePath: "workspace/avatars/\(overrideStem).\(altExt)", fallbackExt: altExt, maxBytes: 4 * 1024 * 1024, forceRefresh: forceRefresh) {

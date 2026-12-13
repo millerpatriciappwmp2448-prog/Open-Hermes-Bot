@@ -4806,4 +4806,10 @@ test('Cue & Muse official voice call reliability + earpiece routing + Muse reply
   assert.match(museOpsSrc, /expiresAt: Date\(\)\.addingTimeInterval\(240\)/);
   assert.match(storeSrc, /else if \(nativeBot\.provider === 'muse' && nativeBot\.sessionId\)\s*\{\s*void ensureMuseSubscription\(nativeBot\.accountId\)\.catch\(\(\) => undefined\);/);
   assert.match(storeSrc, /const settleDelay = name === 'agent\.status' \? 180 : 650;/);
+
+  // 6. MuseAvatarVideoView uses CGBitmapInfo for CGImage and UInt32 bitmapInfoRaw for CGContext
+  const avatarViewSrc = readSwiftFile('hermes-muse', 'MuseAvatarVideoView.swift');
+  assert.match(avatarViewSrc, /let cgBitmapInfo = CGBitmapInfo\(rawValue: bitmapInfoRaw\)/);
+  assert.match(avatarViewSrc, /bitmapInfo: cgBitmapInfo,/);
+  assert.match(avatarViewSrc, /bitmapInfo: bitmapInfoRaw/);
 });
