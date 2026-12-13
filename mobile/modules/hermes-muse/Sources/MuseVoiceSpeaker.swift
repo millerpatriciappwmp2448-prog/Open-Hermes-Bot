@@ -22,7 +22,11 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
   private let synthesizer = AVSpeechSynthesizer()
   private var audioPlayer: AVAudioPlayer?
   private var activePlayerUtteranceId = ""
+  private var chatAudioPlayer: AVAudioPlayer?
+  private var activeChatClipId = ""
+  private var chatProgressTimer: Timer?
   var onEvent: (([String: Any]) -> Void)?
+  var onAudioPlaybackEvent: (([String: Any]) -> Void)?
 
   private override init() {
     super.init()
@@ -46,11 +50,43 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
     }
   }
 
+  private func stopChatProgressTimer() {
+    chatProgressTimer?.invalidate()
+    chatProgressTimer = nil
+  }
+
+  private func emitChatAudioState(_ status: String, clipId: String? = nil, player: AVAudioPlayer? = nil) {
+    let targetId = clipId ?? activeChatClipId
+    guard !targetId.isEmpty else { return }
+    let targetPlayer = player ?? chatAudioPlayer
+    onAudioPlaybackEvent?([
+      "clipId": targetId,
+      "status": status,
+      "positionMs": Int(max(0, (targetPlayer?.currentTime ?? 0) * 1000)),
+      "durationMs": Int(max(0, (targetPlayer?.duration ?? 0) * 1000)),
+    ])
+  }
+
+  private func startChatProgressTimer() {
+    stopChatProgressTimer()
+    let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, let player = self.chatAudioPlayer, !self.activeChatClipId.isEmpty else { return }
+        if player.isPlaying {
+          self.emitChatAudioState("playing", clipId: self.activeChatClipId, player: player)
+        }
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    chatProgressTimer = timer
+  }
+
   func prepareAudioSession(mode: String, loudspeaker: Bool) {
     let session = AVAudioSession.sharedInstance()
     if mode == "idle" {
       synthesizer.stopSpeaking(at: .immediate)
       stopAudioPlayerIfNeeded()
+      stopAudioFile(clipId: nil)
       try? session.overrideOutputAudioPort(.none)
       try? session.setActive(false, options: .notifyOthersOnDeactivation)
       return
@@ -58,6 +94,7 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
     if mode == "record" {
       synthesizer.stopSpeaking(at: .immediate)
       stopAudioPlayerIfNeeded()
+      stopAudioFile(clipId: nil)
       try? session.overrideOutputAudioPort(.none)
       try? session.setCategory(
         .playAndRecord,
@@ -152,16 +189,137 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
     return true
   }
 
+  func togglePlayAudioFile(clipId: String, fileUri: String, loudspeaker: Bool = true) -> [String: Any] {
+    let cleanClipId = clipId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanClipId.isEmpty else { return ["ok": false, "status": "error", "error": "Missing clipId"] }
+
+    let configurePlaybackSession = {
+      _ = loudspeaker
+      let session = AVAudioSession.sharedInstance()
+      try? session.setCategory(.playback, mode: .default, options: [])
+      try? session.setActive(true)
+    }
+
+    if activeChatClipId == cleanClipId, let existing = chatAudioPlayer {
+      if existing.isPlaying {
+        existing.pause()
+        stopChatProgressTimer()
+        emitChatAudioState("paused", clipId: cleanClipId, player: existing)
+        return [
+          "ok": true,
+          "status": "paused",
+          "positionMs": Int(max(0, existing.currentTime * 1000)),
+          "durationMs": Int(max(0, existing.duration * 1000)),
+        ]
+      }
+      configurePlaybackSession()
+      if existing.currentTime >= max(0, existing.duration - 0.05) {
+        existing.currentTime = 0
+      }
+      if existing.play() {
+        startChatProgressTimer()
+        emitChatAudioState("playing", clipId: cleanClipId, player: existing)
+        return [
+          "ok": true,
+          "status": "playing",
+          "positionMs": Int(max(0, existing.currentTime * 1000)),
+          "durationMs": Int(max(0, existing.duration * 1000)),
+        ]
+      }
+    }
+
+    stopAudioFile(clipId: nil)
+    if synthesizer.isSpeaking {
+      synthesizer.stopSpeaking(at: .immediate)
+    }
+    stopAudioPlayerIfNeeded()
+
+    let resolvedUrl: URL? = {
+      if let parsed = URL(string: fileUri), parsed.isFileURL { return parsed }
+      let cleanPath = fileUri.hasPrefix("file://") ? String(fileUri.dropFirst("file://".count)) : fileUri
+      return cleanPath.isEmpty ? nil : URL(fileURLWithPath: cleanPath)
+    }()
+    guard let url = resolvedUrl, FileManager.default.fileExists(atPath: url.path) else {
+      emitChatAudioState("error", clipId: cleanClipId, player: nil)
+      return ["ok": false, "status": "error", "error": "Audio file not found"]
+    }
+
+    configurePlaybackSession()
+    guard let player = try? AVAudioPlayer(contentsOf: url) else {
+      emitChatAudioState("error", clipId: cleanClipId, player: nil)
+      return ["ok": false, "status": "error", "error": "Unsupported audio format"]
+    }
+    player.delegate = self
+    player.volume = 1.0
+    player.prepareToPlay()
+    guard player.play() else {
+      emitChatAudioState("error", clipId: cleanClipId, player: nil)
+      return ["ok": false, "status": "error", "error": "Audio playback failed"]
+    }
+    chatAudioPlayer = player
+    activeChatClipId = cleanClipId
+    startChatProgressTimer()
+    emitChatAudioState("playing", clipId: cleanClipId, player: player)
+    return [
+      "ok": true,
+      "status": "playing",
+      "positionMs": 0,
+      "durationMs": Int(max(0, player.duration * 1000)),
+    ]
+  }
+
+  func pauseAudioFile(clipId: String?) -> Bool {
+    guard let player = chatAudioPlayer else { return false }
+    if let clipId, !clipId.isEmpty, clipId != activeChatClipId { return false }
+    if player.isPlaying {
+      player.pause()
+      stopChatProgressTimer()
+      emitChatAudioState("paused", clipId: activeChatClipId, player: player)
+    }
+    return true
+  }
+
+  func stopAudioFile(clipId: String?) {
+    if let clipId, !clipId.isEmpty, clipId != activeChatClipId { return }
+    stopChatProgressTimer()
+    if let player = chatAudioPlayer {
+      player.stop()
+      chatAudioPlayer = nil
+    }
+    if !activeChatClipId.isEmpty {
+      let stoppedId = activeChatClipId
+      activeChatClipId = ""
+      onAudioPlaybackEvent?(["clipId": stoppedId, "status": "stopped", "positionMs": 0, "durationMs": 0])
+    }
+  }
+
   func stop() {
     if synthesizer.isSpeaking {
       synthesizer.stopSpeaking(at: .immediate)
     }
     stopAudioPlayerIfNeeded()
+    stopAudioFile(clipId: nil)
   }
 
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     Task { @MainActor [weak self] in
-      guard let self, self.audioPlayer === player else { return }
+      guard let self else { return }
+      if self.chatAudioPlayer === player {
+        let id = self.activeChatClipId
+        let durationMs = Int(max(0, player.duration * 1000))
+        self.stopChatProgressTimer()
+        self.chatAudioPlayer = nil
+        self.activeChatClipId = ""
+        guard !id.isEmpty else { return }
+        self.onAudioPlaybackEvent?([
+          "clipId": id,
+          "status": flag ? "ended" : "error",
+          "positionMs": flag ? durationMs : 0,
+          "durationMs": durationMs,
+        ])
+        return
+      }
+      guard self.audioPlayer === player else { return }
       let id = self.activePlayerUtteranceId
       self.audioPlayer = nil
       self.activePlayerUtteranceId = ""
@@ -172,7 +330,17 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
 
   nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
     Task { @MainActor [weak self] in
-      guard let self, self.audioPlayer === player else { return }
+      guard let self else { return }
+      if self.chatAudioPlayer === player {
+        let id = self.activeChatClipId
+        self.stopChatProgressTimer()
+        self.chatAudioPlayer = nil
+        self.activeChatClipId = ""
+        guard !id.isEmpty else { return }
+        self.onAudioPlaybackEvent?(["clipId": id, "status": "error", "positionMs": 0, "durationMs": 0])
+        return
+      }
+      guard self.audioPlayer === player else { return }
       let id = self.activePlayerUtteranceId
       self.audioPlayer = nil
       self.activePlayerUtteranceId = ""

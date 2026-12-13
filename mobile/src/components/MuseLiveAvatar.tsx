@@ -4,7 +4,7 @@ import { requireNativeViewManager } from 'expo-modules-core';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { useSafeIsFocused } from '../nav';
 import { MUSE_DEFAULT_AVATAR_POSTER_DATA_URI } from '../museAvatarAsset';
-import { museNative } from '../museNative';
+import { museNative, type MuseAccountAvatarPayload } from '../museNative';
 import { useTheme } from '../theme';
 import { useAvatarMotion } from './AvatarMotion';
 
@@ -50,9 +50,37 @@ export const DEFAULT_MUSE_AVATAR_ASSET: MuseLiveAvatarAsset = {
 };
 
 const avatarCache = new Map<string, MuseLiveAvatarAsset>();
+const cloudSyncedAccounts = new Set<string>();
 const inFlight = new Map<string, Promise<MuseLiveAvatarAsset>>();
 const refreshInFlight = new Map<string, Promise<MuseLiveAvatarAsset>>();
 const avatarListeners = new Map<string, Set<(asset: MuseLiveAvatarAsset) => void>>();
+
+function payloadToAvatarAsset(res: MuseAccountAvatarPayload | null | undefined): MuseLiveAvatarAsset {
+  return {
+    videoUri: typeof res?.videoUri === 'string' ? res.videoUri : '',
+    posterUri: typeof res?.imageUri === 'string' && res.imageUri ? res.imageUri : MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
+    ...(typeof res?.darkVideoUri === 'string' && res.darkVideoUri ? { darkVideoUri: res.darkVideoUri } : {}),
+    ...(typeof res?.darkImageUri === 'string' && res.darkImageUri ? { darkImageUri: res.darkImageUri } : {}),
+    ...(typeof res?.workingVideoUri === 'string' && res.workingVideoUri ? { workingVideoUri: res.workingVideoUri } : {}),
+    ...(typeof res?.darkWorkingVideoUri === 'string' && res.darkWorkingVideoUri ? { darkWorkingVideoUri: res.darkWorkingVideoUri } : {}),
+    ...(typeof res?.activeAvatarId === 'string' && res.activeAvatarId ? { activeAvatarId: res.activeAvatarId } : {}),
+    ...(typeof res?.selectedAvatarStem === 'string' && res.selectedAvatarStem ? { selectedAvatarStem: res.selectedAvatarStem } : {}),
+    ...(typeof res?.switchingTo === 'string' && res.switchingTo ? { switchingTo: res.switchingTo } : {}),
+    ...(Array.isArray(res?.waitingFor) && res.waitingFor.length > 0 ? { waitingFor: res.waitingFor.map((item: unknown) => String(item)) } : {}),
+    ...(typeof res?.name === 'string' && res.name ? { name: res.name } : {}),
+    ...(typeof res?.accentColor === 'string' && res.accentColor ? { accentColor: res.accentColor } : {}),
+    hasCustomAvatar: Boolean(res?.hasCustomAvatar),
+    ...(typeof res?.updatedAt === 'number' ? { updatedAt: res.updatedAt } : {}),
+  };
+}
+
+function hasCustomMediaAsset(asset: MuseLiveAvatarAsset): boolean {
+  return Boolean(
+    asset.videoUri
+    || asset.hasCustomAvatar
+    || (asset.posterUri && asset.posterUri !== MUSE_DEFAULT_AVATAR_POSTER_DATA_URI),
+  );
+}
 
 function notifyAvatarListeners(accountId: string, asset: MuseLiveAvatarAsset): void {
   const listeners = avatarListeners.get(accountId);
@@ -70,11 +98,13 @@ export function clearMuseAvatarMemoryCache(accountId?: string): void {
   const cleanId = (accountId || '').trim();
   if (cleanId) {
     avatarCache.delete(cleanId);
+    cloudSyncedAccounts.delete(cleanId);
     notifyAvatarListeners(cleanId, DEFAULT_MUSE_AVATAR_ASSET);
     return;
   }
   const affected = new Set<string>([...avatarCache.keys(), ...avatarListeners.keys()]);
   avatarCache.clear();
+  cloudSyncedAccounts.clear();
   for (const id of affected) {
     notifyAvatarListeners(id, DEFAULT_MUSE_AVATAR_ASSET);
   }
@@ -107,7 +137,7 @@ export async function resolveMuseLiveAvatarAsset(
   }
   if (!forceRefresh) {
     const cached = avatarCache.get(cleanId);
-    if (cached) return cached;
+    if (cached && cloudSyncedAccounts.has(cleanId)) return cached;
     const pending = inFlight.get(cleanId);
     if (pending) return pending;
   } else {
@@ -118,6 +148,17 @@ export async function resolveMuseLiveAvatarAsset(
   const pendingMap = forceRefresh ? refreshInFlight : inFlight;
   const task = (async () => {
     try {
+      if (!forceRefresh && !avatarCache.has(cleanId) && typeof museNative.getCachedAccountAvatar === 'function') {
+        const diskCached = await museNative.getCachedAccountAvatar(cleanId).catch(() => null);
+        const diskAccountId = typeof diskCached?.accountId === 'string' ? diskCached.accountId.trim() : '';
+        if (diskCached && (!diskAccountId || diskAccountId === cleanId)) {
+          const cachedAsset = payloadToAvatarAsset(diskCached);
+          if (hasCustomMediaAsset(cachedAsset)) {
+            avatarCache.set(cleanId, cachedAsset);
+            notifyAvatarListeners(cleanId, cachedAsset);
+          }
+        }
+      }
       const res = forceRefresh
         ? await museNative.resolveAccountAvatar(cleanId, true)
         : await museNative.resolveAccountAvatar(cleanId);
@@ -125,34 +166,22 @@ export async function resolveMuseLiveAvatarAsset(
       if (resAccountId && resAccountId !== cleanId) {
         return avatarCache.get(cleanId) || DEFAULT_MUSE_AVATAR_ASSET;
       }
-      const asset: MuseLiveAvatarAsset = {
-        videoUri: typeof res?.videoUri === 'string' ? res.videoUri : '',
-        posterUri: typeof res?.imageUri === 'string' && res.imageUri ? res.imageUri : MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
-        ...(typeof res?.darkVideoUri === 'string' && res.darkVideoUri ? { darkVideoUri: res.darkVideoUri } : {}),
-        ...(typeof res?.darkImageUri === 'string' && res.darkImageUri ? { darkImageUri: res.darkImageUri } : {}),
-        ...(typeof res?.workingVideoUri === 'string' && res.workingVideoUri ? { workingVideoUri: res.workingVideoUri } : {}),
-        ...(typeof res?.darkWorkingVideoUri === 'string' && res.darkWorkingVideoUri ? { darkWorkingVideoUri: res.darkWorkingVideoUri } : {}),
-        ...(typeof res?.activeAvatarId === 'string' && res.activeAvatarId ? { activeAvatarId: res.activeAvatarId } : {}),
-        ...(typeof res?.selectedAvatarStem === 'string' && res.selectedAvatarStem ? { selectedAvatarStem: res.selectedAvatarStem } : {}),
-        ...(typeof res?.switchingTo === 'string' && res.switchingTo ? { switchingTo: res.switchingTo } : {}),
-        ...(Array.isArray(res?.waitingFor) && res.waitingFor.length > 0 ? { waitingFor: res.waitingFor.map((item: unknown) => String(item)) } : {}),
-        ...(typeof res?.name === 'string' && res.name ? { name: res.name } : {}),
-        ...(typeof res?.accentColor === 'string' && res.accentColor ? { accentColor: res.accentColor } : {}),
-        hasCustomAvatar: Boolean(res?.hasCustomAvatar),
-        ...(typeof res?.updatedAt === 'number' ? { updatedAt: res.updatedAt } : {}),
-      };
-      if (
-        forceRefresh
-        || res?.resolved === true
-        || typeof res?.updatedAt === 'number'
-        || asset.videoUri
-        || asset.hasCustomAvatar
-        || (asset.posterUri && asset.posterUri !== MUSE_DEFAULT_AVATAR_POSTER_DATA_URI)
-      ) {
+      const asset = payloadToAvatarAsset(res);
+      const isFromCache = res?.fromCache === true;
+      const assetHasMedia = hasCustomMediaAsset(asset);
+      const isAuthoritativeCloud = !isFromCache && (res?.resolved === true || (res?.resolved !== false && (assetHasMedia || typeof res?.updatedAt === 'number')));
+      if (isAuthoritativeCloud) {
+        cloudSyncedAccounts.add(cleanId);
         avatarCache.set(cleanId, asset);
         notifyAvatarListeners(cleanId, asset);
+        return asset;
       }
-      return asset;
+      if (assetHasMedia) {
+        avatarCache.set(cleanId, asset);
+        notifyAvatarListeners(cleanId, asset);
+        return asset;
+      }
+      return avatarCache.get(cleanId) || DEFAULT_MUSE_AVATAR_ASSET;
     } catch {
       return avatarCache.get(cleanId) || DEFAULT_MUSE_AVATAR_ASSET;
     } finally {
@@ -175,21 +204,10 @@ export async function selectMuseLiveAvatarStem(accountId: string, stem: string):
     return avatarCache.get(cleanId) || DEFAULT_MUSE_AVATAR_ASSET;
   }
   const asset: MuseLiveAvatarAsset = {
-    videoUri: typeof res?.videoUri === 'string' ? res.videoUri : '',
-    posterUri: typeof res?.imageUri === 'string' && res.imageUri ? res.imageUri : MUSE_DEFAULT_AVATAR_POSTER_DATA_URI,
-    ...(typeof res?.darkVideoUri === 'string' && res.darkVideoUri ? { darkVideoUri: res.darkVideoUri } : {}),
-    ...(typeof res?.darkImageUri === 'string' && res.darkImageUri ? { darkImageUri: res.darkImageUri } : {}),
-    ...(typeof res?.workingVideoUri === 'string' && res.workingVideoUri ? { workingVideoUri: res.workingVideoUri } : {}),
-    ...(typeof res?.darkWorkingVideoUri === 'string' && res.darkWorkingVideoUri ? { darkWorkingVideoUri: res.darkWorkingVideoUri } : {}),
-    ...(typeof res?.activeAvatarId === 'string' && res.activeAvatarId ? { activeAvatarId: res.activeAvatarId } : {}),
-    ...(typeof res?.selectedAvatarStem === 'string' && res.selectedAvatarStem ? { selectedAvatarStem: res.selectedAvatarStem } : {}),
-    ...(typeof res?.switchingTo === 'string' && res.switchingTo ? { switchingTo: res.switchingTo } : {}),
-    ...(Array.isArray(res?.waitingFor) && res.waitingFor.length > 0 ? { waitingFor: res.waitingFor.map((item: unknown) => String(item)) } : {}),
-    ...(typeof res?.name === 'string' && res.name ? { name: res.name } : {}),
-    ...(typeof res?.accentColor === 'string' && res.accentColor ? { accentColor: res.accentColor } : {}),
-    hasCustomAvatar: Boolean(res?.hasCustomAvatar),
+    ...payloadToAvatarAsset(res),
     updatedAt: typeof res?.updatedAt === 'number' ? res.updatedAt : Date.now(),
   };
+  cloudSyncedAccounts.add(cleanId);
   avatarCache.set(cleanId, asset);
   notifyAvatarListeners(cleanId, asset);
   return asset;
@@ -224,7 +242,7 @@ export function useMuseLiveAvatarAsset(accountId?: string): MuseLiveAvatarAsset 
 
     const cached = avatarCache.get(cleanId);
     setState({ accountId: cleanId, asset: cached || DEFAULT_MUSE_AVATAR_ASSET });
-    if (!cached) {
+    if (!cached || !cloudSyncedAccounts.has(cleanId)) {
       void resolveMuseLiveAvatarAsset(cleanId).then(resolved => {
         if (!cancelled) setState({ accountId: cleanId, asset: resolved });
       });

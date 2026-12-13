@@ -106,12 +106,19 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       continue;
     }
 
-    // Standalone image: ![alt](https://...)
-    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/);
+    // Standalone image: ![alt](https://...) or local Muse sandbox media (optionally hidden when rendered as card)
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
     if (imgMatch) {
-      blocks.push({ kind: 'image', alt: imgMatch[1], url: imgMatch[2] });
-      i += 1;
-      continue;
+      if (/^https?:\/\//i.test(imgMatch[2])) {
+        blocks.push({ kind: 'image', alt: imgMatch[1], url: imgMatch[2] });
+        i += 1;
+        continue;
+      }
+      if (/^(?:sandbox:\/\/|\/?(?:workspace|home|tmp|Users)\/|\/(?:fs|media)\/raw\/|\/api\/session\/fileserver-read\?)/i.test(imgMatch[2])) {
+        blocks.push({ kind: 'image', alt: imgMatch[1], url: imgMatch[2] });
+        i += 1;
+        continue;
+      }
     }
 
     // Heading
@@ -393,6 +400,7 @@ type MarkdownMessageProps = {
   failed?: boolean;
   baseStyle: object;
   onPreviewImage?: (url: string, alt?: string) => void;
+  hideLocalMediaMarkdown?: boolean;
 };
 
 function sameMarkdownUsers(prev: Bot[], next: Bot[]): boolean {
@@ -411,6 +419,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   failed = false,
   baseStyle,
   onPreviewImage,
+  hideLocalMediaMarkdown = false,
 }: MarkdownMessageProps) {
   const { styles, themeName } = useStyles();
   const userBubbleIsLight = themeName === 'dark';
@@ -559,6 +568,10 @@ export const MarkdownMessage = memo(function MarkdownMessage({
           );
         }
         if (block.kind === 'image') {
+          if (!/^https?:\/\//i.test(block.url)) {
+            if (hideLocalMediaMarkdown) return null;
+            return <View key={index}>{renderInline(block.alt || block.url)}</View>;
+          }
           return (
             <Pressable
               key={index}
@@ -593,6 +606,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   && prev.failed === next.failed
   && prev.baseStyle === next.baseStyle
   && prev.onPreviewImage === next.onPreviewImage
+  && prev.hideLocalMediaMarkdown === next.hideLocalMediaMarkdown
   && sameMarkdownUsers(prev.users, next.users)
 ));
 

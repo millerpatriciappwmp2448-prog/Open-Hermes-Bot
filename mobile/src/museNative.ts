@@ -5,7 +5,7 @@ import type { Attachment } from './data';
 import { t } from './i18n';
 import { parseMuseQuota } from './museQuota';
 import { sortSchedules, type Schedule } from './schedules';
-export { museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
+export { museEventName, museEventText, museEventArtifacts, mergeMessageArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
 
 type MuseCookieEntry = { name: string; value: string; domain?: string; path?: string };
 type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };
@@ -23,6 +23,7 @@ export type MuseAccountAvatarPayload = {
   workingVideoUri?: string;
   darkWorkingVideoUri?: string;
   hasCustomAvatar?: boolean;
+  fromCache?: boolean;
   activeAvatarId?: string;
   selectedAvatarStem?: string;
   switchingTo?: string;
@@ -48,6 +49,7 @@ type MuseModule = {
   gatewayStream(accountId: string, path: string, method: string, body: string | null, requestId: string): Promise<{ status: number; body: string }>;
   sendCloudBrowserText?: (taskId: string, text: string) => Promise<boolean>;
   sendCloudBrowserKey?: (taskId: string, keysym: number) => Promise<boolean>;
+  getCachedAccountAvatar?: (accountId: string) => Promise<MuseAccountAvatarPayload | null>;
   resolveAccountAvatar(accountId: string, forceRefresh?: boolean): Promise<MuseAccountAvatarPayload>;
   listAccountAvatars(accountId: string): Promise<{ accountId?: string; activeAvatarId?: string; selectedAvatarStem?: string; switchingTo?: string; waitingFor?: string[]; items?: { stem: string; label?: string; imageUri?: string; videoPath?: string; hasVideo?: boolean; isActive?: boolean; isSelected?: boolean; modifiedAt?: number }[] }>;
   setAccountAvatarOverride(accountId: string, stem: string): Promise<MuseAccountAvatarPayload>;
@@ -55,6 +57,11 @@ type MuseModule = {
   speakVoice?: (utteranceId: string, text: string, language: string, rate: number, pitch: number, loudspeaker: boolean) => Promise<void>;
   speakMuseCloudVoice?: (accountId: string, utteranceId: string, text: string, voiceId?: string | null, loudspeaker?: boolean) => Promise<boolean>;
   stopVoice?: () => Promise<void>;
+  fetchChatMedia?: (accountId: string, rawPathOrUrl: string, kindHint?: string | null) => Promise<{ localUri: string; mimeType: string; sizeBytes: number; cached: boolean }>;
+  togglePlayAudioFile?: (clipId: string, fileUri: string, loudspeaker: boolean) => Promise<{ ok: boolean; status: string; positionMs?: number; durationMs?: number; error?: string }>;
+  pauseAudioFile?: (clipId?: string | null) => Promise<boolean>;
+  stopAudioFile?: (clipId?: string | null) => Promise<void>;
+  prewarmOfficialVoiceCall?: (accountId: string, sessionId?: string | null) => Promise<void>;
   startOfficialVoiceCall?: (accountId: string, sessionId?: string | null) => Promise<void>;
   setOfficialVoiceMuted?: (muted: boolean) => Promise<void>;
   setOfficialVoiceSpeaker?: (enabled: boolean) => Promise<void>;
@@ -82,6 +89,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   gatewayStream: unavailable as MuseModule['gatewayStream'],
   sendCloudBrowserText: async () => false,
   sendCloudBrowserKey: async () => false,
+  getCachedAccountAvatar: async () => null,
   resolveAccountAvatar: async () => ({ hasCustomAvatar: false }),
   listAccountAvatars: async () => ({ items: [] }),
   setAccountAvatarOverride: async () => ({ hasCustomAvatar: false }),
@@ -89,6 +97,11 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   speakVoice: async () => undefined,
   speakMuseCloudVoice: async () => false,
   stopVoice: async () => undefined,
+  fetchChatMedia: unavailable as NonNullable<MuseModule['fetchChatMedia']>,
+  togglePlayAudioFile: async () => ({ ok: false, status: 'error', error: 'Audio playback unavailable' }),
+  pauseAudioFile: async () => false,
+  stopAudioFile: async () => undefined,
+  prewarmOfficialVoiceCall: async () => undefined,
   startOfficialVoiceCall: async () => undefined,
   setOfficialVoiceMuted: async () => undefined,
   setOfficialVoiceSpeaker: async () => undefined,
@@ -113,10 +126,18 @@ export type MuseOfficialVoiceEvent = {
   message?: string;
 };
 
+export type MuseAudioPlaybackEvent = {
+  clipId: string;
+  status: 'playing' | 'paused' | 'stopped' | 'ended' | 'error';
+  positionMs?: number;
+  durationMs?: number;
+};
+
 type MuseEvents = {
   onMuseGatewayEvent: (event: { accountId?: string; requestId: string; line: string }) => void;
   onMuseVoiceSpeech: (event: { utteranceId: string; status: 'started' | 'done' | 'stopped' | 'error' }) => void;
   onMuseOfficialVoiceEvent: (event: MuseOfficialVoiceEvent) => void;
+  onMuseAudioPlayback: (event: MuseAudioPlaybackEvent) => void;
 };
 const emitter = Platform.OS === 'ios' ? new EventEmitter<MuseEvents>(native as unknown as EventEmitter<MuseEvents>) : null;
 
@@ -124,6 +145,7 @@ export const museNative = native;
 export const addMuseGatewayListener = (listener: MuseEvents['onMuseGatewayEvent']) => emitter?.addListener('onMuseGatewayEvent', listener) ?? { remove() {} };
 export const addMuseVoiceSpeechListener = (listener: MuseEvents['onMuseVoiceSpeech']) => emitter?.addListener('onMuseVoiceSpeech', listener) ?? { remove() {} };
 export const addMuseOfficialVoiceListener = (listener: MuseEvents['onMuseOfficialVoiceEvent']) => emitter?.addListener('onMuseOfficialVoiceEvent', listener) ?? { remove() {} };
+export const addMuseAudioPlaybackListener = (listener: MuseEvents['onMuseAudioPlayback']) => emitter?.addListener('onMuseAudioPlayback', listener) ?? { remove() {} };
 
 export function museJson(body: string): Record<string, any> {
   try { const value = JSON.parse(body); return value && typeof value === 'object' ? value : {}; } catch { return {}; }
@@ -255,10 +277,30 @@ export function buildMuseCallUrl(sessionId?: string | null): string {
     : 'https://muse.ai/';
 }
 
-/** Stable per-account client device identifier sent with Muse /chat/stream requests. */
+/** Stable opaque per-account client node identifier sent with Muse /chat/stream requests. */
 export function museNodeId(accountId: string): string {
-  const clean = String(accountId || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'default';
-  return `hermes-ios-${clean}`;
+  const cleanAccountId = String(accountId || 'default').trim() || 'default';
+  const input = `muse-node-v2:${cleanAccountId}`;
+  const seeds = [0x811c9dc5, 0x9e3779b1, 0x85ebca6b, 0xc2b2ae35];
+  const primes = [0x01000193, 0x85ebca77, 0xc2b2ae3d, 0x27d4eb2f];
+  const words = seeds.map((seed, lane) => {
+    let h = (seed ^ Math.imul(lane + 1, 0x9e3779b9)) >>> 0;
+    for (let i = 0; i < input.length; i += 1) {
+      h ^= input.charCodeAt(i) + Math.imul(lane + 17, i + 1);
+      h = Math.imul(h, primes[lane]) >>> 0;
+      h ^= h >>> 13;
+    }
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+    return (h ^ (h >>> 16)) >>> 0;
+  });
+  const w0 = words[0].toString(16).padStart(8, '0');
+  const w1 = ((words[1] & 0xffff0fff) | 0x00004000) >>> 0;
+  const w2 = ((words[2] & 0x3fffffff) | 0x80000000) >>> 0;
+  const w1Hex = w1.toString(16).padStart(8, '0');
+  const w2Hex = w2.toString(16).padStart(8, '0');
+  const w3Hex = words[3].toString(16).padStart(8, '0');
+  return `${w0}-${w1Hex.slice(0, 4)}-${w1Hex.slice(4, 8)}-${w2Hex.slice(0, 4)}-${w2Hex.slice(4, 8)}${w3Hex}`;
 }
 
 function extractRequiredMethodPath(body: string): string | null {
@@ -2919,5 +2961,85 @@ export async function selectMuseAccountAvatar(
   const cleanStem = (stem || '').trim();
   if (!cleanId) return { hasCustomAvatar: false };
   return await museNative.setAccountAvatarOverride(cleanId, cleanStem);
+}
+
+const chatMediaUriCache = new Map<string, string>();
+const chatMediaInFlight = new Map<string, Promise<string | null>>();
+
+export function clearMuseChatMediaMemoryCache(): void {
+  chatMediaUriCache.clear();
+}
+
+export function getCachedMuseChatMediaUri(accountId: string, source?: string): string | null {
+  const cleanSrc = String(source || '').trim();
+  if (!cleanSrc) return null;
+  if (/^(?:data:|file:\/\/)/i.test(cleanSrc)) return cleanSrc;
+  return chatMediaUriCache.get(`${accountId}::${cleanSrc}`) || null;
+}
+
+export async function resolveMuseChatMedia(
+  accountId: string,
+  source?: string,
+  kindHint?: 'image' | 'audio',
+): Promise<string | null> {
+  const cleanSrc = String(source || '').trim();
+  if (!cleanSrc) return null;
+  if (/^(?:data:|file:\/\/)/i.test(cleanSrc)) return cleanSrc;
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc) return /^https?:\/\//i.test(cleanSrc) && kindHint === 'image' ? cleanSrc : null;
+  const cacheKey = `${cleanAcc}::${cleanSrc}`;
+  const cached = chatMediaUriCache.get(cacheKey);
+  if (cached) return cached;
+  const inflight = chatMediaInFlight.get(cacheKey);
+  if (inflight) return inflight;
+  const work = (async () => {
+    try {
+      if (typeof museNative.fetchChatMedia === 'function') {
+        const res = await museNative.fetchChatMedia(cleanAcc, cleanSrc, kindHint ?? null);
+        const uri = String(res?.localUri || '').trim();
+        if (uri) {
+          chatMediaUriCache.set(cacheKey, uri);
+          return uri;
+        }
+      }
+      return /^https?:\/\//i.test(cleanSrc) ? cleanSrc : null;
+    } catch {
+      return /^https?:\/\//i.test(cleanSrc) ? cleanSrc : null;
+    } finally {
+      chatMediaInFlight.delete(cacheKey);
+    }
+  })();
+  chatMediaInFlight.set(cacheKey, work);
+  return work;
+}
+
+export async function selectMuseImageOption(
+  accountId: string,
+  widgetId: string,
+  _hostMessageId?: string,
+  path?: string,
+  imageId?: string,
+  optionIndex?: number,
+): Promise<void> {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanWidget = String(widgetId || '').trim();
+  if (!cleanAcc || !cleanWidget || typeof museNative.gatewayRequest !== 'function') return;
+  await museNative.gatewayRequest(
+    cleanAcc,
+    '/widgets/state/set',
+    'POST',
+    JSON.stringify({
+      widget_id: cleanWidget,
+      base_version: 0,
+      mutation_id: museNodeId('widget'),
+      state: {
+        version: 1,
+        data: {
+          selectedIndices: [optionIndex ?? 0],
+          ...(path ? { selectedImage: { path, ...(imageId ? { image_id: imageId } : {}) } } : {}),
+        },
+      },
+    }),
+  ).catch(() => undefined);
 }
 

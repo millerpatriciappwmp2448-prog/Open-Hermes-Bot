@@ -50,11 +50,19 @@ export type MessageArtifact = {
   id: string;
   name: string;
   path?: string;
-  kind: 'image' | 'file' | 'artifact' | 'widget';
+  kind: 'image' | 'audio' | 'file' | 'artifact' | 'widget';
   mimeType?: string;
   sizeBytes?: number;
   url?: string;
   dataBase64?: string;
+  durationSec?: number;
+  isVoiceNote?: boolean;
+  widgetId?: string;
+  hostMessageId?: string;
+  imageId?: string;
+  selected?: boolean;
+  multiSelect?: boolean;
+  optionIndex?: number;
 };
 
 export type Message = {

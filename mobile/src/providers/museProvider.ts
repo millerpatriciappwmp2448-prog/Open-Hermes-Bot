@@ -125,6 +125,7 @@ export async function loadMuseThreadHistory(
   const historyIdxByMsgId = new Map<string, number>();
   const extractedById = new Map<string, MuseInteractivePrompt>();
   const completedWidgetIds = new Set<string>();
+  const widgetSelectedIndicesByWidgetId = new Map<string, number[]>();
   let lastUserIndex = -1;
   for (const [index, item] of events.entries()) {
     if (!item || typeof item !== 'object') continue;
@@ -134,6 +135,19 @@ export async function loadMuseThreadHistory(
     const role = String(payload.role || payload.author_role || '').trim().toLowerCase();
     if (name === 'message.user' || role === 'user') {
       lastUserIndex = index;
+    }
+    if (name === 'widget.state_updated') {
+      const wid = String(payload.widget_id || payload.widgetId || payload.id || '').trim();
+      const stateObj = (payload.state && typeof payload.state === 'object' ? payload.state : {}) as Record<string, any>;
+      const stateData = (stateObj.data && typeof stateObj.data === 'object' ? stateObj.data : {}) as Record<string, any>;
+      const sel = Array.isArray(stateData.selectedIndices)
+        ? stateData.selectedIndices
+        : Array.isArray(stateObj.selectedIndices)
+          ? stateObj.selectedIndices
+          : null;
+      if (wid && sel) {
+        widgetSelectedIndicesByWidgetId.set(wid, sel.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n)));
+      }
     }
     const completedId = museWidgetCompletedId(event);
     if (completedId) completedWidgetIds.add(completedId);
@@ -154,6 +168,40 @@ export async function loadMuseThreadHistory(
         extractedById.set(prompt.id, prompt);
       }
     }
+    if (rawType === 'delta.presentation') {
+      const presArtifacts = museEventArtifacts({ ...event, ...payload });
+      if (!presArtifacts.length) continue;
+      const hostId = String(payload.host_message_id || payload.hostMessageId || payload.reply_to_message_id || payload.message_id || '').trim();
+      const targetIdx = (hostId ? historyIdxByMsgId.get(`assistant:${hostId}`) : undefined)
+        ?? (() => {
+          for (let j = history.length - 1; j >= 0; j -= 1) {
+            if (history[j].from === 'user') return undefined;
+            return j;
+          }
+          return undefined;
+        })();
+      const createdAt = museEventTimestampMs(event);
+      if (targetIdx !== undefined) {
+        const prev = history[targetIdx];
+        const prevMap = new Map((prev.artifacts || []).map(a => [(a.path || a.url || a.id || a.name).toLowerCase(), a]));
+        for (const a of presArtifacts) {
+          const k = (a.path || a.url || a.id || a.name).toLowerCase();
+          prevMap.set(k, { ...prevMap.get(k), ...a });
+        }
+        history[targetIdx] = { ...prev, artifacts: Array.from(prevMap.values()) };
+      } else {
+        const msgKey = `muse-history:${hostId || index}`;
+        if (hostId) historyIdxByMsgId.set(`assistant:${hostId}`, history.length);
+        history.push({
+          id: msgKey,
+          from: binding.id,
+          text: '',
+          artifacts: presArtifacts,
+          ...(createdAt ? { createdAt } : {}),
+        });
+      }
+      continue;
+    }
     const isUser = rawType === 'message.user' || (!rawType && role === 'user');
     const isAssistant = rawType === 'message.assistant' || rawType === 'delta.message_done' || (!rawType && role === 'assistant');
     if (!isUser && !isAssistant) continue;
@@ -163,15 +211,22 @@ export async function loadMuseThreadHistory(
     if (!content && !artifacts.length) continue;
     const msgId = museEventMessageId(event);
     const createdAt = museEventTimestampMs(event);
-    const textVal = content || artifacts.map(a => a.name).join(', ');
+    const mediaOnly = !content && artifacts.length > 0 && artifacts.every(a => a.kind === 'image' || a.kind === 'audio');
+    const textVal = content || (mediaOnly ? '' : artifacts.map(a => a.name).join(', '));
     const dedupKey = msgId ? `${isUser ? 'user' : 'assistant'}:${msgId}` : '';
     const existingIdx = dedupKey ? historyIdxByMsgId.get(dedupKey) : undefined;
     if (existingIdx !== undefined) {
       const prev = history[existingIdx];
+      const mergedMap = new Map((prev.artifacts || []).map(a => [(a.path || a.url || a.id || a.name).toLowerCase(), a]));
+      for (const a of artifacts) {
+        const k = (a.path || a.url || a.id || a.name).toLowerCase();
+        mergedMap.set(k, { ...mergedMap.get(k), ...a });
+      }
+      const mergedArtifacts = Array.from(mergedMap.values());
       history[existingIdx] = {
         ...prev,
         text: textVal.length >= prev.text.length ? textVal : prev.text,
-        ...(artifacts.length ? { artifacts } : prev.artifacts ? { artifacts: prev.artifacts } : {}),
+        ...(mergedArtifacts.length ? { artifacts: mergedArtifacts } : {}),
         ...(createdAt && !prev.createdAt ? { createdAt } : {}),
       };
       continue;
@@ -184,6 +239,41 @@ export async function loadMuseThreadHistory(
       ...(artifacts.length ? { artifacts } : {}),
       ...(createdAt ? { createdAt } : {}),
     });
+  }
+  if (widgetSelectedIndicesByWidgetId.size > 0) {
+    for (const msg of history) {
+      if (!msg.artifacts?.length) continue;
+      msg.artifacts = msg.artifacts.map(art => {
+        if (!art.widgetId || art.optionIndex === undefined) return art;
+        const sel = widgetSelectedIndicesByWidgetId.get(art.widgetId);
+        return sel ? { ...art, selected: sel.includes(art.optionIndex) } : art;
+      });
+    }
+  }
+  if (history.length > 1) {
+    const allTimestamped = history.every(msg => typeof msg.createdAt === 'number' && Number.isFinite(msg.createdAt) && msg.createdAt > 0);
+    if (allTimestamped) {
+      const indexed = history.map((msg, idx) => ({ msg, idx }));
+      indexed.sort((a, b) => (a.msg.createdAt! - b.msg.createdAt!) || (a.idx - b.idx));
+      for (let i = 0; i < indexed.length; i += 1) history[i] = indexed[i].msg;
+    } else {
+      for (let i = 1; i < history.length; i += 1) {
+        const ts = history[i].createdAt;
+        if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue;
+        let insertAt = i;
+        for (let j = 0; j < i; j += 1) {
+          const earlierTs = history[j].createdAt;
+          if (typeof earlierTs === 'number' && Number.isFinite(earlierTs) && earlierTs > ts + 5000) {
+            insertAt = j;
+            break;
+          }
+        }
+        if (insertAt < i) {
+          const [moved] = history.splice(i, 1);
+          history.splice(insertAt, 0, moved);
+        }
+      }
+    }
   }
   return {
     messages: history,

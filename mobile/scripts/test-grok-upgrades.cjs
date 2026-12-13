@@ -2623,13 +2623,13 @@ test('Stale error bubble pruning, redesigned HangUpIcon, VoiceCallModal minimize
     'Repeated trailing error cards should collapse to the latest single error',
   );
 
-  // 2. Filled curved HangUpIcon + WebRTC restartIce + 10s grace period
+  // 2. Filled curved HangUpIcon + WebRTC restartIce + grace period & in-page redial
   const iconsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Icons.tsx'), 'utf8');
   assert.match(iconsSrc, /export function HangUpIcon[\s\S]*?fill=\{customColor \?\? C\.bg\}/);
   assert.match(iconsSrc, /export function ChevronDownIcon/);
   const swiftSrc = readMuseSwift();
   assert.match(swiftSrc, /pc\.restartIce\(\)/);
-  assert.match(swiftSrc, /10000\);/);
+  assert.match(swiftSrc, /5500\);/);
 
   // 3. Behavioral VoiceCallModal test: minimize to floating live bar without hanging up, then expand back
   const { VoiceCallModal } = require('../src/components/VoiceCallModal.tsx');
@@ -4848,4 +4848,599 @@ test('Cue & Muse official voice call reliability + earpiece routing + Muse reply
     ],
     'Lagging cloud history without createdAt timestamps must preserve newer synced assistant replies',
   );
+
+  // 8. Muse voice call pre-warming, background invalidation, in-page jitter redial, and multi-attempt fallback
+  assert.match(museModuleSrc, /AsyncFunction\("prewarmOfficialVoiceCall"\)/);
+  assert.match(museModuleSrc, /setProxyConfig[\s\S]*?invalidateWarmView\(\)/);
+  assert.match(museModuleSrc, /commitStagedAccount[\s\S]*?invalidateWarmView\(accountId: accountId\)/);
+  assert.match(museModuleSrc, /signOut[\s\S]*?invalidateWarmView\(accountId: accountId\)/);
+  assert.match(museVoiceSrc, /func prewarm\(/);
+  assert.match(museVoiceSrc, /func invalidateWarmView\(/);
+  assert.match(museVoiceSrc, /__hermesMuseVoiceAutoStart/);
+  assert.match(museVoiceSrc, /startDial:\s*function\(\)/);
+  assert.match(museVoiceSrc, /function triggerInPageRedial\(reason\)/);
+  assert.match(museVoiceSrc, /inPageRedialTimer/);
+  assert.match(museVoiceSrc, /healthyStreakTimer/);
+  assert.match(museVoiceSrc, /didEnterBackgroundNotification/);
+  const prewarmStartIdx = museVoiceSrc.indexOf('func prewarm(');
+  const prewarmEndIdx = museVoiceSrc.indexOf('func start(', prewarmStartIdx);
+  assert.ok(prewarmStartIdx !== -1 && prewarmEndIdx > prewarmStartIdx);
+  const prewarmBody = museVoiceSrc.slice(prewarmStartIdx, prewarmEndIdx);
+  assert.equal(prewarmBody.includes('requestMicrophonePermission'), false, 'Muse voice prewarm must not prompt for microphone permission before user starts a call');
+  assert.equal(prewarmBody.includes('audioController.activate'), false, 'Muse voice prewarm must not activate AVAudioSession before user starts a call');
+  const museNativeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'museNative.ts'), 'utf8');
+  assert.match(museNativeSrc, /prewarmOfficialVoiceCall\?:/);
+  const chatScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatScreenSrc, /prewarmOfficialVoiceCall\?\.\(nativeHistoryAccountId,\s*nativeHistorySessionId\)/);
+  const voiceModalSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  assert.match(voiceModalSrc, /case 'reconnecting':/);
+  assert.match(voiceModalSrc, /officialAutoReconnectRef\.current >= 3/);
+});
+
+test('Muse persistent avatar snapshot survives cold restart and refreshes post-connect', async () => {
+  const museModuleSrc = readSwiftFile('hermes-muse', 'HermesMuseModule.swift');
+  const museOpsSrc = readSwiftFile('hermes-muse', 'MuseModuleOperations.swift');
+  const storeSrc = readStoreFramework();
+
+  assert.match(museModuleSrc, /AsyncFunction\("getCachedAccountAvatar"\)/);
+  assert.match(museOpsSrc, /\.applicationSupportDirectory/);
+  assert.match(museOpsSrc, /"resolved-avatar\.json"/);
+  assert.match(museOpsSrc, /func saveAvatarSnapshot\(/);
+  assert.match(museOpsSrc, /func loadCachedAvatarSnapshot\(/);
+  assert.match(museOpsSrc, /private static func relativeAvatarFilename\(/);
+  assert.match(museOpsSrc, /let expectedCustomMedia =/);
+  assert.match(storeSrc, /museSubscriptionsRef\.current\.add\(subscriptionId\);\s*void resolveMuseLiveAvatarAsset\(accountId\)\.catch\(\(\) => undefined\);/);
+
+  const {
+    MuseLiveAvatar,
+    resolveMuseLiveAvatarAsset,
+    clearMuseAvatarMemoryCache,
+  } = require('../src/components/MuseLiveAvatar.tsx');
+  const { museNative } = require('../src/museNative.ts');
+
+  const origGetCached = museNative.getCachedAccountAvatar;
+  const origResolve = museNative.resolveAccountAvatar;
+  clearMuseAvatarMemoryCache();
+
+  let cloudOnline = false;
+  museNative.getCachedAccountAvatar = async (accountId) => ({
+    accountId,
+    hasCustomAvatar: true,
+    resolved: false,
+    fromCache: true,
+    imageUri: 'file:///tmp/muse-v1-disk.webp',
+    videoUri: 'file:///tmp/muse-v1-disk.mp4',
+    updatedAt: 1000,
+  });
+  museNative.resolveAccountAvatar = async (accountId) => {
+    if (!cloudOnline) {
+      return { accountId, hasCustomAvatar: false, resolved: false };
+    }
+    return {
+      accountId,
+      hasCustomAvatar: true,
+      resolved: true,
+      imageUri: 'file:///tmp/muse-v2-cloud.webp',
+      videoUri: 'file:///tmp/muse-v2-cloud.mp4',
+      updatedAt: 2000,
+    };
+  };
+
+  let tree;
+  try {
+    await act(async () => {
+      tree = create(React.createElement(MuseLiveAvatar, {
+        accountId: 'acc-cold-reopen',
+        size: 48,
+        animated: true,
+      }), { createNodeMock: harness.createNodeMock });
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 40)); });
+    const imgCold = tree.root.findByType('Image');
+    assert.equal(imgCold.props.source.uri, 'file:///tmp/muse-v1-disk.webp', 'Mounted MuseLiveAvatar must display cached latest avatar even when cold VM resolve fails');
+
+    cloudOnline = true;
+    await act(async () => {
+      await resolveMuseLiveAvatarAsset('acc-cold-reopen');
+    });
+    const imgSynced = tree.root.findByType('Image');
+    assert.equal(imgSynced.props.source.uri, 'file:///tmp/muse-v2-cloud.webp', 'MuseLiveAvatar must retry cloud resolution after VM wakes and update to the newest avatar');
+  } finally {
+    museNative.getCachedAccountAvatar = origGetCached;
+    museNative.resolveAccountAvatar = origResolve;
+    clearMuseAvatarMemoryCache();
+    if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('VoiceCallModal supports draggable side-docked pill, beautified user captions, and iOS background call keepalive', async () => {
+  const appJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'app.json'), 'utf8'));
+  const bgModes = appJson?.expo?.ios?.infoPlist?.UIBackgroundModes || [];
+  assert.ok(bgModes.includes('audio'), 'UIBackgroundModes must include audio');
+  assert.ok(bgModes.includes('voip'), 'UIBackgroundModes must include voip');
+
+  const coreAudioSrc = readSwiftFile('hermes-core', 'HermesAudioSessionManager.swift');
+  const museVoiceSrc = readSwiftFile('hermes-muse', 'MuseOfficialVoiceEngine.swift');
+  const cueVoiceSrc = readSwiftFile('hermes-cue', 'CueOfficialVoiceEngine.swift');
+  assert.match(coreAudioSrc, /private var backgroundKeepAlivePlayer: AVAudioPlayer\?/);
+  assert.match(coreAudioSrc, /private static func makeSilentWavData\(\) -> Data/);
+  assert.match(coreAudioSrc, /private func startBackgroundKeepAlive\(\)/);
+  assert.match(coreAudioSrc, /private func stopBackgroundKeepAlive\(\)/);
+  assert.match(coreAudioSrc, /didEnterBackgroundNotification/);
+  assert.match(coreAudioSrc, /beginBackgroundTask\(withName: "HermesVoiceCallBackground"\)/);
+  assert.match(museVoiceSrc, /onEnterBackground:/);
+  assert.match(museVoiceSrc, /visibilitychange/);
+  assert.match(cueVoiceSrc, /onEnterBackground:/);
+  assert.match(cueVoiceSrc, /visibilitychange/);
+
+  const NodeModule = require('node:module');
+  const voiceModalPath = require.resolve('../src/components/VoiceCallModal.tsx');
+  const museNativePath = require.resolve('../src/museNative.ts');
+  const origVoiceCache = require.cache[voiceModalPath];
+  const prevLoad = NodeModule._load;
+  let listener = null;
+  const mockMuseModule = {
+    museNative: {
+      startOfficialVoiceCall: async () => {},
+      stopOfficialVoiceCall: async () => {},
+      setOfficialVoiceMuted: async () => {},
+      setOfficialVoiceSpeaker: async () => {},
+    },
+    addMuseOfficialVoiceListener: cb => {
+      listener = cb;
+      return { remove: () => { if (listener === cb) listener = null; } };
+    },
+  };
+  delete require.cache[voiceModalPath];
+  NodeModule._load = function patchedLoad(request, parent, isMain) {
+    try {
+      if (parent && NodeModule._resolveFilename(request, parent) === museNativePath) {
+        return mockMuseModule;
+      }
+    } catch {}
+    return prevLoad.call(this, request, parent, isMain);
+  };
+  let IsolatedVoiceCallModal;
+  try {
+    ({ VoiceCallModal: IsolatedVoiceCallModal } = require(voiceModalPath));
+  } finally {
+    NodeModule._load = prevLoad;
+    if (origVoiceCache) require.cache[voiceModalPath] = origVoiceCache;
+    else delete require.cache[voiceModalPath];
+  }
+
+  let callTree;
+  await act(async () => {
+    callTree = create(React.createElement(IsolatedVoiceCallModal, {
+      visible: true,
+      onClose: () => {},
+      thread: { id: 'bot:muse-dock', kind: 'bot', botId: 'muse-dock', name: 'Muse Dock', preview: '', time: '', threadModel: '', sessionId: 'sess-dock', typing: false },
+      bot: {
+        id: 'muse-dock',
+        name: 'Muse Dock',
+        shape: 'cercle',
+        color: '#2563eb',
+        avatarStyle: 'muse-live',
+        role: 'Muse',
+        session: 's-dock',
+        nativeBinding: { id: 'muse-dock', provider: 'muse', accountId: 'acc-dock', agentId: 'sess-dock', sessionId: 'sess-dock', name: 'Muse Dock' },
+      },
+      messages: [],
+      onSend: () => {},
+      onStop: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+
+  try {
+    await act(async () => { await new Promise(r => setTimeout(r, 40)); });
+    assert.ok(listener);
+
+    // 1. User live transcript card + retained quote chip on assistant reply
+    await act(async () => {
+      listener({ type: 'transcript', role: 'user', text: '帮我总结一下今天的日程', isFinal: false });
+    });
+    const userCard = callTree.root.findByProps({ testID: 'voice-user-caption' });
+    const userTexts = userCard.findAllByType('Text').map(n => String(n.props.children ?? ''));
+    assert.ok(userTexts.includes('帮我总结一下今天的日程'), 'User transcript card should display user speech cleanly');
+    assert.ok((userTexts.includes('我') || userTexts.includes('Me')) && !userTexts.includes('我说') && !userTexts.includes('You'), 'Voice call user speaker capsule should display 我 / Me instead of 我说');
+    const voiceSrcCode = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+    assert.match(voiceSrcCode, /styles\.userSpeakerLabel\}[^>]*>\{t\('我'\)\}/, 'VoiceCallModal must pass t(\'我\') for user speaker pill');
+    assert.doesNotMatch(voiceSrcCode, /t\('我说'\)/, 'VoiceCallModal must no longer use t(\'我说\')');
+
+    await act(async () => {
+      listener({ type: 'transcript', role: 'assistant', text: '今天有两场会议。', isFinal: true });
+    });
+    const quoteChip = callTree.root.findByProps({ testID: 'voice-user-quote' });
+    const quoteTexts = quoteChip.findAllByType('Text').map(n => String(n.props.children ?? ''));
+    assert.ok(quoteTexts.includes('帮我总结一下今天的日程'), 'Assistant reply view should preserve compact user quote chip');
+    const assistantCard = callTree.root.findByProps({ testID: 'voice-assistant-caption' });
+    const assistantTexts = assistantCard.findAllByType('Text').map(n => String(n.props.children ?? ''));
+    assert.ok(assistantTexts.includes('今天有两场会议。'));
+
+    // 2. Minimize -> tuck to side -> undock -> expand back to full screen
+    await act(async () => { callTree.root.findByProps({ testID: 'voice-minimize-btn' }).props.onPress(); });
+    assert.ok(callTree.root.findByProps({ testID: 'voice-minimized-bar' }));
+    await act(async () => { callTree.root.findByProps({ testID: 'voice-dock-side-btn' }).props.onPress(); });
+    assert.ok(callTree.root.findByProps({ testID: 'voice-docked-tab' }), 'Docking should collapse floating bar to side edge tab');
+    await act(async () => { callTree.root.findByProps({ testID: 'voice-undock-btn' }).props.onPress(); });
+    assert.ok(callTree.root.findByProps({ testID: 'voice-expand-btn' }), 'Tapping docked tab should restore full floating pill');
+    await act(async () => { callTree.root.findByProps({ testID: 'voice-expand-btn' }).props.onPress(); });
+    assert.equal(callTree.root.findAllByProps({ testID: 'voice-minimized-bar' }).length, 0);
+  } finally {
+    if (callTree) await act(async () => callTree.unmount());
+  }
+});
+
+test('Muse quota live action hash, two-hop lazy chunk discovery, raw-to-label normalization, and Account Management auto-refresh', async () => {
+  const museSwift = readMuseSwift();
+  assert.match(museSwift, /40b8543b16fd341fb0eabb78dda06647b09e0e8472/, 'Muse quotaAction must include current fetchSubscriptionAction hash');
+  assert.match(museSwift, /Next-Router-State-Tree/, 'Muse invokeQuotaAction must include Next-Router-State-Tree header');
+  assert.match(museSwift, /hermes\.muse\.quota-action-id\.v1/, 'Muse quotaAction must persist discovered action ID across launches');
+  assert.match(museSwift, /extractMuseChunkUrls/, 'Muse quotaAction must extract Next.js/Turbopack chunk URLs across HTML and first-hop scripts');
+  assert.match(museSwift, /rawPath\.hasPrefix\("_next\/"\)[\s\S]{0,60}\/_next\//, 'Muse lazy chunk URLs starting with static/ must normalize under /_next/');
+
+  const accountsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'NativeAccountsScreen.tsx'), 'utf8');
+  assert.match(accountsSrc, /refreshNativeAccountQuota/, 'NativeAccountsScreen must auto-refresh account quota on focus');
+  assert.match(accountsSrc, /native-quota-label-/, 'NativeAccountsScreen must render dedicated quota label row without truncation');
+
+  const workspaceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
+  assert.match(workspaceSrc, /persistNativeAccountQuota/, 'MuseWorkspaceSheet must persist overview quota back to account storage');
+});
+
+test('NativeAccountsScreen supports 2-tap account deletion for signed-out and connected accounts, cleaning storage and linked bots', async () => {
+  const React = require('react');
+  const { create, act } = require('react-test-renderer');
+  const harness = require('./helpers/native-screen-harness.cjs');
+  const { deleteNativeAccountDirectoryItem, readNativeAccountDirectory, readNativeBindings } = require('../src/nativeAgents.ts');
+  const { NativeAccountsScreen } = require('../src/screens/NativeAccountsScreen.tsx');
+
+  const snapshotKeys = [
+    'hermes.cue.accounts',
+    'hermes.cue.account.v1',
+    'hermes.muse.accounts',
+    'hermes.muse.account.v1',
+    'hermes.native.agent-bindings',
+    'hermes.native.dismissed-auto-bindings',
+    'hermes.native.cross-space-muse-sessions',
+  ];
+  const savedBackup = new Map(snapshotKeys.map(k => [k, harness.savedPreferences.get(k)]));
+  const removedBots = [];
+  try {
+    harness.savedPreferences.set('hermes.muse.accounts', JSON.stringify([
+      {
+        accountId: 'muse-del-1',
+        displayName: 'Old SignedOut Muse',
+        email: 'old@example.com',
+        signedOut: true,
+        sessions: [{ id: 'sess-old', title: 'Old' }],
+      },
+      {
+        accountId: 'muse-keep-2',
+        displayName: 'Active Keep Muse',
+        email: 'keep@example.com',
+        sessionStoreId: 'store-keep-2',
+        signedOut: false,
+        sessions: [{ id: 'sess-keep', title: 'Keep' }],
+      },
+    ]));
+    harness.savedPreferences.set('hermes.muse.account.v1', JSON.stringify({
+      accountId: 'muse-del-1',
+      displayName: 'Old SignedOut Muse',
+      signedOut: true,
+    }));
+    harness.savedPreferences.set('hermes.native.agent-bindings', JSON.stringify([
+      {
+        id: 'native:muse:muse-del-1',
+        provider: 'muse',
+        accountId: 'muse-del-1',
+        agentId: 'sess-old',
+        sessionId: 'sess-old',
+        name: 'Old Muse Bot',
+      },
+      {
+        id: 'native:muse:muse-keep-2',
+        provider: 'muse',
+        accountId: 'muse-keep-2',
+        agentId: 'sess-keep',
+        sessionId: 'sess-keep',
+        name: 'Keep Muse Bot',
+      },
+    ]));
+    harness.savedPreferences.set('hermes.native.dismissed-auto-bindings', JSON.stringify(['muse:muse-del-1', 'muse:muse-keep-2']));
+    harness.savedPreferences.set('hermes.native.cross-space-muse-sessions', JSON.stringify({ 'muse-del-1': 'cs-1', 'muse-keep-2': 'cs-2' }));
+
+    // 1. Direct helper test: deleteNativeAccountDirectoryItem removes target account, binding, dismissed key, cross-space session, and promotes remaining account
+    const helperRes = await deleteNativeAccountDirectoryItem('muse', 'muse-del-1');
+    assert.deepEqual(helperRes.removedBindingIds, ['native:muse:muse-del-1']);
+    const remainingAccounts = JSON.parse(harness.savedPreferences.get('hermes.muse.accounts'));
+    assert.deepEqual(remainingAccounts.map(a => a.accountId), ['muse-keep-2']);
+    assert.equal(JSON.parse(harness.savedPreferences.get('hermes.muse.account.v1')).accountId, 'muse-keep-2');
+    assert.deepEqual((await readNativeBindings()).map(b => b.id), ['native:muse:muse-keep-2']);
+    assert.deepEqual(JSON.parse(harness.savedPreferences.get('hermes.native.dismissed-auto-bindings')), ['muse:muse-keep-2']);
+    assert.deepEqual(JSON.parse(harness.savedPreferences.get('hermes.native.cross-space-muse-sessions')), { 'muse-keep-2': 'cs-2' });
+
+    // 2. UI 2-tap deletion for BOTH signed-out Cue account and connected Muse account in NativeAccountsScreen
+    harness.savedPreferences.set('hermes.cue.accounts', JSON.stringify([
+      {
+        accountId: 'cue-signedout-1',
+        displayName: 'SignedOut Cue',
+        signedOut: true,
+        agents: [],
+      },
+    ]));
+    harness.savedPreferences.set('hermes.native.agent-bindings', JSON.stringify([
+      {
+        id: 'native:cue:cue-signedout-1',
+        provider: 'cue',
+        accountId: 'cue-signedout-1',
+        agentId: 'agent-so',
+        sessionId: 'sess-so',
+        name: 'Old Cue Bot',
+      },
+      {
+        id: 'native:muse:muse-keep-2',
+        provider: 'muse',
+        accountId: 'muse-keep-2',
+        agentId: 'sess-keep',
+        sessionId: 'sess-keep',
+        name: 'Keep Muse Bot',
+      },
+    ]));
+
+    harness.setStore({
+      bots: [
+        {
+          id: 'native:cue:cue-signedout-1',
+          name: 'Old Cue Bot',
+          shape: 'cercle',
+          color: '#2563eb',
+          role: 'Cue',
+          session: 'sess-so',
+          nativeBinding: { id: 'native:cue:cue-signedout-1', provider: 'cue', accountId: 'cue-signedout-1', agentId: 'agent-so', sessionId: 'sess-so', name: 'Old Cue Bot' },
+        },
+        {
+          id: 'native:muse:muse-keep-2',
+          name: 'Keep Muse Bot',
+          shape: 'cercle',
+          color: '#1d4ed8',
+          role: 'Muse',
+          session: 'sess-keep',
+          nativeBinding: { id: 'native:muse:muse-keep-2', provider: 'muse', accountId: 'muse-keep-2', agentId: 'sess-keep', sessionId: 'sess-keep', name: 'Keep Muse Bot' },
+        },
+      ],
+      threads: [],
+      messages: {},
+      connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+      prefs: { connected: true, host: 'https://bridge.local' },
+      loadCodexStatus: async () => ({ enabled: false, state: 'stopped' }),
+      loadCodexChats: async () => ({ projects: [], sections: [], threads: [] }),
+      reloadNativeBindings: async () => {},
+      removeBot: async (id) => { removedBots.push(id); },
+    });
+
+    let tree;
+    await act(async () => {
+      tree = create(React.createElement(NativeAccountsScreen, {
+        navigation: harness.navigation,
+        route: { key: 'na-del', name: 'NativeAccounts', params: {} },
+      }), { createNodeMock: harness.createNodeMock });
+    });
+    try {
+      await act(async () => { await new Promise(r => setTimeout(r, 40)); });
+      const cueDelBtn = tree.root.findByProps({ testID: 'native-account-delete-cue-cue-signedout-1' });
+      const museDelBtn = tree.root.findByProps({ testID: 'native-account-delete-muse-muse-keep-2' });
+
+      // First tap enters confirmation, does not delete yet
+      await act(async () => { cueDelBtn.props.onPress(); });
+      assert.equal((await readNativeAccountDirectory()).some(a => a.accountId === 'cue-signedout-1'), true);
+      // Second tap deletes signed-out Cue account & its bot
+      await act(async () => {
+        tree.root.findByProps({ testID: 'native-account-delete-cue-cue-signedout-1' }).props.onPress();
+      });
+      assert.equal((await readNativeAccountDirectory()).some(a => a.accountId === 'cue-signedout-1'), false);
+      assert.ok(removedBots.includes('native:cue:cue-signedout-1'));
+
+      // First & second tap delete connected Muse account too
+      await act(async () => { museDelBtn.props.onPress(); });
+      await act(async () => {
+        tree.root.findByProps({ testID: 'native-account-delete-muse-muse-keep-2' }).props.onPress();
+      });
+      assert.equal((await readNativeAccountDirectory()).some(a => a.accountId === 'muse-keep-2'), false);
+      assert.ok(removedBots.includes('native:muse:muse-keep-2'));
+    } finally {
+      if (tree) await act(async () => tree.unmount());
+    }
+  } finally {
+    for (const [k, v] of savedBackup.entries()) {
+      if (v === undefined) harness.savedPreferences.delete(k);
+      else harness.savedPreferences.set(k, v);
+    }
+  }
+});
+
+test('Muse rich chat 2x2 image_options grid, playable in-bubble voice/audio clip, delta.presentation merge, and local media cache cleanup', async () => {
+  const museSwift = readMuseSwift();
+  const speakerSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseVoiceSpeaker.swift'), 'utf8');
+  assert.match(museSwift, /chatMediaCacheDirectory/, 'MuseModuleOperations must define chatMediaCacheDirectory');
+  assert.match(museSwift, /for dir in \[avatarCacheDirectory\(\), legacyAvatarCacheDirectory\(\), chatMediaCacheDirectory\(\)\]/, 'mediaCacheBytes and clearMediaCache must include chatMediaCacheDirectory');
+  assert.match(museSwift, /AsyncFunction\("fetchChatMedia"\)/, 'HermesMuseModule must expose fetchChatMedia');
+  assert.match(museSwift, /AsyncFunction\("togglePlayAudioFile"\)/, 'HermesMuseModule must expose togglePlayAudioFile');
+  assert.match(museSwift, /onMuseAudioPlayback/, 'HermesMuseModule must declare onMuseAudioPlayback event');
+  assert.match(speakerSwift, /func togglePlayAudioFile/, 'MuseVoiceSpeaker must implement native audio file play/pause');
+
+  // 1. loadMuseThreadHistory merges delta.presentation 2x2 image_options + voice resource onto assistant turn
+  const { loadMuseThreadHistory } = require('../src/providers/museProvider.ts');
+  const { museNative } = require('../src/museNative.ts');
+  const fakeHistory = {
+    chat_events: [
+      { event: 'message.user', payload: { message_id: 'u-1', content: '再换一个更酷的' } },
+      {
+        event: 'message.assistant',
+        payload: {
+          message_id: 'a-1',
+          content: '这次直接拉满了。看看哪一个最对你的味，选好我就换上。',
+          resources: [{ kind: 'voice', media: { url: 'sandbox:///workspace/audio/muse_reply.mp3' }, duration_secs: 9 }],
+        },
+      },
+      {
+        event: 'delta.presentation',
+        payload: {
+          host_message_id: 'a-1',
+          kind: 'image_options',
+          widget_id: 'w-cool-grid',
+          data: {
+            images: [
+              { path: '/workspace/avatars/cool_1.png', imageId: 'c1' },
+              { path: '/workspace/avatars/cool_2.png', imageId: 'c2' },
+              { path: '/workspace/avatars/cool_3.png', imageId: 'c3' },
+              { path: '/workspace/avatars/cool_4.png', imageId: 'c4' },
+            ],
+          },
+        },
+      },
+      {
+        event: 'widget.state_updated',
+        payload: { widget_id: 'w-cool-grid', state: { data: { selectedIndices: [2] } } },
+      },
+    ],
+  };
+  const loaded = await loadMuseThreadHistory(
+    {
+      museNative: { ...museNative, gatewayRequest: async () => ({ status: 200, body: JSON.stringify(fakeHistory) }) },
+      ensureSubscription: async () => 'sub-1',
+      reloadBindings: async () => {},
+    },
+    { id: 'native:muse:acc-media', provider: 'muse', accountId: 'acc-media', sessionId: 'sess-media', name: 'Muse' },
+  );
+  const assistantMsg = loaded.messages.find(m => m.from !== 'user');
+  assert.ok(assistantMsg, 'assistant message should exist');
+  const gridImages = assistantMsg.artifacts.filter(a => a.kind === 'image');
+  const voiceClips = assistantMsg.artifacts.filter(a => a.kind === 'audio');
+  assert.equal(gridImages.length, 4, 'all 4 delta.presentation image_options should merge onto assistant message');
+  assert.equal(gridImages[2].selected, true, 'widget.state_updated selectedIndices should mark selected image');
+  assert.equal(voiceClips.length, 1, 'voice resource should attach as playable audio artifact');
+  assert.equal(voiceClips[0].durationSec, 9);
+
+  // 2. ChatScreen renders 2x2 image grid + audio bubble, plays audio natively, sends option selection, and SettingsScreen clears chat media memory cache
+  const React = require('react');
+  const { create, act } = require('react-test-renderer');
+  const harness = require('./helpers/native-screen-harness.cjs');
+  const museMod = require('../src/museNative.ts');
+  const origFetchChatMedia = museMod.museNative.fetchChatMedia;
+  const origTogglePlay = museMod.museNative.togglePlayAudioFile;
+  const origGatewayReq = museMod.museNative.gatewayRequest;
+  const playedClips = [];
+  const sentPrompts = [];
+  museMod.museNative.fetchChatMedia = async (_acc, rawPath) => ({
+    localUri: `file:///cache/${String(rawPath).split('/').pop()}`,
+    mimeType: String(rawPath).endsWith('.mp3') ? 'audio/mpeg' : 'image/png',
+    sizeBytes: 1024,
+    cached: true,
+  });
+  museMod.museNative.togglePlayAudioFile = async (clipId, uri, speaker) => {
+    playedClips.push({ clipId, uri, speaker });
+    return { ok: true, status: 'playing', positionMs: 0, durationMs: 9000 };
+  };
+  museMod.museNative.gatewayRequest = async () => ({ status: 200, body: '{"ok":true}' });
+
+  const { ChatScreen } = require('../src/screens/ChatScreen.tsx');
+  const { SettingsScreen } = require('../src/screens/SettingsScreen.tsx');
+  const mediaBot = {
+    id: 'muse-media-bot',
+    name: 'Muse',
+    shape: 'cercle',
+    color: '#2563eb',
+    role: 'Muse',
+    session: 'sess-media',
+    nativeBinding: { id: 'muse-media-bot', provider: 'muse', accountId: 'acc-media', agentId: 'sess-media', sessionId: 'sess-media', name: 'Muse' },
+  };
+  const mediaThread = { id: 'bot:muse-media-bot', kind: 'bot', botId: 'muse-media-bot', name: 'Muse', preview: '', time: '', threadModel: '', sessionId: 'sess-media' };
+  harness.setStore({
+    bots: [mediaBot],
+    threads: [mediaThread],
+    messages: { 'bot:muse-media-bot': [assistantMsg] },
+    chatPreferences: {},
+    modelOptions: {},
+    modelPicks: {},
+    connection: { status: 'connected', url: 'https://bridge.local', device: 'iPhone', model: '', provider: '' },
+    toggles: {},
+    prefs: {},
+    botById: id => (id === 'muse-media-bot' ? mediaBot : undefined),
+    threadById: id => (id === 'bot:muse-media-bot' ? mediaThread : undefined),
+    markRead: () => {},
+    setViewingThread: () => {},
+    loadTodos: async () => {},
+    loadNativeHistory: async () => {},
+    refreshThreadMessages: async () => {},
+    listNativeBotTargets: async () => [{ id: 'sess-media', name: 'Main', sessionId: 'sess-media', isPrimary: true }],
+    refreshNativeBotTargets: async () => {},
+    send: (_tid, msg) => { sentPrompts.push(msg.text); },
+    stop: () => {},
+  });
+
+  let chatTree;
+  let settingsTree;
+  try {
+    await act(async () => {
+      chatTree = create(React.createElement(ChatScreen, {
+        route: { key: 'chat-media', name: 'Chat', params: { threadId: 'bot:muse-media-bot' } },
+        navigation: harness.navigation,
+      }), { createNodeMock: harness.createNodeMock });
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 40)); });
+    assert.ok(chatTree.root.findByProps({ testID: 'muse-chat-image-grid' }), 'ChatScreen should render 2x2 image grid');
+    assert.ok(chatTree.root.findByProps({ testID: 'muse-chat-image-tile-0' }));
+    assert.ok(chatTree.root.findByProps({ testID: 'muse-chat-image-tile-3' }));
+    const audioId = voiceClips[0].id;
+    const audioBubble = chatTree.root.findByProps({ testID: `muse-audio-bubble-${audioId}` });
+    await act(async () => { audioBubble.props.onPress(); });
+    assert.equal(playedClips.length, 1, 'Tapping audio bubble should trigger native play/pause');
+    assert.equal(playedClips[0].uri, 'file:///cache/muse_reply.mp3');
+
+    const selectBtn = chatTree.root.findByProps({ testID: 'muse-image-option-select-1' });
+    await act(async () => { selectBtn.props.onPress(); });
+    assert.equal(sentPrompts.length, 1, 'Tapping image option select pill should send selection choice');
+
+    await museMod.resolveMuseChatMedia('acc-media', '/workspace/avatars/cool_1.png', 'image');
+    assert.ok(museMod.getCachedMuseChatMediaUri('acc-media', '/workspace/avatars/cool_1.png'));
+    museMod.clearMuseChatMediaMemoryCache();
+    assert.equal(museMod.getCachedMuseChatMediaUri('acc-media', '/workspace/avatars/cool_1.png'), null);
+    const settingsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'SettingsScreen.tsx'), 'utf8');
+    assert.match(settingsSrc, /clearMuseChatMediaMemoryCache/, 'SettingsScreen must clear in-memory chat media cache on cleanup');
+  } finally {
+    museMod.museNative.fetchChatMedia = origFetchChatMedia;
+    museMod.museNative.togglePlayAudioFile = origTogglePlay;
+    museMod.museNative.gatewayRequest = origGatewayReq;
+    if (chatTree) await act(async () => chatTree.unmount());
+    if (settingsTree) await act(async () => settingsTree.unmount());
+  }
+});
+
+test('Muse chronological history sort fixes out-of-order original greeting and idle replay guard rejects stale events', async () => {
+  const { loadMuseThreadHistory } = require('../src/providers/museProvider.ts');
+  const { museNative } = require('../src/museNative.ts');
+
+  const outOfOrderHistory = {
+    chat_events: [
+      { event: 'message.user', occurred_at_ms: 2000, payload: { message_id: 'u-latest', content: '最新提问' } },
+      { event: 'message.assistant', occurred_at_ms: 3000, payload: { message_id: 'a-latest', content: '最新回答' } },
+      { event: 'message.assistant', occurred_at_ms: 1000, payload: { message_id: 'a-welcome', content: '初始欢迎消息' } },
+    ],
+  };
+  const loaded = await loadMuseThreadHistory(
+    {
+      museNative: { ...museNative, gatewayRequest: async () => ({ status: 200, body: JSON.stringify(outOfOrderHistory) }) },
+      ensureSubscription: async () => 'sub-order',
+      reloadBindings: async () => {},
+    },
+    { id: 'native:muse:acc-order', provider: 'muse', accountId: 'acc-order', sessionId: 'sess-order', name: 'Muse' },
+  );
+  assert.deepEqual(
+    loaded.messages.map(m => m.id),
+    ['muse-history:a-welcome', 'muse-history:u-latest', 'muse-history:a-latest'],
+    'Out-of-order original message with earlier occurred_at_ms must sort chronologically above newer turns',
+  );
+
+  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  assert.match(storeSrc, /if \(eventTsMs && latestRowTs > 0 && eventTsMs < latestRowTs - 5000\)/, 'store.tsx idle listener must ignore stale replayed historical events');
 });

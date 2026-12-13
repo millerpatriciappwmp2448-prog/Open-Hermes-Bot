@@ -76,7 +76,7 @@ import {
   type MuseWorkspaceFile,
 } from '../museNative';
 import { speakCallReply } from '../speechDevice';
-import { nativeQuotaLabel, nativeQuotaRemainingPercent } from '../nativeAgents';
+import { nativeQuotaLabel, nativeQuotaRemainingPercent, persistNativeAccountQuota } from '../nativeAgents';
 import type { Schedule } from '../schedules';
 import type { BridgeSession } from '../api';
 import { useStore } from '../store';
@@ -229,6 +229,7 @@ export function MuseWorkspaceSheet({
     createNativeBotSession,
     deleteNativeBotSession,
     refreshNativeBotTargets,
+    reloadNativeBindings,
     updateBot,
   } = useStore();
 
@@ -411,12 +412,17 @@ export function MuseWorkspaceSheet({
         if (snap.sharedAgents) setSharedAgents(snap.sharedAgents);
         if (snap.podcasts) setPodcasts(snap.podcasts);
         if (snap.feed.length > 0 && feedItems.length === 0) setFeedItems(snap.feed);
+        if (snap.quota && typeof persistNativeAccountQuota === 'function') {
+          void persistNativeAccountQuota('muse', accountId, snap.quota)
+            .then(() => typeof reloadNativeBindings === 'function' ? reloadNativeBindings() : undefined)
+            .catch(() => undefined);
+        }
       }
     } catch { /* non-fatal overview */ }
     finally {
       if (scopeRef.current === token) setOverviewLoading(false);
     }
-  }, [accountId, feedItems.length]);
+  }, [accountId, feedItems.length, reloadNativeBindings]);
 
   const loadIdeas = useCallback(async () => {
     if (!accountId) return;
@@ -1002,6 +1008,7 @@ export function MuseWorkspaceSheet({
   const quota = overview?.quota || nativeBinding?.quota;
   const quotaText = nativeQuotaLabel(quota as any);
   const remainingPct = nativeQuotaRemainingPercent(quota as any);
+  const quotaDetail = String((quota as any)?.detail || (quota as any)?.statusSubtitle || '').trim();
   const vmOnline = overview?.status === 'assigned' || Boolean(overview?.vmState);
   const vmTypeLabel = overview?.vmType === 'hatch_cvm' || overview?.vmType === 'confidential'
     ? t('机密虚拟机 (CVM)')
@@ -1049,6 +1056,9 @@ export function MuseWorkspaceSheet({
               <View style={styles.quotaRow}>
                 <WorkspaceQuotaBar percent={remainingPct} showPercent tintColor={quotaFillColor} />
               </View>
+            ) : null}
+            {quotaDetail && quotaDetail !== quotaText ? (
+              <Text style={styles.itemSub} numberOfLines={1}>{quotaDetail}</Text>
             ) : null}
           </View>
           <View style={styles.headerActions}>

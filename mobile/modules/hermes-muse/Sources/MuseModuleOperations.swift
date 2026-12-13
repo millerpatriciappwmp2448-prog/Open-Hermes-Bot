@@ -4,26 +4,121 @@ import HermesCore
 import UIKit
 import WebKit
 
+struct MuseClientProfile: Sendable {
+  let userAgent: String
+  let secChUa: String
+  let secChUaPlatform: String
+  let acceptLanguage: String
+}
+
 extension HermesMuseModule {
   func error(_ message: String, _ code: Int) -> NSError { NSError(domain: "HermesMuse", code: code, userInfo: [NSLocalizedDescriptionKey: message]) }
   func stopAllSubscriptions() {
     Task { await self.subscriptionRegistry.removeAll() }
   }
-  static let museUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
-  func applyMuseRequestHeaders(_ request: inout URLRequest, cookieHeader: String, accept: String = "application/json", contentType: String? = "application/json", refererPath: String = "/") {
+  static let museClientProfiles: [MuseClientProfile] = [
+    MuseClientProfile(
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+      secChUa: "\"Chromium\";v=\"134\", \"Google Chrome\";v=\"134\", \"Not:A-Brand\";v=\"24\"",
+      secChUaPlatform: "\"macOS\"",
+      acceptLanguage: "en-US,en;q=0.9"
+    ),
+    MuseClientProfile(
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+      secChUa: "\"Google Chrome\";v=\"135\", \"Not-A.Brand\";v=\"8\", \"Chromium\";v=\"135\"",
+      secChUaPlatform: "\"macOS\"",
+      acceptLanguage: "en-US,en;q=0.9,zh-CN;q=0.8"
+    ),
+    MuseClientProfile(
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+      secChUa: "\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"",
+      secChUaPlatform: "\"macOS\"",
+      acceptLanguage: "zh-CN,zh;q=0.9,en;q=0.8"
+    ),
+    MuseClientProfile(
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+      secChUa: "\"Chromium\";v=\"134\", \"Google Chrome\";v=\"134\", \"Not:A-Brand\";v=\"24\"",
+      secChUaPlatform: "\"Windows\"",
+      acceptLanguage: "en-US,en;q=0.9"
+    ),
+    MuseClientProfile(
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+      secChUa: "\"Google Chrome\";v=\"135\", \"Not-A.Brand\";v=\"8\", \"Chromium\";v=\"135\"",
+      secChUaPlatform: "\"Windows\"",
+      acceptLanguage: "en-GB,en;q=0.9,en-US;q=0.8"
+    ),
+    MuseClientProfile(
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+      secChUa: "\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"",
+      secChUaPlatform: "\"Windows\"",
+      acceptLanguage: "en-US,en;q=0.9,zh-CN;q=0.8"
+    ),
+  ]
+  static let museUserAgent = museClientProfiles[2].userAgent
+  func clientProfileKey(_ accountId: String) -> String { "hermes.muse.client-profile.\(accountId)" }
+  func clearClientProfile(for accountId: String) {
+    let clean = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return }
+    ticketLock.lock()
+    clientProfileIndices.removeValue(forKey: clean)
+    ticketLock.unlock()
+    UserDefaults.standard.removeObject(forKey: clientProfileKey(clean))
+  }
+  func clientProfile(for accountId: String) -> MuseClientProfile {
+    let profiles = Self.museClientProfiles
+    let clean = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return profiles[2] }
+    ticketLock.lock()
+    if let cached = clientProfileIndices[clean], profiles.indices.contains(cached) {
+      ticketLock.unlock()
+      return profiles[cached]
+    }
+    ticketLock.unlock()
+    let storageKey = clientProfileKey(clean)
+    if let stored = UserDefaults.standard.object(forKey: storageKey) as? Int, profiles.indices.contains(stored) {
+      ticketLock.lock()
+      clientProfileIndices[clean] = stored
+      ticketLock.unlock()
+      return profiles[stored]
+    }
+    let digest = Array(SHA256.hash(data: Data("hermes.muse.profile.v1:\(clean)".utf8)))
+    let startIndex = Int(digest.first ?? 0) % profiles.count
+    var usedIndices = Set<Int>()
+    for (key, value) in UserDefaults.standard.dictionaryRepresentation()
+      where key.hasPrefix("hermes.muse.client-profile.") && key != storageKey {
+      if let idx = value as? Int, profiles.indices.contains(idx) {
+        usedIndices.insert(idx)
+      }
+    }
+    var chosen = startIndex
+    for offset in 0..<profiles.count {
+      let candidate = (startIndex + offset) % profiles.count
+      if !usedIndices.contains(candidate) {
+        chosen = candidate
+        break
+      }
+    }
+    UserDefaults.standard.set(chosen, forKey: storageKey)
+    ticketLock.lock()
+    clientProfileIndices[clean] = chosen
+    ticketLock.unlock()
+    return profiles[chosen]
+  }
+  func applyMuseRequestHeaders(_ request: inout URLRequest, accountId: String = "", cookieHeader: String, accept: String = "application/json", contentType: String? = "application/json", refererPath: String = "/") {
+    let profile = clientProfile(for: accountId)
     if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
     request.setValue(accept, forHTTPHeaderField: "Accept")
-    request.setValue("en-US,en;q=0.9,zh-CN;q=0.8", forHTTPHeaderField: "Accept-Language")
+    request.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
     if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
     request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
     request.setValue("https://muse.ai\(refererPath)", forHTTPHeaderField: "Referer")
-    request.setValue("\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"", forHTTPHeaderField: "Sec-Ch-Ua")
+    request.setValue(profile.secChUa, forHTTPHeaderField: "Sec-Ch-Ua")
     request.setValue("?0", forHTTPHeaderField: "Sec-Ch-Ua-Mobile")
-    request.setValue("\"macOS\"", forHTTPHeaderField: "Sec-Ch-Ua-Platform")
+    request.setValue(profile.secChUaPlatform, forHTTPHeaderField: "Sec-Ch-Ua-Platform")
     request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
     request.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
     request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
-    request.setValue(Self.museUserAgent, forHTTPHeaderField: "User-Agent")
+    request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
     request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
   }
   func http(accountId: String, path: String, method: String, body: String?, staged: Bool = false, timeoutInterval: TimeInterval = 20) async throws -> [String: Any] {
@@ -35,12 +130,13 @@ extension HermesMuseModule {
     cookieHeader = saved
     guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = timeoutInterval
-    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader, contentType: request.httpMethod == "GET" ? nil : "application/json")
+    applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookieHeader, contentType: request.httpMethod == "GET" ? nil : "application/json")
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
+    let clientSession = accountSession(for: accountId)
     let maxAttempts = Self.isIdempotentMusePath(method: request.httpMethod ?? "GET", path: path) ? 2 : 1
     for attempt in 1...maxAttempts {
       do {
-        let (data, response) = try await accountSession.data(for: request)
+        let (data, response) = try await clientSession.data(for: request)
         if let response = response as? HTTPURLResponse { await persistResponseCookies(response, accountId: accountId, staged: staged) }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         if attempt < maxAttempts && (statusCode == 502 || statusCode == 503 || statusCode == 504) {
@@ -63,28 +159,65 @@ extension HermesMuseModule {
     let requestPath = URLComponents(string: path)?.path ?? "/"
     guard let cookieHeader = Self.cookieHeader(await cookies(), host: "muse.ai", path: requestPath) else { throw error("No active Muse login session found. Sign in first.", 401) }
     guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
+    let sessionScope = activeLoginStoreId ?? activeAccountId ?? "_login"
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
-    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader)
+    applyMuseRequestHeaders(&request, accountId: sessionScope, cookieHeader: cookieHeader)
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
-    let (data, response) = try await accountSession.data(for: request)
+    let (data, response) = try await accountSession(for: sessionScope).data(for: request)
     return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": String(data: data, encoding: .utf8) ?? "{}"]
   }
+  private static let quotaActionIdDefaultsKey = "hermes.muse.quota-action-id.v1"
+  private static let knownQuotaActionIds = [
+    "40b8543b16fd341fb0eabb78dda06647b09e0e8472",
+    "409b972cbb33d3e372f4ca9d3c8332677217064f62",
+  ]
+  private static let quotaRouterStateTree = "%5B%22%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%5D%7D%2Cnull%2Cnull%2Ctrue%5D"
+
   static func looksLikeSubscriptionPayload(_ text: String) -> Bool {
     return text.contains("\"subscription\"")
       || text.contains("\"percentUsed\"")
       || text.contains("\"percent_used\"")
       || text.contains("\"usageRowValueLabel\"")
       || text.contains("\"usage_row_value_label\"")
+      || text.contains("\"topupRowValueLabel\"")
+      || text.contains("\"topup_row_value_label\"")
+      || text.contains("\"quotaStatus\"")
   }
 
-  func invokeQuotaAction(actionId: String, cookie: String, base: URL, timeout: TimeInterval = 10) async throws -> [String: Any]? {
-    for actionPath in ["/settings", "/"] {
+  static func extractMuseChunkUrls(from text: String, base: URL) -> [URL] {
+    guard let regex = try? NSRegularExpression(
+      pattern: #"(?:https?:\/\/(?:www\.)?muse\.ai)?\/?((?:_next\/)?static\/(?:immutable\/)?chunks\/[A-Za-z0-9._-]+\.js)"#,
+      options: [.caseInsensitive]
+    ) else { return [] }
+    let range = NSRange(text.startIndex..., in: text)
+    var urls: [URL] = []
+    var seen = Set<String>()
+    for match in regex.matches(in: text, range: range) {
+      guard match.numberOfRanges > 1,
+            let r = Range(match.range(at: 1), in: text) else { continue }
+      let rawPath = String(text[r])
+      let normalizedPath = rawPath.hasPrefix("_next/") ? "/\(rawPath)" : "/_next/\(rawPath)"
+      guard let url = URL(string: normalizedPath, relativeTo: base)?.absoluteURL,
+            url.host == "muse.ai" || url.host == "www.muse.ai",
+            seen.insert(url.absoluteString).inserted else { continue }
+      urls.append(url)
+    }
+    return urls
+  }
+
+  func invokeQuotaAction(accountId: String, actionId: String, cookie: String, base: URL, deploymentId: String? = nil, timeout: TimeInterval = 10) async throws -> [String: Any]? {
+    let quotaClientSession = quotaSession(for: accountId)
+    for actionPath in ["/", "/settings"] {
       guard let actionUrl = URL(string: actionPath, relativeTo: base) else { continue }
       var request = URLRequest(url: actionUrl); request.httpMethod = "POST"; request.timeoutInterval = timeout
-      applyMuseRequestHeaders(&request, cookieHeader: cookie, accept: "text/x-component", contentType: "text/plain;charset=UTF-8", refererPath: actionPath)
+      applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookie, accept: "text/x-component", contentType: "text/plain;charset=UTF-8", refererPath: actionPath)
       request.setValue(actionId, forHTTPHeaderField: "Next-Action")
+      request.setValue(Self.quotaRouterStateTree, forHTTPHeaderField: "Next-Router-State-Tree")
+      if let deploymentId, !deploymentId.isEmpty {
+        request.setValue(deploymentId, forHTTPHeaderField: "x-deployment-id")
+      }
       request.httpBody = try JSONSerialization.data(withJSONObject: [["includeAgreement": false]])
-      let (data, response) = try await quotaSession.data(for: request)
+      let (data, response) = try await quotaClientSession.data(for: request)
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
       let body = String(decoding: data, as: UTF8.self)
       if status == 401 || status == 403 {
@@ -97,12 +230,13 @@ extension HermesMuseModule {
     return nil
   }
 
-  func tryRestQuotaEndpoints(cookie: String, base: URL) async -> [String: Any]? {
+  func tryRestQuotaEndpoints(accountId: String, cookie: String, base: URL) async -> [String: Any]? {
+    let quotaClientSession = quotaSession(for: accountId)
     for endpoint in ["/api/subscription", "/api/hatch/subscription", "/api/billing/subscription"] {
       guard let url = URL(string: endpoint, relativeTo: base) else { continue }
       var request = URLRequest(url: url); request.httpMethod = "GET"; request.timeoutInterval = 8
-      applyMuseRequestHeaders(&request, cookieHeader: cookie, accept: "application/json", contentType: nil, refererPath: "/")
-      guard let (data, response) = try? await quotaSession.data(for: request),
+      applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookie, accept: "application/json", contentType: nil, refererPath: "/")
+      guard let (data, response) = try? await quotaClientSession.data(for: request),
             let http = response as? HTTPURLResponse,
             http.statusCode >= 200 && http.statusCode < 300 else { continue }
       let body = String(decoding: data, as: UTF8.self)
@@ -115,14 +249,35 @@ extension HermesMuseModule {
 
   func getCachedQuotaActionId() -> String? {
     ticketLock.lock()
-    defer { ticketLock.unlock() }
-    return cachedQuotaActionId
+    let memCached = cachedQuotaActionId
+    ticketLock.unlock()
+    if let memCached, !memCached.isEmpty { return memCached }
+    let stored = UserDefaults.standard.string(forKey: Self.quotaActionIdDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let stored, !stored.isEmpty else { return nil }
+    ticketLock.lock()
+    cachedQuotaActionId = stored
+    ticketLock.unlock()
+    return stored
   }
 
   func setCachedQuotaActionId(_ actionId: String) {
+    let clean = actionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return }
     ticketLock.lock()
-    cachedQuotaActionId = actionId
+    cachedQuotaActionId = clean
     ticketLock.unlock()
+    UserDefaults.standard.set(clean, forKey: Self.quotaActionIdDefaultsKey)
+  }
+
+  private static func extractQuotaActionId(from text: String, patterns: [NSRegularExpression]) -> String? {
+    let range = NSRange(text.startIndex..., in: text)
+    for actionRegex in patterns {
+      guard let match = actionRegex.firstMatch(in: text, range: range) else { continue }
+      for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
+        if let r = Range(match.range(at: index), in: text) { return String(text[r]) }
+      }
+    }
+    return nil
   }
 
   func quotaAction(accountId: String) async throws -> [String: Any] {
@@ -130,81 +285,149 @@ extension HermesMuseModule {
     guard let saved = await accountCookieHeader(accountId: accountId, host: "muse.ai", path: "/settings"), !saved.isEmpty else { throw error("Saved Muse account session not found. Sign in again.", 401) }
     cookie = saved
     guard let base = URL(string: "https://muse.ai") else { throw error("Muse service URL is invalid", 500) }
-    // Fast path: try the cached or known Next-Action hash first (~0.4s) before scanning HTML/JS bundles.
+    let profile = clientProfile(for: accountId)
+    let quotaClientSession = quotaSession(for: accountId)
+    // Fast path: try persisted/cached and known Next-Action hashes first (~0.4s) before scanning HTML/JS bundles.
     // Only accept responses that actually contain subscription data so a stale hash returning HTML/empty 200 triggers rediscovery.
-    let knownId = getCachedQuotaActionId() ?? "409b972cbb33d3e372f4ca9d3c8332677217064f62"
-    if let fast = try? await invokeQuotaAction(actionId: knownId, cookie: cookie, base: base, timeout: 10) {
-      return fast
+    var fastCandidates: [String] = []
+    if let cached = getCachedQuotaActionId() {
+      fastCandidates.append(cached)
+    }
+    for known in Self.knownQuotaActionIds where !fastCandidates.contains(known) {
+      fastCandidates.append(known)
+    }
+    for candidateId in fastCandidates {
+      if let fast = try? await invokeQuotaAction(accountId: accountId, actionId: candidateId, cookie: cookie, base: base, timeout: 10) {
+        let status = (fast["status"] as? Int) ?? 0
+        if status == 401 || status == 403 { return fast }
+        setCachedQuotaActionId(candidateId)
+        return fast
+      }
     }
     let scriptRegex = try NSRegularExpression(pattern: #"<script[^>]+src=[\"']([^\"']+\.js[^\"']*)[\"']"#, options: [.caseInsensitive])
+    let deploymentRegex = try NSRegularExpression(pattern: #"dpl_[A-Za-z0-9]+"#, options: [])
     let actionPatterns = try [
-      #"(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"'][\s\S]{0,200}?[\"']fetchSubscriptionAction[\"']"#,
-      #"[\"']fetchSubscriptionAction[\"'][\s\S]{0,200}?(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"']"#,
-      #"fetchSubscriptionAction[\s\S]{0,140}?([a-f0-9]{40,44})|([a-f0-9]{40,44})[\s\S]{0,140}?fetchSubscriptionAction"#
+      #"(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"'][\s\S]{0,280}?[\"']fetchSubscriptionAction[\"']"#,
+      #"[\"']fetchSubscriptionAction[\"'][\s\S]{0,280}?(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"']"#,
+      #"fetchSubscriptionAction[\s\S]{0,220}?([a-f0-9]{40,44})|([a-f0-9]{40,44})[\s\S]{0,220}?fetchSubscriptionAction"#
     ].map { try NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
     var sourceUrls: [URL] = []
     var seenSources = Set<String>()
     var directActionId: String?
+    var deploymentId: String?
     for pagePath in ["/settings", "/chat", "/"] {
       guard let pageUrl = URL(string: pagePath, relativeTo: base) else { continue }
       var pageRequest = URLRequest(url: pageUrl); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
       if #available(iOS 14.5, *) { pageRequest.assumesHTTP3Capable = false }
-      pageRequest.setValue("text/html", forHTTPHeaderField: "Accept"); pageRequest.timeoutInterval = 12
-      guard let (page, response) = try? await quotaSession.data(for: pageRequest), (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
+      pageRequest.setValue("text/html", forHTTPHeaderField: "Accept")
+      pageRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+      pageRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+      pageRequest.timeoutInterval = 12
+      guard let (page, response) = try? await quotaClientSession.data(for: pageRequest), (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
       let html = String(decoding: page, as: UTF8.self); let range = NSRange(html.startIndex..., in: html)
-      for actionRegex in actionPatterns {
-        if let match = actionRegex.firstMatch(in: html, range: range) {
-          for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
-            if let r = Range(match.range(at: index), in: html) { directActionId = String(html[r]); break }
-          }
-        }
-        if directActionId != nil { break }
+      if deploymentId == nil, let dplMatch = deploymentRegex.firstMatch(in: html, range: range), let r = Range(dplMatch.range, in: html) {
+        deploymentId = String(html[r])
       }
-      if directActionId != nil { break }
+      if directActionId == nil, let matchedId = Self.extractQuotaActionId(from: html, patterns: actionPatterns) {
+        directActionId = matchedId
+        break
+      }
       for match in scriptRegex.matches(in: html, range: range) {
         guard let r = Range(match.range(at: 1), in: html), let url = URL(string: String(html[r]), relativeTo: base)?.absoluteURL else { continue }
         if (url.host == "muse.ai" || url.host == "www.muse.ai"), seenSources.insert(url.absoluteString).inserted { sourceUrls.append(url) }
       }
-      for match in html.matches(of: /\/_next\/static\/(?:immutable\/)?chunks\/[A-Za-z0-9_-]+\.js/) {
-        guard let url = URL(string: String(match.0), relativeTo: base)?.absoluteURL else { continue }
+      for url in Self.extractMuseChunkUrls(from: html, base: base) {
         if seenSources.insert(url.absoluteString).inserted { sourceUrls.append(url) }
       }
     }
     var actionId: String?
+    var priorityLazyChunks: [URL] = []
+    var secondaryLazyChunks: [URL] = []
+    var seenLazy = Set<String>()
     let sourcesToCheck = Array(sourceUrls.prefix(96))
-    for start in stride(from: 0, to: sourcesToCheck.count, by: 8) where actionId == nil {
+    for start in stride(from: 0, to: sourcesToCheck.count, by: 8) where directActionId == nil && actionId == nil {
       let batch = Array(sourcesToCheck[start..<min(start + 8, sourcesToCheck.count)])
-      actionId = await withTaskGroup(of: String?.self, returning: String?.self) { group in
+      let batchResults = await withTaskGroup(of: (String?, [(URL, Bool)]).self, returning: [(String?, [(URL, Bool)])].self) { group in
         for source in batch {
           group.addTask {
             var scriptRequest = URLRequest(url: source)
             if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
             scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+            scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+            scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
             scriptRequest.timeoutInterval = 8
-            guard let (data, _) = try? await self.quotaSession.data(for: scriptRequest) else { return nil }
+            guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest) else { return (nil, []) }
             let script = String(decoding: data, as: UTF8.self)
-            let scriptRange = NSRange(script.startIndex..., in: script)
-            for actionRegex in actionPatterns {
-              guard let match = actionRegex.firstMatch(in: script, range: scriptRange) else { continue }
-              for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
-                if let range = Range(match.range(at: index), in: script) { return String(script[range]) }
-              }
+            if let found = Self.extractQuotaActionId(from: script, patterns: actionPatterns) {
+              return (found, [])
             }
-            return nil
+            let isPriority = script.contains("subscription")
+              || script.contains("useSubscription")
+              || script.contains("settings_subscription_status")
+              || script.contains("usageRowValueLabel")
+              || script.contains("Settings")
+            let refs = Self.extractMuseChunkUrls(from: script, base: base).map { ($0, isPriority) }
+            return (nil, refs)
           }
         }
-        for await found in group {
-          if let found { group.cancelAll(); return found }
+        var collected: [(String?, [(URL, Bool)])] = []
+        for await item in group {
+          if let found = item.0 {
+            group.cancelAll()
+            return [(found, [])]
+          }
+          collected.append(item)
         }
-        return nil
+        return collected
+      }
+      for (found, refs) in batchResults {
+        if let found {
+          actionId = found
+          break
+        }
+        for (url, isPriority) in refs where !seenSources.contains(url.absoluteString) && seenLazy.insert(url.absoluteString).inserted {
+          if isPriority {
+            priorityLazyChunks.append(url)
+          } else {
+            secondaryLazyChunks.append(url)
+          }
+        }
+      }
+    }
+    if directActionId == nil && actionId == nil {
+      let lazyTargets = Array((priorityLazyChunks + secondaryLazyChunks).prefix(64))
+      for start in stride(from: 0, to: lazyTargets.count, by: 8) where actionId == nil {
+        let batch = Array(lazyTargets[start..<min(start + 8, lazyTargets.count)])
+        actionId = await withTaskGroup(of: String?.self, returning: String?.self) { group in
+          for source in batch {
+            group.addTask {
+              var scriptRequest = URLRequest(url: source)
+              if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
+              scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+              scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+              scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+              scriptRequest.timeoutInterval = 8
+              guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest) else { return nil }
+              let script = String(decoding: data, as: UTF8.self)
+              return Self.extractQuotaActionId(from: script, patterns: actionPatterns)
+            }
+          }
+          for await found in group {
+            if let found { group.cancelAll(); return found }
+          }
+          return nil
+        }
       }
     }
     if let resolvedId = directActionId ?? actionId,
-       let res = try await invokeQuotaAction(actionId: resolvedId, cookie: cookie, base: base, timeout: 12) {
-      setCachedQuotaActionId(resolvedId)
+       let res = try await invokeQuotaAction(accountId: accountId, actionId: resolvedId, cookie: cookie, base: base, deploymentId: deploymentId, timeout: 12) {
+      let status = (res["status"] as? Int) ?? 0
+      if status >= 200 && status < 300 {
+        setCachedQuotaActionId(resolvedId)
+      }
       return res
     }
-    if let rest = await tryRestQuotaEndpoints(cookie: cookie, base: base) {
+    if let rest = await tryRestQuotaEndpoints(accountId: accountId, cookie: cookie, base: base) {
       return rest
     }
     throw error("Muse quota Server Action is unavailable on this page", 404)
@@ -347,11 +570,11 @@ extension HermesMuseModule {
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
     request.timeoutInterval = 12
-    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader, accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", contentType: nil, refererPath: "/")
+    applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookieHeader, accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", contentType: nil, refererPath: "/")
     request.setValue("navigate", forHTTPHeaderField: "Sec-Fetch-Mode")
     request.setValue("document", forHTTPHeaderField: "Sec-Fetch-Dest")
     request.setValue("none", forHTTPHeaderField: "Sec-Fetch-Site")
-    guard let (data, response) = try? await accountSession.data(for: request),
+    guard let (data, response) = try? await accountSession(for: accountId).data(for: request),
           let httpRes = response as? HTTPURLResponse,
           httpRes.statusCode >= 200 && httpRes.statusCode < 300 else {
       return nil
@@ -920,10 +1143,12 @@ extension HermesMuseModule {
   ) async throws {
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
     let gw = await gatewayPool.gateway(for: accountId)
+    let profile = clientProfile(for: accountId)
     try await gw.subscribe(
       id: subscriptionId,
       socketUrl: gatewaySocketUrl,
-      userAgent: Self.museUserAgent,
+      userAgent: profile.userAgent,
+      acceptLanguage: profile.acceptLanguage,
       path: "/chat/subscribe",
       body: body,
       fetchTicket: { [weak self] force in
@@ -947,9 +1172,11 @@ extension HermesMuseModule {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
     let gw = await gatewayPool.gateway(for: accountId)
+    let profile = clientProfile(for: accountId)
     let result = try await gw.streamRequest(
       socketUrl: gatewaySocketUrl,
-      userAgent: Self.museUserAgent,
+      userAgent: profile.userAgent,
+      acceptLanguage: profile.acceptLanguage,
       path: path,
       method: method,
       body: body ?? "{}",
@@ -975,6 +1202,7 @@ extension HermesMuseModule {
           let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { return }
     let identitySubId = "identity:\(accountId)"
     let gw = await gatewayPool.gateway(for: accountId)
+    let profile = clientProfile(for: accountId)
     let task = Task<Void, Never> { [weak self] in
       guard let self else { return }
       while !Task.isCancelled {
@@ -982,7 +1210,8 @@ extension HermesMuseModule {
           try await gw.subscribe(
             id: identitySubId,
             socketUrl: gatewaySocketUrl,
-            userAgent: Self.museUserAgent,
+            userAgent: profile.userAgent,
+            acceptLanguage: profile.acceptLanguage,
             path: "/identity/subscribe",
             body: "{}",
             fetchTicket: { [weak self] force in
@@ -1064,8 +1293,8 @@ extension HermesMuseModule {
   func resolveAccountAvatar(accountId: String, forceRefresh: Bool = false) async throws -> [String: Any] {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty else { return ["accountId": cleanId, "hasCustomAvatar": false, "resolved": false] }
-    async let identityRawTask = gatewayRaw(accountId: cleanId, path: "/identity", method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024)
-    async let manifestRawTask = gatewayRaw(accountId: cleanId, path: "/avatar/assets", method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024)
+    async let identityRawTask = gatewayRaw(accountId: cleanId, path: "/identity", method: "GET", body: nil, timeoutSeconds: 20, maxBodyBytes: 2 * 1024 * 1024)
+    async let manifestRawTask = gatewayRaw(accountId: cleanId, path: "/avatar/assets", method: "GET", body: nil, timeoutSeconds: 20, maxBodyBytes: 2 * 1024 * 1024)
     let identityRaw = try? await identityRawTask
     let manifestRaw = try? await manifestRawTask
     let manifest: ParsedAvatarManifest? = (manifestRaw != nil && manifestRaw!.status >= 200 && manifestRaw!.status < 300)
@@ -1075,8 +1304,14 @@ extension HermesMuseModule {
       ? (try? JSONSerialization.jsonObject(with: identityRaw!.data) as? [String: Any])
       : nil
     let overrideStem = (UserDefaults.standard.string(forKey: accountAvatarOverrideKey(cleanId)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if obj == nil && manifest == nil && overrideStem.isEmpty {
-      return ["accountId": cleanId, "hasCustomAvatar": false, "resolved": false]
+    let cloudResponded = (obj != nil || manifest != nil)
+    if !cloudResponded {
+      if let cached = loadCachedAvatarSnapshot(accountId: cleanId) {
+        return cached
+      }
+      if overrideStem.isEmpty {
+        return ["accountId": cleanId, "hasCustomAvatar": false, "resolved": false]
+      }
     }
     let root = (obj?["result"] as? [String: Any]) ?? (obj?["data"] as? [String: Any]) ?? obj ?? [:]
     let rawName = (root["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1111,7 +1346,8 @@ extension HermesMuseModule {
       workingVideoPath = "workspace/avatars/\(overrideStem)-working.mp4"
       darkWorkingVideoPath = nil
     } else {
-      let useManifest = manifest != nil && (canonical == nil || canonical?.isEmpty == true || manifest?.activeId == canonical)
+      let manifestHasMedia = manifest != nil && (manifest?.lightImagePath != nil || manifest?.lightIdlePath != nil || manifest?.darkImagePath != nil || manifest?.darkIdlePath != nil)
+      let useManifest = manifestHasMedia
       imagePath = !imageExists ? nil : ((useManifest ? manifest?.lightImagePath : nil) ?? (explicitImage?.isEmpty == false ? explicitImage : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).webp" })
       videoPath = !videoExists ? nil : ((useManifest ? manifest?.lightIdlePath : nil) ?? (explicitVideo?.isEmpty == false ? explicitVideo : nil) ?? canonical.flatMap { $0.isEmpty ? nil : "workspace/avatars/\($0).mp4" })
       darkImagePath = !imageExists ? nil : ((useManifest ? manifest?.darkImagePath : nil) ?? (explicitDarkImage?.isEmpty == false ? explicitDarkImage : nil))
@@ -1181,7 +1417,30 @@ extension HermesMuseModule {
       out["darkWorkingVideoUri"] = darkWorkVidUri
       out["hasCustomAvatar"] = true
     }
-    return out
+    let expectedCustomMedia = (imagePath != nil || videoPath != nil || darkImagePath != nil || darkVideoPath != nil || workingVideoPath != nil || darkWorkingVideoPath != nil)
+    let resolvedHasCustom = (out["hasCustomAvatar"] as? Bool) == true
+    if resolvedHasCustom {
+      if cloudResponded {
+        saveAvatarSnapshot(accountId: cleanId, payload: out)
+      } else {
+        out["resolved"] = false
+        out["fromCache"] = true
+      }
+      return out
+    }
+    if expectedCustomMedia {
+      if let cached = loadCachedAvatarSnapshot(accountId: cleanId) {
+        return cached
+      }
+      out["resolved"] = false
+      return out
+    }
+    if cloudResponded && overrideStem.isEmpty {
+      removeAvatarSnapshot(accountId: cleanId)
+      return out
+    }
+    out["resolved"] = false
+    return loadCachedAvatarSnapshot(accountId: cleanId) ?? out
   }
 
   private static func avatarStemFromFilename(_ name: String) -> (stem: String, isImage: Bool, isVideo: Bool, isWorking: Bool, isPrimaryIdle: Bool)? {
@@ -1391,7 +1650,14 @@ extension HermesMuseModule {
     }
   }
 
+  private static let avatarSnapshotFilename = "resolved-avatar.json"
+
   static func avatarCacheDirectory() -> URL? {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("hermes-muse-avatars", isDirectory: true)
+  }
+
+  static func legacyAvatarCacheDirectory() -> URL? {
     FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
       .appendingPathComponent("hermes-muse-avatars", isDirectory: true)
   }
@@ -1404,23 +1670,142 @@ extension HermesMuseModule {
   }
 
   static func clearAccountAvatarCache(accountId: String) {
-    if let accountDir = accountAvatarCacheDirectory(accountId: accountId) {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { return }
+    let accountHash = SHA256.hash(data: Data(cleanId.utf8)).map { String(format: "%02x", $0) }.joined()
+    if let accountDir = accountAvatarCacheDirectory(accountId: cleanId) {
       try? FileManager.default.removeItem(at: accountDir)
     }
+    if let legacyRoot = legacyAvatarCacheDirectory() {
+      try? FileManager.default.removeItem(at: legacyRoot.appendingPathComponent(accountHash, isDirectory: true))
+    }
+    if let chatMediaDir = accountChatMediaCacheDirectory(accountId: cleanId) {
+      try? FileManager.default.removeItem(at: chatMediaDir)
+    }
+  }
+
+  static func chatMediaCacheDirectory() -> URL? {
+    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("hermes-muse-chat-media", isDirectory: true)
+  }
+
+  static func accountChatMediaCacheDirectory(accountId: String) -> URL? {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty, let root = chatMediaCacheDirectory() else { return nil }
+    let accountHash = SHA256.hash(data: Data(cleanId.utf8)).map { String(format: "%02x", $0) }.joined()
+    return root.appendingPathComponent(accountHash, isDirectory: true)
+  }
+
+  private static func relativeAvatarFilename(from uriString: Any?) -> String? {
+    guard let raw = (uriString as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !raw.isEmpty,
+          let url = URL(string: raw) else { return nil }
+    let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, !name.contains(".."), !name.contains("/") else { return nil }
+    return name
+  }
+
+  func saveAvatarSnapshot(accountId: String, payload: [String: Any]) {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty, let dir = Self.accountAvatarCacheDirectory(accountId: cleanId) else { return }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var snapshot: [String: Any] = [
+      "accountId": cleanId,
+      "hasCustomAvatar": true,
+      "updatedAt": (payload["updatedAt"] as? Int) ?? Int(Date().timeIntervalSince1970 * 1000),
+    ]
+    for strKey in ["name", "emoji", "accentColor", "activeAvatarId", "selectedAvatarStem"] {
+      if let val = payload[strKey] as? String, !val.isEmpty {
+        snapshot[strKey] = val
+      }
+    }
+    let mediaPairs: [(uriKey: String, fileKey: String)] = [
+      ("imageUri", "imageFile"),
+      ("videoUri", "videoFile"),
+      ("darkImageUri", "darkImageFile"),
+      ("darkVideoUri", "darkVideoFile"),
+      ("workingVideoUri", "workingVideoFile"),
+      ("darkWorkingVideoUri", "darkWorkingVideoFile"),
+    ]
+    var hasFile = false
+    for pair in mediaPairs {
+      if let filename = Self.relativeAvatarFilename(from: payload[pair.uriKey]) {
+        snapshot[pair.fileKey] = filename
+        hasFile = true
+      }
+    }
+    guard hasFile, let jsonData = try? JSONSerialization.data(withJSONObject: snapshot) else { return }
+    let snapshotUrl = dir.appendingPathComponent(Self.avatarSnapshotFilename)
+    try? jsonData.write(to: snapshotUrl, options: .atomic)
+  }
+
+  func removeAvatarSnapshot(accountId: String) {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty, let dir = Self.accountAvatarCacheDirectory(accountId: cleanId) else { return }
+    let snapshotUrl = dir.appendingPathComponent(Self.avatarSnapshotFilename)
+    try? FileManager.default.removeItem(at: snapshotUrl)
+  }
+
+  func loadCachedAvatarSnapshot(accountId: String) -> [String: Any]? {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty, let dir = Self.accountAvatarCacheDirectory(accountId: cleanId) else { return nil }
+    let snapshotUrl = dir.appendingPathComponent(Self.avatarSnapshotFilename)
+    guard let data = try? Data(contentsOf: snapshotUrl),
+          let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+    let savedStem = (raw["selectedAvatarStem"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let currentOverride = (UserDefaults.standard.string(forKey: accountAvatarOverrideKey(cleanId)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if savedStem != currentOverride {
+      return nil
+    }
+    var out: [String: Any] = [
+      "accountId": cleanId,
+      "hasCustomAvatar": true,
+      "resolved": false,
+      "fromCache": true,
+      "updatedAt": (raw["updatedAt"] as? Int) ?? Int(Date().timeIntervalSince1970 * 1000),
+    ]
+    for strKey in ["name", "emoji", "accentColor", "activeAvatarId", "selectedAvatarStem"] {
+      if let val = raw[strKey] as? String, !val.isEmpty {
+        out[strKey] = val
+      }
+    }
+    let mediaPairs: [(fileKey: String, uriKey: String)] = [
+      ("imageFile", "imageUri"),
+      ("videoFile", "videoUri"),
+      ("darkImageFile", "darkImageUri"),
+      ("darkVideoFile", "darkVideoUri"),
+      ("workingVideoFile", "workingVideoUri"),
+      ("darkWorkingVideoFile", "darkWorkingVideoUri"),
+    ]
+    var hasMedia = false
+    for pair in mediaPairs {
+      guard let filename = (raw[pair.fileKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !filename.isEmpty,
+            !filename.contains(".."),
+            !filename.contains("/") else { continue }
+      let fileUrl = dir.appendingPathComponent(filename)
+      let fileSize = (try? fileUrl.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+      if FileManager.default.fileExists(atPath: fileUrl.path), fileSize > 0 {
+        out[pair.uriKey] = fileUrl.absoluteString
+        hasMedia = true
+      }
+    }
+    return hasMedia ? out : nil
   }
 
   static func mediaCacheBytes() -> Int {
     var total = URLCache.shared.currentDiskUsage
-    if let dir = avatarCacheDirectory(),
-       let enumerator = FileManager.default.enumerator(
-         at: dir,
-         includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-         options: [.skipsHiddenFiles]
-       ) {
-      for case let url as URL in enumerator {
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        if values?.isRegularFile == true, let size = values?.fileSize {
-          total += max(0, size)
+    for dir in [avatarCacheDirectory(), legacyAvatarCacheDirectory(), chatMediaCacheDirectory()].compactMap({ $0 }) {
+      if let enumerator = FileManager.default.enumerator(
+        at: dir,
+        includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+        options: [.skipsHiddenFiles]
+      ) {
+        for case let url as URL in enumerator {
+          let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+          if values?.isRegularFile == true, let size = values?.fileSize {
+            total += max(0, size)
+          }
         }
       }
     }
@@ -1430,14 +1815,188 @@ extension HermesMuseModule {
   static func clearMediaCache() -> Int {
     let before = mediaCacheBytes()
     URLCache.shared.removeAllCachedResponses()
-    if let dir = avatarCacheDirectory(),
-       let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
-      for url in files {
-        try? FileManager.default.removeItem(at: url)
+    for dir in [avatarCacheDirectory(), legacyAvatarCacheDirectory(), chatMediaCacheDirectory()].compactMap({ $0 }) {
+      if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
+        for url in files {
+          try? FileManager.default.removeItem(at: url)
+        }
       }
     }
     let after = mediaCacheBytes()
     return max(0, before - after)
+  }
+
+  static func normalizeMuseChatMediaSource(_ raw: String) -> (gatewayPath: String?, remoteUrl: URL?, ext: String) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.contains("..") else { return (nil, nil, "") }
+
+    func encodeRelativePath(_ rel: String) -> String {
+      rel.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        .split(separator: "/")
+        .compactMap { seg in String(seg).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) }
+        .joined(separator: "/")
+    }
+
+    var working = trimmed
+    if working.lowercased().hasPrefix("sandbox://") {
+      working = String(working.dropFirst("sandbox://".count))
+      if !working.hasPrefix("/") { working = "/\(working)" }
+    }
+
+    if working.hasPrefix("/api/session/fileserver-read"),
+       let comps = URLComponents(string: "https://muse.ai\(working)"),
+       let qPath = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+       !qPath.isEmpty {
+      working = qPath.hasPrefix("/") ? qPath : "/\(qPath)"
+    }
+
+    if working.hasPrefix("https://") || working.hasPrefix("http://"),
+       let url = URL(string: working),
+       let host = url.host?.lowercased() {
+      if (host == "muse.ai" || host.hasSuffix(".muse.ai")) {
+        if url.path.hasPrefix("/api/session/fileserver-read"),
+           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let qPath = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+           !qPath.isEmpty {
+          let encoded = encodeRelativePath(qPath)
+          let ext = ((qPath as NSString).pathExtension).lowercased()
+          return encoded.isEmpty ? (nil, nil, "") : ("/fs/raw/\(encoded)", nil, ext)
+        }
+        if url.path.hasPrefix("/fs/raw/") || url.path.hasPrefix("/media/raw/") {
+          let ext = ((url.path as NSString).pathExtension).lowercased()
+          return (url.path, nil, ext)
+        }
+      }
+      let ext = ((url.path as NSString).pathExtension).lowercased()
+      return (nil, url, ext)
+    }
+
+    if working.hasPrefix("/fs/raw/") || working.hasPrefix("/media/raw/") {
+      let cleanPath = (URLComponents(string: "https://muse.ai\(working)")?.path ?? working)
+      let ext = ((cleanPath as NSString).pathExtension).lowercased()
+      return (working, nil, ext)
+    }
+
+    let cleanRelative = working.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard !cleanRelative.isEmpty else { return (nil, nil, "") }
+    let encoded = encodeRelativePath(cleanRelative)
+    guard !encoded.isEmpty else { return (nil, nil, "") }
+    let ext = ((cleanRelative as NSString).pathExtension).lowercased()
+    return ("/fs/raw/\(encoded)", nil, ext)
+  }
+
+  static func mimeTypeForExtension(_ ext: String, kindHint: String?) -> String {
+    switch ext.lowercased() {
+    case "png": return "image/png"
+    case "jpg", "jpeg": return "image/jpeg"
+    case "webp": return "image/webp"
+    case "gif": return "image/gif"
+    case "svg": return "image/svg+xml"
+    case "heic": return "image/heic"
+    case "heif": return "image/heif"
+    case "mp3": return "audio/mpeg"
+    case "m4a": return "audio/mp4"
+    case "wav": return "audio/wav"
+    case "ogg": return "audio/ogg"
+    case "flac": return "audio/flac"
+    case "aac": return "audio/aac"
+    case "opus": return "audio/opus"
+    default:
+      return (kindHint ?? "").lowercased() == "audio" ? "audio/mpeg" : "image/png"
+    }
+  }
+
+  func fetchChatMedia(accountId: String, rawPathOrUrl: String, kindHint: String? = nil) async throws -> [String: Any] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { throw error("Missing Muse account id", 400) }
+    let resolved = Self.normalizeMuseChatMediaSource(rawPathOrUrl)
+    guard resolved.gatewayPath != nil || resolved.remoteUrl != nil else {
+      throw error("Invalid Muse chat media source", 400)
+    }
+    guard let dir = Self.accountChatMediaCacheDirectory(accountId: cleanId) else {
+      throw error("Chat media cache directory unavailable", 500)
+    }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let normalizedKind = (kindHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let fallbackExt = normalizedKind == "audio" ? "mp3" : "png"
+    let safeExt = resolved.ext.isEmpty ? fallbackExt : resolved.ext
+    let cacheKey = SHA256.hash(data: Data("\(cleanId)::\(rawPathOrUrl)".utf8)).map { String(format: "%02x", $0) }.joined()
+    let dest = dir.appendingPathComponent("\(cacheKey).\(safeExt)")
+    if FileManager.default.fileExists(atPath: dest.path),
+       let attrs = try? dest.resourceValues(forKeys: [.fileSizeKey]),
+       let size = attrs.fileSize,
+       size > 0 {
+      return [
+        "localUri": dest.absoluteString,
+        "mimeType": Self.mimeTypeForExtension(safeExt, kindHint: normalizedKind),
+        "sizeBytes": size,
+        "cached": true,
+      ]
+    }
+
+    let maxBytes = 15 * 1024 * 1024
+    var downloaded: Data?
+    var responseMime = ""
+
+    if let gatewayPath = resolved.gatewayPath {
+      var res = try await gatewayRaw(accountId: cleanId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: 25, maxBodyBytes: maxBytes)
+      if res.status == 404, gatewayPath.hasPrefix("/fs/raw/") {
+        let altPath = "/media/raw/" + String(gatewayPath.dropFirst("/fs/raw/".count))
+        if let altRes = try? await gatewayRaw(accountId: cleanId, path: altPath, method: "GET", body: nil, timeoutSeconds: 25, maxBodyBytes: maxBytes) {
+          res = altRes
+        }
+      }
+      guard res.status >= 200 && res.status < 300, !res.data.isEmpty, res.data.count <= maxBytes else {
+        throw error("Muse chat media fetch failed (HTTP \(res.status))", res.status > 0 ? res.status : 502)
+      }
+      downloaded = res.data
+    } else if let remoteUrl = resolved.remoteUrl {
+      var request = URLRequest(url: remoteUrl)
+      request.httpMethod = "GET"
+      request.timeoutInterval = 25
+      let profile = clientProfile(for: cleanId)
+      if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
+      request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+      request.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+      request.setValue(normalizedKind == "audio" ? "audio/*,*/*" : "image/*,*/*", forHTTPHeaderField: "Accept")
+      if let host = remoteUrl.host?.lowercased(),
+         (host == "muse.ai" || host.hasSuffix(".muse.ai") || host.hasSuffix(".metaaiusercontent.com") || host.hasSuffix(".metaaivm.com")),
+         let cookieHeader = await accountCookieHeader(accountId: cleanId, host: host, path: remoteUrl.path.isEmpty ? "/" : remoteUrl.path),
+         !cookieHeader.isEmpty {
+        request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+      }
+      let (data, response) = try await accountSession(for: cleanId).data(for: request)
+      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+      responseMime = ((response as? HTTPURLResponse)?.mimeType ?? "").lowercased()
+      guard status >= 200 && status < 300, !data.isEmpty, data.count <= maxBytes else {
+        throw error("Muse remote media fetch failed (HTTP \(status))", status > 0 ? status : 502)
+      }
+      downloaded = data
+    }
+
+    guard let bytes = downloaded, !bytes.isEmpty else {
+      throw error("Muse chat media response was empty", 502)
+    }
+    if responseMime.contains("text/html") {
+      throw error("Muse chat media returned HTML instead of binary media", 502)
+    }
+    if normalizedKind == "image" && (safeExt == "png" || safeExt == "jpg" || safeExt == "jpeg" || safeExt == "webp" || safeExt == "gif") {
+      guard Self.isValidAvatarMedia(bytes, ext: safeExt) else {
+        throw error("Downloaded Muse chat image data is invalid", 502)
+      }
+    }
+
+    try bytes.write(to: dest, options: .atomic)
+    let resolvedMime = !responseMime.isEmpty && !responseMime.contains("octet-stream")
+      ? responseMime
+      : Self.mimeTypeForExtension(safeExt, kindHint: normalizedKind)
+    return [
+      "localUri": dest.absoluteString,
+      "mimeType": resolvedMime,
+      "sizeBytes": bytes.count,
+      "cached": false,
+    ]
   }
 
   func fetchCachedAvatarMedia(accountId: String, remotePath: String?, fallbackExt: String, maxBytes: Int, forceRefresh: Bool = false) async -> String? {
@@ -1509,13 +2068,15 @@ extension HermesMuseModule {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
     let gw = await gatewayPool.gateway(for: accountId)
+    let profile = clientProfile(for: accountId)
     var lastError: Error?
     for attempt in 0..<2 {
       if Task.isCancelled { throw MuseError(message: "Muse 请求已取消。") }
       do {
         let result = try await gw.unaryRequestRaw(
           socketUrl: gatewaySocketUrl,
-          userAgent: Self.museUserAgent,
+          userAgent: profile.userAgent,
+          acceptLanguage: profile.acceptLanguage,
           path: path,
           method: method,
           body: body ?? "{}",
@@ -1562,13 +2123,15 @@ extension HermesMuseModule {
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
     let serviceType = Self.serviceTypeCode(service ?? Self.defaultServiceForPath(path))
     let gw = await gatewayPool.gateway(for: accountId)
+    let profile = clientProfile(for: accountId)
     var lastError: Error?
     for attempt in 0..<2 {
       if Task.isCancelled { throw MuseError(message: "Muse 请求已取消。") }
       do {
         let result = try await gw.unaryRequest(
           socketUrl: gatewaySocketUrl,
-          userAgent: Self.museUserAgent,
+          userAgent: profile.userAgent,
+          acceptLanguage: profile.acceptLanguage,
           path: path,
           method: method,
           body: body ?? "{}",
@@ -1652,6 +2215,7 @@ extension HermesMuseModule {
     let encodedTask = cleanTask.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanTask
     let streamPath = "/api/browser-task/\(encodedTask)/websockify?mode=attach"
     let gw = await gatewayPool.gateway(for: cleanId)
+    let profile = clientProfile(for: cleanId)
 
     var lastError: Error?
     for attempt in 0..<2 {
@@ -1659,7 +2223,8 @@ extension HermesMuseModule {
       do {
         let streamId = try await gw.openBidirectionalStream(
           socketUrl: gatewaySocketUrl,
-          userAgent: Self.museUserAgent,
+          userAgent: profile.userAgent,
+          acceptLanguage: profile.acceptLanguage,
           path: streamPath,
           method: "POST",
           serviceType: 0,
@@ -1736,9 +2301,9 @@ extension HermesMuseModule {
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 20
-    applyMuseRequestHeaders(&request, cookieHeader: cookieHeader)
+    applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookieHeader)
     request.httpBody = Data("{}".utf8)
-    guard let (data, response) = try? await accountSession.data(for: request), let http = response as? HTTPURLResponse else { return .inconclusive }
+    guard let (data, response) = try? await accountSession(for: accountId).data(for: request), let http = response as? HTTPURLResponse else { return .inconclusive }
     if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
     guard http.statusCode == 200,
           Self.cookieHeader(await cookies(storeId: storeId), host: "muse.ai", path: "/") != nil,

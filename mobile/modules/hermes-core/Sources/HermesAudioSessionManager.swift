@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 @MainActor
 public final class HermesVoiceAudioController {
@@ -7,8 +8,59 @@ public final class HermesVoiceAudioController {
   private var routeObserver: NSObjectProtocol?
   private var interruptionObserver: NSObjectProtocol?
   private var mediaResetObserver: NSObjectProtocol?
+  private var backgroundObserver: NSObjectProtocol?
+  private var backgroundKeepAlivePlayer: AVAudioPlayer?
+  private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
 
   public init() {}
+
+  private static func makeSilentWavData() -> Data {
+    // 0.1s 8kHz 16-bit mono PCM silence (1600 data bytes + 44-byte RIFF/WAVE header)
+    let sampleRate: UInt32 = 8000
+    let dataSize: UInt32 = 1600
+    let chunkSize: UInt32 = 36 + dataSize
+    let byteRate: UInt32 = sampleRate * 2
+    func le32(_ v: UInt32) -> [UInt8] {
+      [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)]
+    }
+    var bytes: [UInt8] = []
+    bytes.append(contentsOf: Array("RIFF".utf8))
+    bytes.append(contentsOf: le32(chunkSize))
+    bytes.append(contentsOf: Array("WAVE".utf8))
+    bytes.append(contentsOf: Array("fmt ".utf8))
+    bytes.append(contentsOf: le32(16))
+    bytes.append(contentsOf: [1, 0, 1, 0]) // PCM, mono
+    bytes.append(contentsOf: le32(sampleRate))
+    bytes.append(contentsOf: le32(byteRate))
+    bytes.append(contentsOf: [2, 0, 16, 0]) // block align 2, 16-bit
+    bytes.append(contentsOf: Array("data".utf8))
+    bytes.append(contentsOf: le32(dataSize))
+    bytes.append(contentsOf: [UInt8](repeating: 0, count: Int(dataSize)))
+    return Data(bytes)
+  }
+
+  private func startBackgroundKeepAlive() {
+    if backgroundKeepAlivePlayer == nil {
+      if let player = try? AVAudioPlayer(data: Self.makeSilentWavData()) {
+        player.numberOfLoops = -1
+        player.volume = 0.001
+        player.prepareToPlay()
+        backgroundKeepAlivePlayer = player
+      }
+    }
+    if backgroundKeepAlivePlayer?.isPlaying == false {
+      backgroundKeepAlivePlayer?.play()
+    }
+  }
+
+  private func stopBackgroundKeepAlive() {
+    backgroundKeepAlivePlayer?.stop()
+    backgroundKeepAlivePlayer = nil
+    if backgroundTaskId != .invalid {
+      UIApplication.shared.endBackgroundTask(backgroundTaskId)
+      backgroundTaskId = .invalid
+    }
+  }
 
   public static func requestMicrophonePermission() async -> Bool {
     await withCheckedContinuation { continuation in
@@ -63,10 +115,12 @@ public final class HermesVoiceAudioController {
     loudspeaker: Bool = true,
     isActive: @escaping @MainActor () -> Bool,
     onInterruptionEnded: (@MainActor () -> Void)? = nil,
-    onMediaServicesReset: (@MainActor () -> Void)? = nil
+    onMediaServicesReset: (@MainActor () -> Void)? = nil,
+    onEnterBackground: (@MainActor () -> Void)? = nil
   ) {
     self.loudspeaker = loudspeaker
     applyCategoryAndRoute()
+    startBackgroundKeepAlive()
 
     if routeObserver == nil {
       routeObserver = NotificationCenter.default.addObserver(
@@ -115,6 +169,39 @@ public final class HermesVoiceAudioController {
         }
       }
     }
+
+    if backgroundObserver == nil {
+      backgroundObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          guard let self, isActive() else { return }
+          if self.backgroundTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(self.backgroundTaskId)
+            self.backgroundTaskId = .invalid
+          }
+          self.backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "HermesVoiceCallBackground") {
+            Task { @MainActor [weak self] in
+              guard let self, self.backgroundTaskId != .invalid else { return }
+              UIApplication.shared.endBackgroundTask(self.backgroundTaskId)
+              self.backgroundTaskId = .invalid
+            }
+          }
+          try? AVAudioSession.sharedInstance().setActive(true)
+          self.startBackgroundKeepAlive()
+          onEnterBackground?()
+          let activeTaskId = self.backgroundTaskId
+          Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, activeTaskId != .invalid, self.backgroundTaskId == activeTaskId else { return }
+            UIApplication.shared.endBackgroundTask(activeTaskId)
+            self.backgroundTaskId = .invalid
+          }
+        }
+      }
+    }
   }
 
   public func setSpeaker(_ enabled: Bool) {
@@ -155,7 +242,12 @@ public final class HermesVoiceAudioController {
       NotificationCenter.default.removeObserver(observer)
       mediaResetObserver = nil
     }
+    if let observer = backgroundObserver {
+      NotificationCenter.default.removeObserver(observer)
+      backgroundObserver = nil
+    }
     if deactivateAudioSession {
+      stopBackgroundKeepAlive()
       let session = AVAudioSession.sharedInstance()
       try? session.overrideOutputAudioPort(.none)
       try? session.setActive(false, options: .notifyOthersOnDeactivation)

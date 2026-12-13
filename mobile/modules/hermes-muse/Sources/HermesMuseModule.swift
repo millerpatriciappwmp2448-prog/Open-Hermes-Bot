@@ -19,6 +19,9 @@ public final class HermesMuseModule: Module {
   var cookieCache: [String: (cookies: [HTTPCookie], fetchedAt: Date)] = [:]
   var lastSavedCookieSignature: [String: String] = [:]
   var cachedQuotaActionId: String?
+  var accountSessions: [String: URLSession] = [:]
+  var quotaSessions: [String: URLSession] = [:]
+  var clientProfileIndices: [String: Int] = [:]
   let gatewayPool = MuseGatewayPool()
   let subscriptionRegistry = MuseSubscriptionRegistry()
   var activeAccountId: String?
@@ -31,6 +34,18 @@ public final class HermesMuseModule: Module {
       foregroundObserver = nil
     }
     networkWatcher.stop()
+    ticketLock.lock()
+    let drainedAccountSessions = Array(accountSessions.values)
+    let drainedQuotaSessions = Array(quotaSessions.values)
+    accountSessions.removeAll()
+    quotaSessions.removeAll()
+    ticketLock.unlock()
+    for session in drainedAccountSessions {
+      session.finishTasksAndInvalidate()
+    }
+    for session in drainedQuotaSessions {
+      session.finishTasksAndInvalidate()
+    }
   }
   private func startNetworkPathMonitor() {
     networkWatcher.start { [weak self] in
@@ -69,25 +84,91 @@ public final class HermesMuseModule: Module {
     ((error as NSError).userInfo["museHandshakeRejected"] as? Bool) == true
   }
 
-  lazy var accountSession: URLSession = Self.makeEphemeralSession()
-  lazy var quotaSession: URLSession = Self.makeEphemeralSession(maxConnectionsPerHost: 4)
+  private func normalizedSessionKey(_ accountId: String) -> String {
+    let clean = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    return clean.isEmpty ? "_anonymous" : clean
+  }
+
+  func accountSession(for accountId: String) -> URLSession {
+    let key = normalizedSessionKey(accountId)
+    ticketLock.lock()
+    defer { ticketLock.unlock() }
+    if let existing = accountSessions[key] { return existing }
+    let created = Self.makeEphemeralSession()
+    accountSessions[key] = created
+    return created
+  }
+
+  func quotaSession(for accountId: String) -> URLSession {
+    let key = normalizedSessionKey(accountId)
+    ticketLock.lock()
+    defer { ticketLock.unlock() }
+    if let existing = quotaSessions[key] { return existing }
+    let created = Self.makeEphemeralSession(maxConnectionsPerHost: 4)
+    quotaSessions[key] = created
+    return created
+  }
+
+  func resetAccountSessions(for accountId: String) {
+    let key = normalizedSessionKey(accountId)
+    ticketLock.lock()
+    let oldAccount = accountSessions.removeValue(forKey: key)
+    let oldQuota = quotaSessions.removeValue(forKey: key)
+    ticketLock.unlock()
+    oldAccount?.finishTasksAndInvalidate()
+    oldQuota?.finishTasksAndInvalidate()
+  }
+
+  private func resolveOfficialVoiceStoreAndCookies(for cleanId: String) -> (storeId: String, cookies: [HTTPCookie]) {
+    var storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId)) ?? ""
+    if UUID(uuidString: storeId) == nil {
+      storeId = UUID().uuidString.lowercased()
+      UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(cleanId))
+    }
+    var storedCookies: [HTTPCookie] = []
+    if let raw = self.loadCookieData(cleanId),
+       let data = raw.data(using: .utf8),
+       let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+      for row in rows {
+        guard let name = row["name"] as? String,
+              let value = row["value"] as? String,
+              let domain = row["domain"] as? String else { continue }
+        var properties: [HTTPCookiePropertyKey: Any] = [
+          .domain: domain,
+          .path: (row["path"] as? String) ?? "/",
+          .name: name,
+          .value: value,
+        ]
+        if let secure = row["secure"] as? Bool, secure { properties[.secure] = "TRUE" }
+        if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
+        if let cookie = HTTPCookie(properties: properties) {
+          storedCookies.append(cookie)
+        }
+      }
+    }
+    return (storeId, storedCookies)
+  }
 
   func rebuildNetworkSessions() {
     ticketLock.lock()
     gatewayTickets.removeAll()
+    let oldAccountSessions = Array(accountSessions.values)
+    let oldQuotaSessions = Array(quotaSessions.values)
+    accountSessions.removeAll()
+    quotaSessions.removeAll()
     ticketLock.unlock()
     Task { await self.gatewayPool.resetAll() }
-    let oldSession = accountSession
-    let oldQuotaSession = quotaSession
-    accountSession = Self.makeEphemeralSession()
-    quotaSession = Self.makeEphemeralSession(maxConnectionsPerHost: 4)
-    oldSession.finishTasksAndInvalidate()
-    oldQuotaSession.finishTasksAndInvalidate()
+    for session in oldAccountSessions {
+      session.finishTasksAndInvalidate()
+    }
+    for session in oldQuotaSessions {
+      session.finishTasksAndInvalidate()
+    }
   }
 
   public func definition() -> ModuleDefinition {
     Name("HermesMuse")
-    Events("onMuseGatewayEvent", "onMuseVoiceSpeech", "onMuseOfficialVoiceEvent")
+    Events("onMuseGatewayEvent", "onMuseVoiceSpeech", "onMuseOfficialVoiceEvent", "onMuseAudioPlayback")
 
     OnCreate {
       if self.foregroundObserver == nil {
@@ -157,6 +238,10 @@ public final class HermesMuseModule: Module {
         }
         view.update()
       }
+    }
+
+    AsyncFunction("getCachedAccountAvatar") { (accountId: String) async -> [String: Any]? in
+      return self.loadCachedAvatarSnapshot(accountId: accountId)
     }
 
     AsyncFunction("resolveAccountAvatar") { (accountId: String, forceRefresh: Bool?) async throws -> [String: Any] in
@@ -282,6 +367,7 @@ public final class HermesMuseModule: Module {
       HermesProxySettings.save(config)
       await MainActor.run {
         HermesWebsiteDataStoreRegistry.applyProxyToCachedStores()
+        MuseOfficialVoiceEngine.shared.invalidateWarmView()
       }
       self.rebuildNetworkSessions()
     }
@@ -453,6 +539,32 @@ public final class HermesMuseModule: Module {
       }
     }
 
+    AsyncFunction("fetchChatMedia") { (accountId: String, rawPathOrUrl: String, kindHint: String?) async throws -> [String: Any] in
+      return try await self.fetchChatMedia(accountId: accountId, rawPathOrUrl: rawPathOrUrl, kindHint: kindHint)
+    }
+
+    AsyncFunction("togglePlayAudioFile") { (clipId: String, fileUri: String, loudspeaker: Bool) async -> [String: Any] in
+      await MainActor.run {
+        let speaker = MuseVoiceSpeaker.shared
+        speaker.onAudioPlaybackEvent = { [weak self] payload in
+          self?.sendEvent("onMuseAudioPlayback", payload)
+        }
+        return speaker.togglePlayAudioFile(clipId: clipId, fileUri: fileUri, loudspeaker: loudspeaker)
+      }
+    }
+
+    AsyncFunction("pauseAudioFile") { (clipId: String?) async -> Bool in
+      await MainActor.run {
+        MuseVoiceSpeaker.shared.pauseAudioFile(clipId: clipId)
+      }
+    }
+
+    AsyncFunction("stopAudioFile") { (clipId: String?) async -> Void in
+      await MainActor.run {
+        MuseVoiceSpeaker.shared.stopAudioFile(clipId: clipId)
+      }
+    }
+
     AsyncFunction("speakMuseCloudVoice") { (accountId: String, utteranceId: String, text: String, voiceId: String?, loudspeaker: Bool) async -> Bool in
       let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
       let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -521,6 +633,22 @@ public final class HermesMuseModule: Module {
       }
     }
 
+    AsyncFunction("prewarmOfficialVoiceCall") { (accountId: String, sessionId: String?) async -> Void in
+      let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanId.isEmpty else { return }
+      let (storeId, storedCookies) = self.resolveOfficialVoiceStoreAndCookies(for: cleanId)
+      await MainActor.run {
+        Task { @MainActor in
+          await MuseOfficialVoiceEngine.shared.prewarm(
+            accountId: cleanId,
+            sessionId: sessionId,
+            storeId: storeId,
+            cookies: storedCookies
+          )
+        }
+      }
+    }
+
     AsyncFunction("startOfficialVoiceCall") { (accountId: String, sessionId: String?) async throws -> Void in
       let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
@@ -531,32 +659,7 @@ public final class HermesMuseModule: Module {
           await self.wakeVm(accountId: cleanId, vmId: ticket.vmId, retryCount: 0)
         }
       }
-      var storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId)) ?? ""
-      if UUID(uuidString: storeId) == nil {
-        storeId = UUID().uuidString.lowercased()
-        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(cleanId))
-      }
-      var storedCookies: [HTTPCookie] = []
-      if let raw = self.loadCookieData(cleanId),
-         let data = raw.data(using: .utf8),
-         let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-        for row in rows {
-          guard let name = row["name"] as? String,
-                let value = row["value"] as? String,
-                let domain = row["domain"] as? String else { continue }
-          var properties: [HTTPCookiePropertyKey: Any] = [
-            .domain: domain,
-            .path: (row["path"] as? String) ?? "/",
-            .name: name,
-            .value: value,
-          ]
-          if let secure = row["secure"] as? Bool, secure { properties[.secure] = "TRUE" }
-          if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
-          if let cookie = HTTPCookie(properties: properties) {
-            storedCookies.append(cookie)
-          }
-        }
-      }
+      let (storeId, storedCookies) = self.resolveOfficialVoiceStoreAndCookies(for: cleanId)
       await MainActor.run {
         Task { @MainActor in
           await MuseOfficialVoiceEngine.shared.start(
@@ -674,6 +777,10 @@ public final class HermesMuseModule: Module {
         self.clearGatewayTicket(for: accountId)
         self.clearKnownVm(for: accountId)
         self.invalidateCookieCache(storeId: storeId, accountId: accountId)
+        self.resetAccountSessions(for: accountId)
+        await MainActor.run {
+          MuseOfficialVoiceEngine.shared.invalidateWarmView(accountId: accountId)
+        }
         await self.gatewayPool.reset(accountId: accountId)
         self.activeAccountId = accountId
         self.activeLoginStoreId = storeId
@@ -766,6 +873,11 @@ public final class HermesMuseModule: Module {
       self.invalidateCookieCache(storeId: storeId, accountId: accountId)
       Self.clearAccountAvatarCache(accountId: accountId)
       UserDefaults.standard.removeObject(forKey: self.accountAvatarOverrideKey(accountId))
+      self.clearClientProfile(for: accountId)
+      self.resetAccountSessions(for: accountId)
+      await MainActor.run {
+        MuseOfficialVoiceEngine.shared.invalidateWarmView(accountId: accountId)
+      }
       await self.gatewayPool.reset(accountId: accountId)
       self.delete(accountId)
       UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))

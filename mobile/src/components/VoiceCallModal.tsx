@@ -4,6 +4,7 @@ import {
   Easing,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -11,6 +12,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
@@ -29,7 +31,7 @@ import {
 } from '../speechDevice';
 import type { Bot, Message, Thread } from '../data';
 import { BotAvatar } from './BotAvatar';
-import { ArrowUpIcon, ChatBubbleIcon, ChevronDownIcon, HangUpIcon, KeyboardIcon, MicIcon, SparklesIcon, StopIcon, VolumeIcon } from './Icons';
+import { ArrowUpIcon, ChatBubbleIcon, ChevronDownIcon, ChevronIcon, HangUpIcon, KeyboardIcon, MicIcon, SparklesIcon, StopIcon, VoiceWaveIcon, VolumeIcon } from './Icons';
 
 type VoicePhase = 'listening' | 'thinking' | 'speaking' | 'muted' | 'error';
 type CallVoiceMode = 'official' | 'local';
@@ -103,6 +105,7 @@ export function VoiceCallModal({
 }) {
   useTranslation();
   const insets = useSafeAreaInsets();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
   const provider = getProviderForBot(bot);
   const voiceCopy = provider.voiceCopy;
   const isMuse = provider.id === 'muse';
@@ -137,11 +140,16 @@ export function VoiceCallModal({
   const [dictation, setDictation] = useState<DictationState>(IDLE_DICTATION);
   const [captionText, setCaptionText] = useState('');
   const [captionRole, setCaptionRole] = useState<'user' | 'assistant' | null>(null);
+  const [userCaptionText, setUserCaptionText] = useState('');
+  const [userCaptionFinal, setUserCaptionFinal] = useState(true);
+  const [assistantCaptionText, setAssistantCaptionText] = useState('');
   const [statusHint, setStatusHint] = useState('');
   const [errorText, setErrorText] = useState('');
   const [avatarReactionKey, setAvatarReactionKey] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [minimized, setMinimized] = useState(false);
+  const [miniDocked, setMiniDocked] = useState(false);
+  const [miniSide, setMiniSide] = useState<'left' | 'right'>('right');
 
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -198,6 +206,151 @@ export function VoiceCallModal({
     new Animated.Value(0.68),
     new Animated.Value(0.52),
   ]).current;
+
+  const pillWidth = Math.min(Math.max(240, winWidth - 28), 344);
+  const dockWidth = 58;
+  const miniHeight = 64;
+  const minFloatY = Math.max(54, insets.top + 12);
+  const maxFloatY = Math.max(minFloatY + 40, winHeight - insets.bottom - miniHeight - 16);
+  const defaultFloatX = Math.max(14, Math.round((winWidth - pillWidth) / 2));
+  const defaultFloatY = Math.min(maxFloatY, Math.max(minFloatY, insets.top + 66));
+
+  const miniX = useRef(new Animated.Value(defaultFloatX)).current;
+  const miniY = useRef(new Animated.Value(defaultFloatY)).current;
+  const miniPosRef = useRef({ x: defaultFloatX, y: defaultFloatY });
+  const miniDragOriginRef = useRef({ x: defaultFloatX, y: defaultFloatY });
+  const miniDraggedRef = useRef(false);
+  const miniDockedRef = useRef(miniDocked);
+  miniDockedRef.current = miniDocked;
+  const miniSideRef = useRef(miniSide);
+  miniSideRef.current = miniSide;
+  const floatBoundsRef = useRef({
+    winWidth,
+    pillWidth,
+    dockWidth,
+    minFloatY,
+    maxFloatY,
+  });
+  floatBoundsRef.current = { winWidth, pillWidth, dockWidth, minFloatY, maxFloatY };
+
+  const animateMiniTo = useCallback((targetX: number, targetY: number) => {
+    miniPosRef.current = { x: targetX, y: targetY };
+    Animated.parallel([
+      Animated.spring(miniX, {
+        toValue: targetX,
+        tension: 110,
+        friction: 14,
+        useNativeDriver: true,
+      }),
+      Animated.spring(miniY, {
+        toValue: targetY,
+        tension: 110,
+        friction: 14,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [miniX, miniY]);
+
+  const handleDockToSide = useCallback((preferredSide?: 'left' | 'right') => {
+    const b = floatBoundsRef.current;
+    const currentCenter = miniPosRef.current.x + b.pillWidth / 2;
+    const side: 'left' | 'right' = preferredSide ?? (currentCenter < b.winWidth / 2 ? 'left' : 'right');
+    const targetX = side === 'left' ? 0 : Math.max(0, b.winWidth - b.dockWidth);
+    const targetY = Math.min(b.maxFloatY, Math.max(b.minFloatY, miniPosRef.current.y));
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    setMiniSide(side);
+    setMiniDocked(true);
+    animateMiniTo(targetX, targetY);
+  }, [animateMiniTo]);
+
+  const handleUndockFromSide = useCallback(() => {
+    const b = floatBoundsRef.current;
+    const side = miniSideRef.current;
+    const targetX = side === 'left' ? 14 : Math.max(14, b.winWidth - b.pillWidth - 14);
+    const targetY = Math.min(b.maxFloatY, Math.max(b.minFloatY, miniPosRef.current.y));
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    setMiniDocked(false);
+    animateMiniTo(targetX, targetY);
+  }, [animateMiniTo]);
+
+  const miniPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, gesture) =>
+        Math.abs(gesture.dx) > 6 || Math.abs(gesture.dy) > 6,
+      onPanResponderGrant: () => {
+        miniDragOriginRef.current = { ...miniPosRef.current };
+        miniDraggedRef.current = false;
+      },
+      onPanResponderMove: (_evt, gesture) => {
+        miniDraggedRef.current = true;
+        const b = floatBoundsRef.current;
+        const nextX = miniDragOriginRef.current.x + gesture.dx;
+        const nextY = Math.min(b.maxFloatY, Math.max(b.minFloatY, miniDragOriginRef.current.y + gesture.dy));
+        miniPosRef.current = { x: nextX, y: nextY };
+        miniX.setValue(nextX);
+        miniY.setValue(nextY);
+      },
+      onPanResponderRelease: (_evt, gesture) => {
+        const b = floatBoundsRef.current;
+        const rawX = miniDragOriginRef.current.x + gesture.dx;
+        const clampedY = Math.min(b.maxFloatY, Math.max(b.minFloatY, miniDragOriginRef.current.y + gesture.dy));
+        if (miniDockedRef.current) {
+          const dockedLeft = miniSideRef.current === 'left';
+          if ((dockedLeft && rawX > 44) || (!dockedLeft && rawX + b.dockWidth < b.winWidth - 44)) {
+            const side: 'left' | 'right' = rawX + b.dockWidth / 2 < b.winWidth / 2 ? 'left' : 'right';
+            const targetX = side === 'left' ? 14 : Math.max(14, b.winWidth - b.pillWidth - 14);
+            setMiniSide(side);
+            setMiniDocked(false);
+            animateMiniTo(targetX, clampedY);
+          } else {
+            const side: 'left' | 'right' = rawX + b.dockWidth / 2 < b.winWidth / 2 ? 'left' : 'right';
+            const targetX = side === 'left' ? 0 : Math.max(0, b.winWidth - b.dockWidth);
+            setMiniSide(side);
+            animateMiniTo(targetX, clampedY);
+          }
+        } else if (rawX < -b.pillWidth * 0.22) {
+          setMiniSide('left');
+          setMiniDocked(true);
+          animateMiniTo(0, clampedY);
+        } else if (rawX + b.pillWidth > b.winWidth + b.pillWidth * 0.22) {
+          setMiniSide('right');
+          setMiniDocked(true);
+          animateMiniTo(Math.max(0, b.winWidth - b.dockWidth), clampedY);
+        } else {
+          const side: 'left' | 'right' = rawX + b.pillWidth / 2 < b.winWidth / 2 ? 'left' : 'right';
+          const targetX = side === 'left' ? 14 : Math.max(14, b.winWidth - b.pillWidth - 14);
+          setMiniSide(side);
+          animateMiniTo(targetX, clampedY);
+        }
+        setTimeout(() => {
+          miniDraggedRef.current = false;
+        }, 120);
+      },
+      onPanResponderTerminate: () => {
+        const b = floatBoundsRef.current;
+        const clampedY = Math.min(b.maxFloatY, Math.max(b.minFloatY, miniPosRef.current.y));
+        const widthForState = miniDockedRef.current ? b.dockWidth : b.pillWidth;
+        const pad = miniDockedRef.current ? 0 : 14;
+        const side: 'left' | 'right' = miniPosRef.current.x + widthForState / 2 < b.winWidth / 2 ? 'left' : 'right';
+        const targetX = side === 'left' ? pad : Math.max(pad, b.winWidth - widthForState - pad);
+        setMiniSide(side);
+        animateMiniTo(targetX, clampedY);
+        setTimeout(() => {
+          miniDraggedRef.current = false;
+        }, 120);
+      },
+    }),
+  ).current;
+
+  useEffect(() => {
+    if (!minimized) return;
+    const x = Math.max(14, Math.round((winWidth - pillWidth) / 2));
+    const y = Math.min(maxFloatY, Math.max(minFloatY, insets.top + 66));
+    miniPosRef.current = { x, y };
+    miniX.setValue(x);
+    miniY.setValue(y);
+  }, [minimized, winWidth, pillWidth, minFloatY, maxFloatY, insets.top, miniX, miniY]);
 
   const rawSvgId = useId();
   const svgPrefix = `vcall-${rawSvgId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
@@ -394,6 +547,9 @@ export function VoiceCallModal({
     setErrorText('');
     setCaptionRole('user');
     setCaptionText(clean);
+    setUserCaptionText(clean);
+    setUserCaptionFinal(true);
+    setAssistantCaptionText('');
     awaitingReplyRef.current = true;
     sawTypingRef.current = false;
     setPhase('thinking');
@@ -404,6 +560,7 @@ export function VoiceCallModal({
   useEffect(() => {
     if (expandNonce > 0 && visible) {
       setMinimized(false);
+      setMiniDocked(false);
     }
   }, [expandNonce, visible]);
 
@@ -418,6 +575,7 @@ export function VoiceCallModal({
       officialConnectedRef.current = false;
       officialAutoReconnectRef.current = 0;
       setMinimized(false);
+      setMiniDocked(false);
       setElapsedSec(0);
       setOfficialConnected(false);
       setKeyboardOpen(false);
@@ -425,6 +583,9 @@ export function VoiceCallModal({
       setDictation(IDLE_DICTATION);
       setCaptionText('');
       setCaptionRole(null);
+      setUserCaptionText('');
+      setUserCaptionFinal(true);
+      setAssistantCaptionText('');
       setStatusHint('');
       setErrorText('');
       return;
@@ -435,6 +596,7 @@ export function VoiceCallModal({
     officialConnectedRef.current = false;
     officialAutoReconnectRef.current = 0;
     setMinimized(false);
+    setMiniDocked(false);
     const initialMode: CallVoiceMode = (canOfficialVoice || isOfficialCloudBot) ? 'official' : 'local';
     setVoiceMode(initialMode);
     voiceModeRef.current = initialMode;
@@ -448,6 +610,9 @@ export function VoiceCallModal({
     speakerRef.current = true;
     setCaptionText('');
     setCaptionRole(null);
+    setUserCaptionText('');
+    setUserCaptionFinal(true);
+    setAssistantCaptionText('');
     setStatusHint('');
     setErrorText('');
 
@@ -604,6 +769,8 @@ export function VoiceCallModal({
           return voiceCopy?.clickingCall() ?? t('正在发起 Muse 通话…');
         case 'joining_rtc':
           return t('正在建立 WebRTC 实时音频连接…');
+        case 'reconnecting':
+          return voiceCopy?.reconnecting() ?? t('网络波动，正在自动重连 Muse…');
         case 'loading_page':
         default:
           return voiceCopy?.loading() ?? t('正在加载 Muse 通话环境…');
@@ -616,10 +783,11 @@ export function VoiceCallModal({
       if (!active || !visibleRef.current || voiceModeRef.current !== 'official' || officialClosedByUserRef.current) {
         return false;
       }
-      if (!officialHadConnectedRef.current || officialAutoReconnectRef.current >= 1) {
+      if (!officialHadConnectedRef.current || officialAutoReconnectRef.current >= 3) {
         return false;
       }
       officialAutoReconnectRef.current += 1;
+      const delayMs = officialAutoReconnectRef.current === 1 ? 650 : officialAutoReconnectRef.current === 2 ? 1400 : 2400;
       officialConnectedRef.current = false;
       clearTimer(hintTimerRef);
       setStatusHint('');
@@ -631,7 +799,7 @@ export function VoiceCallModal({
       retryTimerRef.current = setTimeout(() => {
         if (!active || !visibleRef.current || voiceModeRef.current !== 'official' || officialClosedByUserRef.current) return;
         setOfficialRetryNonce(n => n + 1);
-      }, 650);
+      }, delayMs);
       return true;
     };
 
@@ -642,6 +810,7 @@ export function VoiceCallModal({
       phase?: 'listening' | 'thinking' | 'speaking';
       role?: string;
       text?: string;
+      isFinal?: boolean;
       code?: string;
       message?: string;
     }) => {
@@ -656,6 +825,7 @@ export function VoiceCallModal({
           setPhase('thinking');
         } else if (event.state === 'connected' || event.state === 'ready') {
           const justConnected = !officialConnectedRef.current;
+          const wasPreviouslyConnected = officialHadConnectedRef.current;
           officialConnectedRef.current = true;
           officialHadConnectedRef.current = true;
           officialAutoReconnectRef.current = 0;
@@ -669,7 +839,7 @@ export function VoiceCallModal({
             } else {
               void Haptics.selectionAsync?.().catch(() => undefined);
             }
-            flashStatusHint(t('通话已接通'));
+            flashStatusHint(wasPreviouslyConnected ? t('通话已恢复连接') : t('通话已接通'));
           }
         } else if (event.state === 'ended' && !officialClosedByUserRef.current) {
           officialConnectedRef.current = false;
@@ -692,8 +862,17 @@ export function VoiceCallModal({
         return;
       }
       if ((event.type === 'transcript' || event.type === 'caption') && event.text?.trim()) {
-        setCaptionRole(event.role === 'user' ? 'user' : 'assistant');
-        setCaptionText(event.text.trim());
+        const cleanTranscript = event.text.trim();
+        if (event.role === 'user') {
+          setCaptionRole('user');
+          setCaptionText(cleanTranscript);
+          setUserCaptionText(cleanTranscript);
+          setUserCaptionFinal(Boolean(event.isFinal));
+        } else {
+          setCaptionRole('assistant');
+          setCaptionText(cleanTranscript);
+          setAssistantCaptionText(cleanTranscript);
+        }
         return;
       }
       if (event.type === 'error') {
@@ -796,9 +975,12 @@ export function VoiceCallModal({
           autoRetryCountRef.current = 0;
         }
         if (next.transcript.trim()) {
+          const cleanSpeech = next.transcript.trim();
           autoRetryCountRef.current = 0;
           setCaptionRole('user');
-          setCaptionText(next.transcript.trim());
+          setCaptionText(cleanSpeech);
+          setUserCaptionText(cleanSpeech);
+          setUserCaptionFinal(false);
           clearTimer(silenceTimerRef);
           silenceTimerRef.current = setTimeout(() => {
             if (visibleRef.current && voiceModeRef.current === 'local' && phaseRef.current === 'listening') {
@@ -903,8 +1085,10 @@ export function VoiceCallModal({
           consumedCharsRef.current = 0;
           replyFinishedRef.current = false;
         }
+        const partialReply = newestAssistant.text.trim();
         setCaptionRole('assistant');
-        setCaptionText(newestAssistant.text.trim());
+        setCaptionText(partialReply);
+        setAssistantCaptionText(partialReply);
         if (voiceMode === 'local' && speakerRef.current) {
           const { sentences, nextConsumed } = extractSpeakableSentences(
             newestAssistant.text,
@@ -930,8 +1114,10 @@ export function VoiceCallModal({
         consumedCharsRef.current = 0;
       }
       replyFinishedRef.current = true;
+      const finalReply = newestAssistant.text.trim();
       setCaptionRole('assistant');
-      setCaptionText(newestAssistant.text.trim());
+      setCaptionText(finalReply);
+      setAssistantCaptionText(finalReply);
 
       if (!speakerRef.current || (voiceMode === 'official' && !isMuse)) {
         if (voiceMode === 'official' && provider.id === 'cue') {
@@ -1142,11 +1328,13 @@ export function VoiceCallModal({
 
   function handleMinimize() {
     void Haptics.selectionAsync?.().catch(() => undefined);
+    setMiniDocked(false);
     setMinimized(true);
   }
 
   function handleExpand() {
     void Haptics.selectionAsync?.().catch(() => undefined);
+    setMiniDocked(false);
     setMinimized(false);
   }
 
@@ -1154,6 +1342,7 @@ export function VoiceCallModal({
     void Haptics.selectionAsync?.().catch(() => undefined);
     officialClosedByUserRef.current = true;
     setMinimized(false);
+    setMiniDocked(false);
     clearTimer(silenceTimerRef);
     clearTimer(retryTimerRef);
     clearTimer(hintTimerRef);
@@ -1527,39 +1716,67 @@ export function VoiceCallModal({
                 </View>
               </View>
             ) : captionText ? (
-              <View style={styles.captionCard}>
-                <ScrollView
-                  style={styles.captionScroll}
-                  contentContainerStyle={styles.captionContent}
-                  showsVerticalScrollIndicator={false}
-                >
-                  {captionRole ? (
-                    <View style={styles.captionSpeakerBadge}>
-                      <View
-                        style={[
-                          styles.captionSpeakerDot,
-                          { backgroundColor: captionRole === 'user' ? '#34d399' : '#60a5fa' },
-                        ]}
-                      />
-                      <Text style={styles.captionSpeakerTag}>
-                        {captionRole === 'user' ? t('你') : thread.name}
+              captionRole === 'user' ? (
+                <View style={[styles.captionCard, styles.userCaptionCard]} testID="voice-user-caption">
+                  <View style={styles.userAccentBar} />
+                  <View style={styles.userCaptionBody}>
+                    <View style={styles.userCaptionHeader}>
+                      <View style={styles.userSpeakerPill}>
+                        <MicIcon size={11} color="#6ee7b7" />
+                        <Text style={styles.userSpeakerLabel}>{t('我')}</Text>
+                      </View>
+                      <View style={styles.userLiveBadge}>
+                        <VoiceWaveIcon size={11} color={userCaptionFinal ? '#6ee7b7' : '#34d399'} />
+                        <Text style={styles.userLiveText}>
+                          {userCaptionFinal ? t('已识别') : t('实时转写')}
+                        </Text>
+                      </View>
+                    </View>
+                    <ScrollView
+                      style={styles.captionScroll}
+                      contentContainerStyle={styles.userCaptionContent}
+                      showsVerticalScrollIndicator={false}
+                    >
+                      <Text style={styles.userCaptionText}>{userCaptionText || captionText}</Text>
+                    </ScrollView>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.transcriptStack}>
+                  {userCaptionText ? (
+                    <View style={styles.userQuoteChip} testID="voice-user-quote">
+                      <MicIcon size={11} color="#6ee7b7" />
+                      <Text style={styles.userQuoteText} numberOfLines={2}>
+                        {userCaptionText}
                       </Text>
                     </View>
                   ) : null}
-                  <Text style={styles.captionText}>{captionText}</Text>
-                </ScrollView>
-                {captionRole === 'assistant' && voiceMode === 'local' && phase !== 'speaking' && phase !== 'thinking' && speakerEnabled ? (
-                  <Pressable
-                    testID="voice-replay-btn"
-                    accessibilityRole="button"
-                    onPress={handleReplayReply}
-                    style={({ pressed }) => [styles.replayBtn, pressed && styles.pressed]}
-                  >
-                    <VolumeIcon size={12} color="#93c5fd" />
-                    <Text style={styles.replayBtnText}>{t('重新朗读')}</Text>
-                  </Pressable>
-                ) : null}
-              </View>
+                  <View style={[styles.captionCard, styles.assistantCaptionCard]} testID="voice-assistant-caption">
+                    <ScrollView
+                      style={styles.captionScroll}
+                      contentContainerStyle={styles.assistantCaptionContent}
+                      showsVerticalScrollIndicator={false}
+                    >
+                      <View style={styles.assistantCaptionHeader}>
+                        <View style={styles.captionSpeakerDotBlue} />
+                        <Text style={styles.captionSpeakerTag}>{thread.name}</Text>
+                      </View>
+                      <Text style={styles.captionText}>{assistantCaptionText || captionText}</Text>
+                    </ScrollView>
+                    {voiceMode === 'local' && phase !== 'speaking' && phase !== 'thinking' && speakerEnabled ? (
+                      <Pressable
+                        testID="voice-replay-btn"
+                        accessibilityRole="button"
+                        onPress={handleReplayReply}
+                        style={({ pressed }) => [styles.replayBtn, pressed && styles.pressed]}
+                      >
+                        <VolumeIcon size={12} color="#93c5fd" />
+                        <Text style={styles.replayBtnText}>{t('重新朗读')}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+              )
             ) : voiceMode === 'official' ? null : (
               <Text style={styles.captionHint}>
                 {t('直接说话即可自动发送，也可点右上角键盘打字交流，回复时轻点头像可打断。')}
@@ -1672,67 +1889,127 @@ export function VoiceCallModal({
       </KeyboardAvoidingView>
     </Modal>
     {visible && minimized ? (
-      <View
+      <Animated.View
         pointerEvents="box-none"
-        style={[styles.miniWrap, { top: Math.max(66, insets.top + 66) }]}
         testID="voice-minimized-bar"
+        {...miniPanResponder.panHandlers}
+        style={[
+          styles.miniFloatWrap,
+          {
+            width: miniDocked ? dockWidth : pillWidth,
+            transform: [{ translateX: miniX }, { translateY: miniY }],
+          },
+        ]}
       >
-        <View style={[styles.miniBar, { borderColor: miniBorderColor }]}>
-          <Pressable
-            testID="voice-expand-btn"
-            accessibilityRole="button"
-            accessibilityLabel={t('通话中 · 点击返回')}
-            onPress={handleExpand}
-            style={({ pressed }) => [styles.miniMainTap, pressed && styles.pressed]}
+        {miniDocked ? (
+          <View
+            testID="voice-docked-tab"
+            style={[
+              styles.miniDockedTab,
+              miniSide === 'left' ? styles.miniDockedLeft : styles.miniDockedRight,
+              { borderColor: miniBorderColor },
+            ]}
           >
-            <BotAvatar
-              shape={bot?.shape ?? 'cercle'}
-              color={accent}
-              provider={bot?.nativeBinding?.provider}
-              accountId={bot?.nativeBinding?.accountId}
-              avatarStyle={isMuse ? 'muse-live' : (bot?.avatarStyle || bot?.nativeBinding?.avatarStyle)}
-              surface="dark"
-              size={36}
-              animated
-              active={phase === 'thinking' || phase === 'speaking'}
-              reactionKey={avatarReactionKey}
-              ringColor="#141822"
-            />
-            <View style={styles.miniCopy}>
-              <View style={styles.miniTitleRow}>
-                <View style={[styles.liveDot, { backgroundColor: liveDotColor }]} />
-                <Text style={styles.miniTitle} numberOfLines={1}>{thread.name}</Text>
-                <Text style={styles.miniTimer}>{formatCallDuration(elapsedSec)}</Text>
+            <Pressable
+              testID="voice-undock-btn"
+              accessibilityRole="button"
+              accessibilityLabel={t('展开通话条')}
+              onPress={() => {
+                if (!miniDraggedRef.current) handleUndockFromSide();
+              }}
+              style={({ pressed }) => [styles.miniDockedPress, pressed && styles.pressed]}
+            >
+              <View style={styles.miniDockedAvatarWrap}>
+                <BotAvatar
+                  shape={bot?.shape ?? 'cercle'}
+                  color={accent}
+                  provider={bot?.nativeBinding?.provider}
+                  accountId={bot?.nativeBinding?.accountId}
+                  avatarStyle={isMuse ? 'muse-live' : (bot?.avatarStyle || bot?.nativeBinding?.avatarStyle)}
+                  surface="dark"
+                  size={30}
+                  animated
+                  active={phase === 'thinking' || phase === 'speaking'}
+                  reactionKey={avatarReactionKey}
+                  ringColor="#141822"
+                />
+                <View style={[styles.miniDockedDotBadge, { backgroundColor: liveDotColor }]} />
               </View>
-              <Text style={styles.miniSub} numberOfLines={1}>
-                {captionText || statusLabel || t('通话中 · 点击返回')}
-              </Text>
-            </View>
-          </Pressable>
-          <View style={styles.miniActions}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={muted ? t('取消静音') : t('静音')}
-              onPress={handleToggleMute}
-              style={({ pressed }) => [
-                styles.miniIconBtn,
-                muted && styles.miniMuteBtnOn,
-                pressed && styles.pressed,
-              ]}
-            >
-              <MicIcon size={16} color={muted ? '#fca5a5' : '#f9fafb'} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('挂断')}
-              onPress={handleHangUp}
-              style={({ pressed }) => [styles.miniHangUpBtn, pressed && styles.pressed]}
-            >
-              <HangUpIcon size={19} color="#ffffff" />
+              <Text style={styles.miniDockedTimer}>{formatCallDuration(elapsedSec)}</Text>
+              <View style={styles.miniDockedGrip} />
             </Pressable>
           </View>
-        </View>
-      </View>
+        ) : (
+          <View style={[styles.miniBar, { borderColor: miniBorderColor }]}>
+            <Pressable
+              testID="voice-expand-btn"
+              accessibilityRole="button"
+              accessibilityLabel={t('通话中 · 点击返回')}
+              onPress={() => {
+                if (!miniDraggedRef.current) handleExpand();
+              }}
+              style={({ pressed }) => [styles.miniMainTap, pressed && styles.pressed]}
+            >
+              <BotAvatar
+                shape={bot?.shape ?? 'cercle'}
+                color={accent}
+                provider={bot?.nativeBinding?.provider}
+                accountId={bot?.nativeBinding?.accountId}
+                avatarStyle={isMuse ? 'muse-live' : (bot?.avatarStyle || bot?.nativeBinding?.avatarStyle)}
+                surface="dark"
+                size={34}
+                animated
+                active={phase === 'thinking' || phase === 'speaking'}
+                reactionKey={avatarReactionKey}
+                ringColor="#141822"
+              />
+              <View style={styles.miniCopy}>
+                <View style={styles.miniTitleRow}>
+                  <View style={[styles.liveDot, { backgroundColor: liveDotColor }]} />
+                  <Text style={styles.miniTitle} numberOfLines={1}>{thread.name}</Text>
+                  <Text style={styles.miniTimer}>{formatCallDuration(elapsedSec)}</Text>
+                </View>
+                <Text style={styles.miniSub} numberOfLines={1}>
+                  {captionText || statusLabel || t('通话中 · 点击返回')}
+                </Text>
+              </View>
+            </Pressable>
+            <View style={styles.miniActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={muted ? t('取消静音') : t('静音')}
+                onPress={handleToggleMute}
+                style={({ pressed }) => [
+                  styles.miniIconBtn,
+                  muted && styles.miniMuteBtnOn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <MicIcon size={15} color={muted ? '#fca5a5' : '#f9fafb'} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('挂断')}
+                onPress={handleHangUp}
+                style={({ pressed }) => [styles.miniHangUpBtn, pressed && styles.pressed]}
+              >
+                <HangUpIcon size={18} color="#ffffff" />
+              </Pressable>
+              <Pressable
+                testID="voice-dock-side-btn"
+                accessibilityRole="button"
+                accessibilityLabel={t('收起到侧边')}
+                onPress={() => handleDockToSide()}
+                style={({ pressed }) => [styles.miniDockBtn, pressed && styles.pressed]}
+              >
+                <View style={miniSide === 'left' ? { transform: [{ rotate: '180deg' }] } : undefined}>
+                  <ChevronIcon size={12} color="#cbd5e1" />
+                </View>
+              </Pressable>
+            </View>
+          </View>
+        )}
+      </Animated.View>
     ) : null}
     </>
   );
@@ -1955,56 +2232,142 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(52,211,153,0.45)',
   },
   statusPillText: { color: '#f1f5f9', fontSize: 13, fontWeight: '600' },
+  transcriptStack: {
+    marginTop: 14,
+    width: '100%',
+    gap: 8,
+  },
+  userQuoteChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: 'rgba(16, 185, 129, 0.11)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.24)',
+    alignSelf: 'flex-end',
+    maxWidth: '92%',
+  },
+  userQuoteText: {
+    color: '#a7f3d0',
+    fontSize: 12.5,
+    lineHeight: 17.5,
+    flexShrink: 1,
+  },
   captionCard: {
-    marginTop: 16,
     width: '100%',
     maxHeight: 164,
-    borderRadius: 24,
+    borderRadius: 22,
     backgroundColor: 'rgba(255,255,255,0.065)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.14)',
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
     shadowColor: '#000000',
     shadowOpacity: 0.24,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
   },
-  captionScroll: {
-    width: '100%',
+  userCaptionCard: {
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingLeft: 0,
+    paddingVertical: 0,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(16, 185, 129, 0.13)',
+    borderColor: 'rgba(52, 211, 153, 0.34)',
   },
-  captionContent: {
-    paddingHorizontal: 4,
+  userAccentBar: {
+    width: 4,
+    backgroundColor: '#34d399',
+  },
+  userCaptionBody: {
+    flex: 1,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
+    gap: 7,
+  },
+  userCaptionHeader: {
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
-  captionSpeakerBadge: {
+  userSpeakerPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 9,
-    paddingVertical: 2.5,
+    paddingVertical: 3,
     borderRadius: 99,
-    backgroundColor: 'rgba(255,255,255,0.09)',
-    marginBottom: 7,
+    backgroundColor: 'rgba(16, 185, 129, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.36)',
   },
-  captionSpeakerDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+  userSpeakerLabel: {
+    color: '#6ee7b7',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  userLiveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  userLiveText: {
+    color: '#a7f3d0',
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  userCaptionContent: {
+    paddingBottom: 2,
+  },
+  userCaptionText: {
+    color: '#ecfdf5',
+    fontSize: 15.5,
+    lineHeight: 23,
+    fontWeight: '500',
+    letterSpacing: -0.1,
+    textAlign: 'left',
+  },
+  assistantCaptionCard: {
+    backgroundColor: 'rgba(56, 189, 248, 0.085)',
+    borderColor: 'rgba(96, 165, 250, 0.25)',
+    alignItems: 'flex-start',
+  },
+  assistantCaptionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 6,
+  },
+  assistantCaptionContent: {
+    alignItems: 'flex-start',
+    paddingBottom: 2,
+  },
+  captionScroll: {
+    width: '100%',
+  },
+  captionSpeakerDotBlue: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.5,
+    backgroundColor: '#60a5fa',
   },
   captionSpeakerTag: {
     color: '#cbd5e1',
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '700',
-    textAlign: 'center',
   },
   captionText: {
     color: '#f8fafc',
-    fontSize: 16,
-    lineHeight: 24,
+    fontSize: 15.5,
+    lineHeight: 23,
     letterSpacing: -0.15,
-    textAlign: 'center',
+    textAlign: 'left',
   },
   replayBtn: {
     marginTop: 10,
@@ -2172,33 +2535,91 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   hangUpLabel: { color: '#d1d5db', fontSize: 11.5, fontWeight: '600' },
-  miniWrap: {
+  miniFloatWrap: {
     position: 'absolute',
-    left: 14,
-    right: 14,
+    left: 0,
+    top: 0,
     zIndex: 50,
   },
   miniBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
+    gap: 8,
+    paddingVertical: 9,
+    paddingLeft: 12,
+    paddingRight: 10,
     borderRadius: 28,
     backgroundColor: 'rgba(13, 17, 28, 0.96)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.16)',
     shadowColor: '#000000',
-    shadowOpacity: 0.36,
+    shadowOpacity: 0.38,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 8 },
     elevation: 10,
+  },
+  miniDockedTab: {
+    backgroundColor: 'rgba(13, 17, 28, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.18)',
+    shadowColor: '#000000',
+    shadowOpacity: 0.36,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 10,
+    overflow: 'hidden',
+  },
+  miniDockedLeft: {
+    borderTopRightRadius: 22,
+    borderBottomRightRadius: 22,
+    borderTopLeftRadius: 0,
+    borderBottomLeftRadius: 0,
+    borderLeftWidth: 0,
+  },
+  miniDockedRight: {
+    borderTopLeftRadius: 22,
+    borderBottomLeftRadius: 22,
+    borderTopRightRadius: 0,
+    borderBottomRightRadius: 0,
+    borderRightWidth: 0,
+  },
+  miniDockedPress: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  miniDockedAvatarWrap: {
+    position: 'relative',
+  },
+  miniDockedDotBadge: {
+    position: 'absolute',
+    right: -1,
+    bottom: -1,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    borderWidth: 1.5,
+    borderColor: '#0d111c',
+  },
+  miniDockedTimer: {
+    color: '#34d399',
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  miniDockedGrip: {
+    width: 18,
+    height: 3,
+    borderRadius: 1.5,
+    backgroundColor: 'rgba(255,255,255,0.28)',
   },
   miniMainTap: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 9,
     minWidth: 0,
   },
   miniCopy: {
@@ -2230,13 +2651,13 @@ const styles = StyleSheet.create({
   miniActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     flexShrink: 0,
   },
   miniIconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2247,12 +2668,20 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(248, 113, 113, 0.45)',
   },
   miniHangUpBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: '#ef3340',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  miniDockBtn: {
+    width: 26,
+    height: 34,
+    borderRadius: 13,
+    backgroundColor: 'rgba(255,255,255,0.08)',
     alignItems: 'center',
     justifyContent: 'center',
   },

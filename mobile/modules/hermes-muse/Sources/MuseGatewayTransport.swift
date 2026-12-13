@@ -240,8 +240,10 @@ actor MuseAsyncGate {
 
 actor MuseGatewayPool {
   private var gateways: [String: MusePersistentGateway] = [:]
+  private var lastUsedAccountId: String?
 
   func gateway(for accountId: String) -> MusePersistentGateway {
+    lastUsedAccountId = accountId
     if let existing = gateways[accountId] { return existing }
     let created = MusePersistentGateway()
     gateways[accountId] = created
@@ -249,12 +251,16 @@ actor MuseGatewayPool {
   }
 
   func reset(accountId: String) async {
+    if lastUsedAccountId == accountId {
+      lastUsedAccountId = nil
+    }
     if let gw = gateways.removeValue(forKey: accountId) {
       await gw.disconnect(reason: "reset")
     }
   }
 
   func resetAll() async {
+    lastUsedAccountId = nil
     let all = Array(gateways.values)
     gateways.removeAll()
     for gw in all {
@@ -263,10 +269,26 @@ actor MuseGatewayPool {
   }
 
   func probeAllOnForeground() async {
-    let all = Array(gateways.values)
+    var ordered: [MusePersistentGateway] = []
+    if let priorityId = lastUsedAccountId, let priorityGw = gateways[priorityId] {
+      ordered.append(priorityGw)
+      let rest = gateways.filter { $0.key != priorityId }.map(\.value).shuffled()
+      ordered.append(contentsOf: rest)
+    } else {
+      ordered = Array(gateways.values).shuffled()
+    }
+    guard !ordered.isEmpty else { return }
     await withTaskGroup(of: Void.self) { group in
-      for gw in all {
-        group.addTask { await gw.probeOnForeground() }
+      for (index, gw) in ordered.enumerated() {
+        group.addTask {
+          if index > 0 {
+            let jitterNs = UInt64.random(in: 120_000_000...480_000_000)
+            let delayNs = UInt64(index) * 550_000_000 + jitterNs
+            try? await Task.sleep(nanoseconds: delayNs)
+          }
+          guard !Task.isCancelled else { return }
+          await gw.probeOnForeground()
+        }
       }
     }
   }
@@ -427,6 +449,7 @@ actor MusePersistentGateway {
   private func ensureConnected(
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     forceRefresh: Bool,
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws {
@@ -464,7 +487,7 @@ actor MusePersistentGateway {
       }
     }
     let task = Task<Void, Error> {
-      try await self.performConnect(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
+      try await self.performConnect(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
     }
     connectTask = task
     connectStartedAt = Date()
@@ -492,6 +515,7 @@ actor MusePersistentGateway {
   private func performConnect(
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     forceRefresh: Bool,
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws {
@@ -517,7 +541,7 @@ actor MusePersistentGateway {
     var request = URLRequest(url: requestUrl)
     request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
     request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-    request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+    request.setValue(acceptLanguage, forHTTPHeaderField: "Accept-Language")
     if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
     connectStage = "建立 WebSocket 连接"
     let configuration = URLSessionConfiguration.ephemeral
@@ -1056,6 +1080,7 @@ actor MusePersistentGateway {
   func openBidirectionalStream(
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     path: String,
     method: String,
     serviceType: UInt64 = 0,
@@ -1067,9 +1092,9 @@ actor MusePersistentGateway {
     onClosed: @escaping @Sendable (Error?) -> Void
   ) async throws -> UInt64 {
     if forceRefresh {
-      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: true, fetchTicket: fetchTicket)
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: true, fetchTicket: fetchTicket)
     } else {
-      try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, fetchTicket: fetchTicket, onWake: onWake)
+      try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, fetchTicket: fetchTicket, onWake: onWake)
     }
     final class StreamIdBox: @unchecked Sendable {
       var value: UInt64 = 0
@@ -1113,6 +1138,7 @@ actor MusePersistentGateway {
   func unaryRequestRaw(
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     path: String,
     method: String,
     body: String,
@@ -1121,7 +1147,7 @@ actor MusePersistentGateway {
     forceRefresh: Bool,
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws -> (status: Int, data: Data) {
-    try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
+    try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
     return try await executeStreamOnActiveSocket(
       path: path,
       method: method,
@@ -1139,6 +1165,7 @@ actor MusePersistentGateway {
   func unaryRequest(
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     path: String,
     method: String,
     body: String,
@@ -1148,7 +1175,7 @@ actor MusePersistentGateway {
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket,
     onLine: (@Sendable (String) -> Void)?
   ) async throws -> (status: Int, body: String) {
-    try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
+    try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
     let result = try await executeStreamOnActiveSocket(
       path: path,
       method: method,
@@ -1167,11 +1194,12 @@ actor MusePersistentGateway {
   private func connectWithAutoRefresh(
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket,
     onWake: @escaping @Sendable (String?) async -> Void
   ) async throws {
     do {
-      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: false, fetchTicket: fetchTicket)
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: false, fetchTicket: fetchTicket)
     } catch {
       let nsError = error as NSError
       let handshakeRejected = (nsError.userInfo["museHandshakeRejected"] as? Bool) == true
@@ -1182,13 +1210,14 @@ actor MusePersistentGateway {
         await onWake(activeVmId)
         try? await Task.sleep(nanoseconds: 800_000_000)
       }
-      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, forceRefresh: true, fetchTicket: fetchTicket)
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: true, fetchTicket: fetchTicket)
     }
   }
 
   func streamRequest(
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     path: String,
     method: String,
     body: String,
@@ -1197,7 +1226,7 @@ actor MusePersistentGateway {
     onWake: @escaping @Sendable (String?) async -> Void,
     onLine: @escaping @Sendable (String) -> Void
   ) async throws -> (status: Int, body: String) {
-    try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, fetchTicket: fetchTicket, onWake: onWake)
+    try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, fetchTicket: fetchTicket, onWake: onWake)
     let result = try await executeStreamOnActiveSocket(
       path: path,
       method: method,
@@ -1216,6 +1245,7 @@ actor MusePersistentGateway {
     id: String,
     socketUrl: URL,
     userAgent: String,
+    acceptLanguage: String = "en-US,en;q=0.9",
     path: String,
     body: String,
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket,
@@ -1223,7 +1253,7 @@ actor MusePersistentGateway {
     onSubscribed: @escaping @Sendable () -> Void,
     onLine: @escaping @Sendable (String) -> Void
   ) async throws {
-    try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, fetchTicket: fetchTicket, onWake: onWake)
+    try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, fetchTicket: fetchTicket, onWake: onWake)
     connectStage = "订阅实时消息通道"
     _ = try await executeStreamOnActiveSocket(
       path: path,

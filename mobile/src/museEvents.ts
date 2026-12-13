@@ -123,7 +123,19 @@ export function museEventUserMessageId(value: Record<string, any>): string {
 export function museEventMessageId(value: Record<string, any>): string {
   const row = museEventPayload(value);
   const context = nestedObject(row.chat_context);
-  return String(row.message_id || row.messageId || row.id || context.message_id || context.messageId || context.id || '');
+  return String(
+    row.message_id ||
+    row.messageId ||
+    row.host_message_id ||
+    row.hostMessageId ||
+    row.id ||
+    context.message_id ||
+    context.messageId ||
+    context.host_message_id ||
+    context.hostMessageId ||
+    context.id ||
+    '',
+  );
 }
 
 /** Extract Unix epoch milliseconds from a Muse history/gateway event when present. */
@@ -132,14 +144,18 @@ export function museEventTimestampMs(value: Record<string, any>): number | undef
   const candidates = [
     value.ts_ms,
     value.timestamp_ms,
+    value.occurred_at_ms,
     row.ts_ms,
     row.timestamp_ms,
+    row.occurred_at_ms,
     row.created_at_ms,
     row.createdAtMs,
     row.timestamp,
+    row.occurred_at,
     row.created_at,
     row.createdAt,
     value.timestamp,
+    value.occurred_at,
     value.created_at,
   ];
   for (const raw of candidates) {
@@ -172,7 +188,27 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
   existing: T[],
   historyPrefix: 'muse-history:' | 'cue-history:',
 ): T[] {
-  const live = existing.filter(row => !row.id.startsWith(historyPrefix));
+  const allHistoryIds = new Set(history.map(row => row.id));
+  const allHistoryAssistantNorms = new Set(
+    history.filter(row => row.from !== 'user').map(row => normalizeNativeCompareText(row.text)).filter(Boolean),
+  );
+  const maxHistoryCreatedAt = history.reduce(
+    (max, row) => (typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) && row.createdAt > max ? row.createdAt : max),
+    0,
+  );
+  let lastSyncedHistoryIdxInExisting = -1;
+  for (let i = existing.length - 1; i >= 0; i -= 1) {
+    const row = existing[i];
+    if (!row.id.startsWith(historyPrefix)) continue;
+    const norm = normalizeNativeCompareText(row.text);
+    if (allHistoryIds.has(row.id) || (row.from !== 'user' && norm && allHistoryAssistantNorms.has(norm))) {
+      lastSyncedHistoryIdxInExisting = i;
+      break;
+    }
+  }
+  const liveEntries = existing
+    .map((row, origIdx) => ({ row, origIdx }))
+    .filter(({ row }) => !row.id.startsWith(historyPrefix));
   let lastHistoryUserIdx = -1;
   for (let i = history.length - 1; i >= 0; i -= 1) {
     if (history[i].from === 'user') {
@@ -205,10 +241,11 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
     );
 
   const remainingLive: T[] = [];
-  if (live.length) {
+  if (liveEntries.length) {
     // Build multiset counts from cloud history so repeated identical prompts
     // only deduplicate as many times as history contains them.
     const counts = new Map<string, number>();
+    const assistantCounts = new Map<string, number>();
     let lastHistoryAssistantCreatedAt = 0;
     for (const row of history) {
       if (row.from !== 'user' && !row.failed && !row.notice && typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)) {
@@ -218,19 +255,22 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
       if (!norm) continue;
       const key = `${row.from}::${norm}`;
       counts.set(key, (counts.get(key) || 0) + 1);
+      if (row.from !== 'user') {
+        assistantCounts.set(norm, (assistantCounts.get(norm) || 0) + 1);
+      }
     }
     let lastLiveSuccessIdx = -1;
     let lastFailedIdx = -1;
-    for (let i = 0; i < live.length; i += 1) {
-      const item = live[i];
+    for (let i = 0; i < liveEntries.length; i += 1) {
+      const item = liveEntries[i].row;
       if (item.failed) lastFailedIdx = i;
       else if (item.from !== 'user' && !item.notice && normalizeNativeCompareText(item.text).length > 0) {
         lastLiveSuccessIdx = i;
       }
     }
     let seenUnsyncedUserTurn = false;
-    for (let i = 0; i < live.length; i += 1) {
-      const row = live[i];
+    for (let i = 0; i < liveEntries.length; i += 1) {
+      const { row, origIdx } = liveEntries[i];
       if (row.notice) {
         remainingLive.push(row);
         continue;
@@ -251,6 +291,17 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
         remainingLive.push(row);
         continue;
       }
+      if (history.length > 0 && origIdx < lastSyncedHistoryIdxInExisting) {
+        continue;
+      }
+      if (
+        maxHistoryCreatedAt > 0 &&
+        typeof row.createdAt === 'number' &&
+        Number.isFinite(row.createdAt) &&
+        row.createdAt < maxHistoryCreatedAt
+      ) {
+        continue;
+      }
       const norm = normalizeNativeCompareText(row.text);
       if (row.from === 'user') {
         const key = `${row.from}::${norm}`;
@@ -268,6 +319,12 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
         const available = counts.get(key) || 0;
         if (available > 0) {
           counts.set(key, available - 1);
+          if (norm) assistantCounts.set(norm, Math.max(0, (assistantCounts.get(norm) || 0) - 1));
+          continue;
+        }
+        const availAssistant = norm ? (assistantCounts.get(norm) || 0) : 0;
+        if (availAssistant > 0) {
+          assistantCounts.set(norm, availAssistant - 1);
           continue;
         }
         if (norm) {
@@ -293,36 +350,58 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
 
   const preservedSyncedTrailing: T[] = [];
   if (existingTrailingHistory.length > 0) {
-    const maxHistoryCreatedAt = history.reduce(
-      (max, row) => (typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) && row.createdAt > max ? row.createdAt : max),
-      0,
-    );
     const maxExistingTrailingCreatedAt = existingTrailingHistory.reduce(
       (max, row) => (typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) && row.createdAt > max ? row.createdAt : max),
       0,
     );
+    const historyClearlyNewer =
+      maxHistoryCreatedAt > 0 &&
+      maxExistingTrailingCreatedAt > 0 &&
+      maxExistingTrailingCreatedAt <= maxHistoryCreatedAt;
     const lastExistingUserText = lastExistingUserIdx >= 0 ? normalizeNativeCompareText(existing[lastExistingUserIdx].text) : '';
     const lastHistoryUserText = lastHistoryUserIdx >= 0 ? normalizeNativeCompareText(history[lastHistoryUserIdx].text) : '';
     const endsOnMatchingUser =
       history.length > 0 &&
       history[history.length - 1].from === 'user' &&
       (!lastExistingUserText || !lastHistoryUserText || lastExistingUserText === lastHistoryUserText);
-    const hasUnsyncedUserTurnMismatch = Boolean(lastExistingUserText && lastHistoryUserText && lastExistingUserText !== lastHistoryUserText);
-    const hasMissingTimestampSnapshotLag = maxHistoryCreatedAt === 0 && existing.length > history.length;
-    const isLagging =
-      history.length === 0 ||
-      endsOnMatchingUser ||
-      (maxExistingTrailingCreatedAt > 0 && maxHistoryCreatedAt > 0 && maxExistingTrailingCreatedAt > maxHistoryCreatedAt) ||
-      hasUnsyncedUserTurnMismatch ||
-      hasMissingTimestampSnapshotLag;
+    const lastHistoryRow = history.length > 0 ? history[history.length - 1] : undefined;
+    const lastHistoryIdxInExisting = lastHistoryRow
+      ? existing.findIndex(
+          r =>
+            r.id === lastHistoryRow.id ||
+            (r.from === lastHistoryRow.from &&
+              normalizeNativeCompareText(r.text) === normalizeNativeCompareText(lastHistoryRow.text)),
+        )
+      : -1;
+    const existingTrailingStartIdx = lastExistingUserIdx + 1;
+    const existingStrictlyAheadOfHistory = Boolean(
+      lastHistoryRow &&
+      lastHistoryIdxInExisting >= 0 &&
+      lastHistoryIdxInExisting < existingTrailingStartIdx &&
+      (!lastExistingUserText || !history.some(h => h.from === 'user' && normalizeNativeCompareText(h.text) === lastExistingUserText)),
+    );
+    const isLagging = historyClearlyNewer
+      ? false
+      : history.length === 0 ||
+        endsOnMatchingUser ||
+        (maxExistingTrailingCreatedAt > 0 && maxHistoryCreatedAt > 0 && maxExistingTrailingCreatedAt > maxHistoryCreatedAt) ||
+        existingStrictlyAheadOfHistory;
     if (isLagging) {
-      const trailingHistoryIds = new Set(trailingHistory.map(row => row.id));
       const existingLiveIds = new Set(remainingLive.map(row => row.id));
       const existingLiveTexts = new Set(remainingLive.map(row => normalizeNativeCompareText(row.text)).filter(Boolean));
       for (const row of existingTrailingHistory) {
         const norm = normalizeNativeCompareText(row.text);
-        if (trailingHistoryIds.has(row.id) || trailingAssistantTexts.includes(norm)) continue;
+        if (allHistoryIds.has(row.id) || (norm && allHistoryAssistantNorms.has(norm))) continue;
         if (existingLiveIds.has(row.id) || (norm && existingLiveTexts.has(norm))) continue;
+        if (
+          maxHistoryCreatedAt > 0 &&
+          typeof row.createdAt === 'number' &&
+          Number.isFinite(row.createdAt) &&
+          row.createdAt > 0 &&
+          row.createdAt < maxHistoryCreatedAt
+        ) {
+          continue;
+        }
         preservedSyncedTrailing.push(row);
       }
     }
@@ -356,12 +435,17 @@ export function museEventText(name: string, payload: Record<string, any>): strin
 }
 
 const IMAGE_NAME_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp)$/i;
+const AUDIO_NAME_RE = /\.(mp3|m4a|wav|ogg|flac|aac|opus)$/i;
 const ARTIFACT_NAME_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|md|markdown|json|svg)$/i;
-const ARTIFACT_PART_TYPES = new Set(['image', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
+const ARTIFACT_PART_TYPES = new Set(['image', 'audio', 'voice', 'voice_note', 'podcast', 'media', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
+const MUSE_LOCAL_MEDIA_RE = /^(?:sandbox:\/\/|\/?(?:workspace|home|tmp|Users)\/|\/(?:fs|media)\/raw\/|\/api\/session\/fileserver-read\?)/i;
 
 function inferArtifactKind(rawType: string, name: string, mimeType?: string): MessageArtifact['kind'] {
   const cleanMime = String(mimeType || '').toLowerCase();
   if (rawType === 'image' || cleanMime.startsWith('image/') || IMAGE_NAME_RE.test(name)) return 'image';
+  if (rawType === 'audio' || rawType === 'voice' || rawType === 'voice_note' || rawType === 'podcast' || cleanMime.startsWith('audio/') || AUDIO_NAME_RE.test(name)) {
+    return 'audio';
+  }
   if (rawType === 'widget' || rawType === 'hatch_widget') return 'widget';
   if (rawType === 'artifact' || rawType === 'sandbox_file' || rawType === 'output_file' || ARTIFACT_NAME_RE.test(name)) {
     return 'artifact';
@@ -369,52 +453,123 @@ function inferArtifactKind(rawType: string, name: string, mimeType?: string): Me
   return 'file';
 }
 
-function artifactFromRecord(raw: unknown, indexHint: number): MessageArtifact | null {
+function parseDurationSeconds(row: Record<string, any>, nested: Record<string, any>): number | undefined {
+  const rawSec = nested.duration_secs ?? nested.durationSecs ?? nested.duration_sec ?? nested.durationSec ?? nested.duration ?? row.duration_secs ?? row.durationSecs ?? row.duration_sec ?? row.durationSec ?? row.duration;
+  const sec = typeof rawSec === 'number' ? rawSec : Number(rawSec);
+  if (Number.isFinite(sec) && sec > 0) return sec;
+  const rawMs = nested.duration_ms ?? nested.durationMs ?? row.duration_ms ?? row.durationMs;
+  const ms = typeof rawMs === 'number' ? rawMs : Number(rawMs);
+  if (Number.isFinite(ms) && ms > 0) return ms / 1000;
+  return undefined;
+}
+
+function artifactFromRecord(raw: unknown, indexHint: number, typeHint = ''): MessageArtifact | null {
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    if (!clean) return null;
+    const baseName = clean.split('?')[0].split('/').pop() || (typeHint === 'image' ? `image-${indexHint + 1}.png` : `media-${indexHint + 1}`);
+    const inferred = inferArtifactKind(typeHint, baseName);
+    const isLocalPath = MUSE_LOCAL_MEDIA_RE.test(clean);
+    return {
+      id: `${typeHint || inferred}:${clean}:${indexHint}`,
+      name: baseName,
+      ...(isLocalPath || !/^https?:\/\//i.test(clean) ? { path: clean } : { url: clean }),
+      kind: typeHint === 'image' || typeHint === 'audio' ? typeHint : inferred,
+    };
+  }
   if (!raw || typeof raw !== 'object') return null;
   const row = raw as Record<string, any>;
-  const nested = (row.artifact && typeof row.artifact === 'object' ? row.artifact : row.file && typeof row.file === 'object' ? row.file : row) as Record<string, any>;
-  const rawType = String(row.type || nested.type || '').trim().toLowerCase();
-  const path = String(
-    nested.path || nested.file_path || nested.filePath || row.path || row.file_path || row.filePath || '',
+  const outerKind = String(row.kind || row.type || '').trim().toLowerCase();
+  if (outerKind === 'citation' && !row.media && !row.audio && !row.image) return null;
+  const nested = (
+    row.media && typeof row.media === 'object' ? row.media
+      : row.artifact && typeof row.artifact === 'object' ? row.artifact
+        : row.file && typeof row.file === 'object' ? row.file
+          : row
+  ) as Record<string, any>;
+  const rawType = String(row.type || row.kind || nested.type || nested.kind || typeHint || '').trim().toLowerCase();
+  const rawPath = String(
+    nested.path || nested.file_path || nested.filePath || nested.relativePath || nested.relative_path ||
+    row.path || row.file_path || row.filePath || row.relativePath || row.relative_path || '',
   ).trim();
-  const url = String(
-    nested.url || nested.preview_url || nested.previewUrl || nested.image_url || nested.imageUrl || row.url || '',
+  const rawUrl = String(
+    nested.url || nested.preview_url || nested.previewUrl || nested.image_url || nested.imageUrl || nested.audio_url || nested.audioUrl || row.url || '',
   ).trim();
+  const path = rawPath || (MUSE_LOCAL_MEDIA_RE.test(rawUrl) ? rawUrl : '');
+  const url = rawUrl && rawUrl !== path ? rawUrl : (!path && rawUrl ? rawUrl : '');
   const dataBase64 = String(nested.data_base64 || nested.dataBase64 || row.data_base64 || row.dataBase64 || '').trim();
   const mimeType = String(nested.mime_type || nested.mimeType || row.mime_type || row.mimeType || '').trim();
   const rawName = String(
-    nested.filename || nested.name || nested.title || nested.label || row.filename || row.name || row.title || (path ? path.split('/').pop() : ''),
+    nested.filename || nested.fileName || nested.name || nested.title || nested.label ||
+    row.filename || row.fileName || row.name || row.title || row.caption ||
+    (path ? path.split('?')[0].split('/').pop() : ''),
   ).trim();
   const name = rawName || (url ? url.split('?')[0].split('/').pop() || 'artifact' : '');
-  const looksLikeArtifact = ARTIFACT_PART_TYPES.has(rawType) || Boolean(path || dataBase64 || nested.artifact_id || nested.artifactId);
+  const looksLikeArtifact = ARTIFACT_PART_TYPES.has(rawType) || Boolean(path || dataBase64 || nested.artifact_id || nested.artifactId || row.imageId || row.image_id);
   if (!looksLikeArtifact || (!name && !path && !url)) return null;
   const sizeVal = Number(nested.size_bytes ?? nested.sizeBytes ?? nested.size ?? row.size_bytes ?? row.size);
-  const id = String(nested.id || nested.artifact_id || nested.artifactId || row.id || path || url || `${name}:${indexHint}`);
-  const finalName = name || path.split('/').pop() || 'artifact';
+  const id = String(nested.id || nested.artifact_id || nested.artifactId || nested.imageId || row.id || row.imageId || path || url || `${name}:${indexHint}`);
+  const finalName = name || path.split('?')[0].split('/').pop() || 'artifact';
+  const kind = inferArtifactKind(rawType, finalName, mimeType);
+  const durationSec = parseDurationSeconds(row, nested);
+  const isVoiceNote = rawType === 'voice' || rawType === 'voice_note';
   return {
     id,
-    name: finalName,
+    name: isVoiceNote && (!rawName || rawName === 'artifact') ? '语音消息' : finalName,
     ...(path ? { path } : {}),
-    kind: inferArtifactKind(rawType, finalName, mimeType),
+    kind,
     ...(mimeType ? { mimeType } : {}),
     ...(Number.isFinite(sizeVal) && sizeVal > 0 ? { sizeBytes: sizeVal } : {}),
     ...(url ? { url } : {}),
     ...(dataBase64 ? { dataBase64 } : {}),
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(isVoiceNote ? { isVoiceNote: true } : {}),
   };
+}
+
+export function mergeMessageArtifacts(prev?: MessageArtifact[], incoming?: MessageArtifact[]): MessageArtifact[] | undefined {
+  const combined = [...(prev || []), ...(incoming || [])];
+  if (!combined.length) return undefined;
+  const dedup = new Map<string, MessageArtifact>();
+  for (const item of combined) {
+    const key = (item.widgetId && item.optionIndex !== undefined
+      ? `widget:${item.widgetId}:${item.optionIndex}`
+      : (item.path || item.url || item.id || item.name)
+    ).toLowerCase();
+    const existing = dedup.get(key);
+    if (!existing) {
+      dedup.set(key, item);
+    } else {
+      dedup.set(key, {
+        ...existing,
+        ...item,
+        path: item.path || existing.path,
+        url: item.url || existing.url,
+        dataBase64: item.dataBase64 || existing.dataBase64,
+        sizeBytes: item.sizeBytes ?? existing.sizeBytes,
+        mimeType: item.mimeType || existing.mimeType,
+        durationSec: item.durationSec ?? existing.durationSec,
+        isVoiceNote: item.isVoiceNote ?? existing.isVoiceNote,
+        selected: item.selected !== undefined ? item.selected : existing.selected,
+      });
+    }
+  }
+  return Array.from(dedup.values());
 }
 
 export function museEventArtifacts(value: Record<string, any>): MessageArtifact[] {
   const payload = museEventPayload(value);
   const message = payload.message && typeof payload.message === 'object' ? payload.message as Record<string, any> : {};
   const transcript = payload.transcript && typeof payload.transcript === 'object' ? payload.transcript as Record<string, any> : {};
+  const defaultHostMessageId = museEventMessageId(value) || undefined;
   const found: MessageArtifact[] = [];
   const push = (item: MessageArtifact | null) => {
     if (item) found.push(item);
   };
 
-  const inspectParts = (parts: unknown) => {
+  const inspectParts = (parts: unknown, typeHint = '') => {
     if (!Array.isArray(parts)) return;
-    parts.forEach((part, idx) => push(artifactFromRecord(part, idx)));
+    parts.forEach((part, idx) => push(artifactFromRecord(part, idx, typeHint)));
   };
 
   if (Array.isArray(transcript.messages)) {
@@ -423,6 +578,10 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         inspectParts(msg.content);
         inspectParts(msg.artifacts);
         inspectParts(msg.files);
+        inspectParts(msg.images, 'image');
+        inspectParts(msg.resources);
+        inspectParts(msg.attachments);
+        inspectParts(msg.media);
       }
     }
   }
@@ -435,14 +594,83 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
   inspectParts(message.files);
   inspectParts(payload.attachments);
   inspectParts(message.attachments);
+  inspectParts(payload.images, 'image');
+  inspectParts(message.images, 'image');
+  inspectParts(payload.resources);
+  inspectParts(message.resources);
+  inspectParts(payload.media);
+  inspectParts(message.media);
 
   if (payload.tool_result && typeof payload.tool_result === 'object') {
     push(artifactFromRecord(payload.tool_result, found.length));
     inspectParts(payload.tool_result.files);
     inspectParts(payload.tool_result.artifacts);
+    inspectParts(payload.tool_result.images, 'image');
   }
   push(artifactFromRecord(payload.artifact, found.length));
   push(artifactFromRecord(payload.sandbox_file, found.length));
+
+  const presRow = nestedObject(payload.presentation);
+  const presMsg = nestedObject(message.presentation);
+  const presVal = nestedObject(value.presentation);
+  const widgetCandidates: unknown[] = [
+    ...(Array.isArray(payload.widgets) ? payload.widgets : []),
+    ...(Array.isArray(presRow.widgets) ? presRow.widgets : []),
+    ...(Array.isArray(message.widgets) ? message.widgets : []),
+    ...(Array.isArray(presMsg.widgets) ? presMsg.widgets : []),
+    ...(Array.isArray(value.widgets) ? value.widgets : []),
+    ...(Array.isArray(presVal.widgets) ? presVal.widgets : []),
+  ];
+  const topKind = String(payload.kind || value.kind || '').trim().toLowerCase();
+  if (topKind === 'image_options' || (payload.data && Array.isArray((payload.data as any).images))) {
+    widgetCandidates.push(payload);
+  }
+  const seenWidgetIds = new Set<string>();
+  for (let wIdx = 0; wIdx < widgetCandidates.length; wIdx += 1) {
+    const widget = widgetCandidates[wIdx];
+    if (!widget || typeof widget !== 'object') continue;
+    const w = widget as Record<string, any>;
+    const kind = String(w.kind || w.type || '').trim().toLowerCase();
+    const data = nestedObject(w.data || w);
+    const images = Array.isArray(data.images) ? data.images : [];
+    if (kind !== 'image_options' && !images.length) continue;
+    const widgetId = String(w.widgetId || w.widget_id || w.id || `img-widget-${wIdx}`).trim();
+    if (seenWidgetIds.has(widgetId)) continue;
+    seenWidgetIds.add(widgetId);
+    const hostMsgId = String(w.host_message_id || w.hostMessageId || payload.host_message_id || payload.hostMessageId || defaultHostMessageId || '').trim() || undefined;
+    const stateObj = nestedObject(w.state);
+    const stateData = nestedObject(stateObj.data);
+    const rawSelected = Array.isArray(stateData.selectedIndices)
+      ? stateData.selectedIndices
+      : Array.isArray(stateObj.selectedIndices)
+        ? stateObj.selectedIndices
+        : [];
+    const selectedSet = new Set(rawSelected.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n)));
+    images.forEach((img: any, imgIdx: number) => {
+      if (!img) return;
+      const rec = typeof img === 'string' ? { path: img } : (img as Record<string, any>);
+      const rawImgPath = String(rec.path || rec.filePath || rec.file_path || '').trim();
+      const rawImgUrl = String(rec.url || rec.image_url || rec.imageUrl || '').trim();
+      const path = rawImgPath || (MUSE_LOCAL_MEDIA_RE.test(rawImgUrl) ? rawImgUrl : '');
+      const url = rawImgUrl && rawImgUrl !== path ? rawImgUrl : (!path && rawImgUrl ? rawImgUrl : '');
+      if (!path && !url) return;
+      const imageId = String(rec.imageId || rec.image_id || '').trim() || undefined;
+      const name = String(rec.label || rec.title || rec.name || (path || url).split('?')[0].split('/').pop() || `option-${imgIdx + 1}.png`).trim();
+      found.push({
+        id: `${widgetId}:${imageId || imgIdx}`,
+        name,
+        ...(path ? { path } : {}),
+        ...(url ? { url } : {}),
+        kind: 'image',
+        widgetId,
+        ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+        ...(imageId ? { imageId } : {}),
+        optionIndex: imgIdx,
+        selected: selectedSet.has(imgIdx),
+        multiSelect: Boolean(data.multiSelect ?? data.multi_select),
+      });
+    });
+  }
 
   const rawTextCandidates = [
     payload.display_text,
@@ -453,55 +681,60 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     ...(Array.isArray(message.content) ? message.content.map((p: any) => p?.text || p?.markdown || '') : []),
   ];
   const widgetRe = /\[\[hatch_widget:([^\]]+)\]\]/g;
+  const mdMediaRe = /(!?)\[([^\]]*)\]\(([^)\s]+)\)/g;
   for (const raw of rawTextCandidates) {
-    if (typeof raw !== 'string' || !raw.includes('[[hatch_widget:')) continue;
-    let m: RegExpExecArray | null;
-    while ((m = widgetRe.exec(raw)) !== null) {
-      const inner = m[1].trim();
-      let parsedName = '';
-      let parsedPath = '';
-      let parsedId = '';
-      if (inner.startsWith('{')) {
-        try {
-          const obj = JSON.parse(inner) as Record<string, unknown>;
-          parsedName = String(obj.filename || obj.name || obj.title || '').trim();
-          parsedPath = String(obj.path || obj.file_path || '').trim();
-          parsedId = String(obj.id || obj.widget_id || '').trim();
-        } catch { /* ignore malformed widget json */ }
+    if (typeof raw !== 'string') continue;
+    if (raw.includes('[[hatch_widget:')) {
+      let m: RegExpExecArray | null;
+      while ((m = widgetRe.exec(raw)) !== null) {
+        const inner = m[1].trim();
+        let parsedName = '';
+        let parsedPath = '';
+        let parsedId = '';
+        if (inner.startsWith('{')) {
+          try {
+            const obj = JSON.parse(inner) as Record<string, unknown>;
+            parsedName = String(obj.filename || obj.name || obj.title || '').trim();
+            parsedPath = String(obj.path || obj.file_path || '').trim();
+            parsedId = String(obj.id || obj.widget_id || '').trim();
+          } catch { /* ignore malformed widget json */ }
+        }
+        if (!parsedName && !parsedPath) {
+          const kv = /([^\s|:]+(?:\.[A-Za-z0-9]{1,8}))/.exec(inner);
+          if (kv) parsedPath = kv[1];
+          parsedName = parsedPath.split('/').pop() || inner.split(/[|:]/)[0].trim() || 'Muse Artifact';
+        }
+        found.push({
+          id: parsedId || parsedPath || `widget:${parsedName}:${found.length}`,
+          name: parsedName || parsedPath.split('/').pop() || 'Muse Artifact',
+          ...(parsedPath ? { path: parsedPath } : {}),
+          kind: parsedPath ? inferArtifactKind('artifact', parsedPath) : 'widget',
+        });
       }
-      if (!parsedName && !parsedPath) {
-        const kv = /([^\s|:]+(?:\.[A-Za-z0-9]{1,8}))/.exec(inner);
-        if (kv) parsedPath = kv[1];
-        parsedName = parsedPath.split('/').pop() || inner.split(/[|:]/)[0].trim() || 'Muse Artifact';
+    }
+    if (raw.includes('](')) {
+      let mm: RegExpExecArray | null;
+      mdMediaRe.lastIndex = 0;
+      while ((mm = mdMediaRe.exec(raw)) !== null) {
+        const isBang = mm[1] === '!';
+        const label = mm[2].trim();
+        const src = mm[3].trim();
+        const cleanSrc = src.split('?')[0];
+        const isAudio = AUDIO_NAME_RE.test(cleanSrc);
+        const isMuseLocal = MUSE_LOCAL_MEDIA_RE.test(src);
+        if (!isAudio && !(isBang && isMuseLocal)) continue;
+        const name = label || cleanSrc.split('/').pop() || (isAudio ? '语音消息' : 'image.png');
+        found.push({
+          id: `md:${src}:${found.length}`,
+          name,
+          ...(isMuseLocal || !/^https?:\/\//i.test(src) ? { path: src } : { url: src }),
+          kind: isAudio ? 'audio' : inferArtifactKind('image', name),
+        });
       }
-      found.push({
-        id: parsedId || parsedPath || `widget:${parsedName}:${found.length}`,
-        name: parsedName || parsedPath.split('/').pop() || 'Muse Artifact',
-        ...(parsedPath ? { path: parsedPath } : {}),
-        kind: parsedPath ? inferArtifactKind('artifact', parsedPath) : 'widget',
-      });
     }
   }
 
-  const dedup = new Map<string, MessageArtifact>();
-  for (const item of found) {
-    const key = (item.path || item.url || item.name).toLowerCase();
-    const prev = dedup.get(key);
-    if (!prev) {
-      dedup.set(key, item);
-    } else {
-      dedup.set(key, {
-        ...prev,
-        ...item,
-        path: item.path || prev.path,
-        url: item.url || prev.url,
-        dataBase64: item.dataBase64 || prev.dataBase64,
-        sizeBytes: item.sizeBytes ?? prev.sizeBytes,
-        mimeType: item.mimeType || prev.mimeType,
-      });
-    }
-  }
-  return Array.from(dedup.values());
+  return mergeMessageArtifacts(undefined, found) || [];
 }
 
 export function museStreamAck(body: string): Record<string, any> | null {

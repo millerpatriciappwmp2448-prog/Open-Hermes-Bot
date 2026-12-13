@@ -64,7 +64,15 @@ for (const method of ['captureAccount', 'activateAccount', 'clearLoginSession', 
 
 assert.match(muse, /func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?accountStoreKey\(accountId\)[\s\S]*?cookies\(storeId: storeId\)/);
 assert.doesNotMatch(muse, /accountId == "muse-primary"\s*\{/);
-assert.match(muse, /lazy var accountSession: URLSession = Self\.makeEphemeralSession\(\)/);
+assert.match(muse, /var accountSessions: \[String: URLSession\] = \[:\]/);
+assert.match(muse, /var quotaSessions: \[String: URLSession\] = \[:\]/);
+assert.match(muse, /func accountSession\(for accountId: String\) -> URLSession[\s\S]*?accountSessions\[key\] = created/);
+assert.match(muse, /func quotaSession\(for accountId: String\) -> URLSession[\s\S]*?quotaSessions\[key\] = created/);
+assert.match(muse, /func resetAccountSessions\(for accountId: String\)[\s\S]*?accountSessions\.removeValue\(forKey: key\)[\s\S]*?quotaSessions\.removeValue\(forKey: key\)[\s\S]*?finishTasksAndInvalidate\(\)/);
+assert.match(muse, /AsyncFunction\("commitStagedAccount"\)[\s\S]*?resetAccountSessions\(for: accountId\)/);
+assert.match(muse, /AsyncFunction\("signOut"\)[\s\S]*?clearClientProfile\(for: accountId\)[\s\S]*?resetAccountSessions\(for: accountId\)/);
+assert.match(muse, /static let museClientProfiles: \[MuseClientProfile\][\s\S]*?func clientProfile\(for accountId: String\) -> MuseClientProfile/);
+assert.match(muse, /actor MuseGatewayPool[\s\S]*?private var lastUsedAccountId: String\?[\s\S]*?func probeAllOnForeground\(\) async[\s\S]*?Task\.sleep\(nanoseconds: delayNs\)/);
 assert.match(core, /public static func configureEphemeral[\s\S]*?httpCookieStorage = nil[\s\S]*?httpShouldSetCookies = false[\s\S]*?URLSessionConfiguration\.ephemeral[\s\S]*?configureEphemeral\(configuration/);
 assert.doesNotMatch(muse + core, /URLSession\.shared\.data\(for:/);
 assert.match(muse, /func loadCookieHeader\(_ id: String, host: String = "muse\.ai", path: String = "\/", staged: Bool = false\) -> String\?[\s\S]*?HermesKeychainVault\.decodeCookies\(from: stored\)[\s\S]*?return Self\.cookieHeader\(cookies, host: host, path: path\)[\s\S]*?return stored/);
@@ -320,10 +328,25 @@ const Module = require('node:module');
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === 'expo-secure-store') return { getItemAsync: async () => null, setItemAsync: async () => {} };
+  if (request === 'react-native') return { Platform: { OS: 'ios' } };
+  if (request === 'expo-modules-core') {
+    return {
+      EventEmitter: class {},
+      requireNativeModule: () => ({}),
+    };
+  }
+  if (request === 'expo-localization') return { getLocales: () => [{ languageTag: 'zh-CN' }] };
   return origLoad.call(this, request, parent, isMain);
 };
 const { parseNativeProxyInput, formatRuleProxySnippet } = require('../src/nativeProxy.ts');
+const { museNodeId } = require('../src/museNative.ts');
 Module._load = origLoad;
+const uuidV4Re = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+assert.equal(museNodeId('acct-alpha'), museNodeId('acct-alpha'), 'museNodeId must remain deterministic per account');
+assert.notEqual(museNodeId('acct-alpha'), museNodeId('acct-beta'), 'museNodeId must differentiate distinct Muse accounts');
+assert.match(museNodeId('acct-alpha'), uuidV4Re, 'museNodeId must use an opaque UUID v4 format');
+assert.doesNotMatch(museNodeId('acct-alpha'), /hermes-ios|acct-alpha/i, 'museNodeId must not leak uniform app prefix or raw account id');
+assert.match(storeSrc, /const clearForegroundTimers = \(\) =>[\s\S]*?const delayMs = index === 0 \? 250 : 250 \+ index \* 650[\s\S]*?foregroundTimers\.push\(timer\)/, 'Foreground Muse subscription recovery must stagger multi-account reconnects');
 assert.deepEqual(parseNativeProxyInput('127.0.0.1:7890'), { enabled: true, scheme: 'http', host: '127.0.0.1', port: 7890, username: undefined, password: undefined });
 assert.deepEqual(parseNativeProxyInput('socks5://u:p@192.168.1.2:1080'), { enabled: true, scheme: 'socks5', host: '192.168.1.2', port: 1080, username: 'u', password: 'p' });
 assert.equal(parseNativeProxyInput('not a valid :999999'), null);

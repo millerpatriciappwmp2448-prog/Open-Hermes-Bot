@@ -63,25 +63,52 @@ export type NativeAccountSnapshot = {
   quota?: NativeQuota | Record<string, any>;
 };
 
-export function nativeQuotaRemainingPercent(quota?: NativeQuota | Record<string, any>): number | null {
-  if (!quota || typeof quota !== 'object') return null;
-  const row = quota as Record<string, any>;
-  const usage = row.usage && typeof row.usage === 'object' ? row.usage : {};
+export function normalizeNativeQuota(value?: NativeQuota | Record<string, any> | null): NativeQuota | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const row = value as Record<string, any>;
+  const usage = row.usage && typeof row.usage === 'object' ? row.usage as Record<string, any> : {};
+  const tier = row.tier && typeof row.tier === 'object' ? row.tier as Record<string, any> : undefined;
   const num = (...vals: unknown[]): number | null => {
     for (const v of vals) {
       if (typeof v === 'number' && Number.isFinite(v)) return v;
     }
     return null;
   };
-  const remainingPct = num(row.remainingPercent, row.percentRemaining, row.percent_remaining, usage.percentRemaining, usage.percent_remaining);
-  if (remainingPct != null) return Math.max(0, Math.min(100, Math.round(remainingPct)));
-  const usedPct = num(row.usedPercent, row.percentUsed, row.percent_used, usage.percentUsed, usage.percent_used);
-  if (usedPct != null) return Math.max(0, Math.min(100, Math.round(100 - usedPct)));
-  const remaining = num(row.remaining, row.remainingCredits, row.remaining_credits, row.availableCredits, row.available_credits, usage.remaining);
+  const str = (...vals: unknown[]): string | undefined => {
+    for (const v of vals) {
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return undefined;
+  };
   const used = num(row.used, row.usedCredits, row.used_credits, usage.used);
+  const remaining = num(row.remaining, row.remainingCredits, row.remaining_credits, row.availableCredits, row.available_credits, usage.remaining);
   const limit = num(row.limit, row.limitCredits, row.limit_credits, row.totalCredits, row.total_credits, usage.limit);
-  if (remaining != null && limit != null && limit > 0) return Math.max(0, Math.min(100, Math.round((remaining / limit) * 100)));
-  if (remaining != null && used != null && remaining + used > 0) return Math.max(0, Math.min(100, Math.round((remaining / (remaining + used)) * 100)));
+  const usedPercent = num(row.usedPercent, row.percentUsed, row.percent_used, usage.percentUsed, usage.percent_used);
+  const remainingPercent = num(row.remainingPercent, row.percentRemaining, row.percent_remaining, usage.percentRemaining, usage.percent_remaining)
+    ?? (usedPercent == null ? null : Math.max(0, Math.min(100, Math.round(100 - usedPercent))));
+  const weeklyRemaining = num(row.weeklyRemaining, row.weeklyRemainingCredits, row.weekly_remaining_credits);
+  const purchasedRemaining = num(row.purchasedRemaining, row.purchasedRemainingCredits, row.purchased_remaining_credits);
+  const label = str(row.label, row.usageRowLabel, row.usage_row_label, tier?.name);
+  const detail = str(row.detail, row.statusSubtitle, row.status_subtitle);
+  const valueLabel = str(row.valueLabel, row.usageRowValueLabel, row.usage_row_value_label);
+  const topupLabel = str(row.topupLabel, row.topupRowValueLabel, row.topup_row_value_label);
+  if ([used, remaining, limit, usedPercent, remainingPercent, weeklyRemaining, purchasedRemaining].every(item => item == null) && !label && !detail && !valueLabel && !topupLabel) {
+    return undefined;
+  }
+  return { used, remaining, limit, usedPercent, remainingPercent, weeklyRemaining, purchasedRemaining, label, detail, valueLabel, topupLabel };
+}
+
+export function nativeQuotaRemainingPercent(quota?: NativeQuota | Record<string, any> | null): number | null {
+  const normalized = normalizeNativeQuota(quota);
+  if (!normalized) return null;
+  if (normalized.remainingPercent != null) return Math.max(0, Math.min(100, Math.round(normalized.remainingPercent)));
+  if (normalized.usedPercent != null) return Math.max(0, Math.min(100, Math.round(100 - normalized.usedPercent)));
+  if (normalized.remaining != null && normalized.limit != null && normalized.limit > 0) {
+    return Math.max(0, Math.min(100, Math.round((normalized.remaining / normalized.limit) * 100)));
+  }
+  if (normalized.remaining != null && normalized.used != null && normalized.remaining + normalized.used > 0) {
+    return Math.max(0, Math.min(100, Math.round((normalized.remaining / (normalized.remaining + normalized.used)) * 100)));
+  }
   return null;
 }
 
@@ -91,20 +118,30 @@ export function isNativeAccountConnected(account: Pick<NativeAccountSnapshot, 's
   return Boolean(account.sessionStoreId || (account.agents && account.agents.length > 0) || (account.sessions && account.sessions.length > 0));
 }
 
-export function nativeQuotaLabel(quota?: NativeQuota): string | undefined {
-  if (!quota) return undefined;
+export function nativeQuotaLabel(quota?: NativeQuota | Record<string, any> | null): string | undefined {
+  const normalized = normalizeNativeQuota(quota);
+  if (!normalized) return undefined;
   const parts: string[] = [];
-  if (quota.remaining != null) parts.push(`剩余 ${quota.remaining}`);
-  if (quota.used != null) parts.push(`已用 ${quota.used}`);
-  if (quota.limit != null) parts.push(`总额 ${quota.limit}`);
-  if (quota.usedPercent != null) parts.push(`已用 ${quota.usedPercent}%`);
-  if (quota.remainingPercent != null) parts.push(`剩余 ${quota.remainingPercent}%`);
-  if (quota.weeklyRemaining != null) parts.push(`周剩余 ${quota.weeklyRemaining}`);
-  if (quota.purchasedRemaining != null) parts.push(`购买剩余 ${quota.purchasedRemaining}`);
-  if (quota.valueLabel) parts.push(quota.valueLabel);
-  if (quota.topupLabel) parts.push(quota.topupLabel);
-  if (!parts.length && quota.label) parts.push(quota.label);
-  return parts.length ? parts.join(' · ') : quota.detail;
+  if (normalized.remaining != null) parts.push(`剩余 ${normalized.remaining}`);
+  if (normalized.used != null) parts.push(`已用 ${normalized.used}`);
+  if (normalized.limit != null) parts.push(`总额 ${normalized.limit}`);
+  if (normalized.weeklyRemaining != null) parts.push(`周剩余 ${normalized.weeklyRemaining}`);
+  if (normalized.purchasedRemaining != null) parts.push(`购买剩余 ${normalized.purchasedRemaining}`);
+  if (normalized.valueLabel) {
+    parts.push(normalized.valueLabel);
+    if (normalized.remainingPercent != null && !/剩余|remaining/i.test(normalized.valueLabel)) {
+      parts.push(`剩余 ${normalized.remainingPercent}%`);
+    }
+    if (normalized.usedPercent != null && !/%|已用|已使用|used/i.test(normalized.valueLabel)) {
+      parts.push(`已用 ${normalized.usedPercent}%`);
+    }
+  } else {
+    if (normalized.usedPercent != null) parts.push(`已用 ${normalized.usedPercent}%`);
+    if (normalized.remainingPercent != null) parts.push(`剩余 ${normalized.remainingPercent}%`);
+  }
+  if (normalized.topupLabel) parts.push(normalized.topupLabel);
+  if (!parts.length && normalized.label) parts.push(normalized.label);
+  return parts.length ? parts.join(' · ') : normalized.detail;
 }
 
 export function preserveMuseSessionPresentation(
@@ -689,20 +726,7 @@ export async function updateNativeBindingsForAccount(
   const rows = await readNativeBindings();
   const agents = new Map((patch.agents || []).map(agent => [agent.id, agent]));
   const rawQuota = patch.quota && typeof patch.quota === 'object' ? patch.quota as Record<string, any> : undefined;
-  const usage = rawQuota?.usage && typeof rawQuota.usage === 'object' ? rawQuota.usage as Record<string, any> : {};
-  const quota: NativeQuota | undefined = rawQuota ? {
-    used: typeof rawQuota.used === 'number' ? rawQuota.used : typeof rawQuota.usedCredits === 'number' ? rawQuota.usedCredits : rawQuota.used_credits,
-    remaining: typeof rawQuota.remaining === 'number' ? rawQuota.remaining : typeof rawQuota.remainingCredits === 'number' ? rawQuota.remainingCredits : rawQuota.remaining_credits,
-    limit: typeof rawQuota.limit === 'number' ? rawQuota.limit : typeof rawQuota.limitCredits === 'number' ? rawQuota.limitCredits : rawQuota.limit_credits,
-    usedPercent: typeof rawQuota.usedPercent === 'number' ? rawQuota.usedPercent : typeof rawQuota.percentUsed === 'number' ? rawQuota.percentUsed : typeof rawQuota.percent_used === 'number' ? rawQuota.percent_used : typeof usage.percentUsed === 'number' ? usage.percentUsed : usage.percent_used,
-    remainingPercent: typeof rawQuota.remainingPercent === 'number' ? rawQuota.remainingPercent : typeof rawQuota.percentRemaining === 'number' ? rawQuota.percentRemaining : typeof rawQuota.percent_remaining === 'number' ? rawQuota.percent_remaining : typeof usage.percentRemaining === 'number' ? usage.percentRemaining : usage.percent_remaining,
-    weeklyRemaining: typeof rawQuota.weeklyRemainingCredits === 'number' ? rawQuota.weeklyRemainingCredits : rawQuota.weekly_remaining_credits,
-    purchasedRemaining: typeof rawQuota.purchasedRemainingCredits === 'number' ? rawQuota.purchasedRemainingCredits : rawQuota.purchased_remaining_credits,
-    label: rawQuota.usageRowLabel,
-    detail: rawQuota.statusSubtitle,
-    valueLabel: rawQuota.usageRowValueLabel,
-    topupLabel: rawQuota.topupRowValueLabel,
-  } : undefined;
+  const quota: NativeQuota | undefined = normalizeNativeQuota(rawQuota);
   const firstValidMuseSession = provider === 'muse'
     ? (patch.sessions || []).find(session => session.id && session.id !== accountId && session.id !== 'muse:auto')
     : undefined;
@@ -856,6 +880,29 @@ export async function readNativeAccount(provider: NativeProvider): Promise<Nativ
   return value?.accountId ? value : null;
 }
 
+export async function persistNativeAccountQuota(
+  provider: NativeProvider,
+  accountId: string,
+  quota: NativeQuota | Record<string, any>,
+): Promise<void> {
+  const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
+  const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
+  await serializeBindingMutation(async () => {
+    const latestAccounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
+    const existing = latestAccounts.find(account => account.accountId === accountId);
+    if (existing) {
+      const nextAccount = { ...existing, quota };
+      const nextAccounts = [...latestAccounts.filter(account => account.accountId !== accountId), nextAccount];
+      await SecureStore.setItemAsync(accountKey, JSON.stringify(nextAccounts));
+    }
+    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
+    if (active?.accountId === accountId) {
+      await SecureStore.setItemAsync(activeKey, JSON.stringify({ ...active, quota }));
+    }
+  });
+  await updateNativeBindingsForAccount(provider, accountId, { quota });
+}
+
 export async function refreshNativeAccountQuota(provider: NativeProvider, accountId: string, opts: { force?: boolean } = {}): Promise<boolean> {
   const key = `${provider}:${accountId}`;
   const inFlight = quotaRefreshes.get(key);
@@ -864,7 +911,6 @@ export async function refreshNativeAccountQuota(provider: NativeProvider, accoun
   quotaRefreshAt.set(key, Date.now());
   const refresh = (async () => {
     const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
-    const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
     const accounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
     const saved = accounts.find(account => account.accountId === accountId);
     if (!saved) return false;
@@ -887,16 +933,7 @@ export async function refreshNativeAccountQuota(provider: NativeProvider, accoun
       if (!parsed) return false;
       quota = parsed;
     }
-    await serializeBindingMutation(async () => {
-      const latestAccounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
-      const latestAccount = latestAccounts.find(account => account.accountId === accountId) || saved;
-      const nextAccount = { ...latestAccount, quota };
-      const nextAccounts = [...latestAccounts.filter(account => account.accountId !== accountId), nextAccount];
-      await SecureStore.setItemAsync(accountKey, JSON.stringify(nextAccounts));
-      const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-      if (active?.accountId === accountId) await SecureStore.setItemAsync(activeKey, JSON.stringify({ ...active, quota }));
-    });
-    await updateNativeBindingsForAccount(provider, accountId, { quota });
+    await persistNativeAccountQuota(provider, accountId, quota);
     return true;
   })().catch(() => false).finally(() => quotaRefreshes.delete(key));
   quotaRefreshes.set(key, refresh);
@@ -914,31 +951,7 @@ export async function readNativePickerAgents(): Promise<NativeBinding[]> {
   const output: NativeBinding[] = [];
   const canonicalBindings = canonicalizeNativeBindings(bindings);
   const bindingsByKey = new Map(canonicalBindings.map(binding => [nativeBindingKey(binding), binding]));
-  const quotaFor = (value: NativeAccountSnapshot['quota']): NativeQuota | undefined => {
-    if (!value || typeof value !== 'object') return undefined;
-    const row = value as Record<string, any>;
-    const number = (...keys: string[]) => {
-      for (const key of keys) {
-        const candidate = row[key];
-        if (typeof candidate === 'number' && Number.isFinite(candidate)) return candidate;
-      }
-      return null;
-    };
-    const usage = row.usage && typeof row.usage === 'object' ? row.usage : {};
-    const used = number('used', 'usedCredits', 'used_credits') ?? (typeof usage.used === 'number' ? usage.used : null);
-    const remaining = number('remaining', 'remainingCredits', 'remaining_credits', 'availableCredits', 'available_credits') ?? (typeof usage.remaining === 'number' ? usage.remaining : null);
-    const limit = number('limit', 'limitCredits', 'limit_credits', 'totalCredits', 'total_credits') ?? (typeof usage.limit === 'number' ? usage.limit : null);
-    const usedPercent = number('usedPercent', 'percentUsed', 'percent_used') ?? (typeof usage.percentUsed === 'number' ? usage.percentUsed : typeof usage.percent_used === 'number' ? usage.percent_used : null);
-    const remainingPercent = number('remainingPercent', 'percentRemaining', 'percent_remaining') ?? (usedPercent == null ? null : Math.max(0, Math.min(100, 100 - usedPercent)));
-    const weeklyRemaining = number('weeklyRemaining', 'weeklyRemainingCredits', 'weekly_remaining_credits');
-    const purchasedRemaining = number('purchasedRemaining', 'purchasedRemainingCredits', 'purchased_remaining_credits');
-    const label = typeof row.usageRowLabel === 'string' ? row.usageRowLabel : typeof row.tier?.name === 'string' ? row.tier.name : undefined;
-    const detail = typeof row.statusSubtitle === 'string' ? row.statusSubtitle : undefined;
-    const valueLabel = typeof row.usageRowValueLabel === 'string' ? row.usageRowValueLabel : undefined;
-    const topupLabel = typeof row.topupRowValueLabel === 'string' ? row.topupRowValueLabel : undefined;
-    if ([used, remaining, limit, usedPercent, remainingPercent, weeklyRemaining, purchasedRemaining].every(item => item == null) && !label && !detail && !valueLabel && !topupLabel) return undefined;
-    return { used, remaining, limit, usedPercent, remainingPercent, weeklyRemaining, purchasedRemaining, label, detail, valueLabel, topupLabel };
-  };
+  const quotaFor = normalizeNativeQuota;
   const cueAccounts = [...cueRegistry, ...(cue ? [cue] : [])].filter((row, index, all) => row?.accountId && all.findIndex(other => other.accountId === row.accountId) === index);
   const museAccounts = [...museRegistry, ...(muse ? [muse] : [])].filter((row, index, all) => row?.accountId && all.findIndex(other => other.accountId === row.accountId) === index);
   const addAccount = (provider: NativeProvider, account: NativeAccountSnapshot) => {
@@ -1151,24 +1164,80 @@ async function markNativeAccountSignedOut(provider: NativeProvider, accountId: s
   });
 }
 
-export async function signOutNativeAccountDirectoryItem(provider: NativeProvider, accountId: string, sessionStoreId?: string): Promise<void> {
+async function clearNativeAccountSession(provider: NativeProvider, accountId: string, sessionStoreId?: string): Promise<void> {
   if (provider === 'cue') {
-    const { cueNative } = await import('./cueNative');
-    await cueNative.signOut(accountId, sessionStoreId).catch(() => undefined);
+    const { cueNative } = await import('./cueNative').catch(() => ({ cueNative: null as any }));
+    await cueNative?.signOut?.(accountId, sessionStoreId).catch(() => undefined);
     if (sessionStoreId) {
-      await cueNative.clearLoginSession(sessionStoreId).catch(() => undefined);
-      await cueNative.removeLoginStore(sessionStoreId).catch(() => undefined);
+      await cueNative?.clearLoginSession?.(sessionStoreId).catch(() => undefined);
+      await cueNative?.removeLoginStore?.(sessionStoreId).catch(() => undefined);
     }
-  } else {
-    const { museNative } = await import('./museNative');
-    await museNative.signOut(accountId, sessionStoreId).catch(() => undefined);
-    await (await import('./components/MuseLiveAvatar').catch(() => null))?.clearMuseAvatarMemoryCache?.(accountId);
-    if (sessionStoreId) {
-      await museNative.clearLoginSession(sessionStoreId).catch(() => undefined);
-      await museNative.removeLoginStore(sessionStoreId).catch(() => undefined);
-    }
+    return;
   }
+  const { museNative } = await import('./museNative').catch(() => ({ museNative: null as any }));
+  await museNative?.signOut?.(accountId, sessionStoreId).catch(() => undefined);
+  await (await import('./components/MuseLiveAvatar').catch(() => null))?.clearMuseAvatarMemoryCache?.(accountId);
+  if (sessionStoreId) {
+    await museNative?.clearLoginSession?.(sessionStoreId).catch(() => undefined);
+    await museNative?.removeLoginStore?.(sessionStoreId).catch(() => undefined);
+  }
+}
+
+export async function signOutNativeAccountDirectoryItem(provider: NativeProvider, accountId: string, sessionStoreId?: string): Promise<void> {
+  await clearNativeAccountSession(provider, accountId, sessionStoreId);
   await markNativeAccountSignedOut(provider, accountId);
+}
+
+export async function deleteNativeAccountDirectoryItem(
+  provider: NativeProvider,
+  accountId: string,
+  sessionStoreId?: string,
+): Promise<{ removedBindingIds: string[] }> {
+  await clearNativeAccountSession(provider, accountId, sessionStoreId);
+
+  return serializeBindingMutation(async () => {
+    const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
+    const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
+    const latestAccounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
+    const nextAccounts = latestAccounts.filter(row => row.accountId !== accountId);
+    await SecureStore.setItemAsync(accountKey, JSON.stringify(nextAccounts));
+
+    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
+    if (active?.accountId === accountId) {
+      const replacement = nextAccounts.find(isNativeAccountConnected) || nextAccounts[0];
+      if (replacement) {
+        await SecureStore.setItemAsync(activeKey, JSON.stringify(replacement));
+      } else {
+        await SecureStore.deleteItemAsync(activeKey).catch(() => undefined);
+      }
+    }
+
+    const bindings = await readNativeBindings();
+    const removedBindingIds = bindings
+      .filter(row => row.provider === provider && row.accountId === accountId)
+      .map(row => row.id);
+    const remainingBindings = bindings.filter(row => !(row.provider === provider && row.accountId === accountId));
+    if (remainingBindings.length !== bindings.length) {
+      await writeNativeBindings(remainingBindings);
+    }
+
+    const dismissed = await readJson<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
+    const accountPrefix = `${provider}:${accountId}:`;
+    const filteredDismissed = dismissed.filter(entry => entry !== `${provider}:${accountId}` && !entry.startsWith(accountPrefix));
+    if (filteredDismissed.length !== dismissed.length) {
+      await SecureStore.setItemAsync(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify(filteredDismissed)).catch(() => undefined);
+    }
+
+    if (provider === 'muse') {
+      const crossSpace = await readJson<Record<string, string>>(CROSS_SPACE_MUSE_SESSIONS_KEY, {});
+      if (Object.prototype.hasOwnProperty.call(crossSpace, accountId)) {
+        delete crossSpace[accountId];
+        await SecureStore.setItemAsync(CROSS_SPACE_MUSE_SESSIONS_KEY, JSON.stringify(crossSpace)).catch(() => undefined);
+      }
+    }
+
+    return { removedBindingIds };
+  });
 }
 
 export async function updateNativeBindingCrossSpace(bindingId: string, crossSpace: boolean): Promise<NativeBinding | null> {

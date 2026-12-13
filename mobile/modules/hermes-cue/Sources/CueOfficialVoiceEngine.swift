@@ -426,7 +426,23 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
         keepAliveAudio();
       }, 1200);
 
+      if (typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', function() {
+          if (!closed) {
+            keepAliveAudio();
+            setTimeout(keepAliveAudio, 350);
+            setTimeout(keepAliveAudio, 1200);
+          }
+        });
+      }
+
       window.__hermesCueVoiceControl = {
+        onBackground: function() {
+          if (!closed) {
+            keepAliveAudio();
+            setTimeout(keepAliveAudio, 400);
+          }
+        },
         setMuted: function(m) {
           desiredMuted = !!m;
           try {
@@ -518,6 +534,9 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       onInterruptionEnded: { [weak self] in
         guard let self else { return }
         self.setMuted(self.isMuted)
+      },
+      onEnterBackground: { [weak self] in
+        self?.webView?.evaluateJavaScript("window.__hermesCueVoiceControl && window.__hermesCueVoiceControl.onBackground();", completionHandler: nil)
       }
     )
 

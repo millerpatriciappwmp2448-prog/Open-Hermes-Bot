@@ -27,6 +27,14 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
   private var lastStartParams: VoiceStartParams?
   private var terminationRecoveries = 0
   private var staleCookieRecoveries = 0
+  private var warmWebView: WKWebView?
+  private var warmAccountId = ""
+  private var warmTargetUrl = ""
+  private var warmStoreId = ""
+  private var warmCreatedAt: Date?
+  private var warmSeq = 0
+  private var backgroundObserver: NSObjectProtocol?
+  private static let warmTtlSeconds: TimeInterval = 420
 
 
 
@@ -44,8 +52,6 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       } catch (_) {}
     }
 
-    post({ type: 'state', state: 'connecting', stage: 'loading_page' });
-
     var localAudioTracks = [];
     var peerConnections = [];
     var remoteAudioEls = [];
@@ -54,12 +60,19 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     var trackedAudioContexts = [];
     var desiredMuted = false;
     var desiredSpeaker = true;
+    var autoStartEnabled = (window.__hermesMuseVoiceAutoStart !== false);
+    var userHungUp = false;
+    var inPageRedialCount = 0;
+    var inPageRedialTimer = null;
+    var healthyStreakTimer = null;
     var clickStageDone = { call: false, talk: false };
     var lastUserText = '';
     var lastBotText = '';
     var lastPhase = '';
     var currentStage = 'loading_page';
     var callObserver = null;
+    var bootTimer = null;
+    var bootTries = 0;
     var disconnectGraceTimer = null;
     var audioKeepAliveTimer = null;
     var captionObserverTimer = null;
@@ -71,6 +84,10 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     var lastDomUserText = '';
     var lastDomBotText = '';
     var reportedPageError = false;
+
+    if (autoStartEnabled) {
+      post({ type: 'state', state: 'connecting', stage: 'loading_page' });
+    }
 
     if (typeof window.fetch === 'function') {
       var origFetch = window.fetch.bind(window);
@@ -631,9 +648,58 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         });
       } else if (label === 'UllcConnectionTerminated') {
         ch.addEventListener('message', function() {
+          if (userHungUp) return;
+          if (!hasOtherLivePeer(null) && triggerInPageRedial('ullc_terminated')) return;
           post({ type: 'state', state: 'ended' });
         });
       }
+    }
+
+    function clearCallDiscovery() {
+      try { if (bootTimer) { clearInterval(bootTimer); bootTimer = null; } } catch (_) {}
+      if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+    }
+
+    function markConnectedHealthy() {
+      if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+      if (inPageRedialTimer) { clearTimeout(inPageRedialTimer); inPageRedialTimer = null; }
+      if (healthyStreakTimer) { clearTimeout(healthyStreakTimer); }
+      healthyStreakTimer = setTimeout(function() {
+        healthyStreakTimer = null;
+        if (isWebRtcConnected && !userHungUp) {
+          inPageRedialCount = 0;
+        }
+      }, 30000);
+    }
+
+    function triggerInPageRedial(reason) {
+      if (userHungUp || !isWebRtcConnected || inPageRedialCount >= 2) return false;
+      inPageRedialCount += 1;
+      if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+      if (inPageRedialTimer) { clearTimeout(inPageRedialTimer); inPageRedialTimer = null; }
+      if (healthyStreakTimer) { clearTimeout(healthyStreakTimer); healthyStreakTimer = null; }
+      clearCallDiscovery();
+      for (var i = 0; i < peerConnections.length; i++) {
+        try {
+          peerConnections[i].__hermesReplaced = true;
+          peerConnections[i].close();
+        } catch (_) {}
+      }
+      peerConnections = [];
+      clickStageDone = { call: false, talk: false };
+      lastCallClickAt = 0;
+      reportedPageError = false;
+      autoStartEnabled = true;
+      currentStage = 'reconnecting';
+      post({ type: 'state', state: 'connecting', stage: 'reconnecting', reason: reason || 'network' });
+      startCallDiscovery();
+      inPageRedialTimer = setTimeout(function() {
+        inPageRedialTimer = null;
+        if (!userHungUp && !hasOtherLivePeer(null)) {
+          post({ type: 'state', state: 'ended' });
+        }
+      }, 12000);
+      return true;
     }
 
     function hasOtherLivePeer(excludePc) {
@@ -693,18 +759,17 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
             } catch (_) {}
           });
           pc.addEventListener('connectionstatechange', function() {
+            if (pc.__hermesReplaced || userHungUp) return;
             var state = pc.connectionState;
             if (state === 'connected') {
               isWebRtcConnected = true;
               if (!connectedAtMs) connectedAtMs = Date.now();
-              if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              markConnectedHealthy();
               if (localAudioTracks.length > 0) {
-                try { clearInterval(bootTimer); } catch (_) {}
-                if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+                clearCallDiscovery();
               } else {
                 setTimeout(function() {
-                  try { clearInterval(bootTimer); } catch (_) {}
-                  if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+                  clearCallDiscovery();
                 }, 4000);
               }
               ensureWebMicUnmuted();
@@ -714,39 +779,45 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
               reportStage('joining_rtc');
             } else if (state === 'disconnected') {
               try { if (typeof pc.restartIce === 'function') pc.restartIce(); } catch (_) {}
+              if (isWebRtcConnected && !hasOtherLivePeer(pc)) {
+                post({ type: 'state', state: 'connecting', stage: 'reconnecting' });
+              }
               if (!disconnectGraceTimer && !hasOtherLivePeer(pc)) {
                 disconnectGraceTimer = setTimeout(function() {
                   disconnectGraceTimer = null;
-                  if (!hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
-                    post({ type: 'state', state: 'ended' });
+                  if (!userHungUp && !pc.__hermesReplaced && !hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+                    if (!triggerInPageRedial('connection_disconnected')) {
+                      post({ type: 'state', state: 'ended' });
+                    }
                   }
-                }, 10000);
+                }, 5500);
               }
             } else if (state === 'failed') {
               if (hasOtherLivePeer(pc)) return;
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              if (triggerInPageRedial('webrtc_failed')) return;
               post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC 音频通道受阻，请确认代理已开启 UDP 转发，并放行 facebook.com / fbcdn.net / meta.ai 及 IP-ASN,32934。' });
             } else if (state === 'closed') {
               if (hasOtherLivePeer(pc)) return;
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              if (triggerInPageRedial('webrtc_closed')) return;
               post({ type: 'state', state: 'ended' });
             }
           });
           pc.addEventListener('iceconnectionstatechange', function() {
+            if (pc.__hermesReplaced || userHungUp) return;
             var ice = pc.iceConnectionState;
             if (ice === 'checking') {
               reportStage('joining_rtc');
             } else if (ice === 'connected' || ice === 'completed') {
               isWebRtcConnected = true;
               if (!connectedAtMs) connectedAtMs = Date.now();
-              if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              markConnectedHealthy();
               if (localAudioTracks.length > 0) {
-                try { clearInterval(bootTimer); } catch (_) {}
-                if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+                clearCallDiscovery();
               } else {
                 setTimeout(function() {
-                  try { clearInterval(bootTimer); } catch (_) {}
-                  if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
+                  clearCallDiscovery();
                 }, 4000);
               }
               ensureWebMicUnmuted();
@@ -754,17 +825,23 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
               post({ type: 'state', state: 'connected' });
             } else if (ice === 'disconnected') {
               try { if (typeof pc.restartIce === 'function') pc.restartIce(); } catch (_) {}
+              if (isWebRtcConnected && !hasOtherLivePeer(pc)) {
+                post({ type: 'state', state: 'connecting', stage: 'reconnecting' });
+              }
               if (!disconnectGraceTimer && !hasOtherLivePeer(pc)) {
                 disconnectGraceTimer = setTimeout(function() {
                   disconnectGraceTimer = null;
-                  if (!hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
-                    post({ type: 'state', state: 'ended' });
+                  if (!userHungUp && !pc.__hermesReplaced && !hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+                    if (!triggerInPageRedial('ice_disconnected')) {
+                      post({ type: 'state', state: 'ended' });
+                    }
                   }
-                }, 10000);
+                }, 5500);
               }
             } else if (ice === 'failed') {
               if (hasOtherLivePeer(pc)) return;
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              if (triggerInPageRedial('ice_failed')) return;
               post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC ICE 握手失败，请确认代理支持 UDP 转发并放行 facebook.com / fbcdn.net / meta.ai 及 IP-ASN,32934。' });
             }
           });
@@ -879,34 +956,55 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       return false;
     }
 
-    var bootTries = 0;
-    var bootTimer = setInterval(function() {
-      bootTries += 1;
-      var finished = scanCallStart();
-      if (finished || bootTries >= 135) clearInterval(bootTimer);
-    }, 250);
+    function startCallDiscovery() {
+      clearCallDiscovery();
+      if (!autoStartEnabled || userHungUp) return;
+      bootTries = 0;
+      bootTimer = setInterval(function() {
+        bootTries += 1;
+        var finished = scanCallStart();
+        if (finished || bootTries >= 135) clearInterval(bootTimer);
+      }, 250);
+      if (typeof MutationObserver === 'function' && document.documentElement) {
+        callObserver = new MutationObserver(function() {
+          scanCallStart();
+        });
+        callObserver.observe(document.documentElement, { childList: true, subtree: true });
+      }
+      if (typeof document !== 'undefined' && document.readyState !== 'loading') {
+        scanCallStart();
+      }
+    }
+
+    if (autoStartEnabled) {
+      startCallDiscovery();
+    }
 
     if (typeof document.addEventListener === 'function') {
       document.addEventListener('DOMContentLoaded', function() {
-        scanCallStart();
+        if (autoStartEnabled) scanCallStart();
       });
     }
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('load', function() {
-        scanCallStart();
+        if (autoStartEnabled) scanCallStart();
       });
-    }
-
-    if (typeof MutationObserver === 'function' && document.documentElement) {
-      callObserver = new MutationObserver(function() {
-        scanCallStart();
-      });
-      callObserver.observe(document.documentElement, { childList: true, subtree: true });
     }
 
     audioKeepAliveTimer = setInterval(function() {
       applySpeakerToAudio();
     }, 1200);
+
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', function() {
+        if (!userHungUp && (isWebRtcConnected || peerConnections.length > 0)) {
+          resumeAudioContexts();
+          applySpeakerToAudio();
+          setTimeout(function() { if (!userHungUp) { resumeAudioContexts(); applySpeakerToAudio(); } }, 350);
+          setTimeout(function() { if (!userHungUp) { resumeAudioContexts(); applySpeakerToAudio(); } }, 1200);
+        }
+      });
+    }
 
     captionObserverTimer = setInterval(function() {
       if (!isWebRtcConnected) return;
@@ -938,6 +1036,28 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     }, 450);
 
     window.__hermesMuseVoiceControl = {
+      onBackground: function() {
+        if (!userHungUp) {
+          resumeAudioContexts();
+          applySpeakerToAudio();
+          setTimeout(function() {
+            if (!userHungUp) {
+              resumeAudioContexts();
+              applySpeakerToAudio();
+            }
+          }, 400);
+        }
+      },
+      startDial: function() {
+        autoStartEnabled = true;
+        userHungUp = false;
+        inPageRedialCount = 0;
+        clickStageDone = { call: false, talk: false };
+        lastCallClickAt = 0;
+        reportedPageError = false;
+        post({ type: 'state', state: 'connecting', stage: 'clicking_call' });
+        startCallDiscovery();
+      },
       setMuted: function(m) {
         desiredMuted = !!m;
         applyMuteToTracks();
@@ -947,11 +1067,13 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         applySpeakerToAudio();
       },
       hangUp: function() {
-        try { clearInterval(bootTimer); } catch (_) {}
+        userHungUp = true;
+        clearCallDiscovery();
         try { if (audioKeepAliveTimer) { clearInterval(audioKeepAliveTimer); audioKeepAliveTimer = null; } } catch (_) {}
         try { if (captionObserverTimer) { clearInterval(captionObserverTimer); captionObserverTimer = null; } } catch (_) {}
         try { if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; } } catch (_) {}
-        try { if (callObserver) { callObserver.disconnect(); callObserver = null; } } catch (_) {}
+        try { if (inPageRedialTimer) { clearTimeout(inPageRedialTimer); inPageRedialTimer = null; } } catch (_) {}
+        try { if (healthyStreakTimer) { clearTimeout(healthyStreakTimer); healthyStreakTimer = null; } } catch (_) {}
         try {
           var buttons = document.querySelectorAll('button,[role="button"]');
           for (var i = 0; i < buttons.length; i++) {
@@ -968,12 +1090,161 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           try { localAudioTracks[j].stop(); } catch (_) {}
         }
         for (var k = 0; k < peerConnections.length; k++) {
-          try { peerConnections[k].close(); } catch (_) {}
+          try {
+            peerConnections[k].__hermesReplaced = true;
+            peerConnections[k].close();
+          } catch (_) {}
         }
       },
     };
   })();
   """
+
+  private static func resolveTargetUrlString(sessionId: String?) -> String {
+    let cleanSid = (sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let encodedSid = cleanSid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanSid
+    return (!cleanSid.isEmpty && !cleanSid.hasPrefix("muse:") && !cleanSid.contains("/"))
+      ? "https://muse.ai/chat/\(encodedSid)"
+      : "https://muse.ai/"
+  }
+
+  private static func syncCookiesToStore(storeId: String, cookies: [HTTPCookie]) async -> WKWebsiteDataStore? {
+    guard #available(iOS 17.0, *), let uuid = UUID(uuidString: storeId) else { return nil }
+    let dataStore = HermesWebsiteDataStoreRegistry.store(for: uuid)
+    let existingCookies = await withCheckedContinuation { (continuation: CheckedContinuation<[HTTPCookie], Never>) in
+      dataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+    }
+    let existingHasValidSess = existingCookies.contains {
+      $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    let existingByKey: Set<String> = Set(existingCookies.compactMap { cookie in
+      let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !val.isEmpty else { return nil }
+      return "\(cookie.name.lowercased())|\(cookie.domain.lowercased())|\(cookie.path)"
+    })
+    for cookie in cookies {
+      let lowerName = cookie.name.lowercased()
+      if existingHasValidSess && (lowerName == "hatch_gw" || lowerName == "hatch_vml") {
+        continue
+      }
+      let key = "\(lowerName)|\(cookie.domain.lowercased())|\(cookie.path)"
+      if existingByKey.contains(key) {
+        continue
+      }
+      await dataStore.httpCookieStore.setCookie(cookie)
+    }
+    return dataStore
+  }
+
+  private func ensureBackgroundObserver() {
+    guard backgroundObserver == nil else { return }
+    backgroundObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.invalidateWarmView()
+      }
+    }
+  }
+
+  func invalidateWarmView(accountId: String? = nil) {
+    if let accountId, !accountId.isEmpty, warmAccountId != accountId {
+      return
+    }
+    warmSeq += 1
+    if let warm = warmWebView {
+      warmWebView = nil
+      warm.configuration.userContentController.removeScriptMessageHandler(forName: "hermesMuseVoice")
+      warm.stopLoading()
+      warm.removeFromSuperview()
+    }
+    warmAccountId = ""
+    warmTargetUrl = ""
+    warmStoreId = ""
+    warmCreatedAt = nil
+  }
+
+  private func makeConfiguration(autoStart: Bool, dataStore: WKWebsiteDataStore?) -> WKWebViewConfiguration {
+    let configuration = WKWebViewConfiguration()
+    if let dataStore {
+      configuration.websiteDataStore = dataStore
+    }
+    configuration.limitsNavigationsToAppBoundDomains = false
+    configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+    configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+    configuration.allowsInlineMediaPlayback = true
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    configuration.userContentController.add(
+      HermesWeakScriptMessageHandler { [weak self] body in
+        guard let dict = body as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        Task { @MainActor [weak self] in
+          self?.handleScriptMessageData(data)
+        }
+      },
+      name: "hermesMuseVoice"
+    )
+    let autoStartLiteral = autoStart ? "true" : "false"
+    configuration.userContentController.addUserScript(
+      WKUserScript(source: "window.__hermesMuseVoiceAutoStart = \(autoStartLiteral);", injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    )
+    configuration.userContentController.addUserScript(
+      WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    )
+    return configuration
+  }
+
+  private func createHiddenWebView(configuration: WKWebViewConfiguration) -> WKWebView {
+    let window = HermesWebKitUtils.keyWindow()
+    let frame = window?.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844)
+    let view = WKWebView(frame: frame, configuration: configuration)
+    view.customUserAgent = MuseAccountWebView.safariUserAgent()
+    view.alpha = 0.01
+    view.isHidden = false
+    view.isUserInteractionEnabled = false
+    view.isOpaque = false
+    view.backgroundColor = .clear
+    view.accessibilityElementsHidden = true
+    view.navigationDelegate = self
+    view.uiDelegate = self
+    window?.insertSubview(view, at: 0)
+    return view
+  }
+
+  func prewarm(
+    accountId: String,
+    sessionId: String?,
+    storeId: String,
+    cookies: [HTTPCookie]
+  ) async {
+    guard webView == nil, !accountId.isEmpty else { return }
+    let targetUrl = Self.resolveTargetUrlString(sessionId: sessionId)
+    if warmWebView != nil,
+       warmAccountId == accountId,
+       warmTargetUrl == targetUrl,
+       warmStoreId == storeId,
+       warmCreatedAt.map({ Date().timeIntervalSince($0) < Self.warmTtlSeconds }) == true {
+      return
+    }
+    invalidateWarmView()
+    ensureBackgroundObserver()
+    warmSeq += 1
+    let seq = warmSeq
+    let dataStore = await Self.syncCookiesToStore(storeId: storeId, cookies: cookies)
+    guard seq == warmSeq, webView == nil else { return }
+    let configuration = makeConfiguration(autoStart: false, dataStore: dataStore)
+    let view = createHiddenWebView(configuration: configuration)
+    warmWebView = view
+    warmAccountId = accountId
+    warmTargetUrl = targetUrl
+    warmStoreId = storeId
+    warmCreatedAt = Date()
+    if let url = URL(string: targetUrl) ?? URL(string: "https://muse.ai/") {
+      view.load(URLRequest(url: url))
+    }
+  }
 
   func start(
     accountId: String,
@@ -999,6 +1270,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       onEvent: onEvent
     )
     stopInternal(deactivateAudio: false)
+    ensureBackgroundObserver()
     self.activeAccountId = accountId
     self.onEvent = onEvent
     self.isConnected = false
@@ -1021,78 +1293,48 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       onInterruptionEnded: { [weak self] in
         guard let self else { return }
         self.setMuted(self.isMuted)
-      }
-    )
-
-    let configuration = WKWebViewConfiguration()
-    if #available(iOS 17.0, *), let uuid = UUID(uuidString: storeId) {
-      let dataStore = HermesWebsiteDataStoreRegistry.store(for: uuid)
-      let existingCookies = await withCheckedContinuation { (continuation: CheckedContinuation<[HTTPCookie], Never>) in
-        dataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
-      }
-      let existingHasValidSess = existingCookies.contains {
-        $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      }
-      let existingByKey: Set<String> = Set(existingCookies.compactMap { cookie in
-        let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !val.isEmpty else { return nil }
-        return "\(cookie.name.lowercased())|\(cookie.domain.lowercased())|\(cookie.path)"
-      })
-      for cookie in cookies {
-        let lowerName = cookie.name.lowercased()
-        if existingHasValidSess && (lowerName == "hatch_gw" || lowerName == "hatch_vml") {
-          continue
-        }
-        let key = "\(lowerName)|\(cookie.domain.lowercased())|\(cookie.path)"
-        if existingByKey.contains(key) {
-          continue
-        }
-        await dataStore.httpCookieStore.setCookie(cookie)
-      }
-      configuration.websiteDataStore = dataStore
-    }
-    guard seq == startSeq else { return }
-    configuration.limitsNavigationsToAppBoundDomains = false
-    configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-    configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
-    configuration.allowsInlineMediaPlayback = true
-    configuration.mediaTypesRequiringUserActionForPlayback = []
-    configuration.userContentController.add(
-      HermesWeakScriptMessageHandler { [weak self] body in
-        guard let dict = body as? [String: Any],
-              let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
-        Task { @MainActor [weak self] in
-          self?.handleScriptMessageData(data)
-        }
       },
-      name: "hermesMuseVoice"
-    )
-    configuration.userContentController.addUserScript(
-      WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+      onEnterBackground: { [weak self] in
+        self?.webView?.evaluateJavaScript("window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.onBackground();", completionHandler: nil)
+      }
     )
 
-    let window = HermesWebKitUtils.keyWindow()
-    let frame = window?.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844)
-    let view = WKWebView(frame: frame, configuration: configuration)
-    view.customUserAgent = MuseAccountWebView.safariUserAgent()
-    view.alpha = 0.01
-    view.isHidden = false
-    view.isUserInteractionEnabled = false
-    view.isOpaque = false
-    view.backgroundColor = .clear
-    view.accessibilityElementsHidden = true
-    view.navigationDelegate = self
-    view.uiDelegate = self
-    window?.insertSubview(view, at: 0)
-    self.webView = view
+    let targetUrlString = Self.resolveTargetUrlString(sessionId: sessionId)
+    let warmHit = !isRecovery
+      && warmWebView != nil
+      && warmAccountId == accountId
+      && warmTargetUrl == targetUrlString
+      && warmStoreId == storeId
+      && warmCreatedAt.map { Date().timeIntervalSince($0) < Self.warmTtlSeconds } == true
 
-    let cleanSid = (sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let encodedSid = cleanSid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanSid
-    let targetUrlString = (!cleanSid.isEmpty && !cleanSid.hasPrefix("muse:") && !cleanSid.contains("/"))
-      ? "https://muse.ai/chat/\(encodedSid)"
-      : "https://muse.ai/"
-    if let url = URL(string: targetUrlString) ?? URL(string: "https://muse.ai/") {
-      view.load(URLRequest(url: url))
+    if warmHit, let warm = warmWebView {
+      warmSeq += 1
+      warmWebView = nil
+      warmAccountId = ""
+      warmTargetUrl = ""
+      warmStoreId = ""
+      warmCreatedAt = nil
+      _ = await Self.syncCookiesToStore(storeId: storeId, cookies: cookies)
+      guard seq == startSeq else {
+        warm.configuration.userContentController.removeScriptMessageHandler(forName: "hermesMuseVoice")
+        warm.stopLoading()
+        warm.removeFromSuperview()
+        return
+      }
+      self.webView = warm
+      self.lastStage = "clicking_call"
+      emit(["type": "state", "state": "connecting", "stage": "clicking_call"])
+      warm.evaluateJavaScript("window.__hermesMuseVoiceAutoStart = true; window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.startDial();", completionHandler: nil)
+    } else {
+      invalidateWarmView()
+      let dataStore = await Self.syncCookiesToStore(storeId: storeId, cookies: cookies)
+      guard seq == startSeq else { return }
+      let configuration = makeConfiguration(autoStart: true, dataStore: dataStore)
+      let view = createHiddenWebView(configuration: configuration)
+      self.webView = view
+      if let url = URL(string: targetUrlString) ?? URL(string: "https://muse.ai/") {
+        view.load(URLRequest(url: url))
+      }
     }
 
     connectTimer = Task { @MainActor [weak self] in
@@ -1160,6 +1402,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
   }
 
   func handleScriptMessageData(_ data: Data) {
+    guard webView != nil else { return }
     guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
     let type = (dict["type"] as? String) ?? ""
     if type == "state" {
@@ -1238,13 +1481,23 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     decisionHandler(trusted ? .grant : .prompt)
   }
 
-  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+  func webView(_ failedWebView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    if failedWebView === warmWebView {
+      invalidateWarmView()
+      return
+    }
+    guard failedWebView === webView else { return }
     let nsError = error as NSError
     if nsError.code == NSURLErrorCancelled { return }
     emit(["type": "error", "code": "network", "message": error.localizedDescription])
   }
 
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+  func webViewWebContentProcessDidTerminate(_ terminatedWebView: WKWebView) {
+    if terminatedWebView === warmWebView {
+      invalidateWarmView()
+      return
+    }
+    guard terminatedWebView === webView else { return }
     if let params = lastStartParams, terminationRecoveries < 2 {
       terminationRecoveries += 1
       emit(["type": "state", "state": "connecting", "stage": "loading_page"])

@@ -35,9 +35,10 @@ import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
 import { MusePromptModal } from '../components/MusePromptModal';
+import { MuseChatMedia } from '../components/MuseChatMedia';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
-import { readMuseWorkspaceFile } from '../museNative';
+import { museNative, readMuseWorkspaceFile, selectMuseImageOption } from '../museNative';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
 import { BotSheet } from './BotSheet';
@@ -218,6 +219,16 @@ export function ChatScreen({ route, navigation }: Props) {
       void loadNativeHistory(threadId).catch(() => undefined);
     }
   }, [focused, loadNativeHistory, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind, threadId]);
+
+  useEffect(() => {
+    if (!focused || thread?.kind !== 'bot' || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || activeCall) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void museNative.prewarmOfficialVoiceCall?.(nativeHistoryAccountId, nativeHistorySessionId).catch(() => undefined);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [activeCall, focused, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind]);
 
   const groupId = thread?.groupId;
   useEffect(() => {
@@ -556,6 +567,135 @@ export function ChatScreen({ route, navigation }: Props) {
       handoffTargets.length === 0;
 
     const isFreshBubble = Boolean(knownMessageIdsRef.current && !knownMessageIdsRef.current.has(message.id));
+    const mediaArtifacts = (message.artifacts || []).filter(art => art.kind === 'image' || art.kind === 'audio');
+    const chipArtifacts = (message.artifacts || []).filter(art => art.kind !== 'image' && art.kind !== 'audio');
+    const showBubbleFrame = Boolean(
+      failed
+      || message.kind === 'attachment'
+      || message.kind === 'voice'
+      || mediaArtifacts.length === 0
+      || message.text.trim().length > 0,
+    );
+
+    const handleBubbleLongPress = () => {
+      if (Haptics.impactAsync && Haptics.ImpactFeedbackStyle?.Light) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+      } else {
+        void Haptics.selectionAsync?.().catch(() => undefined);
+      }
+      setActive(message);
+    };
+
+    const bubble = showBubbleFrame ? (
+      <Pressable
+        onLongPress={handleBubbleLongPress}
+        delayLongPress={260}
+        onPress={
+          message.kind === 'voice' && message.attachment?.uri && typeof museNative.togglePlayAudioFile === 'function'
+            ? () => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                void museNative.togglePlayAudioFile?.(`msg-voice:${message.id}`, message.attachment!.uri!, true).catch(() => undefined);
+              }
+            : undefined
+        }
+        style={({ pressed }) => [
+          styles.bubble,
+          mine ? styles.bubbleUser : styles.bubbleBot,
+          mine
+            ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
+            : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
+          isGroup && styles.bubbleGroup,
+          failed && styles.bubbleFailed,
+          attachmentIsImage && styles.bubbleImage,
+          pressed && styles.bubblePressed,
+        ]}
+        accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
+      >
+        {failed ? (
+          <View style={styles.failedHeader}>
+            <Text style={styles.failedLabel}>{t("回复失败")}</Text>
+            {!thread?.typing && index < turns.length - 1 && (() => {
+              const retryPrompt = [...turns.slice(0, index)]
+                .reverse()
+                .find(item => item.from === 'user' && item.text.trim())?.text || lastUserPrompt;
+              if (!retryPrompt?.trim()) return null;
+              return (
+                <Pressable
+                  testID="chat-failed-retry-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel={t('重试')}
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    delivery({ text: retryPrompt });
+                  }}
+                  style={({ pressed }) => [styles.failedRetryChip, pressed && styles.navPressed]}
+                >
+                  <Text style={styles.failedRetryText}>{t('重试')}</Text>
+                </Pressable>
+              );
+            })()}
+          </View>
+        ) : null}
+        {message.kind === 'attachment' && message.attachment ? (
+          attachmentIsImage && NativeImage ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('预览图片')}
+              onPress={() => setPreviewImage({ url: message.attachment!.uri!, title: message.attachment!.name })}
+              style={styles.attachImageWrap}
+            >
+              <NativeImage
+                source={{ uri: message.attachment.uri }}
+                style={styles.attachImage}
+                resizeMode="cover"
+              />
+              <View style={styles.attachImageFoot}>
+                <Text style={[styles.attachImageName, mine && { color: C.bg }]} numberOfLines={1}>
+                  {message.attachment.name}
+                </Text>
+                <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
+                  {message.attachment.size}
+                </Text>
+              </View>
+            </Pressable>
+          ) : (
+            <View style={styles.attachment}>
+              {isImageAttachment(message.attachment) ? (
+                <PhotoIcon color={mine ? C.bg : C.text} />
+              ) : (
+                <FileIcon color={mine ? C.bg : C.text} />
+              )}
+              <View style={styles.attachmentCopy}>
+                <Text style={ink} numberOfLines={1}>
+                  {message.attachment.name}
+                </Text>
+                <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
+                  {message.attachment.size}
+                </Text>
+              </View>
+            </View>
+          )
+        ) : message.kind === 'voice' ? (
+          <View style={styles.voice}>
+            <MicIcon size={14} color={mine ? C.bg : C.text} />
+            <Text style={ink}>{t("语音消息")}</Text>
+            <Text style={[styles.voiceTime, mine ? styles.onPaperQuiet : null]}>
+              {message.duration ?? '0:07'}
+            </Text>
+          </View>
+        ) : (
+          <MarkdownMessage
+            text={message.text}
+            users={mentionUsers}
+            mine={mine}
+            failed={Boolean(failed)}
+            baseStyle={ink}
+            onPreviewImage={handlePreviewImage}
+            hideLocalMediaMarkdown={mediaArtifacts.length > 0}
+          />
+        )}
+      </Pressable>
+    ) : null;
 
     return (
       <BubbleEntrance key={message.id} animate={isFreshBubble}>
@@ -606,112 +746,35 @@ export function ChatScreen({ route, navigation }: Props) {
           <View style={[styles.bubbleWrap, mine && styles.bubbleWrapUser]}>
             {isGroup && !mine && author && !samePrev ? <Text style={styles.author}>{author.name}</Text> : null}
 
-            <Pressable
-              onLongPress={() => {
-                if (Haptics.impactAsync && Haptics.ImpactFeedbackStyle?.Light) {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-                } else {
-                  void Haptics.selectionAsync?.().catch(() => undefined);
+            {mediaArtifacts.length > 0 ? (
+              <MuseChatMedia
+                accountId={nativeBinding?.accountId || ''}
+                messageId={message.id}
+                artifacts={mediaArtifacts}
+                mine={mine}
+                onPreviewImage={handlePreviewImage}
+                onSelectImageOption={
+                  isMuseBot && nativeBinding?.accountId
+                    ? (art) => {
+                        if (art.widgetId) {
+                          void selectMuseImageOption?.(
+                            nativeBinding.accountId,
+                            art.widgetId,
+                            art.hostMessageId,
+                            art.path || art.url,
+                            art.imageId,
+                            art.optionIndex,
+                          );
+                        }
+                        const numLabel = String((art.optionIndex ?? 0) + 1);
+                        delivery({ text: t('我选第 {0} 个', { '0': numLabel }) });
+                      }
+                    : undefined
                 }
-                setActive(message);
-              }}
-              delayLongPress={260}
-              style={({ pressed }) => [
-                styles.bubble,
-                mine ? styles.bubbleUser : styles.bubbleBot,
-                mine
-                  ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
-                  : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
-                isGroup && styles.bubbleGroup,
-                failed && styles.bubbleFailed,
-                attachmentIsImage && styles.bubbleImage,
-                pressed && styles.bubblePressed,
-              ]}
-              accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
-            >
-              {failed ? (
-                <View style={styles.failedHeader}>
-                  <Text style={styles.failedLabel}>{t("回复失败")}</Text>
-                  {!thread?.typing && index < turns.length - 1 && (() => {
-                    const retryPrompt = [...turns.slice(0, index)]
-                      .reverse()
-                      .find(item => item.from === 'user' && item.text.trim())?.text || lastUserPrompt;
-                    if (!retryPrompt?.trim()) return null;
-                    return (
-                      <Pressable
-                        testID="chat-failed-retry-btn"
-                        accessibilityRole="button"
-                        accessibilityLabel={t('重试')}
-                        onPress={() => {
-                          void Haptics.selectionAsync?.().catch(() => undefined);
-                          delivery({ text: retryPrompt });
-                        }}
-                        style={({ pressed }) => [styles.failedRetryChip, pressed && styles.navPressed]}
-                      >
-                        <Text style={styles.failedRetryText}>{t('重试')}</Text>
-                      </Pressable>
-                    );
-                  })()}
-                </View>
-              ) : null}
-              {message.kind === 'attachment' && message.attachment ? (
-                attachmentIsImage && NativeImage ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t('预览图片')}
-                    onPress={() => setPreviewImage({ url: message.attachment!.uri!, title: message.attachment!.name })}
-                    style={styles.attachImageWrap}
-                  >
-                    <NativeImage
-                      source={{ uri: message.attachment.uri }}
-                      style={styles.attachImage}
-                      resizeMode="cover"
-                    />
-                    <View style={styles.attachImageFoot}>
-                      <Text style={[styles.attachImageName, mine && { color: C.bg }]} numberOfLines={1}>
-                        {message.attachment.name}
-                      </Text>
-                      <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
-                        {message.attachment.size}
-                      </Text>
-                    </View>
-                  </Pressable>
-                ) : (
-                  <View style={styles.attachment}>
-                    {isImageAttachment(message.attachment) ? (
-                      <PhotoIcon color={mine ? C.bg : C.text} />
-                    ) : (
-                      <FileIcon color={mine ? C.bg : C.text} />
-                    )}
-                    <View style={styles.attachmentCopy}>
-                      <Text style={ink} numberOfLines={1}>
-                        {message.attachment.name}
-                      </Text>
-                      <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
-                        {message.attachment.size}
-                      </Text>
-                    </View>
-                  </View>
-                )
-              ) : message.kind === 'voice' ? (
-                <View style={styles.voice}>
-                  <MicIcon size={14} color={mine ? C.bg : C.text} />
-                  <Text style={ink}>{t("语音消息")}</Text>
-                  <Text style={[styles.voiceTime, mine ? styles.onPaperQuiet : null]}>
-                    {message.duration ?? '0:07'}
-                  </Text>
-                </View>
-              ) : (
-                <MarkdownMessage
-                  text={message.text}
-                  users={mentionUsers}
-                  mine={mine}
-                  failed={Boolean(failed)}
-                  baseStyle={ink}
-                  onPreviewImage={handlePreviewImage}
-                />
-              )}
-            </Pressable>
+              />
+            ) : null}
+
+            {bubble}
 
             {failed && index === turns.length - 1 && !showAuthCheckpoint && !thread?.typing && lastUserPrompt ? (
               <Pressable
@@ -728,9 +791,9 @@ export function ChatScreen({ route, navigation }: Props) {
               </Pressable>
             ) : null}
 
-            {message.artifacts && message.artifacts.length > 0 ? (
+            {chipArtifacts.length > 0 ? (
               <View testID="message-artifact-row" style={styles.artifactRow}>
-                {message.artifacts.map(art => (
+                {chipArtifacts.map(art => (
                   <Pressable
                     key={art.id}
                     accessibilityRole="button"

@@ -109,4 +109,92 @@ assert.equal(museEventTimestampMs({ payload: { created_at: '2026-01-02T03:04:05Z
   assert.equal(artifacts[2].path, 'workspace/outputs/dashboard.html');
   assert.equal(artifacts[2].name, 'dashboard.html');
 }
+{
+  // 2x2 image_options widget + voice/audio resources + Markdown sandbox media
+  const widgetMedia = museEventArtifacts({
+    event: 'message.assistant',
+    payload: {
+      message_id: 'msg-opt-1',
+      widgets: [
+        {
+          widgetId: 'w-img-grid',
+          kind: 'image_options',
+          data: {
+            multiSelect: false,
+            images: [
+              { path: '/workspace/avatars/cool_1.png', imageId: 'img-1' },
+              { path: '/workspace/avatars/cool_2.png', imageId: 'img-2' },
+              { path: '/workspace/avatars/cool_3.png', imageId: 'img-3' },
+              { path: '/workspace/avatars/cool_4.png', imageId: 'img-4' },
+            ],
+          },
+          state: { version: 1, data: { selectedIndices: [1] } },
+        },
+      ],
+      resources: [
+        { kind: 'citation', title: 'Ignore plain citation' },
+        { kind: 'voice', media: { url: 'sandbox:///workspace/audio/reply.mp3' }, duration_secs: 14 },
+        { kind: 'audio', fileName: 'Podcast.m4a', media: { url: '/api/session/fileserver-read?path=workspace/audio/Podcast.m4a' }, duration_ms: 42000 },
+      ],
+      display_text: '![preview](sandbox:///workspace/avatars/single.png)\n[clip](sandbox:///workspace/audio/md_clip.wav)',
+    },
+  });
+  const imgs = widgetMedia.filter(a => a.kind === 'image');
+  const auds = widgetMedia.filter(a => a.kind === 'audio');
+  assert.equal(imgs.length, 5);
+  assert.equal(imgs[0].widgetId, 'w-img-grid');
+  assert.equal(imgs[0].optionIndex, 0);
+  assert.equal(imgs[0].selected, false);
+  assert.equal(imgs[1].selected, true);
+  assert.equal(imgs[4].path, 'sandbox:///workspace/avatars/single.png');
+  assert.equal(auds.length, 3);
+  assert.equal(auds[0].isVoiceNote, true);
+  assert.equal(auds[0].durationSec, 14);
+  assert.equal(auds[1].name, 'Podcast.m4a');
+  assert.equal(auds[1].durationSec, 42);
+  assert.equal(auds[2].path, 'sandbox:///workspace/audio/md_clip.wav');
+}
+{
+  // Timestamp extraction for occurred_at_ms / occurred_at & preventing stale welcome/original message from pinning below newer messages
+  assert.equal(museEventTimestampMs({ occurred_at_ms: 1734000000123 }), 1734000000123);
+  assert.equal(museEventTimestampMs({ payload: { occurred_at: '2026-12-13T10:00:00Z' } }), Date.parse('2026-12-13T10:00:00Z'));
+
+  // Case A: Cloud history advanced past existing cache (where welcome scrolled out or sits earlier)
+  const mergedAdvanced = mergeNativeHistoryMessages(
+    [
+      { id: 'muse-history:u2', from: 'user', text: '最新问题', createdAt: 5000 },
+      { id: 'muse-history:a2', from: 'native:muse:1', text: '最新回复', createdAt: 6000 },
+    ],
+    [
+      { id: 'muse-history:welcome', from: 'native:muse:1', text: '你好！我是 Muse，你的初始欢迎语。', createdAt: 1000 },
+      { id: 'muse-history:u1', from: 'user', text: '老问题', createdAt: 2000 },
+      { id: 'muse-history:a1', from: 'native:muse:1', text: '老回复', createdAt: 3000 },
+    ],
+    'muse-history:',
+  );
+  assert.deepEqual(
+    mergedAdvanced.map(m => m.id),
+    ['muse-history:u2', 'muse-history:a2'],
+    'Cloud history ahead of local cache must not re-append old/original messages below newer turns',
+  );
+
+  // Case B: Original/old message without prefix before an already-synced cloud message must not teleport to bottom
+  const noTeleportOldLive = mergeNativeHistoryMessages(
+    [
+      { id: 'muse-history:u1', from: 'user', text: '第二轮问题', createdAt: 4000 },
+      { id: 'muse-history:a1', from: 'native:muse:1', text: '第二轮回复', createdAt: 5000 },
+    ],
+    [
+      { id: 'm-old-live-welcome', from: 'native:muse:1', text: '初始欢迎语' },
+      { id: 'muse-history:u1', from: 'user', text: '第二轮问题', createdAt: 4000 },
+      { id: 'muse-history:a1', from: 'native:muse:1', text: '第二轮回复', createdAt: 5000 },
+    ],
+    'muse-history:',
+  );
+  assert.deepEqual(
+    noTeleportOldLive.map(m => m.id),
+    ['muse-history:u1', 'muse-history:a1'],
+    'Old non-prefixed local message before synced cloud turns must not move below latest reply',
+  );
+}
 console.log('PASS: Muse streaming event names and assistant transcript extraction');

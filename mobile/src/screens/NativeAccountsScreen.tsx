@@ -16,6 +16,7 @@ import { t, useTranslation } from '../i18n';
 import {
   backfillMuseAccountEmail,
   canonicalNativeBindingId,
+  deleteNativeAccountDirectoryItem,
   ensureNativeBindingsForAccount,
   hasNativeSession,
   isNativeAccountConnected,
@@ -25,6 +26,7 @@ import {
   persistNativeBinding,
   readNativeAccountDirectory,
   readNativeBindings,
+  refreshNativeAccountQuota,
   signOutNativeAccountDirectoryItem,
   syncNativeAccountDirectoryItem,
   updateNativeAccountNote,
@@ -76,7 +78,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const navigation = useAppNavigation();
   const { C, scheme } = useTheme();
   const isDark = scheme === 'dark';
-  const { bots, addBot, updateBot, reloadNativeBindings, connection, loadCodexStatus, loadCodexChats } = useStore();
+  const { bots, addBot, updateBot, removeBot, reloadNativeBindings, connection, loadCodexStatus, loadCodexChats } = useStore();
   const focused = useIsFocused();
   const [filter, setFilter] = useState<AccountFilter>('all');
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
@@ -85,6 +87,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const [creatingHint, setCreatingHint] = useState('');
   const [syncingAccountKey, setSyncingAccountKey] = useState<string | null>(null);
   const [confirmSignOutKey, setConfirmSignOutKey] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [accountStatusMessage, setAccountStatusMessage] = useState('');
   const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
@@ -112,6 +115,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const codexChatsPending = useRef<symbol | null>(null);
   const codexStatusPending = useRef<symbol | null>(null);
   const museEmailBackfillAttemptedRef = useRef<Set<string>>(new Set());
+  const quotaRefreshAttemptedRef = useRef<Set<string>>(new Set());
   const hasLoadedOnceRef = useRef(false);
 
   const surface = C.cardRaised;
@@ -149,7 +153,39 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
 
   useEffect(() => {
     if (focused) void refresh();
+    else quotaRefreshAttemptedRef.current.clear();
   }, [focused, refresh]);
+
+  useEffect(() => {
+    if (!focused || Platform.OS !== 'ios' || !accounts.length || typeof refreshNativeAccountQuota !== 'function') return;
+    const targets = accounts.filter(row => {
+      const key = `${row.provider}:${row.accountId}`;
+      return isNativeAccountConnected(row) && !quotaRefreshAttemptedRef.current.has(key);
+    });
+    if (!targets.length) return;
+    let active = true;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const tasks = targets.map((row, idx) => new Promise<boolean>(resolve => {
+      quotaRefreshAttemptedRef.current.add(`${row.provider}:${row.accountId}`);
+      const timer = setTimeout(() => {
+        if (!active) { resolve(false); return; }
+        void refreshNativeAccountQuota(row.provider, row.accountId).then(resolve, () => resolve(false));
+      }, idx * 250);
+      timers.push(timer);
+    }));
+    void Promise.all(tasks).then(results => {
+      if (active && results.some(Boolean)) {
+        void readNativeAccountDirectory().then(next => {
+          if (active) setAccounts(next);
+        }).catch(() => undefined);
+        void reloadNativeBindings().catch(() => undefined);
+      }
+    });
+    return () => {
+      active = false;
+      timers.forEach(timer => clearTimeout(timer));
+    };
+  }, [accounts, focused, reloadNativeBindings]);
 
   useEffect(() => {
     if (!focused || Platform.OS !== 'ios' || !accounts.length) return;
@@ -495,6 +531,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     if (syncingAccountKey) return;
     setSyncingAccountKey(key);
     setConfirmSignOutKey(null);
+    setConfirmDeleteKey(null);
     setAccountStatusMessage('');
     setDraftError('');
     setDraftErrorAccountKey('');
@@ -519,10 +556,12 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const signOutOneAccount = useCallback(async (provider: NativeProvider, account: AccountRow) => {
     const key = `${provider}:${account.accountId}`;
     if (confirmSignOutKey !== key) {
+      setConfirmDeleteKey(null);
       setConfirmSignOutKey(key);
       return;
     }
     setConfirmSignOutKey(null);
+    setConfirmDeleteKey(null);
     setSyncingAccountKey(key);
     setAccountStatusMessage('');
     try {
@@ -534,6 +573,59 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       setSyncingAccountKey(null);
     }
   }, [confirmSignOutKey]);
+
+  const deleteOneAccount = useCallback(async (provider: NativeProvider, account: AccountRow) => {
+    const key = `${provider}:${account.accountId}`;
+    if (confirmDeleteKey !== key) {
+      setConfirmSignOutKey(null);
+      setConfirmDeleteKey(key);
+      return;
+    }
+    setConfirmDeleteKey(null);
+    setConfirmSignOutKey(null);
+    setSyncingAccountKey(key);
+    setAccountStatusMessage('');
+    if (draft && `${draft.provider}:${draft.accountId}` === key) {
+      setDraft(null);
+      setDraftError('');
+      setDraftErrorAccountKey('');
+    }
+    if (editingNoteKey === key) {
+      setEditingNoteKey(null);
+      setNoteDraft('');
+    }
+    try {
+      const botIdsToRemove = new Set<string>();
+      for (const bot of bots) {
+        if (bot.nativeBinding?.provider === provider && bot.nativeBinding.accountId === account.accountId) {
+          botIdsToRemove.add(bot.id);
+        }
+      }
+      for (const linked of account.linkedBots || []) {
+        if (linked?.id) botIdsToRemove.add(linked.id);
+      }
+      if (account.botId) botIdsToRemove.add(account.botId);
+
+      const { removedBindingIds } = typeof deleteNativeAccountDirectoryItem === 'function'
+        ? await deleteNativeAccountDirectoryItem(provider, account.accountId, account.sessionStoreId)
+        : { removedBindingIds: [] };
+      for (const id of removedBindingIds) {
+        if (id) botIdsToRemove.add(id);
+      }
+      if (typeof removeBot === 'function') {
+        for (const id of botIdsToRemove) {
+          await removeBot(id).catch(() => undefined);
+        }
+      }
+      await reloadNativeBindings();
+      setAccounts(await readNativeAccountDirectory());
+      setAccountStatusMessage(t('已删除 {0} 账号。', { '0': account.displayName || (provider === 'cue' ? 'Cue' : 'Muse') }));
+    } catch (error) {
+      setAccountStatusMessage(error instanceof Error ? error.message : t('删除账号失败，请重试。'));
+    } finally {
+      setSyncingAccountKey(null);
+    }
+  }, [bots, confirmDeleteKey, draft, editingNoteKey, reloadNativeBindings, removeBot]);
 
   const saveProxy = useCallback(async (rawOverride?: string, schemeOverride?: NativeProxyScheme) => {
     if (proxySaving) return;
@@ -926,6 +1018,10 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const count = provider === 'cue' ? account.agents?.length || 0 : account.sessions?.length || 0;
             const quota = nativeQuotaLabel(account.quota as any);
             const quotaPercent = nativeQuotaRemainingPercent(account.quota as any);
+            const rawQuota = (account.quota || {}) as Record<string, any>;
+            const quotaDetail = String(rawQuota.detail || rawQuota.statusSubtitle || '').trim();
+            const quotaTier = String(rawQuota.label || rawQuota.usageRowLabel || rawQuota.tier?.name || '').trim();
+            const quotaSummary = [quotaTier && !quota?.includes(quotaTier) ? quotaTier : '', quota].filter(Boolean).join(' · ');
             const linkedBindings = (account.linkedBots && account.linkedBots.length > 0)
               ? account.linkedBots
               : (account.botBinding ? [account.botBinding] : []);
@@ -941,6 +1037,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const canCreateBot = targets.length > 0 || (provider === 'muse' && connected);
             const busyRow = creatingAccountId === rowKey || syncingAccountKey === rowKey;
             const confirmingSignOut = confirmSignOutKey === rowKey;
+            const confirmingDelete = confirmDeleteKey === rowKey;
             const accountEmail = account.email || primaryBot?.nativeBinding?.accountEmail || linkedBindings.find(row => row.accountEmail)?.accountEmail || '';
             const genericName = !account.displayName || account.displayName === 'Cue' || account.displayName === 'Muse' || (accountEmail && account.displayName === accountEmail);
             const baseTitle = !genericName
@@ -1061,12 +1158,29 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                               : binding && isMuseLazySessionId(binding.sessionId)
                                 ? ` · ${t('首条消息自动建会话')}`
                                 : ` · 0 ${t('个原生会话')}`}
-                          {quota ? ` · ${quota}` : ''}
                           {!binding ? ` · ${t('尚未创建 Bot')}` : ''}
                         </Text>
-                        {quotaPercent != null ? (
-                          <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 2.5, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden', marginTop: 2 }}>
-                            <View style={{ height: 2.5, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
+                        {quotaSummary || quotaPercent != null || quotaDetail ? (
+                          <View style={{ gap: 3, marginTop: 2 }}>
+                            {quotaSummary ? (
+                              <Text
+                                testID={`native-quota-label-${provider}-${account.accountId}`}
+                                numberOfLines={2}
+                                style={{ color: C.text2, fontSize: 11, lineHeight: 15 }}
+                              >
+                                {quotaSummary}
+                              </Text>
+                            ) : null}
+                            {quotaPercent != null ? (
+                              <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden' }}>
+                                <View style={{ height: 3, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
+                              </View>
+                            ) : null}
+                            {quotaDetail && quotaDetail !== quota ? (
+                              <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5, opacity: 0.82 }}>
+                                {quotaDetail}
+                              </Text>
+                            ) : null}
                           </View>
                         ) : null}
                       </View>
@@ -1096,6 +1210,25 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         >
                           <Text style={{ color: editingNoteKey === rowKey ? bluePillInk : C.text2, fontSize: 11, fontWeight: '600' }}>
                             {t('备注')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {!busyRow && connected ? (
+                        <Pressable
+                          testID={`native-account-delete-${provider}-${account.accountId}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={confirmingDelete ? t('确认删除账号') : t('删除账号')}
+                          onPress={() => void deleteOneAccount(provider, account)}
+                          style={({ pressed }) => ({
+                            paddingHorizontal: 8,
+                            paddingVertical: 4.5,
+                            borderRadius: 999,
+                            backgroundColor: confirmingDelete ? `${C.red}1f` : subtlePillBg,
+                            opacity: pressed ? 0.72 : 1,
+                          })}
+                        >
+                          <Text style={{ color: confirmingDelete ? C.red : C.text2, fontSize: 11, fontWeight: confirmingDelete ? '600' : '500' }}>
+                            {confirmingDelete ? t('确认删除') : t('删除')}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -1407,6 +1540,18 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 10, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                         >
                           <Text style={{ color: C.text2, fontSize: 12, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
+                        </Pressable>
+                        <Pressable
+                          testID={`native-account-delete-${provider}-${account.accountId}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={confirmingDelete ? t('确认删除账号') : t('删除账号')}
+                          disabled={busyRow}
+                          onPress={() => void deleteOneAccount(provider, account)}
+                          style={({ pressed }) => ({ paddingHorizontal: 11, alignItems: 'center', paddingVertical: 7, borderRadius: 10, backgroundColor: confirmingDelete ? `${C.red}1f` : redSoftBg, opacity: pressed ? 0.72 : 1 })}
+                        >
+                          <Text numberOfLines={1} style={{ color: C.red, fontSize: 12, fontWeight: confirmingDelete ? '600' : '500' }}>
+                            {confirmingDelete ? t('再次点击确认删除') : t('删除账号')}
+                          </Text>
                         </Pressable>
                       </>
                     )}

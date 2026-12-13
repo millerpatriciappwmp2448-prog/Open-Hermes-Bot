@@ -36,7 +36,7 @@ import {
 import type { BloubShape } from './bloubFrames';
 import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
-import { looksLikeMuseAvatarRedesign, refreshMuseLiveAvatarAsset } from './components/MuseLiveAvatar';
+import { looksLikeMuseAvatarRedesign, refreshMuseLiveAvatarAsset, resolveMuseLiveAvatarAsset } from './components/MuseLiveAvatar';
 import {
   cueNative,
   deleteCueSchedule,
@@ -46,7 +46,7 @@ import {
   type CueUploadedAttachment,
 } from './cueNative';
 import { parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, listMuseApprovals, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, type MuseChatItem } from './museNative';
+import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, listMuseApprovals, mergeMessageArtifacts, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, type MuseChatItem } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { createNativeQueueAbortSignal, withNativeSessionQueue } from './nativeSessionQueue';
@@ -589,6 +589,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const work = (async () => {
       await museNative.startChatSubscription(accountId, subscriptionId);
       museSubscriptionsRef.current.add(subscriptionId);
+      void resolveMuseLiveAvatarAsset(accountId).catch(() => undefined);
       return subscriptionId;
     })().finally(() => {
       if (museSubscriptionInFlightRef.current[subscriptionId] === work) {
@@ -831,11 +832,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         : acknowledgedCandidates.length === 1 ? acknowledgedCandidates : [];
       if (!pendingRows.length && eventAcc && !acknowledgedCandidates.length) {
         const idleStatus = museEventActivityCode({ ...row, ...payload } as Record<string, any>);
-        const isIdleReplyEvent = name === 'delta.message_done' || name === 'message.assistant';
-        const idleText = isIdleReplyEvent ? museEventText(name, { ...row, ...payload } as Record<string, any>) : '';
+        const isIdleReplyEvent = name === 'delta.message_done' || name === 'message.assistant' || name === 'delta.presentation';
+        const idleText = (name === 'delta.message_done' || name === 'message.assistant')
+          ? museEventText(name, { ...row, ...payload } as Record<string, any>)
+          : '';
         const idleArtifacts = isIdleReplyEvent ? museEventArtifacts({ ...row, ...payload } as Record<string, any>) : [];
         const idleMsgId = isIdleReplyEvent ? museEventMessageId(row) : '';
-        const idleTsMs = museEventTimestampMs(row) || Date.now();
+        const eventTsMs = museEventTimestampMs(row);
+        const idleTsMs = eventTsMs || Date.now();
         const shouldSyncIdle =
           ['delta.message_done', 'message.assistant', 'delta.presentation'].includes(name) ||
           (name === 'agent.status' && !museActivityBusy(idleStatus, payload.busy));
@@ -847,16 +851,39 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           });
           for (const th of matchingThreads) {
             if (isIdleReplyEvent && (idleText || idleArtifacts.length)) {
-              const displayIdleText = idleText || idleArtifacts.map(a => a.name).join(', ');
+              const allMediaOnly = !idleText && idleArtifacts.every(a => a.kind === 'image' || a.kind === 'audio');
+              const displayIdleText = idleText || (allMediaOnly ? '' : idleArtifacts.map(a => a.name).join(', '));
+              const previewText = displayIdleText || (idleArtifacts.some(a => a.kind === 'image') ? t('[图片]') : t('[语音]'));
               const msgId = `muse-history:${idleMsgId || idleTsMs}`;
               setMessages(current => {
                 const rows = current[th.id] || [];
                 const normIdle = displayIdleText.replace(/\s+/g, ' ').trim();
                 const last = rows[rows.length - 1];
-                if (last && last.from === th.botId && last.text.replace(/\s+/g, ' ').trim() === normIdle) {
+                if (last && last.from === th.botId && normIdle && last.text.replace(/\s+/g, ' ').trim() === normIdle && !idleArtifacts.length) {
                   return current;
                 }
-                const existingIdx = idleMsgId ? rows.findIndex(r => r.id === msgId) : -1;
+                const existingIdx = idleMsgId
+                  ? rows.findIndex(r => r.id === msgId)
+                  : (name === 'delta.presentation' && last && last.from === th.botId ? rows.length - 1 : -1);
+                if (existingIdx >= 0) {
+                  const prev = rows[existingIdx];
+                  const mergedArtifacts = mergeMessageArtifacts(prev.artifacts, idleArtifacts);
+                  if (prev.text.length >= displayIdleText.length && !idleArtifacts.length) return current;
+                  const copy = [...rows];
+                  copy[existingIdx] = {
+                    ...prev,
+                    text: displayIdleText.length >= prev.text.length ? displayIdleText : prev.text,
+                    ...(mergedArtifacts?.length ? { artifacts: mergedArtifacts } : {}),
+                  };
+                  return { ...current, [th.id]: copy };
+                }
+                const latestRowTs = rows.reduce(
+                  (max, r) => (typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > max ? r.createdAt : max),
+                  0,
+                );
+                if (eventTsMs && latestRowTs > 0 && eventTsMs < latestRowTs - 5000) {
+                  return current;
+                }
                 const nextMsg: Message = {
                   id: msgId,
                   from: th.botId,
@@ -864,16 +891,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   createdAt: idleTsMs,
                   ...(idleArtifacts.length ? { artifacts: idleArtifacts } : {}),
                 };
-                if (existingIdx >= 0) {
-                  const prev = rows[existingIdx];
-                  if (prev.text.length >= nextMsg.text.length && !idleArtifacts.length) return current;
-                  const copy = [...rows];
-                  copy[existingIdx] = { ...prev, ...nextMsg };
-                  return { ...current, [th.id]: copy };
-                }
                 return { ...current, [th.id]: [...rows.filter(r => !r.failed), nextMsg] };
               });
-              patchNativeThread(th.id, displayIdleText, true, Math.floor(idleTsMs / 1000));
+              patchNativeThread(th.id, previewText, true, Math.floor(idleTsMs / 1000));
             }
             if (museIdleSyncTimersRef.current[th.id]) clearTimeout(museIdleSyncTimersRef.current[th.id]);
             museIdleSyncTimersRef.current[th.id] = setTimeout(() => {
@@ -932,14 +952,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const eventText = museEventText(name, { ...row, ...payload } as Record<string, any>);
         const eventArtifacts = museEventArtifacts({ ...row, ...payload } as Record<string, any>);
         if (eventArtifacts.length) {
-          const prevList = pending.assistantArtifacts[targetId] || [];
-          const mergedArtifacts = new Map<string, MessageArtifact>();
-          for (const item of [...prevList, ...eventArtifacts]) {
-            const key = (item.path || item.url || item.name).toLowerCase();
-            const existing = mergedArtifacts.get(key);
-            mergedArtifacts.set(key, existing ? { ...existing, ...item } : item);
-          }
-          pending.assistantArtifacts[targetId] = Array.from(mergedArtifacts.values());
+          const merged = mergeMessageArtifacts(pending.assistantArtifacts[targetId], eventArtifacts);
+          if (merged) pending.assistantArtifacts[targetId] = merged;
           if (eventArtifacts.some((item) => /workspace\/avatars|\/avatars?\b|\bavatar\b/i.test(`${item.path || ''} ${item.url || ''} ${item.name || ''}`))) {
             scheduleMuseAvatarRefresh(pending.accountId, 2500);
           }
@@ -963,10 +977,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const text = pending.assistantTexts?.[id] || '';
                 const artifacts = pending.assistantArtifacts?.[id];
                 if (!text && (!artifacts || !artifacts.length)) return null;
+                const mediaOnly = !text && Boolean(artifacts?.length) && artifacts!.every(a => a.kind === 'image' || a.kind === 'audio');
                 return {
                   id,
                   from: pending.botId,
-                  text: text || artifacts!.map(a => a.name).join(', '),
+                  text: text || (mediaOnly ? '' : artifacts!.map(a => a.name).join(', ')),
                   createdAt: existingById.get(id)?.createdAt || Date.now(),
                   ...(artifacts && artifacts.length ? { artifacts } : {}),
                 };
@@ -1042,7 +1057,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               pending.assistantTexts[targetId] = eventText;
             }
           } else if (!pending.assistantTexts[targetId] && eventArtifacts.length) {
-            pending.assistantTexts[targetId] = eventArtifacts.map(a => a.name).join(', ');
+            const mediaOnly = eventArtifacts.every(a => a.kind === 'image' || a.kind === 'audio');
+            pending.assistantTexts[targetId] = mediaOnly ? '' : eventArtifacts.map(a => a.name).join(', ');
           }
           pending.doneIds.add(targetId);
           if (pending.toolHistory?.some(step => step.status === 'running')) {
@@ -1053,6 +1069,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 : thread));
             }
           }
+        }
+        else if (eventArtifacts.length) {
+          pending.lastDeltaAt = Date.now();
+          flushMusePendingText(true);
         }
         else if (name === 'agent.status') {
           const busy = museActivityBusy(status, payload.busy);
@@ -2038,25 +2058,53 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Coming back from Tailscale or another app is the usual moment the bridge is
   // reachable again.
   useEffect(() => {
+    let foregroundTimers: ReturnType<typeof setTimeout>[] = [];
+    const clearForegroundTimers = () => {
+      for (const timer of foregroundTimers) clearTimeout(timer);
+      foregroundTimers = [];
+    };
     const subscription = AppState.addEventListener('change', (state) => {
       setAppActive(state === 'active');
-      if (state !== 'active') replySpeaker.cancel();
+      if (state !== 'active') {
+        clearForegroundTimers();
+        replySpeaker.cancel();
+      }
       Object.values(watchesRef.current).forEach(watch => state === 'active' ? watch.resume() : watch.pause());
       if (state === 'active') {
+        clearForegroundTimers();
         if (savedRef.current) void retry();
         const activeSubIds = Array.from(museSubscriptionsRef.current);
-        if (activeSubIds.length) {
-          setTimeout(() => {
-            if (AppState.currentState && AppState.currentState !== 'active') return;
-            for (const subId of activeSubIds) {
-              const accId = subId.startsWith('muse-sub:') ? subId.slice('muse-sub:'.length) : '';
-              if (accId) void ensureMuseSubscription(accId).catch(() => undefined);
-            }
-          }, 250);
+        const uniqueAccounts = Array.from(new Set(
+          activeSubIds
+            .map(subId => (subId.startsWith('muse-sub:') ? subId.slice('muse-sub:'.length) : ''))
+            .filter(Boolean)
+        ));
+        if (uniqueAccounts.length) {
+          const activeThread = viewingThreadRef.current
+            ? threadsRef.current.find(row => row.id === viewingThreadRef.current)
+            : undefined;
+          const activeBinding = activeThread?.kind === 'bot'
+            ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding
+            : undefined;
+          const priorityAccountId = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
+          const orderedAccounts = priorityAccountId && uniqueAccounts.includes(priorityAccountId)
+            ? [priorityAccountId, ...uniqueAccounts.filter(id => id !== priorityAccountId)]
+            : uniqueAccounts;
+          orderedAccounts.forEach((accId, index) => {
+            const delayMs = index === 0 ? 250 : 250 + index * 650 + Math.floor(Math.random() * 500);
+            const timer = setTimeout(() => {
+              if (AppState.currentState && AppState.currentState !== 'active') return;
+              void ensureMuseSubscription(accId).catch(() => undefined);
+            }, delayMs);
+            foregroundTimers.push(timer);
+          });
         }
       }
     });
-    return () => subscription.remove();
+    return () => {
+      clearForegroundTimers();
+      subscription.remove();
+    };
   }, [retry, replySpeaker, ensureMuseSubscription]);
 
   const executeRelayedNativeRequest = useCallback(async (request: NativeRelayRequest): Promise<string> => {

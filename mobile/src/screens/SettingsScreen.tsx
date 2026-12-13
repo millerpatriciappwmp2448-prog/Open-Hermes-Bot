@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Bloub } from '../components/Bloub';
 import { clearMuseAvatarMemoryCache } from '../components/MuseLiveAvatar';
+import { clearMuseChatMediaMemoryCache } from '../museNative';
 import { PlatformIconTile } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon } from '../components/Icons';
 import { Toggle } from '../components/Toggle';
@@ -254,7 +255,7 @@ export function SettingsScreen() {
               void Haptics.selectionAsync().catch(() => undefined);
               Alert.alert(
                 t('清理缓存'),
-                t('将清理旧消息缓存与临时媒体缓存（当前约 {0}），并自动保留最近 {1} 个活跃会话的最新消息，不会影响账号登录和设置。', {
+                t('将清理旧消息、聊天图片与语音及临时媒体缓存（当前约 {0}），并自动保留最近 {1} 个活跃会话的最新消息，不会影响账号登录和设置。', {
                   '0': formatCacheSize(cacheBytes),
                   '1': String(KEEP_RECENT_THREADS_ON_CLEAN),
                 }),
@@ -268,6 +269,7 @@ export function SettingsScreen() {
                       void Promise.resolve(clearLocalCache?.())
                         .then(async res => {
                           clearMuseAvatarMemoryCache();
+                          clearMuseChatMediaMemoryCache?.();
                           const latest = await getLocalCacheBytes().catch(() => res?.remainingBytes ?? 0);
                           setCacheBytes(latest);
                           const keptCount = res?.keptCount ?? KEEP_RECENT_THREADS_ON_CLEAN;
