@@ -378,13 +378,13 @@ actor MusePersistentGateway {
 
   func isSocketAlive() -> Bool {
     guard socket != nil, sendCipher != nil, recvCipher != nil else { return false }
-    return Date().timeIntervalSince(lastActivityAt) <= 75
+    return Date().timeIntervalSince(lastActivityAt) <= 45
   }
 
   func hasActiveSubscription(id: String) -> Bool {
     guard let streamId = subscriptionStreams[id] else { return false }
     guard socket != nil, streams[streamId] != nil else { return false }
-    return Date().timeIntervalSince(lastActivityAt) <= 75
+    return Date().timeIntervalSince(lastActivityAt) <= 45
   }
 
   func cancelSubscription(id: String) {
@@ -454,7 +454,7 @@ actor MusePersistentGateway {
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws {
     if !forceRefresh, socket != nil, sendCipher != nil, recvCipher != nil {
-      if Date().timeIntervalSince(lastActivityAt) <= 75 {
+      if Date().timeIntervalSince(lastActivityAt) <= 45 {
         return
       }
       disconnect(reason: "idle-stale")
@@ -555,7 +555,7 @@ actor MusePersistentGateway {
     socket.delegate = wsDelegate
     socket.resume()
     do {
-      let pair = try await MuseNoiseHandshake(socket: socket, wsDelegate: wsDelegate).run(timeoutSeconds: 12)
+      let pair = try await MuseNoiseHandshake(socket: socket, wsDelegate: wsDelegate).run(timeoutSeconds: 18)
       generation += 1
       let connGen = generation
       self.socket = socket
@@ -652,7 +652,7 @@ actor MusePersistentGateway {
   private func runHeartbeatLoop(connectionGeneration: Int) async {
     var consecutiveFailures = 0
     while !Task.isCancelled {
-      let intervalNs: UInt64 = consecutiveFailures == 0 ? 30_000_000_000 : 3_000_000_000
+      let intervalNs: UInt64 = consecutiveFailures == 0 ? 15_000_000_000 : 3_000_000_000
       try? await Task.sleep(nanoseconds: intervalNs)
       guard !Task.isCancelled, generation == connectionGeneration, socket != nil else { return }
       do {
@@ -660,7 +660,7 @@ actor MusePersistentGateway {
           path: "/api/ping",
           method: "POST",
           body: "{\"presence\":\"visible\"}",
-          timeoutSeconds: 10,
+          timeoutSeconds: 6,
           isSubscription: false,
           resolveOnFirstAck: false,
           subscriptionId: nil,
@@ -670,12 +670,13 @@ actor MusePersistentGateway {
         consecutiveFailures = 0
       } catch {
         guard generation == connectionGeneration else { return }
-        if Date().timeIntervalSince(lastActivityAt) < 25 {
+        let idleTime = Date().timeIntervalSince(lastActivityAt)
+        if idleTime < 12 {
           consecutiveFailures = 0
           continue
         }
         consecutiveFailures += 1
-        if consecutiveFailures >= 2 {
+        if idleTime >= 15 || consecutiveFailures >= 2 {
           failConnection(generation: connectionGeneration, error: error)
           return
         }
@@ -1006,10 +1007,17 @@ actor MusePersistentGateway {
     for (subId, mapped) in subscriptionStreams where mapped == streamId {
       subscriptionStreams.removeValue(forKey: subId)
     }
+    let stalledSocket = Date().timeIntervalSince(lastActivityAt) >= 10
+    let currentGen = generation
     sendReset(streamId: streamId)
     let cont = pending.finish
     pending.finish = nil
-    cont?.resume(throwing: MuseError(message: message))
+    let err = MuseError(message: message)
+    cont?.resume(throwing: err)
+    if stalledSocket {
+      // Tear down half-open proxy sockets so the next retry dials a fresh WebSocket instead of reusing a zombie connection.
+      failConnection(generation: currentGen, error: err)
+    }
   }
 
   private func executeStreamOnActiveSocket(

@@ -10,5 +10,5 @@ Pod::Spec.new do |s|
   s.source         = { :path => '.' }
   s.source_files   = 'Sources/**/*.swift'
   s.swift_version  = '5.9'
-  s.frameworks     = 'AudioToolbox', 'AVFoundation', 'Foundation', 'Network', 'Security', 'UIKit', 'WebKit'
+  s.frameworks     = 'AudioToolbox', 'AVFoundation', 'CoreGraphics', 'Foundation', 'Intents', 'Network', 'Security', 'UIKit', 'UserNotifications', 'WebKit'
 end

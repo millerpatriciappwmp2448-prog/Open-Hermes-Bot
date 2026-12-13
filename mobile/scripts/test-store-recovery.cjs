@@ -137,7 +137,8 @@ test('StoreProvider saves notification choices per profile and notifies completi
     const notice = harness.notificationCalls.presented[0];
     assert.equal(notice.content.data.threadId, 'bot:default');
     assert.equal(notice.content.data.sessionId, 's1');
-    assert.ok(!JSON.stringify(notice).includes('Recovered answer'), 'lock screen does not expose reply text');
+    assert.ok(String(notice.content.body || '').includes('Recovered answer'), 'notification displays WeChat-style reply preview');
+    assert.ok(!JSON.stringify(notice.content.data).includes('Recovered answer'), 'notification routing data excludes reply text');
     assert.equal(harness.notificationCalls.permissionRequests, 0, 'authorized devices do not get permission prompts');
   } finally { await act(async () => tree.unmount()); }
 });

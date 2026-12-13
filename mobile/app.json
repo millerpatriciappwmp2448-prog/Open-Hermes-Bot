@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.hermesbot.mobile",
-      "buildNumber": "67",
+      "buildNumber": "68",
       "deploymentTarget": "17.0",
       "infoPlist": {
         "CFBundleDevelopmentRegion": "en",
@@ -18,6 +18,9 @@
           "en",
           "zh-Hans",
           "zh-Hant"
+        ],
+        "NSUserActivityTypes": [
+          "INSendMessageIntent"
         ],
         "CFBundleURLTypes": [
           {

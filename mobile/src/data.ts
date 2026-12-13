@@ -86,6 +86,16 @@ export type Message = {
   noticeKind?: 'silent';
 };
 
+export type GroupMemberStatusState = 'queued' | 'received' | 'working' | 'needs_action' | 'replied' | 'failed';
+
+export type GroupMemberReceipt = {
+  memberId: string;
+  name: string;
+  state: GroupMemberStatusState;
+  detail?: string;
+  updatedAt: number;
+};
+
 export type Thread = {
   id: string;
   kind: 'bot' | 'group';
@@ -134,6 +144,8 @@ export type Thread = {
   /** Each Muse account gets a separate native session per local group. */
   nativeGroupMuseSessions?: Record<string, string>;
   nativeGroupPendingMembers?: string[];
+  /** Per-member live delivery & execution receipts inside group chats. */
+  memberStatuses?: Record<string, GroupMemberReceipt>;
 };
 
 export type Model = { mark: string; name: string; meta?: string; tag?: string };

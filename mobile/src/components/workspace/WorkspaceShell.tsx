@@ -203,6 +203,7 @@ export function WorkspaceNavGrid<T extends string>({
             style={({ pressed }) => [
               styles.navTile,
               active && styles.navTileActive,
+              hasAlertBadge && styles.navTileAlert,
               pressed && styles.pressed,
             ]}
           >
@@ -213,7 +214,7 @@ export function WorkspaceNavGrid<T extends string>({
                   { backgroundColor: active ? 'rgba(255,255,255,0.18)' : `${item.accent}18` },
                 ]}
               >
-                <IconComponent size={13} color={iconColor} />
+                <IconComponent size={14} color={iconColor} />
               </View>
               {item.count ? (
                 <View
@@ -297,21 +298,29 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     width: '23.3%',
     flexGrow: 1,
     minWidth: 70,
-    paddingHorizontal: T.space.md,
-    paddingVertical: 7,
-    borderRadius: 13,
+    paddingHorizontal: 9,
+    paddingVertical: 8.5,
+    borderRadius: 14,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
     gap: T.space.xs,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.035,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   navTileActive: {
     backgroundColor: C.paper,
     borderColor: C.paper,
     shadowColor: '#0f172a',
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  navTileAlert: {
+    borderColor: '#f59e0b66',
+    backgroundColor: '#f59e0b0a',
   },
   navTileTop: {
     flexDirection: 'row',
@@ -319,9 +328,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     justifyContent: 'space-between',
   },
   navTileIconWrap: {
-    width: 24,
-    height: 24,
-    borderRadius: T.radius.sm,
+    width: 26,
+    height: 26,
+    borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
   },

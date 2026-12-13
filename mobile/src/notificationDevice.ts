@@ -1,7 +1,7 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { t } from './i18n';
-import { notificationTarget, type ReplyNotification } from './replyNotifications';
+import { formatReplyNotificationPreview, notificationTarget, type ReplyNotification } from './replyNotifications';
 
 export type NotificationAccess = 'allowed' | 'undetermined' | 'denied' | 'unsupported' | 'unavailable';
 export const notificationsSupported = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -48,7 +48,7 @@ export async function presentTestNotification() {
     identifier: `hermes-test-${Date.now()}`,
     content: {
       title: 'Hermes Bot',
-      body: t('本机系统通知已就绪，智能体回复时将弹窗提醒。'),
+      body: t('本机系统通知已就绪，收到新消息时会直接展示消息预览。'),
       sound: 'default',
       data: { kind: 'hermes-test' },
     },
@@ -56,10 +56,60 @@ export async function presentTestNotification() {
   });
 }
 
+function getIosCommunicationNotifier(): ((payload: Record<string, unknown>) => Promise<boolean>) | null {
+  if (Platform.OS !== 'ios') return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { requireNativeModule } = require('expo-modules-core') as { requireNativeModule?: (name: string) => Record<string, unknown> };
+    const mod = typeof requireNativeModule === 'function' ? requireNativeModule('HermesMuse') : null;
+    return typeof mod?.presentCommunicationNotification === 'function'
+      ? (mod.presentCommunicationNotification as (payload: Record<string, unknown>) => Promise<boolean>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function presentReplyNotification(notice: ReplyNotification) {
+  const preview = formatReplyNotificationPreview(notice.preview, t('[代码]'), t('[图片]')) || t('发来一条新消息');
+  const isGroup = Boolean(notice.groupId && notice.groupName && notice.groupName.trim());
+  const title = isGroup ? notice.groupName!.trim() : notice.name;
+  const body = isGroup ? `${notice.name}: ${preview}` : preview;
+  const routingData: Record<string, string> = {
+    kind: notice.kind,
+    host: notice.host,
+    botId: notice.botId,
+    threadId: notice.threadId,
+    sessionId: notice.sessionId,
+    requestId: notice.requestId,
+    name: notice.name,
+    ...(notice.groupId ? { groupId: notice.groupId } : {}),
+  };
+  const identifier = JSON.stringify([notice.host, notice.botId, notice.sessionId, notice.requestId]);
+  const presentNative = getIosCommunicationNotifier();
+  if (presentNative) {
+    const delivered = await presentNative({
+      identifier,
+      title,
+      body: isGroup ? preview : body,
+      senderId: notice.botId,
+      senderName: notice.name,
+      threadId: notice.threadId,
+      ...(isGroup ? { groupName: notice.groupName!.trim() } : {}),
+      routingData,
+      avatarStyle: notice.avatar?.style || 'bloub',
+      provider: notice.avatar?.provider || '',
+      accountId: notice.avatar?.accountId || '',
+      shape: notice.avatar?.shape || 'cercle',
+      color: notice.avatar?.color || '#8b5cf6',
+      imageUri: notice.avatar?.imageUri || '',
+      videoUri: notice.avatar?.videoUri || '',
+    }).catch(() => false);
+    if (delivered === true) return identifier;
+  }
   return Notifications.scheduleNotificationAsync({
-    identifier: JSON.stringify([notice.host, notice.botId, notice.sessionId, notice.requestId]),
-    content: { title: notice.name, body: t('回复已完成'), sound: 'default', data: { ...notice } },
+    identifier,
+    content: { title, body, sound: 'default', data: routingData },
     trigger: Platform.OS === 'android' ? { channelId: 'replies' } : null,
   });
 }

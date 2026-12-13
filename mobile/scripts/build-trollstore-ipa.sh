@@ -42,6 +42,7 @@ with open(sys.argv[2], 'wb') as out:
     plistlib.dump({
         'application-identifier': identifier,
         'com.apple.developer.team-identifier': 'TROLLTROLL',
+        'com.apple.developer.usernotifications.communication': True,
         'keychain-access-groups': [identifier],
     }, out)
 PY

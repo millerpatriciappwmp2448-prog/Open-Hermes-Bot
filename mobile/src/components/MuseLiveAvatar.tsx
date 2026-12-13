@@ -94,6 +94,12 @@ function notifyAvatarListeners(accountId: string, asset: MuseLiveAvatarAsset): v
   }
 }
 
+export function getCachedMuseLiveAvatarAsset(accountId?: string): MuseLiveAvatarAsset | null {
+  const cleanId = (accountId || '').trim();
+  if (!cleanId) return null;
+  return avatarCache.get(cleanId) ?? null;
+}
+
 export function clearMuseAvatarMemoryCache(accountId?: string): void {
   const cleanId = (accountId || '').trim();
   if (cleanId) {

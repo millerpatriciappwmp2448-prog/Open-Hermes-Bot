@@ -1,10 +1,44 @@
-/** A local reply alert carries routing IDs, never message text or credentials. */
+/** A local reply alert carries routing IDs, never credentials; optional preview/groupName/avatar are presentation-only. */
+export type ReplyNoticeAvatar = {
+  style?: 'bloub' | 'brand' | 'muse-live';
+  provider?: 'cue' | 'muse';
+  accountId?: string;
+  shape?: string;
+  color?: string;
+  imageUri?: string;
+  videoUri?: string;
+};
+
 export type ReplyNotice = {
   host: string; botId: string; threadId: string; sessionId: string; requestId: string; name: string;
   groupId?: string;
+  groupName?: string;
+  preview?: string;
+  avatar?: ReplyNoticeAvatar;
 };
 export type ReplyNotification = ReplyNotice & { kind: 'hermes-reply' };
 type NoticeState = { enabled: boolean; foreground: boolean; viewingThread: string | null };
+
+export function formatReplyNotificationPreview(
+  raw?: string,
+  codePlaceholder = '[代码]',
+  imagePlaceholder = '[图片]',
+): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let text = raw
+    .replace(/```[\s\S]*?```/g, ` ${codePlaceholder} `)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ` ${imagePlaceholder} `)
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_~#>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  if (text.length > 110) {
+    text = `${text.slice(0, 109).trimEnd()}…`;
+  }
+  return text;
+}
 
 export function notificationTarget(value: unknown): ReplyNotification | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -51,6 +85,66 @@ export function createReplyNotifier(device: {
         // A denied OS service can never turn a completed Hermes reply into an error.
         return 'failed' as const;
       }
+    },
+  };
+}
+
+export function shouldNotifyFreshIdleReply(params: {
+  eventName: string;
+  previewText: string;
+  msgId: string;
+  botId: string;
+  displayText: string;
+  hasArtifacts: boolean;
+  eventTsMs?: number;
+  existingRows: Array<{ id: string; from: string; text: string; createdAt?: number }>;
+}): boolean {
+  if ((params.eventName !== 'delta.message_done' && params.eventName !== 'message.assistant') || !params.previewText) return false;
+  if (params.eventTsMs && Math.abs(Date.now() - params.eventTsMs) >= 60_000) return false;
+  const latestTs = params.existingRows.reduce(
+    (max, r) => (typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > max ? r.createdAt : max),
+    0,
+  );
+  if (params.eventTsMs && latestTs > 0 && params.eventTsMs < latestTs - 5000) return false;
+  if (params.existingRows.some(r => r.id === params.msgId)) return false;
+  const last = params.existingRows[params.existingRows.length - 1];
+  const norm = params.displayText.replace(/\s+/g, ' ').trim();
+  if (last && last.from === params.botId && norm && last.text.replace(/\s+/g, ' ').trim() === norm && !params.hasArtifacts) return false;
+  return true;
+}
+
+type ReplyAvatarBot = {
+  id: string;
+  shape?: string;
+  color?: string;
+  avatarStyle?: 'bloub' | 'brand' | 'muse-live';
+  nativeBinding?: { provider?: 'cue' | 'muse'; accountId?: string };
+};
+
+export function attachReplyNotificationAvatar<T extends ReplyNotice>(
+  notice: T,
+  bots: readonly ReplyAvatarBot[],
+  resolveMuseCached?: (accountId?: string) => { posterUri?: string; videoUri?: string } | null,
+): T {
+  const bot = bots.find(item => item.id === notice.botId);
+  if (!bot) return notice;
+  const provider = bot.nativeBinding?.provider;
+  const accountId = bot.nativeBinding?.accountId;
+  const style: ReplyNoticeAvatar['style'] = bot.avatarStyle
+    || (provider === 'muse' ? 'muse-live' : provider === 'cue' ? 'brand' : 'bloub');
+  const cachedMuse = style === 'muse-live' && accountId ? resolveMuseCached?.(accountId) : null;
+  const imageUri = typeof cachedMuse?.posterUri === 'string' && cachedMuse.posterUri.trim() ? cachedMuse.posterUri.trim() : undefined;
+  const videoUri = typeof cachedMuse?.videoUri === 'string' && cachedMuse.videoUri.trim() ? cachedMuse.videoUri.trim() : undefined;
+  return {
+    ...notice,
+    avatar: {
+      style,
+      ...(provider ? { provider } : {}),
+      ...(accountId ? { accountId } : {}),
+      ...(bot.shape ? { shape: bot.shape } : {}),
+      ...(bot.color ? { color: bot.color } : {}),
+      ...(imageUri ? { imageUri } : {}),
+      ...(videoUri ? { videoUri } : {}),
     },
   };
 }

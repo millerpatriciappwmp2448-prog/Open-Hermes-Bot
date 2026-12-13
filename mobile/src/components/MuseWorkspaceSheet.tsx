@@ -75,7 +75,7 @@ import {
   type MuseVoiceOption,
   type MuseWorkspaceFile,
 } from '../museNative';
-import { speakCallReply } from '../speechDevice';
+import { speakCallReply, stopReplySpeech } from '../speechDevice';
 import { nativeQuotaLabel, nativeQuotaRemainingPercent, persistNativeAccountQuota } from '../nativeAgents';
 import type { Schedule } from '../schedules';
 import type { BridgeSession } from '../api';
@@ -306,7 +306,12 @@ export function MuseWorkspaceSheet({
   const [voicesLoading, setVoicesLoading] = useState(false);
   const [voiceBusyId, setVoiceBusyId] = useState('');
   const [voicePreviewing, setVoicePreviewing] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const [vmNotice, setVmNotice] = useState('');
   const [skillBusyName, setSkillBusyName] = useState('');
+  const [skillError, setSkillError] = useState('');
+  const [showAllVoices, setShowAllVoices] = useState(false);
+  const [showAllSkills, setShowAllSkills] = useState(false);
   const [memoryConsolidating, setMemoryConsolidating] = useState(false);
   const [memoryNotice, setMemoryNotice] = useState('');
   const [avatarSyncing, setAvatarSyncing] = useState(false);
@@ -331,10 +336,51 @@ export function MuseWorkspaceSheet({
   const liveAvatarAsset = useMuseLiveAvatarAsset(accountId);
 
   useEffect(() => {
+    setOverview(null);
+    setArtifacts([]);
+    setArtifactsError('');
+    setDirPath('workspace');
+    setFiles([]);
+    setFilesError('');
+    setTargets([]);
+    setSessionsError('');
+    setSchedules([]);
+    setTaskRuns([]);
+    setTasksError('');
+    setIdeas([]);
+    setIdeasError('');
+    setFeedItems([]);
+    setFeedError('');
+    setApprovals([]);
+    setPermissions([]);
+    setConnectors([]);
+    setCredentialsList([]);
+    setPermissionsError('');
+    setConnectorPermsMap({});
+    setSharedAgents([]);
+    setPodcasts([]);
+    setActiveVoiceId('');
+    setVoices([]);
+    setVoiceSampleLine('');
+    setVoiceError('');
+    setVmNotice('');
+    setSkillError('');
+    setShowAllVoices(false);
+    setShowAllSkills(false);
     setAvatarGallery([]);
     setAvatarSyncNote('');
     setAvatarSelectingStem(null);
   }, [accountId]);
+
+  useEffect(() => {
+    if (!visible) {
+      setVoicePreviewing(false);
+      void stopReplySpeech().catch(() => undefined);
+    }
+    return () => {
+      void stopReplySpeech().catch(() => undefined);
+    };
+  }, [visible]);
 
   const scopeRef = useRef(0);
   const orderedTargets = useMemo(
@@ -411,7 +457,7 @@ export function MuseWorkspaceSheet({
         setOverview(snap);
         if (snap.sharedAgents) setSharedAgents(snap.sharedAgents);
         if (snap.podcasts) setPodcasts(snap.podcasts);
-        if (snap.feed.length > 0 && feedItems.length === 0) setFeedItems(snap.feed);
+        if (snap.feed.length > 0) setFeedItems(prev => (prev.length === 0 ? snap.feed : prev));
         if (snap.quota && typeof persistNativeAccountQuota === 'function') {
           void persistNativeAccountQuota('muse', accountId, snap.quota)
             .then(() => typeof reloadNativeBindings === 'function' ? reloadNativeBindings() : undefined)
@@ -422,7 +468,7 @@ export function MuseWorkspaceSheet({
     finally {
       if (scopeRef.current === token) setOverviewLoading(false);
     }
-  }, [accountId, feedItems.length, reloadNativeBindings]);
+  }, [accountId, reloadNativeBindings]);
 
   const loadIdeas = useCallback(async () => {
     if (!accountId) return;
@@ -842,12 +888,25 @@ export function MuseWorkspaceSheet({
     setRenameEntryTarget(null);
     setRenameSessionId('');
     setMemoryNotice('');
+    setVmNotice('');
+    setVoiceError('');
+    setSkillError('');
+    setShowAllVoices(false);
+    setShowAllSkills(false);
     setCopiedNotice(false);
     setPendingOAuthConnector(null);
     setApiKeyPrompt(null);
     setApiKeyDraft('');
     setExpandedPermConnectorId('');
+    const openToken = scopeRef.current;
     void loadOverview();
+    if (initialTab !== 'permissions') {
+      void listMuseApprovals(accountId)
+        .then(pending => {
+          if (scopeRef.current === openToken) setApprovals(pending);
+        })
+        .catch(() => undefined);
+    }
     if (initialTab === 'artifacts') void loadArtifacts();
     else if (initialTab === 'files') void loadFilesDir(dirPath);
     else if (initialTab === 'ideas') void loadIdeas();
@@ -1026,22 +1085,24 @@ export function MuseWorkspaceSheet({
   );
   const useDim = (require('react-native') as { useWindowDimensions?: () => { height: number } }).useWindowDimensions;
   const winHeight = typeof useDim === 'function' ? useDim().height : 844;
-  const bodyHeight = Math.min(480, Math.max(270, Math.round(winHeight * 0.50)));
+  const bodyHeight = Math.min(560, Math.max(300, Math.round(winHeight * 0.53)));
 
   return (
-    <Sheet visible={visible} onClose={onClose} height="90%">
+    <Sheet visible={visible} onClose={onClose} height="90%" avoidKeyboard>
       <View style={styles.container} testID="muse-workspace-sheet">
         <View style={styles.headerCard}>
-          <BotAvatar
-            shape={bot?.shape}
-            color={bot?.color ?? '#2563eb'}
-            provider="muse"
-            accountId={accountId}
-            avatarStyle={(bot?.avatarStyle || nativeBinding?.avatarStyle) === 'bloub' ? 'bloub' : 'muse-live'}
-            size={44}
-            animated
-            ringColor={C.cardRaised}
-          />
+          <View style={[styles.avatarHalo, vmOnline && styles.avatarHaloOnline]}>
+            <BotAvatar
+              shape={bot?.shape}
+              color={bot?.color ?? '#2563eb'}
+              provider="muse"
+              accountId={accountId}
+              avatarStyle={(bot?.avatarStyle || nativeBinding?.avatarStyle) === 'bloub' ? 'bloub' : 'muse-live'}
+              size={44}
+              animated
+              ringColor={C.cardRaised}
+            />
+          </View>
           <View style={styles.headerCopy}>
             <View style={styles.headerTitleRow}>
               <Text style={styles.title} numberOfLines={1}>{thread?.name || t('Muse 空间')}</Text>
@@ -1080,7 +1141,11 @@ export function MuseWorkspaceSheet({
               }}
               style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
             >
-              <RefreshIcon size={14} color={C.text} />
+              {overviewLoading ? (
+                <ActivityIndicator size="small" color={C.text} />
+              ) : (
+                <RefreshIcon size={14} color={C.text} />
+              )}
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -1395,6 +1460,14 @@ export function MuseWorkspaceSheet({
                       <Pressable
                         key={hit.id}
                         onPress={() => {
+                          const matchingTarget = hit.sessionId
+                            ? targets.find(item => item.sessionId === hit.sessionId || item.id === hit.sessionId)
+                            : undefined;
+                          if (matchingTarget && botId && typeof setNativeBotTarget === 'function') {
+                            void setNativeBotTarget(botId, matchingTarget.id).catch(() => undefined);
+                            onClose();
+                            return;
+                          }
                           onClose();
                           onSendPrompt(t('接续上次关于「{0}」的对话上下文继续：', { '0': hit.text.slice(0, 80) }));
                         }}
@@ -1481,6 +1554,7 @@ export function MuseWorkspaceSheet({
             {tab === 'files' ? (
               <>
                 <View style={styles.pathBar}>
+                  <FolderIcon size={13} color={TAB_ACCENTS.files} />
                   {pathSegments.length > 1 ? (
                     <Pressable
                       accessibilityRole="button"
@@ -1935,7 +2009,7 @@ export function MuseWorkspaceSheet({
                             }}
                             style={styles.searchClearBtn}
                           >
-                            <Text style={{ color: INK.quiet, fontSize: 11 }}>✕</Text>
+                            <CloseIcon size={10} color={INK.quiet} />
                           </Pressable>
                         ) : null}
                         <Pressable
@@ -2322,8 +2396,9 @@ export function MuseWorkspaceSheet({
                             ) : null}
                           </View>
                           {current ? (
-                            <View style={styles.currentSessionBadge}>
-                              <CheckIcon size={11} color="#10b981" />
+                            <View style={styles.currentSessionPill}>
+                              <CheckIcon size={10} color="#10b981" />
+                              <Text style={styles.currentSessionPillText}>{t('当前')}</Text>
                             </View>
                           ) : null}
                         </Pressable>
@@ -2765,12 +2840,13 @@ export function MuseWorkspaceSheet({
                       onClose();
                       onStartCall();
                     }}
-                    style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
+                    style={({ pressed }) => [styles.quickActionCard, { borderColor: '#10b98130' }, pressed && styles.pressed]}
                   >
                     <View style={[styles.quickActionIconBox, { backgroundColor: '#10b98118' }]}>
                       <PhoneIcon size={17} color="#10b981" />
                     </View>
                     <Text style={styles.quickActionTitle}>{t('实时语音通话')}</Text>
+                    <Text style={styles.quickActionSub}>{t('官方原声')}</Text>
                   </Pressable>
                   {onOpenComputer ? (
                     <Pressable
@@ -2778,12 +2854,13 @@ export function MuseWorkspaceSheet({
                         onClose();
                         onOpenComputer();
                       }}
-                      style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
+                      style={({ pressed }) => [styles.quickActionCard, { borderColor: '#2563eb30' }, pressed && styles.pressed]}
                     >
                       <View style={[styles.quickActionIconBox, { backgroundColor: '#2563eb18' }]}>
                         <MonitorIcon size={17} color="#2563eb" />
                       </View>
                       <Text style={styles.quickActionTitle}>{t('云端浏览器')}</Text>
+                      <Text style={styles.quickActionSub}>{t('实时画面')}</Text>
                     </Pressable>
                   ) : null}
                   {onOpenAutomations ? (
@@ -2792,12 +2869,13 @@ export function MuseWorkspaceSheet({
                         onClose();
                         onOpenAutomations();
                       }}
-                      style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
+                      style={({ pressed }) => [styles.quickActionCard, { borderColor: '#8b5cf630' }, pressed && styles.pressed]}
                     >
                       <View style={[styles.quickActionIconBox, { backgroundColor: '#8b5cf618' }]}>
                         <ExportIcon size={17} color="#8b5cf6" />
                       </View>
                       <Text style={styles.quickActionTitle}>{t('自动化')}</Text>
+                      <Text style={styles.quickActionSub}>{t('定时执行')}</Text>
                     </Pressable>
                   ) : null}
                 </View>
@@ -2809,8 +2887,13 @@ export function MuseWorkspaceSheet({
                       disabled={wakingVm}
                       onPress={() => {
                         setWakingVm(true);
+                        setVmNotice('');
                         void wakeMuseVm(accountId)
-                          .then(() => loadOverview())
+                          .then(ok => {
+                            setVmNotice(ok ? t('已发送主机唤醒请求。') : t('唤醒请求未成功，请检查网络或代理。'));
+                            return loadOverview();
+                          })
+                          .catch(err => setVmNotice(err instanceof Error ? err.message : t('唤醒主机失败，请检查网络或代理。')))
                           .finally(() => setWakingVm(false));
                       }}
                       style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
@@ -2862,6 +2945,7 @@ export function MuseWorkspaceSheet({
                   {(quota as Record<string, any> | undefined)?.statusSubtitle ? (
                     <Text style={styles.itemSub}>{String((quota as Record<string, any>).statusSubtitle)}</Text>
                   ) : null}
+                  {vmNotice ? <Text style={styles.detailLine}>{vmNotice}</Text> : null}
                 </View>
 
                 <View style={styles.detailCard} testID="muse-voice-picker-card">
@@ -2869,22 +2953,30 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.sectionLabel}>{t('Muse 官方通话音色')}</Text>
                     <Pressable
                       testID="muse-voice-preview-btn"
-                      disabled={voicePreviewing}
                       onPress={() => {
+                        if (voicePreviewing) {
+                          setVoicePreviewing(false);
+                          void stopReplySpeech().catch(() => undefined);
+                          return;
+                        }
+                        setVoiceError('');
                         setVoicePreviewing(true);
                         speakCallReply(
                           voiceSampleLine || t('你好，我是 Muse，很高兴用这个声音陪你交流。'),
                           {
                             onDone: () => setVoicePreviewing(false),
                             onStopped: () => setVoicePreviewing(false),
-                            onError: () => setVoicePreviewing(false),
+                            onError: () => {
+                              setVoicePreviewing(false);
+                              setVoiceError(t('云端音色试听暂不可用，请稍后重试。'));
+                            },
                           },
-                          { loudspeaker: true, accountId, voiceId: activeVoiceId || undefined },
+                          { loudspeaker: true, accountId, voiceId: activeVoiceId || undefined, allowLocalFallback: false },
                         );
                       }}
                       style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
                     >
-                      <Text style={styles.smallPillText}>{voicePreviewing ? t('试听中…') : t('试听音色')}</Text>
+                      <Text style={styles.smallPillText}>{voicePreviewing ? t('停止试听') : t('试听音色')}</Text>
                     </Pressable>
                   </View>
                   {voicesLoading && voices.length === 0 ? (
@@ -2894,35 +2986,51 @@ export function MuseWorkspaceSheet({
                       {activeVoiceId ? `${t('当前音色 ID')}：${activeVoiceId}` : t('打开官方音色目录中，稍后可刷新重试。')}
                     </Text>
                   ) : (
-                    <View style={styles.chipWrap}>
-                      {voices.slice(0, 12).map(v => {
-                        const selected = v.id === activeVoiceId;
-                        return (
-                          <Pressable
-                            key={v.id}
-                            disabled={Boolean(voiceBusyId)}
-                            onPress={() => {
-                              setVoiceBusyId(v.id);
-                              void setMuseActiveVoice(accountId, v.id)
-                                .then(() => setActiveVoiceId(v.id))
-                                .catch(() => undefined)
-                                .finally(() => setVoiceBusyId(''));
-                            }}
-                            style={({ pressed }) => [
-                              styles.voiceChip,
-                              selected && styles.voiceChipOn,
-                              pressed && styles.pressed,
-                            ]}
-                          >
-                            {selected ? <CheckIcon size={11} color="#2563eb" /> : null}
-                            <Text numberOfLines={1} style={[styles.voiceChipText, selected && styles.voiceChipTextOn]}>
-                              {v.name}{v.accent ? ` · ${v.accent}` : ''}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
+                    <>
+                      <View style={styles.chipWrap}>
+                        {(showAllVoices ? voices : voices.slice(0, 12)).map(v => {
+                          const selected = v.id === activeVoiceId;
+                          const isBusy = voiceBusyId === v.id;
+                          return (
+                            <Pressable
+                              key={v.id}
+                              disabled={Boolean(voiceBusyId)}
+                              onPress={() => {
+                                setVoiceBusyId(v.id);
+                                setVoiceError('');
+                                void setMuseActiveVoice(accountId, v.id)
+                                  .then(() => setActiveVoiceId(v.id))
+                                  .catch(err => setVoiceError(err instanceof Error ? err.message : t('切换音色失败，请稍后重试。')))
+                                  .finally(() => setVoiceBusyId(''));
+                              }}
+                              style={({ pressed }) => [
+                                styles.voiceChip,
+                                selected && styles.voiceChipOn,
+                                isBusy && { opacity: 0.6 },
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              {selected ? <CheckIcon size={11} color="#2563eb" /> : null}
+                              <Text numberOfLines={1} style={[styles.voiceChipText, selected && styles.voiceChipTextOn]}>
+                                {v.name}{v.accent ? ` · ${v.accent}` : ''}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      {voices.length > 12 ? (
+                        <Pressable
+                          onPress={() => setShowAllVoices(v => !v)}
+                          style={({ pressed }) => [styles.showMoreToggleBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.showMoreToggleText}>
+                            {showAllVoices ? t('收起') : t('展开全部 ({0})', { '0': String(voices.length) })}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </>
                   )}
+                  {voiceError ? <Text style={styles.errorText}>{voiceError}</Text> : null}
                 </View>
 
                 <View style={styles.detailCard} testID="muse-brain-files-card">
@@ -2978,45 +3086,60 @@ export function MuseWorkspaceSheet({
                     <View style={styles.countPill}><Text style={styles.countPillText}>{overview?.skills.length ?? 0}</Text></View>
                   </View>
                   {overview?.skills.length ? (
-                    overview.skills.slice(0, 12).map((sk, idx) => {
-                      const isEnabled = sk.enabled !== false;
-                      return (
-                        <View key={sk.id} style={[styles.subItem, idx === 0 && styles.subItemFirst, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
-                          <Pressable
-                            onPress={() => {
-                              onClose();
-                              onSendPrompt(t('请使用「{0}」技能帮我完成一项任务：', { '0': sk.name }));
-                            }}
-                            style={({ pressed }) => [{ flex: 1, minWidth: 0, gap: 2 }, pressed && styles.pressed]}
-                          >
-                            <Text numberOfLines={1} style={styles.itemTitle}>{sk.name}</Text>
-                            {sk.description ? <Text numberOfLines={2} style={styles.itemSub}>{sk.description}</Text> : null}
-                          </Pressable>
-                          <Pressable
-                            disabled={skillBusyName === sk.name}
-                            onPress={() => {
-                              setSkillBusyName(sk.name);
-                              void toggleMuseSkill(accountId, sk.name, isEnabled)
-                                .then(() => loadOverview())
-                                .catch(() => undefined)
-                                .finally(() => setSkillBusyName(''));
-                            }}
-                            style={({ pressed }) => [
-                              styles.tinyBtn,
-                              isEnabled && styles.tinyBtnOn,
-                              pressed && styles.pressed,
-                            ]}
-                          >
-                            <Text style={[styles.tinyBtnText, isEnabled && { color: '#10b981' }]}>
-                              {isEnabled ? t('已启用') : t('已停用')}
-                            </Text>
-                          </Pressable>
-                        </View>
-                      );
-                    })
+                    <>
+                      {(showAllSkills ? overview.skills : overview.skills.slice(0, 12)).map((sk, idx) => {
+                        const isEnabled = sk.enabled !== false;
+                        return (
+                          <View key={sk.id} style={[styles.subItem, idx === 0 && styles.subItemFirst, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+                            <Pressable
+                              onPress={() => {
+                                onClose();
+                                onSendPrompt(t('请使用「{0}」技能帮我完成一项任务：', { '0': sk.name }));
+                              }}
+                              style={({ pressed }) => [{ flex: 1, minWidth: 0, gap: 2 }, pressed && styles.pressed]}
+                            >
+                              <Text numberOfLines={1} style={styles.itemTitle}>{sk.name}</Text>
+                              {sk.description ? <Text numberOfLines={2} style={styles.itemSub}>{sk.description}</Text> : null}
+                            </Pressable>
+                            <Pressable
+                              disabled={skillBusyName === sk.name}
+                              onPress={() => {
+                                setSkillBusyName(sk.name);
+                                setSkillError('');
+                                void toggleMuseSkill(accountId, sk.name, isEnabled)
+                                  .then(() => loadOverview())
+                                  .catch(err => setSkillError(err instanceof Error ? err.message : t('更新技能状态失败，请稍后重试。')))
+                                  .finally(() => setSkillBusyName(''));
+                              }}
+                              style={({ pressed }) => [
+                                styles.tinyBtn,
+                                isEnabled && styles.tinyBtnOn,
+                                skillBusyName === sk.name && { opacity: 0.55 },
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={[styles.tinyBtnText, isEnabled && { color: '#10b981' }]}>
+                                {isEnabled ? t('已启用') : t('已停用')}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        );
+                      })}
+                      {overview.skills.length > 12 ? (
+                        <Pressable
+                          onPress={() => setShowAllSkills(v => !v)}
+                          style={({ pressed }) => [styles.showMoreToggleBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.showMoreToggleText}>
+                            {showAllSkills ? t('收起') : t('展开全部 ({0})', { '0': String(overview.skills.length) })}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </>
                   ) : (
                     <Text style={styles.mutedText}>{t('当前工作区暂未返回技能清单。')}</Text>
                   )}
+                  {skillError ? <Text style={styles.errorText}>{skillError}</Text> : null}
                 </View>
 
                 {overview?.spaces.length ? (
@@ -3118,6 +3241,19 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.055,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  avatarHalo: {
+    padding: 2,
+    borderRadius: 99,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+  },
+  avatarHaloOnline: {
+    borderColor: '#10b98140',
   },
   headerCopy: { flex: 1, minWidth: 0, gap: T.space.xs },
   headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm },
@@ -3125,9 +3261,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   sub: { color: INK.quiet, fontSize: T.type.caption },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm, flexShrink: 0 },
   iconBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.field,
@@ -3173,27 +3309,41 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: T.space.lg,
-    paddingHorizontal: 11,
-    paddingVertical: T.space.lg,
-    borderRadius: T.radius.card,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 15,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.03,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   itemRowActive: { borderColor: '#10b98166', backgroundColor: '#10b9810c' },
   itemIcon: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.field,
   },
   itemCopy: { flex: 1, minWidth: 0, gap: 2 },
-  itemTitle: { color: C.text, fontSize: 13, fontWeight: '600' },
+  itemTitle: { color: C.text, fontSize: 13.5, fontWeight: '600' },
   itemSub: { color: INK.quiet, fontSize: 11 },
   kindBadge: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 99, backgroundColor: C.field },
   kindBadgeText: { color: INK.quiet, fontSize: 10.5, fontWeight: '600' },
+  currentSessionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 99,
+    backgroundColor: '#10b98118',
+  },
+  currentSessionPillText: { color: '#10b981', fontSize: 10, fontWeight: '700' },
   currentSessionBadge: {
     width: 22,
     height: 22,
@@ -3282,14 +3432,18 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderWidth: 1,
     borderColor: '#dc262630',
   },
-  deletePillText: { color: C.red, fontSize: 11, fontWeight: '600' },
+  deletePillText: { color: C.red, fontSize: 10.5, fontWeight: '600' },
   taskCard: {
-    padding: 12,
-    borderRadius: 14,
+    padding: 13,
+    borderRadius: 15,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
     gap: 8,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.03,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   approvalCard: {
     padding: 12,
@@ -3321,13 +3475,17 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     minWidth: '30%',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+    gap: 4,
     paddingVertical: 12,
     paddingHorizontal: 8,
-    borderRadius: 14,
+    borderRadius: 15,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.03,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   quickActionIconBox: {
     width: 36,
@@ -3335,15 +3493,21 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: 2,
   },
-  quickActionTitle: { color: C.text, fontSize: 11.5, fontWeight: '600', textAlign: 'center' },
+  quickActionTitle: { color: C.text, fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  quickActionSub: { color: INK.quiet, fontSize: 10.5, textAlign: 'center' },
   detailCard: {
-    padding: 12,
-    borderRadius: 14,
+    padding: 13,
+    borderRadius: 15,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
     gap: 8,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.03,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   kvList: { marginTop: 2 },
   kvRow: {
@@ -3520,14 +3684,14 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 14,
+    paddingHorizontal: 13,
+    paddingVertical: 7.5,
+    borderRadius: 16,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
   },
-  searchBarFocused: { borderColor: C.border },
+  searchBarFocused: { borderColor: C.blue },
   searchInput: {
     flex: 1,
     color: C.text,
@@ -3612,5 +3776,16 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   voiceChipOn: { backgroundColor: '#2563eb16', borderColor: '#2563eb' },
   voiceChipText: { color: C.text, fontSize: 11.5, fontWeight: '500', flexShrink: 1 },
   voiceChipTextOn: { color: '#2563eb', fontWeight: '700' },
+  showMoreToggleBtn: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    marginTop: 2,
+  },
+  showMoreToggleText: { color: C.blue, fontSize: 11, fontWeight: '600' },
   pressed: { opacity: 0.72 },
 }));

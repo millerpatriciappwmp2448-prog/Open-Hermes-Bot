@@ -27,6 +27,8 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
   private var lastStartParams: VoiceStartParams?
   private var terminationRecoveries = 0
   private var staleCookieRecoveries = 0
+  private var navigationRetryCount = 0
+  private var micStallRecoveries = 0
   private var warmWebView: WKWebView?
   private var warmAccountId = ""
   private var warmTargetUrl = ""
@@ -74,9 +76,12 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     var bootTimer = null;
     var bootTries = 0;
     var disconnectGraceTimer = null;
+    var reconnectBannerTimer = null;
+    var outboundAudioCheckTimer = null;
     var audioKeepAliveTimer = null;
     var captionObserverTimer = null;
     var isWebRtcConnected = false;
+    var lastNotifiedConnected = false;
     var connectedAtMs = 0;
     var lastDataCaptionAt = 0;
     var lastCallClickAt = 0;
@@ -227,7 +232,22 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       } catch (_) {}
     }
 
+    function pruneEndedLocalTracks() {
+      var live = [];
+      for (var i = 0; i < localAudioTracks.length; i++) {
+        var t = localAudioTracks[i];
+        if (t && t.readyState !== 'ended') live.push(t);
+      }
+      localAudioTracks = live;
+    }
+
+    function hasLiveLocalAudioTrack() {
+      pruneEndedLocalTracks();
+      return localAudioTracks.length > 0;
+    }
+
     function applyMuteToTracks() {
+      pruneEndedLocalTracks();
       for (var i = 0; i < localAudioTracks.length; i++) {
         try { localAudioTracks[i].enabled = !desiredMuted; } catch (_) {}
       }
@@ -662,6 +682,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
 
     function markConnectedHealthy() {
       if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+      if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
       if (inPageRedialTimer) { clearTimeout(inPageRedialTimer); inPageRedialTimer = null; }
       if (healthyStreakTimer) { clearTimeout(healthyStreakTimer); }
       healthyStreakTimer = setTimeout(function() {
@@ -669,16 +690,128 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         if (isWebRtcConnected && !userHungUp) {
           inPageRedialCount = 0;
         }
-      }, 30000);
+      }, 25000);
+    }
+
+    function startOutboundAudioWatchdog(pc) {
+      if (outboundAudioCheckTimer) {
+        clearTimeout(outboundAudioCheckTimer);
+        outboundAudioCheckTimer = null;
+      }
+      if (!pc || userHungUp || desiredMuted) return;
+      function checkStats(attempt) {
+        if (userHungUp || desiredMuted || !isWebRtcConnected || pc.__hermesReplaced) return;
+        if (pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') return;
+        if (!hasLiveLocalAudioTrack()) {
+          post({ type: 'mic_stalled', reason: 'no_live_track' });
+          return;
+        }
+        var allTracksMuted = true;
+        for (var i = 0; i < localAudioTracks.length; i++) {
+          if (localAudioTracks[i] && localAudioTracks[i].readyState === 'live' && !localAudioTracks[i].muted) {
+            allTracksMuted = false;
+            break;
+          }
+        }
+        if (typeof pc.getStats === 'function') {
+          pc.getStats().then(function(stats) {
+            if (userHungUp || desiredMuted || !isWebRtcConnected || pc.__hermesReplaced) return;
+            var hasOutboundAudio = false;
+            var totalBytes = 0;
+            var totalPackets = 0;
+            stats.forEach(function(report) {
+              if (report && report.type === 'outbound-rtp' && (report.kind === 'audio' || report.mediaType === 'audio')) {
+                hasOutboundAudio = true;
+                totalBytes += Number(report.bytesSent || 0);
+                totalPackets += Number(report.packetsSent || 0);
+              }
+            });
+            if (allTracksMuted || (hasOutboundAudio && totalPackets === 0 && totalBytes === 0)) {
+              if (attempt === 0) {
+                outboundAudioCheckTimer = setTimeout(function() { checkStats(1); }, 4500);
+              } else {
+                post({ type: 'mic_stalled', reason: allTracksMuted ? 'track_muted' : 'zero_outbound_audio' });
+              }
+            }
+          }).catch(function() {});
+        } else if (allTracksMuted) {
+          post({ type: 'mic_stalled', reason: 'track_muted' });
+        }
+      }
+      outboundAudioCheckTimer = setTimeout(function() { checkStats(0); }, 4500);
+    }
+
+    function notifyConnectedOnce(pc) {
+      if (lastNotifiedConnected) return;
+      lastNotifiedConnected = true;
+      currentStage = 'connected';
+      post({ type: 'state', state: 'connected' });
+      startOutboundAudioWatchdog(pc);
+    }
+
+    function scheduleDisconnectHandling(pc, reason) {
+      if (!isWebRtcConnected || hasOtherLivePeer(pc)) return;
+      // Debounce transient UDP/ICE jitter by 2.2s so micro-blips recover silently without UI flicker.
+      if (!reconnectBannerTimer) {
+        reconnectBannerTimer = setTimeout(function() {
+          reconnectBannerTimer = null;
+          if (!userHungUp && !pc.__hermesReplaced && !hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+            lastNotifiedConnected = false;
+            currentStage = 'reconnecting';
+            post({ type: 'state', state: 'connecting', stage: 'reconnecting' });
+          }
+        }, 2200);
+      }
+      // Give Meta's native WebRTC ICE stack 14s to self-recover over mobile/proxy UDP before redialing.
+      if (!disconnectGraceTimer) {
+        disconnectGraceTimer = setTimeout(function() {
+          disconnectGraceTimer = null;
+          if (!userHungUp && !pc.__hermesReplaced && !hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+            if (!triggerInPageRedial(reason)) {
+              lastNotifiedConnected = false;
+              post({ type: 'state', state: 'ended' });
+            }
+          }
+        }, 14000);
+      }
     }
 
     function triggerInPageRedial(reason) {
-      if (userHungUp || !isWebRtcConnected || inPageRedialCount >= 2) return false;
+      if (userHungUp || !isWebRtcConnected || inPageRedialCount >= 4) return false;
       inPageRedialCount += 1;
+      lastNotifiedConnected = false;
       if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+      if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
+      if (outboundAudioCheckTimer) { clearTimeout(outboundAudioCheckTimer); outboundAudioCheckTimer = null; }
       if (inPageRedialTimer) { clearTimeout(inPageRedialTimer); inPageRedialTimer = null; }
       if (healthyStreakTimer) { clearTimeout(healthyStreakTimer); healthyStreakTimer = null; }
       clearCallDiscovery();
+      try {
+        var endButtons = document.querySelectorAll('button,[role="button"]');
+        for (var b = 0; b < endButtons.length; b++) {
+          var endBtn = endButtons[b];
+          if (!isClickable(endBtn)) continue;
+          var endLabel = labelParts(endBtn).join(' ').toLowerCase();
+          if (/结束通话|挂断|end call|hang up/.test(endLabel)) {
+            endBtn.click();
+            break;
+          }
+        }
+      } catch (_) {}
+      for (var t = 0; t < localAudioTracks.length; t++) {
+        try { localAudioTracks[t].stop(); } catch (_) {}
+      }
+      localAudioTracks = [];
+      remoteAudioTracks = [];
+      remoteAudioEls = [];
+      try {
+        var fbKeys = Object.keys(fallbackAudioByTrackId);
+        for (var f = 0; f < fbKeys.length; f++) {
+          var fbEl = fallbackAudioByTrackId[fbKeys[f]];
+          if (fbEl && fbEl.parentNode) fbEl.parentNode.removeChild(fbEl);
+        }
+      } catch (_) {}
+      fallbackAudioByTrackId = {};
       for (var i = 0; i < peerConnections.length; i++) {
         try {
           peerConnections[i].__hermesReplaced = true;
@@ -692,13 +825,16 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       autoStartEnabled = true;
       currentStage = 'reconnecting';
       post({ type: 'state', state: 'connecting', stage: 'reconnecting', reason: reason || 'network' });
-      startCallDiscovery();
+      setTimeout(function() {
+        if (!userHungUp) startCallDiscovery();
+      }, 450);
       inPageRedialTimer = setTimeout(function() {
         inPageRedialTimer = null;
         if (!userHungUp && !hasOtherLivePeer(null)) {
+          lastNotifiedConnected = false;
           post({ type: 'state', state: 'ended' });
         }
-      }, 12000);
+      }, 22000);
       return true;
     }
 
@@ -774,33 +910,24 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
               }
               ensureWebMicUnmuted();
               applySpeakerToAudio();
-              post({ type: 'state', state: 'connected' });
+              notifyConnectedOnce(pc);
             } else if (state === 'connecting') {
-              reportStage('joining_rtc');
+              if (!isWebRtcConnected) reportStage('joining_rtc');
             } else if (state === 'disconnected') {
-              try { if (typeof pc.restartIce === 'function') pc.restartIce(); } catch (_) {}
-              if (isWebRtcConnected && !hasOtherLivePeer(pc)) {
-                post({ type: 'state', state: 'connecting', stage: 'reconnecting' });
-              }
-              if (!disconnectGraceTimer && !hasOtherLivePeer(pc)) {
-                disconnectGraceTimer = setTimeout(function() {
-                  disconnectGraceTimer = null;
-                  if (!userHungUp && !pc.__hermesReplaced && !hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
-                    if (!triggerInPageRedial('connection_disconnected')) {
-                      post({ type: 'state', state: 'ended' });
-                    }
-                  }
-                }, 5500);
-              }
+              scheduleDisconnectHandling(pc, 'connection_disconnected');
             } else if (state === 'failed') {
               if (hasOtherLivePeer(pc)) return;
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
               if (triggerInPageRedial('webrtc_failed')) return;
+              lastNotifiedConnected = false;
               post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC 音频通道受阻，请确认代理已开启 UDP 转发，并放行 facebook.com / fbcdn.net / meta.ai 及 IP-ASN,32934。' });
             } else if (state === 'closed') {
               if (hasOtherLivePeer(pc)) return;
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
               if (triggerInPageRedial('webrtc_closed')) return;
+              lastNotifiedConnected = false;
               post({ type: 'state', state: 'ended' });
             }
           });
@@ -808,7 +935,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
             if (pc.__hermesReplaced || userHungUp) return;
             var ice = pc.iceConnectionState;
             if (ice === 'checking') {
-              reportStage('joining_rtc');
+              if (!isWebRtcConnected) reportStage('joining_rtc');
             } else if (ice === 'connected' || ice === 'completed') {
               isWebRtcConnected = true;
               if (!connectedAtMs) connectedAtMs = Date.now();
@@ -822,26 +949,15 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
               }
               ensureWebMicUnmuted();
               applySpeakerToAudio();
-              post({ type: 'state', state: 'connected' });
+              notifyConnectedOnce(pc);
             } else if (ice === 'disconnected') {
-              try { if (typeof pc.restartIce === 'function') pc.restartIce(); } catch (_) {}
-              if (isWebRtcConnected && !hasOtherLivePeer(pc)) {
-                post({ type: 'state', state: 'connecting', stage: 'reconnecting' });
-              }
-              if (!disconnectGraceTimer && !hasOtherLivePeer(pc)) {
-                disconnectGraceTimer = setTimeout(function() {
-                  disconnectGraceTimer = null;
-                  if (!userHungUp && !pc.__hermesReplaced && !hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
-                    if (!triggerInPageRedial('ice_disconnected')) {
-                      post({ type: 'state', state: 'ended' });
-                    }
-                  }
-                }, 5500);
-              }
+              scheduleDisconnectHandling(pc, 'ice_disconnected');
             } else if (ice === 'failed') {
               if (hasOtherLivePeer(pc)) return;
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+              if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
               if (triggerInPageRedial('ice_failed')) return;
+              lastNotifiedConnected = false;
               post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC ICE 握手失败，请确认代理支持 UDP 转发并放行 facebook.com / fbcdn.net / meta.ai 及 IP-ASN,32934。' });
             }
           });
@@ -993,7 +1109,19 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
 
     audioKeepAliveTimer = setInterval(function() {
       applySpeakerToAudio();
-    }, 1200);
+    }, 2500);
+
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('online', function() {
+        if (!userHungUp) {
+          resumeAudioContexts();
+          applySpeakerToAudio();
+          if (currentStage === 'reconnecting' && !hasOtherLivePeer(null)) {
+            scanCallStart();
+          }
+        }
+      });
+    }
 
     if (typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', function() {
@@ -1072,6 +1200,8 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         try { if (audioKeepAliveTimer) { clearInterval(audioKeepAliveTimer); audioKeepAliveTimer = null; } } catch (_) {}
         try { if (captionObserverTimer) { clearInterval(captionObserverTimer); captionObserverTimer = null; } } catch (_) {}
         try { if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; } } catch (_) {}
+        try { if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; } } catch (_) {}
+        try { if (outboundAudioCheckTimer) { clearTimeout(outboundAudioCheckTimer); outboundAudioCheckTimer = null; } } catch (_) {}
         try { if (inPageRedialTimer) { clearTimeout(inPageRedialTimer); inPageRedialTimer = null; } } catch (_) {}
         try { if (healthyStreakTimer) { clearTimeout(healthyStreakTimer); healthyStreakTimer = null; } } catch (_) {}
         try {
@@ -1114,21 +1244,28 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     let existingCookies = await withCheckedContinuation { (continuation: CheckedContinuation<[HTTPCookie], Never>) in
       dataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
     }
-    let existingHasValidSess = existingCookies.contains {
-      $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    let existingByKey: Set<String> = Set(existingCookies.compactMap { cookie in
+    var existingValuesByKey: [String: String] = [:]
+    var existingSessValue = ""
+    for cookie in existingCookies {
       let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !val.isEmpty else { return nil }
-      return "\(cookie.name.lowercased())|\(cookie.domain.lowercased())|\(cookie.path)"
-    })
+      guard !val.isEmpty else { continue }
+      let lowerName = cookie.name.lowercased()
+      if lowerName == "hatch_sess" && existingSessValue.isEmpty {
+        existingSessValue = val
+      }
+      existingValuesByKey["\(lowerName)|\(cookie.domain.lowercased())|\(cookie.path)"] = val
+    }
+    let incomingSessValue = cookies.first { $0.name.lowercased() == "hatch_sess" }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let existingHasValidSess = !existingSessValue.isEmpty
+    let sessValueChanged = !incomingSessValue.isEmpty && existingSessValue != incomingSessValue
     for cookie in cookies {
       let lowerName = cookie.name.lowercased()
-      if existingHasValidSess && (lowerName == "hatch_gw" || lowerName == "hatch_vml") {
+      if existingHasValidSess && !sessValueChanged && (lowerName == "hatch_gw" || lowerName == "hatch_vml") {
         continue
       }
       let key = "\(lowerName)|\(cookie.domain.lowercased())|\(cookie.path)"
-      if existingByKey.contains(key) {
+      let nextVal = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let existingVal = existingValuesByKey[key], existingVal == nextVal {
         continue
       }
       await dataStore.httpCookieStore.setCookie(cookie)
@@ -1260,6 +1397,8 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     if !isRecovery {
       terminationRecoveries = 0
       staleCookieRecoveries = 0
+      navigationRetryCount = 0
+      micStallRecoveries = 0
     }
     lastStartParams = VoiceStartParams(
       accountId: accountId,
@@ -1338,7 +1477,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     connectTimer = Task { @MainActor [weak self] in
-      try? await Task.sleep(nanoseconds: 35_000_000_000)
+      try? await Task.sleep(nanoseconds: 48_000_000_000)
       guard let self, self.startSeq == seq, !self.isConnected else { return }
       let stageMsg: String
       switch self.lastStage {
@@ -1411,23 +1550,59 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       }
       let state = (dict["state"] as? String) ?? ""
       if state == "connected" || state == "ready" {
+        let wasConnected = isConnected
         let seq = startSeq
         isConnected = true
         connectTimer?.cancel()
         connectTimer = nil
-        setMuted(isMuted)
-        setSpeaker(audioController.loudspeaker)
-        audioController.schedulePostConnectRouteReassert(
-          isStillActive: { [weak self] in
-            guard let self else { return false }
-            return self.startSeq == seq && self.webView != nil
-          },
-          onReassert: { [weak self] speakerEnabled in
-            self?.setSpeaker(speakerEnabled)
-          }
-        )
+        if !wasConnected {
+          setMuted(isMuted)
+          // Avoid calling audio-session setActive(true) mid-call after WebKit getUserMedia has started.
+          audioController.reassertOutputRouteOnly()
+          let speakerEnabled = audioController.loudspeaker
+          webView?.evaluateJavaScript(
+            "window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.setSpeaker(\(speakerEnabled ? "true" : "false"));",
+            completionHandler: nil
+          )
+          audioController.schedulePostConnectRouteReassert(
+            isStillActive: { [weak self] in
+              guard let self else { return false }
+              return self.startSeq == seq && self.webView != nil
+            },
+            onReassert: { [weak self] speakerEnabled in
+              self?.webView?.evaluateJavaScript(
+                "window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.setSpeaker(\(speakerEnabled ? "true" : "false"));",
+                completionHandler: nil
+              )
+            }
+          )
+        }
+      } else if state == "connecting", (dict["stage"] as? String) == "reconnecting" {
+        isConnected = false
       }
       emit(dict)
+      return
+    }
+    if type == "mic_stalled" {
+      if let params = lastStartParams, micStallRecoveries < 2 {
+        micStallRecoveries += 1
+        let seq = startSeq
+        emit(["type": "state", "state": "connecting", "stage": "reconnecting"])
+        stopInternal(deactivateAudio: true)
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(nanoseconds: 350_000_000)
+          guard let self, self.startSeq == seq else { return }
+          await self.start(
+            accountId: params.accountId,
+            sessionId: params.sessionId,
+            storeId: params.storeId,
+            cookies: params.cookies,
+            onClearStaleVmCookies: params.onClearStaleVmCookies,
+            onEvent: params.onEvent,
+            isRecovery: true
+          )
+        }
+      }
       return
     }
     if type == "stale_vm_cookie" {
@@ -1481,6 +1656,12 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     decisionHandler(trusted ? .grant : .prompt)
   }
 
+  func webView(_ finishedWebView: WKWebView, didFinish navigation: WKNavigation!) {
+    if finishedWebView === webView {
+      navigationRetryCount = 0
+    }
+  }
+
   func webView(_ failedWebView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
     if failedWebView === warmWebView {
       invalidateWarmView()
@@ -1489,7 +1670,61 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     guard failedWebView === webView else { return }
     let nsError = error as NSError
     if nsError.code == NSURLErrorCancelled { return }
-    emit(["type": "error", "code": "network", "message": error.localizedDescription])
+    let retryableCodes: Set<Int> = [
+      NSURLErrorSecureConnectionFailed,
+      NSURLErrorNetworkConnectionLost,
+      NSURLErrorTimedOut,
+      NSURLErrorCannotConnectToHost,
+      NSURLErrorCannotFindHost,
+      NSURLErrorDNSLookupFailed,
+      NSURLErrorNotConnectedToInternet,
+    ]
+    if nsError.domain == NSURLErrorDomain,
+       retryableCodes.contains(nsError.code),
+       navigationRetryCount < 3,
+       let params = lastStartParams {
+      navigationRetryCount += 1
+      let retryNum = navigationRetryCount
+      let seq = startSeq
+      emit(["type": "state", "state": "connecting", "stage": "loading_page"])
+      let delayNs: UInt64 = retryNum == 1 ? 700_000_000 : retryNum == 2 ? 1_400_000_000 : 2_200_000_000
+      let fallbackSessionId = retryNum >= 3 ? nil : params.sessionId
+      let targetUrlString = Self.resolveTargetUrlString(sessionId: fallbackSessionId)
+      Task { @MainActor [weak self, weak failedWebView] in
+        try? await Task.sleep(nanoseconds: delayNs)
+        guard let self, self.startSeq == seq else { return }
+        if retryNum == 1, let activeView = failedWebView, self.webView === activeView,
+           let url = URL(string: targetUrlString) ?? URL(string: "https://muse.ai/") {
+          var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
+          if #available(iOS 14.5, *) { req.assumesHTTP3Capable = false }
+          activeView.load(req)
+          return
+        }
+        await self.start(
+          accountId: params.accountId,
+          sessionId: fallbackSessionId,
+          storeId: params.storeId,
+          cookies: params.cookies,
+          onClearStaleVmCookies: params.onClearStaleVmCookies,
+          onEvent: params.onEvent,
+          isRecovery: true
+        )
+      }
+      return
+    }
+    let sslCodes: Set<Int> = [
+      NSURLErrorSecureConnectionFailed,
+      NSURLErrorServerCertificateHasBadDate,
+      NSURLErrorServerCertificateUntrusted,
+      NSURLErrorServerCertificateHasUnknownRoot,
+      NSURLErrorServerCertificateNotYetValid,
+      NSURLErrorClientCertificateRejected,
+      NSURLErrorClientCertificateRequired,
+    ]
+    let message = (nsError.domain == NSURLErrorDomain && sslCodes.contains(nsError.code))
+      ? "Muse 安全连接（SSL）建立失败，请切换稳定代理节点或关闭 Quantumult X 对 muse.ai 的 MitM/重写后重试。"
+      : error.localizedDescription
+    emit(["type": "error", "code": "network", "message": message])
   }
 
   func webViewWebContentProcessDidTerminate(_ terminatedWebView: WKWebView) {
@@ -1498,7 +1733,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       return
     }
     guard terminatedWebView === webView else { return }
-    if let params = lastStartParams, terminationRecoveries < 2 {
+    if let params = lastStartParams, terminationRecoveries < 3 {
       terminationRecoveries += 1
       emit(["type": "state", "state": "connecting", "stage": "loading_page"])
       Task { @MainActor [weak self] in

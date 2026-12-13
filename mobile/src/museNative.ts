@@ -68,6 +68,7 @@ type MuseModule = {
   stopOfficialVoiceCall?: () => Promise<void>;
   getMediaCacheBytes?: () => Promise<number>;
   clearMediaCache?: () => Promise<number>;
+  presentCommunicationNotification?: (payload: MuseCommunicationNotificationPayload) => Promise<boolean>;
   startChatSubscription(accountId: string, subscriptionId: string): Promise<void>;
   stopChatSubscription(subscriptionId: string): Promise<void>;
   prepareAccountStore(accountId: string): Promise<string>;
@@ -108,10 +109,29 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   stopOfficialVoiceCall: async () => undefined,
   getMediaCacheBytes: async () => 0,
   clearMediaCache: async () => 0,
+  presentCommunicationNotification: async () => false,
   startChatSubscription: unavailable as MuseModule['startChatSubscription'],
   stopChatSubscription: unavailable as MuseModule['stopChatSubscription'],
   prepareAccountStore: unavailable as MuseModule['prepareAccountStore'],
   activateAccount: unavailable as MuseModule['activateAccount'], signOut: unavailable as MuseModule['signOut'],
+};
+
+export type MuseCommunicationNotificationPayload = {
+  identifier: string;
+  title: string;
+  body: string;
+  senderId: string;
+  senderName: string;
+  threadId: string;
+  groupName?: string;
+  routingData: Record<string, string>;
+  avatarStyle?: string;
+  provider?: string;
+  accountId?: string;
+  shape?: string;
+  color?: string;
+  imageUri?: string;
+  videoUri?: string;
 };
 
 export type MuseOfficialVoiceEvent = {
@@ -1890,14 +1910,45 @@ export async function searchMuseWorkspace(
 ): Promise<MuseSearchResults> {
   const clean = query.trim();
   if (!clean) return { chats: [], files: [], memories: [] };
+  const encodedQuery = encodeURIComponent(clean);
+  const fsBody = JSON.stringify({ path: 'workspace', name: { contains: clean }, limit: 25, offset: 0 });
+  const memBody = JSON.stringify({ query: clean, top_k: 8, limit: 8 });
   const [chatRes, fileRes, memRes] = await Promise.allSettled([
-    gatewayRequest(accountId, `/chat/search?query=${encodeURIComponent(clean)}&limit=20&all_sessions=true`, 'GET', null),
-    gatewayRequest(accountId, '/fs/search', 'POST', JSON.stringify({ path: 'workspace', name: { contains: clean }, limit: 25, offset: 0 })),
-    gatewayRequest(accountId, '/memory/search', 'POST', JSON.stringify({ query: clean, top_k: 8, limit: 8 })),
+    museRequestWithFallback(
+      accountId,
+      [
+        { path: `/chat/search?query=${encodedQuery}&limit=20&all_sessions=true`, method: 'GET', body: null },
+        { path: `/api/chat/search?query=${encodedQuery}&limit=20&all_sessions=true`, method: 'GET', body: null },
+      ],
+      gatewayRequest,
+    ),
+    museRequestWithFallback(
+      accountId,
+      [
+        { path: '/fs/search', method: 'POST', body: fsBody },
+        { path: '/api/fs/search', method: 'POST', body: fsBody },
+      ],
+      gatewayRequest,
+    ),
+    museRequestWithFallback(
+      accountId,
+      [
+        { path: '/memory/search', method: 'POST', body: memBody },
+        { path: '/api/memory/search', method: 'POST', body: memBody },
+      ],
+      gatewayRequest,
+    ),
   ]);
 
+  const chatOk = chatRes.status === 'fulfilled' && chatRes.value.status >= 200 && chatRes.value.status < 300;
+  const fileOk = fileRes.status === 'fulfilled' && fileRes.value.status >= 200 && fileRes.value.status < 300;
+  const memOk = memRes.status === 'fulfilled' && memRes.value.status >= 200 && memRes.value.status < 300;
+  if (!chatOk && !fileOk && !memOk) {
+    throw new Error(t('搜索 Muse 工作区失败，请检查云端连接后重试。'));
+  }
+
   const chats: MuseChatSearchHit[] = [];
-  if (chatRes.status === 'fulfilled' && chatRes.value.status >= 200 && chatRes.value.status < 300) {
+  if (chatOk) {
     const root = unwrapMuseObject(chatRes.value.body) || {};
     const hits = Array.isArray(root.hits) ? root.hits : [];
     for (let i = 0; i < hits.length; i += 1) {
@@ -1923,12 +1974,12 @@ export async function searchMuseWorkspace(
     }
   }
 
-  const files: MuseWorkspaceFile[] = fileRes.status === 'fulfilled' && fileRes.value.status >= 200 && fileRes.value.status < 300
+  const files: MuseWorkspaceFile[] = fileOk
     ? parseMuseWorkspaceEntries(fileRes.value.body, 'workspace', 'workspace')
     : [];
 
   const memories: MuseMemoryHit[] = [];
-  if (memRes.status === 'fulfilled' && memRes.value.status >= 200 && memRes.value.status < 300) {
+  if (memOk) {
     const rows = unwrapMuseCollection(memRes.value.body, ['hits', 'items', 'results', 'memories']);
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];

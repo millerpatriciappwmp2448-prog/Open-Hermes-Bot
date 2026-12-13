@@ -132,21 +132,25 @@ extension HermesMuseModule {
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = timeoutInterval
     applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookieHeader, contentType: request.httpMethod == "GET" ? nil : "application/json")
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
-    let clientSession = accountSession(for: accountId)
-    let maxAttempts = Self.isIdempotentMusePath(method: request.httpMethod ?? "GET", path: path) ? 2 : 1
+    let maxAttempts = Self.isIdempotentMusePath(method: request.httpMethod ?? "GET", path: path) ? 3 : 1
     for attempt in 1...maxAttempts {
+      let clientSession = accountSession(for: accountId)
       do {
         let (data, response) = try await clientSession.data(for: request)
         if let response = response as? HTTPURLResponse { await persistResponseCookies(response, accountId: accountId, staged: staged) }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         if attempt < maxAttempts && (statusCode == 502 || statusCode == 503 || statusCode == 504) {
-          try? await Task.sleep(nanoseconds: 450_000_000)
+          let delayNs: UInt64 = attempt == 1 ? 350_000_000 : 900_000_000
+          try? await Task.sleep(nanoseconds: delayNs)
           continue
         }
         return ["status": statusCode, "body": String(data: data, encoding: .utf8) ?? "{}"]
       } catch {
         if attempt < maxAttempts && Self.isTransientHttpError(error) {
-          try? await Task.sleep(nanoseconds: 450_000_000)
+          // Purge potentially poisoned TLS connection pool (e.g. after proxy/node change) before retrying.
+          resetAccountSessions(for: accountId)
+          let delayNs: UInt64 = attempt == 1 ? 350_000_000 : 900_000_000
+          try? await Task.sleep(nanoseconds: delayNs)
           continue
         }
         throw error

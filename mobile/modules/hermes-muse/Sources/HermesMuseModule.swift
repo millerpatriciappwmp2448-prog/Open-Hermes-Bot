@@ -50,6 +50,10 @@ public final class HermesMuseModule: Module {
   private func startNetworkPathMonitor() {
     networkWatcher.start { [weak self] in
       guard let self else { return }
+      self.resetAllAccountSessions()
+      Task { @MainActor in
+        MuseOfficialVoiceEngine.shared.invalidateWarmView()
+      }
       Task { await self.gatewayPool.probeAllOnForeground() }
     }
   }
@@ -117,6 +121,21 @@ public final class HermesMuseModule: Module {
     ticketLock.unlock()
     oldAccount?.finishTasksAndInvalidate()
     oldQuota?.finishTasksAndInvalidate()
+  }
+
+  func resetAllAccountSessions() {
+    ticketLock.lock()
+    let oldAccounts = Array(accountSessions.values)
+    let oldQuotas = Array(quotaSessions.values)
+    accountSessions.removeAll()
+    quotaSessions.removeAll()
+    ticketLock.unlock()
+    for session in oldAccounts {
+      session.finishTasksAndInvalidate()
+    }
+    for session in oldQuotas {
+      session.finishTasksAndInvalidate()
+    }
   }
 
   private func resolveOfficialVoiceStoreAndCookies(for cleanId: String) -> (storeId: String, cookies: [HTTPCookie]) {
@@ -385,7 +404,7 @@ public final class HermesMuseModule: Module {
     }
 
     AsyncFunction("gatewayStream") { (accountId: String, path: String, method: String, body: String?, requestId: String) async throws -> [String: Any] in
-      return try await self.streamGateway(accountId: accountId, path: path, method: method, body: body, requestId: requestId, timeoutSeconds: 30)
+      return try await self.streamGateway(accountId: accountId, path: path, method: method, body: body, requestId: requestId, timeoutSeconds: 18)
     }
 
     AsyncFunction("startChatSubscription") { (accountId: String, subscriptionId: String) async throws -> Void in
@@ -426,8 +445,15 @@ public final class HermesMuseModule: Module {
               onSubscribed: {
                 consecutiveHandshakeRejections = 0
                 Task {
+                  let wasAlreadySubscribed = await subState.didSubscribe()
                   await subState.markSubscribed()
                   await readyGate.succeed()
+                  if wasAlreadySubscribed {
+                    self.sendEvent(
+                      "onMuseGatewayEvent",
+                      ["accountId": accountId, "requestId": subscriptionId, "line": "{\"type\":\"event\",\"event\":\"subscription.reconnected\"}"]
+                    )
+                  }
                   await self.startIdentitySubscriptionIfNeeded(accountId: accountId, subscriptionId: subscriptionId)
                 }
               }
@@ -889,6 +915,72 @@ public final class HermesMuseModule: Module {
         await self.clearCurrentCookies(storeId: storeId)
       }
       await self.cookieMutationGate.release()
+    }
+
+    AsyncFunction("presentCommunicationNotification") { (payload: [String: Any]) async -> Bool in
+      let str: (String) -> String = { key in
+        (payload[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      let identifier = str("identifier")
+      let title = payload["title"] as? String ?? ""
+      let body = payload["body"] as? String ?? ""
+      let senderId = str("senderId")
+      let senderName = payload["senderName"] as? String ?? ""
+      let threadId = str("threadId")
+      let rawGroup = str("groupName")
+      let groupName: String? = rawGroup.isEmpty ? nil : rawGroup
+      let avatarStyle = str("avatarStyle").isEmpty ? "bloub" : str("avatarStyle")
+      let provider = str("provider")
+      let accountId = str("accountId")
+      let shape = str("shape").isEmpty ? "cercle" : str("shape")
+      let color = str("color").isEmpty ? "#8b5cf6" : str("color")
+      var imageUri = str("imageUri")
+      var videoUri = str("videoUri")
+      if (avatarStyle == "muse-live" || provider == "muse"),
+         imageUri.isEmpty,
+         !accountId.isEmpty,
+         let cached = self.loadCachedAvatarSnapshot(accountId: accountId) {
+        if let cachedImg = cached["imageUri"] as? String, !cachedImg.isEmpty {
+          imageUri = cachedImg
+        }
+        if videoUri.isEmpty, let cachedVid = cached["videoUri"] as? String, !cachedVid.isEmpty {
+          videoUri = cachedVid
+        }
+      }
+      var routingData: [String: String] = [:]
+      if let rawRouting = payload["routingData"] as? [String: Any] {
+        for (key, value) in rawRouting {
+          if let text = value as? String {
+            routingData[key] = text
+          } else {
+            routingData[key] = String(describing: value)
+          }
+        }
+      }
+      let spec = HermesNotificationAvatarSpec(
+        style: avatarStyle,
+        provider: provider,
+        shape: shape,
+        colorHex: color,
+        imageUri: imageUri,
+        videoUri: videoUri
+      )
+      do {
+        return try await HermesCommunicationNotifier.present(
+          identifier: identifier,
+          title: title,
+          body: body,
+          senderId: senderId,
+          senderName: senderName,
+          threadId: threadId,
+          groupName: groupName,
+          routingData: routingData,
+          avatar: spec,
+          fallbackMuseImage: MuseAvatarResourceLoader.defaultPosterImage()
+        )
+      } catch {
+        return false
+      }
     }
   }
 }

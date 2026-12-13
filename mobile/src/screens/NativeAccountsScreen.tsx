@@ -959,13 +959,13 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       <View key={provider} style={{ gap: 8 }}>
         <View style={{ gap: 7, paddingHorizontal: 2 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-              <BrandGlyph kind={provider} size={17} />
-              <Text style={{ color: C.text, fontSize: 14, fontWeight: '700', letterSpacing: -0.15 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <BrandGlyph kind={provider} size={18} />
+              <Text style={{ color: C.text, fontSize: 15, fontWeight: '700', letterSpacing: -0.2 }}>
                 {provider === 'cue' ? 'Cue (Manus)' : 'Meta Muse'}
               </Text>
-              <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: subtlePillBg }}>
-                <Text style={{ color: C.text2, fontSize: 11, fontWeight: '600' }}>
+              <View style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: bluePillBg }}>
+                <Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '700' }}>
                   {t('{0} 个账号', { '0': String(rows.length) })}
                 </Text>
               </View>
@@ -1002,17 +1002,9 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
           </View>
         </View>
 
-        <View
-          style={{
-            borderRadius: 20,
-            backgroundColor: surface,
-            borderWidth: 1,
-            borderColor: C.line,
-            overflow: 'hidden',
-            ...cardShadow,
-          }}
-        >
-          {rows.length ? (<>{rows.map((account, index) => {
+        {rows.length ? (
+          <View style={{ gap: 12 }}>
+            {rows.map((account, index) => {
             const rowKey = `${provider}:${account.accountId}`;
             const connected = isNativeAccountConnected(account);
             const count = provider === 'cue' ? account.agents?.length || 0 : account.sessions?.length || 0;
@@ -1108,45 +1100,70 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             const accountHeading = headingInfo.heading;
 
             return (
-              <View key={rowKey}>
-                {index > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginHorizontal: 14 }} /> : null}
-                <View style={{ padding: 12, gap: 9 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View
+                key={rowKey}
+                testID={`native-account-card-${provider}-${account.accountId}`}
+                style={{
+                  borderRadius: 18,
+                  backgroundColor: surface,
+                  borderWidth: 1,
+                  borderColor: C.line,
+                  padding: 13,
+                  gap: 10,
+                  ...cardShadow,
+                }}
+              >
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
                     <Pressable
                       testID={`native-account-${provider}-${account.accountId}`}
                       accessibilityRole="button"
                       accessibilityLabel={account.displayName || accountEmail || label}
                       disabled={busyRow}
                       onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
-                      style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9, opacity: busyRow ? 0.55 : pressed ? 0.72 : 1, minWidth: 0 })}
+                      style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 9, opacity: busyRow ? 0.55 : pressed ? 0.72 : 1, minWidth: 0 })}
                     >
-                      <View
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: 4,
-                          backgroundColor: connected ? emeraldInk : '#d97706',
-                        }}
-                      />
-                      <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
+                      <View style={{ paddingTop: 3, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                        <View
+                          testID={`native-account-index-${provider}-${account.accountId}`}
+                          style={{
+                            paddingHorizontal: 7,
+                            paddingVertical: 2,
+                            borderRadius: 7,
+                            backgroundColor: bluePillBg,
+                          }}
+                        >
+                          <Text style={{ color: bluePillInk, fontSize: 11, fontWeight: '700' }}>
+                            #{index + 1}
+                          </Text>
+                        </View>
+                        <View
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: 4,
+                            backgroundColor: connected ? emeraldInk : '#d97706',
+                          }}
+                        />
+                      </View>
+                      <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                           <Text
                             testID={`native-account-heading-${provider}-${account.accountId}`}
                             numberOfLines={1}
                             ellipsizeMode="middle"
-                            style={{ color: C.text, fontWeight: '600', fontSize: 13.5, flexShrink: 1 }}
+                            style={{ color: C.text, fontWeight: '700', fontSize: 15, letterSpacing: -0.2, flexShrink: 1 }}
                           >
                             {accountHeading}
                           </Text>
                           {quotaPercent != null ? (
-                            <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: quotaPercent < 15 ? redSoftBg : subtlePillBg }}>
-                              <Text style={{ color: quotaPercent < 15 ? C.red : C.text2, fontSize: 10.5, fontWeight: '600' }}>
+                            <View style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: quotaPercent < 15 ? redSoftBg : subtlePillBg }}>
+                              <Text style={{ color: quotaPercent < 15 ? C.red : C.text2, fontSize: 11, fontWeight: '700' }}>
                                 {quotaPercent}%
                               </Text>
                             </View>
                           ) : null}
                         </View>
-                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11 }}>
+                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 12, lineHeight: 16 }}>
                           <Text style={{ color: connected ? emeraldInk : '#d97706', fontWeight: '600' }}>
                             {connected ? t('已连接') : t('需重新授权')}
                           </Text>
@@ -1166,14 +1183,14 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                               <Text
                                 testID={`native-quota-label-${provider}-${account.accountId}`}
                                 numberOfLines={2}
-                                style={{ color: C.text2, fontSize: 11, lineHeight: 15 }}
+                                style={{ color: C.text2, fontSize: 11.5, lineHeight: 15 }}
                               >
                                 {quotaSummary}
                               </Text>
                             ) : null}
                             {quotaPercent != null ? (
-                              <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden' }}>
-                                <View style={{ height: 3, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
+                              <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3.5, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden' }}>
+                                <View style={{ height: 3.5, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
                               </View>
                             ) : null}
                             {quotaDetail && quotaDetail !== quota ? (
@@ -1185,7 +1202,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         ) : null}
                       </View>
                     </Pressable>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                       {!busyRow ? (
                         <Pressable
                           testID={`native-account-note-btn-${provider}-${account.accountId}`}
@@ -1434,14 +1451,14 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                     <View
                       testID={`muse-account-bot-${account.accountId}`}
                       style={{
-                        borderRadius: 14,
+                        borderRadius: 13,
                         backgroundColor: subtlePillBg,
                         borderWidth: 1,
                         borderColor: C.line,
                         flexDirection: 'row',
                         alignItems: 'center',
                         paddingHorizontal: 11,
-                        paddingVertical: 9,
+                        paddingVertical: 8.5,
                         gap: 10,
                       }}
                     >
@@ -1451,12 +1468,12 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         provider="muse"
                         accountId={account.accountId}
                         avatarStyle={museBotAvatarStyle}
-                        size={32}
+                        size={34}
                         animated={museBotAvatarStyle === 'muse-live'}
                         ringColor={subtlePillBg}
                       />
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <Text numberOfLines={1} style={{ color: C.text, fontSize: 13.5, fontWeight: '600' }}>
+                        <Text numberOfLines={1} style={{ color: C.text, fontSize: 14, fontWeight: '600' }}>
                           {primaryBot?.name || binding.name}
                         </Text>
                         <Text numberOfLines={1} style={{ color: C.text2, fontSize: 11.5 }}>
@@ -1564,7 +1581,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                   ) : null}
 
                   {rowDraft ? renderDraftEditor(rowDraft) : null}
-                </View>
               </View>
             );
           })}
@@ -1579,17 +1595,31 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               justifyContent: 'space-between',
               paddingHorizontal: 14,
               paddingVertical: 12,
-              borderTopWidth: StyleSheet.hairlineWidth,
-              borderTopColor: C.line,
+              borderRadius: 16,
+              backgroundColor: surface,
+              borderWidth: 1,
+              borderColor: C.line,
               opacity: pressed ? 0.72 : 1,
+              ...cardShadow,
             })}
           >
-            <Text style={{ color: bluePillInk, fontSize: 13, fontWeight: '600' }}>
+            <Text style={{ color: bluePillInk, fontSize: 13.5, fontWeight: '600' }}>
               + {t('添加 {0} 账号', { '0': label })}
             </Text>
             <Text style={{ color: bluePillInk, fontSize: 16 }}>›</Text>
           </Pressable>
-          </>) : (
+          </View>
+        ) : (
+          <View
+            style={{
+              borderRadius: 20,
+              backgroundColor: surface,
+              borderWidth: 1,
+              borderColor: C.line,
+              overflow: 'hidden',
+              ...cardShadow,
+            }}
+          >
             <Pressable
               accessibilityRole="button"
               onPress={() => openProvider(provider, undefined, undefined, true, 'web')}
@@ -1609,8 +1639,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               </View>
               <Text style={{ color: C.text2, fontSize: 18 }}>›</Text>
             </Pressable>
-          )}
-        </View>
+          </View>
+        )}
       </View>
     );
   };

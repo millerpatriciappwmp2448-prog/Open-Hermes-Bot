@@ -84,6 +84,8 @@ const frameworkUsageChecks = [
   ['Network', /\b(NWPathMonitor|NWPath|ProxyConfiguration|NWEndpoint)\b/],
   ['AuthenticationServices', /\b(ASWebAuthenticationSession|ASWebAuthenticationPresentationContextProviding|ASPresentationAnchor)\b/],
   ['CoreGraphics', /\b(CGImage|CGContext|CGColorSpace|CGBitmapInfo|CGDataProvider)\b/],
+  ['Intents', /\b(INSendMessageIntent|INPerson|INPersonHandle|INSpeakableString|INImage|INInteraction)\b/],
+  ['UserNotifications', /\b(UNMutableNotificationContent|UNNotificationRequest|UNUserNotificationCenter|UNNotificationAttachment)\b/],
   ['ExpoModulesCore', /\b(ModuleDefinition|ExpoView|EventDispatcher)\b/],
 ];
 
@@ -147,6 +149,7 @@ const requiredPublicCoreSymbols = [
   /public\s+enum\s+HermesAccountIdentityCheck/,
   /public\s+final\s+class\s+HermesWeakScriptMessageHandler/,
   /public\s+enum\s+HermesWebKitUtils/,
+  /public\s+enum\s+HermesCommunicationNotifier/,
 ];
 for (const pat of requiredPublicCoreSymbols) {
   assert.match(coreSrc, pat, `HermesCore must declare ${pat} as public for cross-pod linkage`);

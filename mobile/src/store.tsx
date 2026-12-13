@@ -6,7 +6,7 @@ import type { CodexChat, CodexChatMessage, CodexSidebar, CodexSupervisorStatus, 
 import { readChatPreferences, withChatPreferences, type ChatPreferences } from './chatPreferences';
 import { type Schedule } from './schedules';
 import { watchTurn, type TurnWatch, type RunSnapshot } from './turnRecovery';
-import { createReplyNotifier, type ReplyNotice } from './replyNotifications';
+import { attachReplyNotificationAvatar, createReplyNotifier, shouldNotifyFreshIdleReply, type ReplyNotice } from './replyNotifications';
 import { createReplySpeaker } from './replySpeech';
 import { maxSpeechLength, speakReply, stopReplySpeech } from './speechDevice';
 import { installReplyNotificationHandler, notificationAccess, presentReplyNotification } from './notificationDevice';
@@ -36,7 +36,7 @@ import {
 import type { BloubShape } from './bloubFrames';
 import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
-import { looksLikeMuseAvatarRedesign, refreshMuseLiveAvatarAsset, resolveMuseLiveAvatarAsset } from './components/MuseLiveAvatar';
+import { getCachedMuseLiveAvatarAsset, looksLikeMuseAvatarRedesign, refreshMuseLiveAvatarAsset, resolveMuseLiveAvatarAsset } from './components/MuseLiveAvatar';
 import {
   cueNative,
   deleteCueSchedule,
@@ -48,6 +48,8 @@ import {
 import { parseCueSocketEvent } from './cueAdapter';
 import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, listMuseApprovals, mergeMessageArtifacts, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, type MuseChatItem } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
+import { autoUpdateGroupMemoryFromReply, formatGroupSharedMemoryForPrompt, getCachedGroupSharedMemory, readGroupSharedMemory } from './groupMemory';
+import { patchMemberReceipt } from './groupMemberStatus';
 import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { createNativeQueueAbortSignal, withNativeSessionQueue } from './nativeSessionQueue';
 import { buildNativeRelayAgents, createNativeRelayLoop, extractCrossSpaceHermesTarget, formatCrossSpacePromptForNative } from './nativeRelay';
@@ -418,7 +420,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       viewingThread: viewingThreadRef.current,
     }),
     allowed: async () => await notificationAccess() === 'allowed',
-    present: presentReplyNotification,
+    present: notice => presentReplyNotification(attachReplyNotificationAvatar(notice, botsRef.current, getCachedMuseLiveAvatarAsset)),
   }));
   useEffect(() => installReplyNotificationHandler(notice =>
     currentReply(notice) && chatPreferencesRef.current[notice.botId]?.notifications !== false &&
@@ -791,6 +793,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const sessionId = museEventSessionId(row);
       const eventAcc = String(event.accountId || '').trim();
       if (eventAcc) {
+        if (name === 'subscription.reconnected') {
+          for (const [reqKey, p] of Object.entries(musePendingRef.current)) {
+            if (p.accountId === eventAcc && p.acknowledged && !isMuseLazySessionId(p.sessionId)) {
+              scheduleMuseHistoryBackfill(reqKey, p.accountId, p.sessionId, p.userMessageId || '', 500);
+            }
+          }
+          return;
+        }
         if (/identity|avatar/i.test(name)) {
           scheduleMuseAvatarRefresh(eventAcc, 3000);
         }
@@ -855,6 +865,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               const displayIdleText = idleText || (allMediaOnly ? '' : idleArtifacts.map(a => a.name).join(', '));
               const previewText = displayIdleText || (idleArtifacts.some(a => a.kind === 'image') ? t('[图片]') : t('[语音]'));
               const msgId = `muse-history:${idleMsgId || idleTsMs}`;
+              const shouldNotifyIdle = shouldNotifyFreshIdleReply({
+                eventName: name, previewText, msgId, botId: th.botId, displayText: displayIdleText,
+                hasArtifacts: Boolean(idleArtifacts.length), eventTsMs, existingRows: messagesRef.current[th.id] || [],
+              });
               setMessages(current => {
                 const rows = current[th.id] || [];
                 const normIdle = displayIdleText.replace(/\s+/g, ' ').trim();
@@ -894,6 +908,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 return { ...current, [th.id]: [...rows.filter(r => !r.failed), nextMsg] };
               });
               patchNativeThread(th.id, previewText, true, Math.floor(idleTsMs / 1000));
+              if (shouldNotifyIdle) {
+                void replyNotifier.complete({
+                  host: 'native:muse', botId: th.botId, threadId: th.id,
+                  sessionId: sessionId || th.sessionId || 'muse:auto',
+                  requestId: idleMsgId || `idle:${idleTsMs}`, name: th.name, preview: previewText,
+                });
+              }
             }
             if (museIdleSyncTimersRef.current[th.id]) clearTimeout(museIdleSyncTimersRef.current[th.id]);
             museIdleSyncTimersRef.current[th.id] = setTimeout(() => {
@@ -1231,7 +1252,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       patch({ typing: false, tool: undefined, toolHistory: undefined, preview: (text || answer).replace(/\s+/g, ' ').slice(0, 90), lastActivityAt: nowSec, time: t('刚刚') });
       if (notify) {
         void replyNotifier.complete({ host: bridge.baseUrl, botId, threadId, sessionId: lastSessionId, requestId,
-          name: threadsRef.current.find(row => row.id === threadId)?.name || 'Hermes Bot' });
+          name: threadsRef.current.find(row => row.id === threadId)?.name || 'Hermes Bot',
+          preview: text || answer });
         // Only turns sent during this store's lifetime are eligible for automatic
         // reading. Restoring old runs/history must never unexpectedly start audio.
         if (start) void replySpeaker.complete({ host: bridge.baseUrl, botId, threadId, sessionId: lastSessionId, requestId, text: text || answer });
@@ -1277,6 +1299,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (watchesRef.current[threadId]) return;
     let completed = false;
     let responded: string[] = [];
+    let latestGroupMessages: Message[] = [];
     const patch = (value: Partial<Thread>) => {
       revisionsRef.current[threadId] = (revisionsRef.current[threadId] || 0) + 1;
       setThreads(current => current.map(row => row.id === threadId ? { ...row, ...value } : row));
@@ -1295,8 +1318,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (notify) for (const botId of new Set(responded)) {
         const sessionId = thread.memberSessions?.[botId] || '';
         if (!sessionId || !thread.members?.includes(botId)) continue;
-        void replyNotifier.complete({ host: bridge.baseUrl, botId, threadId, groupId, sessionId, requestId,
-          name: botsRef.current.find(bot => bot.id === botId)?.name || thread.name });
+        const botMsg = [...latestGroupMessages].reverse().find(m => m.from === botId && !m.notice && m.text.trim());
+        void replyNotifier.complete({
+          host: bridge.baseUrl, botId, threadId, groupId, groupName: thread.name, sessionId, requestId,
+          name: botsRef.current.find(bot => bot.id === botId)?.name || thread.name,
+          ...(botMsg?.text ? { preview: botMsg.text } : {}),
+        });
       }
     };
     patch({ typing: true });
@@ -1309,6 +1336,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         responded = run.responded || [];
         // stop deliberately omits history when Hermes is unavailable.
         if (run.messages.length || !['cancelled', 'interrupted'].includes(run.status)) {
+          latestGroupMessages = run.messages;
           setMessages(current => ({ ...current, [threadId]: run.messages }));
           patch({ preview: previewOf(run.messages, t('暂无会话')), lastActivityAt: Math.floor(Date.now() / 1000), time: t('刚刚') });
         }
@@ -3333,6 +3361,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 sessionId: nativeBot.sessionId,
                 requestId: assistantId,
                 name: thread.name || nativeBot.name,
+                preview: text,
               });
               refreshNativeQuotaInBackground('cue', nativeBot.accountId);
             } else if (nativeBot.provider === 'muse' && nativeBot.sessionId) {
@@ -3360,7 +3389,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   stopWatchdog = createLivenessWatchdog(
                     () => musePendingRef.current[requestId]?.lastDeltaAt || 0,
                     () => {
+                      const stalled = musePendingRef.current[requestId];
                       delete musePendingRef.current[requestId];
+                      if (stalled?.text?.trim()) { stalled.resolve?.(stalled.text.trim()); return; }
                       reject(new Error(`${nativeBot.name} 回复超时。`));
                     },
                     90_000,
@@ -3438,8 +3469,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     pending.earlyEvents = [];
                     for (const event of earlyEvents) museEventHandlerRef.current(event);
                   }
-                  if (pending?.userMessageId && !pending.text.trim() && !isMuseLazySessionId(activeSessionId)) {
-                    scheduleMuseHistoryBackfill(requestId, nativeBot.accountId, activeSessionId, pending.userMessageId, 2500);
+                  if (pending && !isMuseLazySessionId(activeSessionId)) {
+                    scheduleMuseHistoryBackfill(requestId, nativeBot.accountId, activeSessionId, pending.userMessageId || '', pending.text.trim() ? 6000 : 2500);
                   }
                   return await reply;
                 } finally { stopWatchdog(); const pending = musePendingRef.current[requestId]; if (pending?.doneTimer) clearTimeout(pending.doneTimer); if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer); if (pending?.flushTimer) clearTimeout(pending.flushTimer); delete musePendingRef.current[requestId]; }
@@ -3473,6 +3504,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   sessionId: activeMuseSessionId || nativeBot.sessionId || 'muse:auto',
                   requestId: assistantId,
                   name: thread.name || nativeBot.name,
+                  preview: text,
                 });
                 refreshNativeQuotaInBackground('muse', nativeBot.accountId);
                 if (looksLikeMuseAvatarRedesign(body) || looksLikeMuseAvatarRedesign(text)) {
@@ -3553,6 +3585,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const groups = threadsRef.current.filter(row => row.kind === 'group' && (row.localGroup || row.nativeMembers?.length || row.members?.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)));
             return writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messagesRef.current[group.id] || []])) }).catch(() => undefined);
           };
+          const sharedMemory = formatGroupSharedMemoryForPrompt(getCachedGroupSharedMemory(threadId) ?? await readGroupSharedMemory(threadId).catch(() => null));
+          let roundStatuses: Record<string, import('./data').GroupMemberReceipt> = {};
+          const setMemberStatus = (id: string, name: string, state: import('./data').GroupMemberStatusState, detail?: string) => { roundStatuses = patchMemberReceipt(roundStatuses, id, name, state, detail); patchThread(threadId, { memberStatuses: roundStatuses }); };
           const pendingMembers = new Set<string>();
           const coordinatorId = recipients.find(member => {
             const memberBot = botsRef.current.find(bot => bot.id === member.id);
@@ -3564,11 +3599,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               recipients,
               mode: thread.nativeGroupMode || 'auto',
               coordinatorId,
+              sharedMemory,
               cancelled: () => cancelled,
               onProgress: recipient => {
                 pendingMembers.add(recipient.id);
                 persistGroupSnapshot({ nativeGroupPendingMembers: [...pendingMembers] });
               },
+              onStatus: (recipient, state, detail) => setMemberStatus(recipient.id, recipient.name, state, detail),
               runTurn: async (recipient, prompt, turn) => {
                 if (cancelled) throw new Error(t('已停止'));
                 const assistantId = `${roundId}:${turn}:${recipient.id}`;
@@ -3690,6 +3727,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                       if (groupSessionId) pending.sessionId = groupSessionId;
                       pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
                       pending.acknowledged = true;
+                      setMemberStatus(recipient.id, recipient.name, 'received');
                       const earlyEvents = pending.earlyEvents || [];
                       pending.earlyEvents = [];
                       for (const event of earlyEvents) museEventHandlerRef.current(event);
@@ -3719,6 +3757,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   ],
                 }));
                 patchNativeThread(threadId, text, false, Math.floor(Date.now() / 1000));
+                void autoUpdateGroupMemoryFromReply(threadId, { author: recipient.name, text, isFinal: final, userBrief: body });
               },
               onHandoff: (recipient, target) => {
                 if (cancelled) return;

@@ -2628,8 +2628,8 @@ test('Stale error bubble pruning, redesigned HangUpIcon, VoiceCallModal minimize
   assert.match(iconsSrc, /export function HangUpIcon[\s\S]*?fill=\{customColor \?\? C\.bg\}/);
   assert.match(iconsSrc, /export function ChevronDownIcon/);
   const swiftSrc = readMuseSwift();
-  assert.match(swiftSrc, /pc\.restartIce\(\)/);
-  assert.match(swiftSrc, /5500\);/);
+  assert.match(swiftSrc, /function scheduleDisconnectHandling\(/);
+  assert.match(swiftSrc, /14000\);/);
 
   // 3. Behavioral VoiceCallModal test: minimize to floating live bar without hanging up, then expand back
   const { VoiceCallModal } = require('../src/components/VoiceCallModal.tsx');
@@ -2704,7 +2704,7 @@ test('Deep native/JS stability: NWPathMonitor, AVAudioSession interruption/proce
   assert.match(museSwift, /multipathServiceType\s*=\s*\.handover/);
   assert.match(museSwift, /AVAudioSession\.interruptionNotification/);
   assert.match(museSwift, /AVAudioSession\.mediaServicesWereResetNotification/);
-  assert.match(museSwift, /terminationRecoveries\s*<\s*2/);
+  assert.match(museSwift, /terminationRecoveries\s*<\s*3/);
 
   const cueSwift = readCueSwift();
   assert.match(cueSwift, /NWPathMonitor\(\)/);
@@ -5443,4 +5443,133 @@ test('Muse chronological history sort fixes out-of-order original greeting and i
 
   const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
   assert.match(storeSrc, /if \(eventTsMs && latestRowTs > 0 && eventTsMs < latestRowTs - 5000\)/, 'store.tsx idle listener must ignore stale replayed historical events');
+});
+
+test('WeChat-style reply preview, hardened Muse/Cue voice stability, separated account cards, and refined VoiceCallModal UI', async () => {
+  const notifDeviceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'notificationDevice.ts'), 'utf8');
+  assert.equal(notifDeviceSrc.includes("t('回复已完成')"), false);
+  assert.match(notifDeviceSrc, /formatReplyNotificationPreview/);
+
+  const coreAudioSrc = readSwiftFile('hermes-core', 'HermesAudioSessionManager.swift');
+  assert.match(coreAudioSrc, /sampleRate:\s*UInt32\s*=\s*48000/);
+  assert.match(coreAudioSrc, /willEnterForegroundNotification/);
+  assert.equal(coreAudioSrc.includes('try!'), false);
+
+  const museVoiceSrc = readSwiftFile('hermes-muse', 'MuseOfficialVoiceEngine.swift');
+  assert.equal(museVoiceSrc.includes('restartIce('), false, 'MuseOfficialVoiceEngine must not call unilateral pc.restartIce()');
+  assert.match(museVoiceSrc, /var reconnectBannerTimer = null/);
+  assert.match(museVoiceSrc, /14000/);
+  assert.equal(museVoiceSrc.includes('try!'), false);
+
+  const cueVoiceSrc = readSwiftFile('hermes-cue', 'CueOfficialVoiceEngine.swift');
+  assert.match(cueVoiceSrc, /var reconnectingTimer = null/);
+  assert.match(cueVoiceSrc, /10000/);
+  assert.equal(cueVoiceSrc.includes('try!'), false);
+
+  const voiceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  assert.equal(voiceSrc.includes('实时转写'), false, 'VoiceCallModal must completely remove 实时转写');
+  assert.equal(voiceSrc.includes('已识别'), false, 'VoiceCallModal must not render 已识别 badge');
+  assert.match(voiceSrc, /styles\.userSpeakerLabel\}[^>]*>\{t\('我'\)\}/);
+  assert.doesNotMatch(
+    voiceSrc,
+    /\[visible,\s*voiceMode,\s*isOfficialCloudBot,\s*officialAccountId,\s*officialSessionId/,
+    'VoiceCallModal official lifecycle effect must not restart call on background officialSessionId updates',
+  );
+
+  const accountsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'NativeAccountsScreen.tsx'), 'utf8');
+  assert.match(accountsSrc, /testID=\{`native-account-card-\$\{provider\}-\$\{account\.accountId\}`\}/);
+  assert.match(accountsSrc, /testID=\{`native-account-index-\$\{provider\}-\$\{account\.accountId\}`\}/);
+});
+
+test('Muse gateway timeout socket teardown, proxy pool purge, SSL retry, cookie overwrite, and dead-mic recovery', async () => {
+  const gwSrc = readSwiftFile('hermes-muse', 'MuseGatewayTransport.swift');
+  assert.match(gwSrc, /run\(timeoutSeconds:\s*18\)/);
+  assert.match(gwSrc, /15_000_000_000/);
+  assert.match(gwSrc, /func cancelTimedOutStream[\s\S]*?if stalledSocket[\s\S]*?failConnection\(/);
+  assert.equal(gwSrc.includes('try!'), false);
+
+  const moduleSrc = readSwiftFile('hermes-muse', 'HermesMuseModule.swift');
+  assert.match(moduleSrc, /func resetAllAccountSessions\(\)/);
+  assert.match(moduleSrc, /networkWatcher\.start[\s\S]*?self\.resetAllAccountSessions\(\)/);
+  assert.match(moduleSrc, /subscription\.reconnected/);
+  assert.equal(moduleSrc.includes('try!'), false);
+
+  const opsSrc = readSwiftFile('hermes-muse', 'MuseModuleOperations.swift');
+  assert.match(opsSrc, /resetAccountSessions\(for:\s*accountId\)/);
+  assert.equal(opsSrc.includes('try!'), false);
+
+  const museVoiceSrc = readSwiftFile('hermes-muse', 'MuseOfficialVoiceEngine.swift');
+  assert.match(museVoiceSrc, /var existingValuesByKey:\s*\[String:\s*String\]/);
+  assert.match(museVoiceSrc, /navigationRetryCount < 3/);
+  assert.match(museVoiceSrc, /type == "mic_stalled"/);
+  assert.match(museVoiceSrc, /function startOutboundAudioWatchdog\(pc\)/);
+  assert.match(museVoiceSrc, /localAudioTracks = \[\];/);
+  assert.match(museVoiceSrc, /audioController\.reassertOutputRouteOnly\(\)/);
+  assert.doesNotMatch(museVoiceSrc, /if !wasConnected \{\s*setMuted\(isMuted\)\s*setSpeaker\(audioController\.loudspeaker\)/);
+  assert.equal(museVoiceSrc.includes('try!'), false);
+
+  const voiceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  assert.match(voiceSrc, /initialConnectRetryRef/);
+});
+
+test('Muse global search fallbacks, workspace multi-account reset, cloud-only voice preview, and UI polish', async () => {
+  const { searchMuseWorkspace } = require('../src/museNative.ts');
+  const { MuseWorkspaceSheet } = require('../src/components/MuseWorkspaceSheet.tsx');
+  const { t } = require('../src/i18n');
+
+  const fallbackCalls = [];
+  const fallbackOk = await searchMuseWorkspace('acc-fb', 'orbit', async (_acc, reqPath) => {
+    fallbackCalls.push(reqPath);
+    if (reqPath.startsWith('/chat/search')) return { status: 404, body: '{}' };
+    if (reqPath.startsWith('/api/chat/search')) {
+      return { status: 200, body: JSON.stringify({ hits: [{ message_id: 'm1', display_text: 'Orbit reply' }] }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(fallbackOk.chats.length, 1);
+  assert.ok(fallbackCalls.some(p => p.startsWith('/api/chat/search')));
+
+  await assert.rejects(
+    () => searchMuseWorkspace('acc-fail', 'orbit', async () => ({ status: 503, body: '{}' })),
+    /搜索 Muse 工作区失败|Failed to search Muse workspace/,
+  );
+
+  const wsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
+  assert.match(wsSrc, /allowLocalFallback:\s*false/);
+  assert.match(wsSrc, /<Sheet visible=\{visible\} onClose=\{onClose\} height="90%" avoidKeyboard>/);
+  assert.match(wsSrc, /setOverview\(null\);[\s\S]*?\}, \[accountId\]\);/);
+  assert.match(wsSrc, /if \(initialTab !== 'permissions'\)[\s\S]*?listMuseApprovals\(accountId\)/);
+  assert.equal(wsSrc.includes('>✕<'), false, 'MuseWorkspaceSheet connector search clear button must use CloseIcon instead of raw ✕');
+
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(MuseWorkspaceSheet, {
+      visible: true,
+      onClose: () => {},
+      initialTab: 'more',
+      bot: {
+        id: 'muse-ws-polish',
+        name: 'Muse',
+        shape: 'cercle',
+        color: '#2563eb',
+        avatarStyle: 'muse-live',
+        nativeBinding: { provider: 'muse', accountId: 'acc-ws-polish', sessionId: 's-1' },
+      },
+      thread: { id: 'bot:muse-ws-polish', kind: 'bot', botId: 'muse-ws-polish', name: 'Muse', sessionId: 's-1' },
+      messages: [],
+      onSendPrompt: () => {},
+      onPreviewImage: () => {},
+      onStartCall: () => {},
+      onOpenComputer: () => {},
+      onOpenAutomations: () => {},
+    }));
+  });
+  try {
+    const renderedText = JSON.stringify(tree.toJSON());
+    assert.ok(renderedText.includes(t('官方原声')));
+    assert.ok(renderedText.includes(t('实时画面')));
+    assert.ok(tree.root.findByProps({ testID: 'muse-voice-preview-btn' }));
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
 });

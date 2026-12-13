@@ -126,6 +126,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       var lastBotText = '';
       var connectAt = Date.now();
       var disconnectGraceTimer = null;
+      var reconnectingTimer = null;
       var audioKeepAliveTimer = null;
 
       post({ type: 'state', state: 'connecting', stage: 'joining_rtc' });
@@ -229,6 +230,10 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
         if (disconnectGraceTimer) {
           clearTimeout(disconnectGraceTimer);
           disconnectGraceTimer = null;
+        }
+        if (reconnectingTimer) {
+          clearTimeout(reconnectingTimer);
+          reconnectingTimer = null;
         }
       }
 
@@ -386,7 +391,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
               cleanupAllTimersAndTracks();
               post({ type: 'state', state: 'ended' });
             }
-          }, 3500);
+          }, 10000);
         }
       });
 
@@ -402,7 +407,11 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       });
 
       room.on(RoomEvent.Reconnecting || 'reconnecting', function() {
-        if (!closed) post({ type: 'state', state: 'connecting', stage: 'joining_rtc' });
+        if (closed || reconnectingTimer) return;
+        reconnectingTimer = setTimeout(function() {
+          reconnectingTimer = null;
+          if (!closed) post({ type: 'state', state: 'connecting', stage: 'reconnecting' });
+        }, 2000);
       });
 
       room.on(RoomEvent.Reconnected || 'reconnected', function() {
@@ -424,7 +433,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
 
       audioKeepAliveTimer = setInterval(function() {
         keepAliveAudio();
-      }, 1200);
+      }, 2500);
 
       if (typeof document.addEventListener === 'function') {
         document.addEventListener('visibilitychange', function() {
@@ -663,21 +672,34 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     if type == "state" {
       let state = (dict["state"] as? String) ?? ""
       if state == "connected" || state == "ready" {
+        let wasConnected = isConnected
         let seq = startSeq
         isConnected = true
         connectTimer?.cancel()
         connectTimer = nil
-        setMuted(isMuted)
-        setSpeaker(audioController.loudspeaker)
-        audioController.schedulePostConnectRouteReassert(
-          isStillActive: { [weak self] in
-            guard let self else { return false }
-            return self.startSeq == seq && self.webView != nil
-          },
-          onReassert: { [weak self] speakerEnabled in
-            self?.setSpeaker(speakerEnabled)
-          }
-        )
+        if !wasConnected {
+          setMuted(isMuted)
+          audioController.reassertOutputRouteOnly()
+          let speakerEnabled = audioController.loudspeaker
+          webView?.evaluateJavaScript(
+            "window.__hermesCueVoiceControl && window.__hermesCueVoiceControl.setSpeaker(\(speakerEnabled ? "true" : "false"));",
+            completionHandler: nil
+          )
+          audioController.schedulePostConnectRouteReassert(
+            isStillActive: { [weak self] in
+              guard let self else { return false }
+              return self.startSeq == seq && self.webView != nil
+            },
+            onReassert: { [weak self] speakerEnabled in
+              self?.webView?.evaluateJavaScript(
+                "window.__hermesCueVoiceControl && window.__hermesCueVoiceControl.setSpeaker(\(speakerEnabled ? "true" : "false"));",
+                completionHandler: nil
+              )
+            }
+          )
+        }
+      } else if state == "connecting", (dict["stage"] as? String) == "reconnecting" {
+        isConnected = false
       } else if state == "ended" {
         connectTimer?.cancel()
         connectTimer = nil

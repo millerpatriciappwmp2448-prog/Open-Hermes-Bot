@@ -31,7 +31,7 @@ import {
 } from '../speechDevice';
 import type { Bot, Message, Thread } from '../data';
 import { BotAvatar } from './BotAvatar';
-import { ArrowUpIcon, ChatBubbleIcon, ChevronDownIcon, ChevronIcon, HangUpIcon, KeyboardIcon, MicIcon, SparklesIcon, StopIcon, VoiceWaveIcon, VolumeIcon } from './Icons';
+import { ArrowUpIcon, ChatBubbleIcon, ChevronDownIcon, ChevronIcon, HangUpIcon, KeyboardIcon, MicIcon, SparklesIcon, StopIcon, VolumeIcon } from './Icons';
 
 type VoicePhase = 'listening' | 'thinking' | 'speaking' | 'muted' | 'error';
 type CallVoiceMode = 'official' | 'local';
@@ -127,8 +127,11 @@ export function VoiceCallModal({
       sessionId: officialSessionId,
     }),
   );
+  const preferOfficialMode = canOfficialVoice || isOfficialCloudBot;
+  const needsOfficialSession = Boolean(voiceCopy?.missingSession);
+  const hasOfficialSession = !needsOfficialSession || Boolean(officialSessionId);
 
-  const [voiceMode, setVoiceMode] = useState<CallVoiceMode>(() => ((canOfficialVoice || isOfficialCloudBot) ? 'official' : 'local'));
+  const [voiceMode, setVoiceMode] = useState<CallVoiceMode>(() => (preferOfficialMode ? 'official' : 'local'));
   const [officialConnected, setOfficialConnected] = useState(false);
   const [officialRetryNonce, setOfficialRetryNonce] = useState(0);
   const [officialStageText, setOfficialStageText] = useState('');
@@ -153,6 +156,12 @@ export function VoiceCallModal({
 
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const officialSessionIdRef = useRef(officialSessionId);
+  officialSessionIdRef.current = officialSessionId;
+  const officialVoiceRef = useRef(officialVoice);
+  officialVoiceRef.current = officialVoice;
+  const clearTimerRef = useRef<typeof clearTimer | null>(null);
+  const flashStatusHintRef = useRef<typeof flashStatusHint | null>(null);
   const voiceModeRef = useRef(voiceMode);
   voiceModeRef.current = voiceMode;
   const mutedRef = useRef(muted);
@@ -189,6 +198,7 @@ export function VoiceCallModal({
   const officialHadConnectedRef = useRef(false);
   const officialConnectedRef = useRef(false);
   const officialAutoReconnectRef = useRef(0);
+  const initialConnectRetryRef = useRef(0);
 
   const speakGenRef = useRef(0);
   const speechQueueRef = useRef<string[]>([]);
@@ -364,6 +374,7 @@ export function VoiceCallModal({
       ref.current = null;
     }
   }, []);
+  clearTimerRef.current = clearTimer;
 
   const flashStatusHint = useCallback((hint: string) => {
     clearTimer(hintTimerRef);
@@ -372,6 +383,7 @@ export function VoiceCallModal({
       if (visibleRef.current) setStatusHint('');
     }, 2800);
   }, [clearTimer]);
+  flashStatusHintRef.current = flashStatusHint;
 
   const snapshotSeenMessages = useCallback(() => {
     const next = new Set<string>();
@@ -595,9 +607,10 @@ export function VoiceCallModal({
     officialHadConnectedRef.current = false;
     officialConnectedRef.current = false;
     officialAutoReconnectRef.current = 0;
+    initialConnectRetryRef.current = 0;
     setMinimized(false);
     setMiniDocked(false);
-    const initialMode: CallVoiceMode = (canOfficialVoice || isOfficialCloudBot) ? 'official' : 'local';
+    const initialMode: CallVoiceMode = preferOfficialMode ? 'official' : 'local';
     setVoiceMode(initialMode);
     voiceModeRef.current = initialMode;
     setOfficialConnected(false);
@@ -618,7 +631,7 @@ export function VoiceCallModal({
 
     const timer = setInterval(() => setElapsedSec(s => s + 1), 1000);
     return () => clearInterval(timer);
-  }, [visible, canOfficialVoice, isOfficialCloudBot, clearTimer]);
+  }, [visible, preferOfficialMode, clearTimer]);
 
   // Ambient stage animations: gentle core breath, dual staggered ripples, and 4-band staggered waveform
   useEffect(() => {
@@ -742,12 +755,13 @@ export function VoiceCallModal({
 
   // Official Cloud Voice WebRTC / LiveKit headless lifecycle + live captions (never falls back to Apple local TTS)
   useEffect(() => {
+    const activeOfficialVoice = officialVoiceRef.current;
     if (!visible || voiceMode !== 'official') return;
-    if (!officialVoice || !isOfficialCloudBot) return;
-    if (voiceCopy?.missingSession && (!officialAccountId || !officialSessionId)) {
+    if (!activeOfficialVoice || !isOfficialCloudBot) return;
+    if (!hasOfficialSession) {
       setOfficialConnected(false);
       setOfficialStageText('');
-      setErrorText(voiceCopy.missingSession());
+      setErrorText(voiceCopy?.missingSession?.() ?? '');
       setPhase('error');
       return;
     }
@@ -777,25 +791,31 @@ export function VoiceCallModal({
       }
     };
 
-    const stopNativeCall = () => officialVoice.stop();
+    const stopNativeCall = () => activeOfficialVoice.stop();
 
-    const tryAutoReconnectOfficial = () => {
+    const tryAutoReconnectOfficial = (eventCode?: string) => {
       if (!active || !visibleRef.current || voiceModeRef.current !== 'official' || officialClosedByUserRef.current) {
         return false;
       }
-      if (!officialHadConnectedRef.current || officialAutoReconnectRef.current >= 3) {
+      let delayMs = 0;
+      if (officialHadConnectedRef.current) {
+        if (officialAutoReconnectRef.current >= 3) return false;
+        officialAutoReconnectRef.current += 1;
+        delayMs = officialAutoReconnectRef.current === 1 ? 650 : officialAutoReconnectRef.current === 2 ? 1400 : 2400;
+      } else if ((eventCode === 'network' || eventCode === 'timeout') && initialConnectRetryRef.current < 1) {
+        initialConnectRetryRef.current += 1;
+        delayMs = 900;
+      } else {
         return false;
       }
-      officialAutoReconnectRef.current += 1;
-      const delayMs = officialAutoReconnectRef.current === 1 ? 650 : officialAutoReconnectRef.current === 2 ? 1400 : 2400;
       officialConnectedRef.current = false;
-      clearTimer(hintTimerRef);
+      clearTimerRef.current?.(hintTimerRef);
       setStatusHint('');
       setOfficialConnected(false);
       setOfficialStageText(voiceCopy?.reconnecting() ?? t('网络波动，正在自动重连 Muse…'));
       setErrorText('');
       setPhase('thinking');
-      clearTimer(retryTimerRef);
+      clearTimerRef.current?.(retryTimerRef);
       retryTimerRef.current = setTimeout(() => {
         if (!active || !visibleRef.current || voiceModeRef.current !== 'official' || officialClosedByUserRef.current) return;
         setOfficialRetryNonce(n => n + 1);
@@ -818,7 +838,7 @@ export function VoiceCallModal({
       if (event.type === 'state') {
         if (event.state === 'connecting') {
           officialConnectedRef.current = false;
-          clearTimer(hintTimerRef);
+          clearTimerRef.current?.(hintTimerRef);
           setStatusHint('');
           setOfficialConnected(false);
           setOfficialStageText(stageLabel(event.stage));
@@ -829,22 +849,25 @@ export function VoiceCallModal({
           officialConnectedRef.current = true;
           officialHadConnectedRef.current = true;
           officialAutoReconnectRef.current = 0;
+          initialConnectRetryRef.current = 0;
           setOfficialConnected(true);
           setOfficialStageText('');
           setErrorText('');
           setPhase(mutedRef.current ? 'muted' : 'listening');
           if (justConnected) {
-            if (Haptics.notificationAsync && Haptics.NotificationFeedbackType?.Success) {
-              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
-            } else {
-              void Haptics.selectionAsync?.().catch(() => undefined);
+            if (!wasPreviouslyConnected) {
+              if (Haptics.notificationAsync && Haptics.NotificationFeedbackType?.Success) {
+                void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+              } else {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+              }
             }
-            flashStatusHint(wasPreviouslyConnected ? t('通话已恢复连接') : t('通话已接通'));
+            flashStatusHintRef.current?.(wasPreviouslyConnected ? t('通话已恢复连接') : t('通话已接通'));
           }
         } else if (event.state === 'ended' && !officialClosedByUserRef.current) {
           officialConnectedRef.current = false;
           if (tryAutoReconnectOfficial()) return;
-          clearTimer(hintTimerRef);
+          clearTimerRef.current?.(hintTimerRef);
           setStatusHint('');
           setOfficialConnected(false);
           setOfficialStageText('');
@@ -878,8 +901,8 @@ export function VoiceCallModal({
       if (event.type === 'error') {
         officialConnectedRef.current = false;
         void stopNativeCall().catch(() => undefined);
-        if (event.code !== 'permission' && tryAutoReconnectOfficial()) return;
-        clearTimer(hintTimerRef);
+        if (event.code !== 'permission' && tryAutoReconnectOfficial(event.code)) return;
+        clearTimerRef.current?.(hintTimerRef);
         setStatusHint('');
         setOfficialConnected(false);
         setOfficialStageText('');
@@ -895,11 +918,11 @@ export function VoiceCallModal({
       }
     };
 
-    const unsubscribe = officialVoice.subscribe(handleOfficialEvent);
+    const unsubscribe = activeOfficialVoice.subscribe(handleOfficialEvent);
 
-    const startPromise = officialVoice.start({
+    const startPromise = activeOfficialVoice.start({
       accountId: officialAccountId,
-      sessionId: officialSessionId,
+      sessionId: officialSessionIdRef.current,
       displayName: displayNameRef.current,
       languageTag: localeTag(),
       threadId: thread.id,
@@ -921,11 +944,11 @@ export function VoiceCallModal({
 
     return () => {
       active = false;
-      clearTimer(retryTimerRef);
+      clearTimerRef.current?.(retryTimerRef);
       unsubscribe();
       void stopNativeCall().catch(() => undefined);
     };
-  }, [visible, voiceMode, isOfficialCloudBot, officialAccountId, officialSessionId, thread.id, officialRetryNonce, clearTimer, flashStatusHint]);
+  }, [visible, voiceMode, isOfficialCloudBot, officialAccountId, hasOfficialSession, thread.id, officialRetryNonce]);
 
   // Local speech recognizer & native MuseVoiceSpeaker lifecycle
   useEffect(() => {
@@ -1235,6 +1258,7 @@ export function VoiceCallModal({
       if (phase === 'error' || !officialConnected) {
         officialClosedByUserRef.current = false;
         officialAutoReconnectRef.current = 0;
+        initialConnectRetryRef.current = 0;
         setErrorText('');
         setPhase('thinking');
         setOfficialRetryNonce(n => n + 1);
@@ -1457,22 +1481,22 @@ export function VoiceCallModal({
           ]}
           testID="voice-call-modal"
         >
-          {/* Silky layered SVG ambient backdrop */}
+          {/* Velvety layered SVG ambient backdrop */}
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
             <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
               <Defs>
                 <LinearGradient id={baseBgId} x1="0%" y1="0%" x2="0%" y2="100%">
-                  <Stop offset="0%" stopColor="#060913" stopOpacity="1" />
-                  <Stop offset="55%" stopColor="#0b1120" stopOpacity="1" />
+                  <Stop offset="0%" stopColor="#050811" stopOpacity="1" />
+                  <Stop offset="52%" stopColor="#0c1326" stopOpacity="1" />
                   <Stop offset="100%" stopColor="#050811" stopOpacity="1" />
                 </LinearGradient>
-                <RadialGradient id={topGlowId} cx="50%" cy="35%" r="54%" fx="50%" fy="35%">
-                  <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(phaseGlow.opacity)} />
-                  <Stop offset="45%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.45).toFixed(2)))} />
-                  <Stop offset="100%" stopColor="#060913" stopOpacity="0" />
+                <RadialGradient id={topGlowId} cx="50%" cy="34%" r="62%" fx="50%" fy="34%">
+                  <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.92).toFixed(2)))} />
+                  <Stop offset="48%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.36).toFixed(2)))} />
+                  <Stop offset="100%" stopColor="#050811" stopOpacity="0" />
                 </RadialGradient>
-                <RadialGradient id={bottomGlowId} cx="50%" cy="92%" r="48%" fx="50%" fy="92%">
-                  <Stop offset="0%" stopColor={phaseGlow.bottom} stopOpacity="0.18" />
+                <RadialGradient id={bottomGlowId} cx="50%" cy="92%" r="54%" fx="50%" fy="92%">
+                  <Stop offset="0%" stopColor={phaseGlow.bottom} stopOpacity="0.16" />
                   <Stop offset="100%" stopColor="#050811" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
@@ -1644,11 +1668,11 @@ export function VoiceCallModal({
                       accountId={bot?.nativeBinding?.accountId}
                       avatarStyle={isMuse ? 'muse-live' : (bot?.avatarStyle || bot?.nativeBinding?.avatarStyle)}
                       surface="dark"
-                      size={isMuse ? 156 : 124}
+                      size={isMuse ? 164 : 130}
                       animated
                       active={phase === 'thinking' || phase === 'speaking'}
                       reactionKey={avatarReactionKey}
-                      ringColor="rgba(255,255,255,0.16)"
+                      ringColor="rgba(255,255,255,0.14)"
                     />
                   </View>
                 </View>
@@ -1678,7 +1702,7 @@ export function VoiceCallModal({
               </View>
             ) : null}
 
-            <View style={[styles.statusPill, phase === 'error' && styles.statusPillError, isConnectedHint && styles.statusPillSuccess]}>
+            <View style={[styles.statusLine, phase === 'error' && styles.statusPillError, isConnectedHint && styles.statusPillSuccess]}>
               <View style={[styles.statusPillDot, { backgroundColor: liveDotColor }]} />
               <Text style={[styles.statusPillText, phase === 'error' && { color: '#fde68a' }, isConnectedHint && { color: '#6ee7b7' }]}>{statusLabel}</Text>
             </View>
@@ -1718,34 +1742,22 @@ export function VoiceCallModal({
             ) : captionText ? (
               captionRole === 'user' ? (
                 <View style={[styles.captionCard, styles.userCaptionCard]} testID="voice-user-caption">
-                  <View style={styles.userAccentBar} />
-                  <View style={styles.userCaptionBody}>
-                    <View style={styles.userCaptionHeader}>
-                      <View style={styles.userSpeakerPill}>
-                        <MicIcon size={11} color="#6ee7b7" />
-                        <Text style={styles.userSpeakerLabel}>{t('我')}</Text>
-                      </View>
-                      <View style={styles.userLiveBadge}>
-                        <VoiceWaveIcon size={11} color={userCaptionFinal ? '#6ee7b7' : '#34d399'} />
-                        <Text style={styles.userLiveText}>
-                          {userCaptionFinal ? t('已识别') : t('实时转写')}
-                        </Text>
-                      </View>
-                    </View>
-                    <ScrollView
-                      style={styles.captionScroll}
-                      contentContainerStyle={styles.userCaptionContent}
-                      showsVerticalScrollIndicator={false}
-                    >
-                      <Text style={styles.userCaptionText}>{userCaptionText || captionText}</Text>
-                    </ScrollView>
+                  <View style={styles.userCaptionHeader}>
+                    <View style={[styles.userSpeakerDot, { backgroundColor: userCaptionFinal ? '#6ee7b7' : '#34d399' }]} />
+                    <Text style={styles.userSpeakerLabel}>{t('我')}</Text>
                   </View>
+                  <ScrollView
+                    style={styles.captionScroll}
+                    contentContainerStyle={styles.userCaptionContent}
+                    showsVerticalScrollIndicator={false}
+                  >
+                    <Text style={styles.userCaptionText}>{userCaptionText || captionText}</Text>
+                  </ScrollView>
                 </View>
               ) : (
                 <View style={styles.transcriptStack}>
                   {userCaptionText ? (
                     <View style={styles.userQuoteChip} testID="voice-user-quote">
-                      <MicIcon size={11} color="#6ee7b7" />
                       <Text style={styles.userQuoteText} numberOfLines={2}>
                         {userCaptionText}
                       </Text>
@@ -2041,9 +2053,9 @@ const styles = StyleSheet.create({
   },
   botTitle: {
     color: '#f8fafc',
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: '700',
-    letterSpacing: -0.25,
+    letterSpacing: -0.3,
     textAlign: 'center',
   },
   timerRow: {
@@ -2154,42 +2166,42 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   orbTouch: {
-    width: 244,
-    height: 244,
+    width: 248,
+    height: 248,
     alignItems: 'center',
     justifyContent: 'center',
   },
   rippleRing: {
     position: 'absolute',
-    width: 178,
-    height: 178,
-    borderRadius: 89,
-    borderWidth: 1.6,
+    width: 186,
+    height: 186,
+    borderRadius: 93,
+    borderWidth: 1.5,
   },
   orbCore: {
-    width: 178,
-    height: 178,
+    width: 186,
+    height: 186,
     alignItems: 'center',
     justifyContent: 'center',
   },
   orbRingOuter: {
     padding: 5,
     borderRadius: 999,
-    borderWidth: 1.2,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderWidth: 1,
+    backgroundColor: 'rgba(255,255,255,0.025)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   orbRing: {
-    padding: 5,
+    padding: 4,
     borderRadius: 999,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255,255,255,0.18)',
-    backgroundColor: 'rgba(11,16,28,0.65)',
+    borderWidth: 1.25,
+    borderColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: 'rgba(9,14,26,0.72)',
     shadowColor: '#000000',
-    shadowOpacity: 0.42,
-    shadowRadius: 22,
-    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.45,
+    shadowRadius: 26,
+    shadowOffset: { width: 0, height: 12 },
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2197,26 +2209,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    height: 34,
-    marginTop: 12,
+    gap: 6,
+    height: 30,
+    marginTop: 10,
   },
   waveBar: {
-    width: 4.5,
-    height: 16,
-    borderRadius: 2.5,
+    width: 3.5,
+    height: 15,
+    borderRadius: 2,
   },
-  statusPill: {
-    marginTop: 14,
+  statusLine: {
+    marginTop: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 15,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
   },
   statusPillDot: {
     width: 6.5,
@@ -2224,118 +2233,88 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
   },
   statusPillError: {
-    backgroundColor: 'rgba(245,158,11,0.16)',
-    borderColor: 'rgba(245,158,11,0.38)',
+    backgroundColor: 'rgba(245,158,11,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(245,158,11,0.34)',
   },
   statusPillSuccess: {
-    backgroundColor: 'rgba(16,185,129,0.18)',
-    borderColor: 'rgba(52,211,153,0.45)',
+    backgroundColor: 'rgba(16,185,129,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(52,211,153,0.36)',
   },
-  statusPillText: { color: '#f1f5f9', fontSize: 13, fontWeight: '600' },
+  statusPillText: { color: '#e2e8f0', fontSize: 13.5, fontWeight: '600', letterSpacing: -0.1 },
   transcriptStack: {
-    marginTop: 14,
+    marginTop: 16,
     width: '100%',
     gap: 8,
   },
   userQuoteChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 13,
+    paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 16,
-    backgroundColor: 'rgba(16, 185, 129, 0.11)',
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.065)',
     borderWidth: 1,
-    borderColor: 'rgba(52, 211, 153, 0.24)',
+    borderColor: 'rgba(255, 255, 255, 0.11)',
     alignSelf: 'flex-end',
-    maxWidth: '92%',
+    maxWidth: '88%',
   },
   userQuoteText: {
-    color: '#a7f3d0',
-    fontSize: 12.5,
-    lineHeight: 17.5,
+    color: 'rgba(226, 232, 240, 0.86)',
+    fontSize: 13,
+    lineHeight: 18.5,
     flexShrink: 1,
   },
   captionCard: {
     width: '100%',
-    maxHeight: 164,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.065)',
+    maxHeight: 168,
+    borderRadius: 24,
+    backgroundColor: 'rgba(255,255,255,0.085)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.14)',
-    paddingHorizontal: 16,
-    paddingVertical: 13,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
     shadowColor: '#000000',
     shadowOpacity: 0.24,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
   },
   userCaptionCard: {
-    marginTop: 14,
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    paddingLeft: 0,
-    paddingVertical: 0,
-    overflow: 'hidden',
-    backgroundColor: 'rgba(16, 185, 129, 0.13)',
-    borderColor: 'rgba(52, 211, 153, 0.34)',
-  },
-  userAccentBar: {
-    width: 4,
-    backgroundColor: '#34d399',
-  },
-  userCaptionBody: {
-    flex: 1,
-    paddingHorizontal: 15,
-    paddingVertical: 12,
-    gap: 7,
+    marginTop: 16,
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.14)',
   },
   userCaptionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
   },
-  userSpeakerPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 99,
-    backgroundColor: 'rgba(16, 185, 129, 0.2)',
-    borderWidth: 1,
-    borderColor: 'rgba(52, 211, 153, 0.36)',
+  userSpeakerDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   userSpeakerLabel: {
-    color: '#6ee7b7',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  userLiveBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  userLiveText: {
-    color: '#a7f3d0',
-    fontSize: 10.5,
+    color: 'rgba(226, 232, 240, 0.78)',
+    fontSize: 12,
     fontWeight: '600',
   },
   userCaptionContent: {
     paddingBottom: 2,
   },
   userCaptionText: {
-    color: '#ecfdf5',
-    fontSize: 15.5,
-    lineHeight: 23,
+    color: '#f8fafc',
+    fontSize: 16,
+    lineHeight: 24,
     fontWeight: '500',
-    letterSpacing: -0.1,
+    letterSpacing: -0.15,
     textAlign: 'left',
   },
   assistantCaptionCard: {
-    backgroundColor: 'rgba(56, 189, 248, 0.085)',
-    borderColor: 'rgba(96, 165, 250, 0.25)',
+    backgroundColor: 'rgba(255, 255, 255, 0.095)',
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     alignItems: 'flex-start',
   },
   assistantCaptionHeader: {
@@ -2352,20 +2331,21 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   captionSpeakerDotBlue: {
-    width: 6.5,
-    height: 6.5,
-    borderRadius: 3.5,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
     backgroundColor: '#60a5fa',
   },
   captionSpeakerTag: {
-    color: '#cbd5e1',
-    fontSize: 11.5,
-    fontWeight: '700',
+    color: 'rgba(226, 232, 240, 0.78)',
+    fontSize: 12,
+    fontWeight: '600',
   },
   captionText: {
     color: '#f8fafc',
-    fontSize: 15.5,
-    lineHeight: 23,
+    fontSize: 16,
+    lineHeight: 24,
+    fontWeight: '500',
     letterSpacing: -0.15,
     textAlign: 'left',
   },
@@ -2458,16 +2438,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   controlsDock: {
-    borderRadius: 42,
-    backgroundColor: 'rgba(255,255,255,0.065)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
-    paddingVertical: 15,
-    paddingHorizontal: 14,
-    shadowColor: '#000000',
-    shadowOpacity: 0.34,
-    shadowRadius: 22,
-    shadowOffset: { width: 0, height: 10 },
+    paddingVertical: 10,
+    paddingHorizontal: 12,
   },
   controls: {
     flexDirection: 'row',
@@ -2481,37 +2453,37 @@ const styles = StyleSheet.create({
   },
   ctrlCol: {
     alignItems: 'center',
-    gap: 7,
-    width: 68,
+    gap: 8,
+    width: 72,
   },
   ctrlCircleBtn: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: 'rgba(255,255,255,0.11)',
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    backgroundColor: 'rgba(255,255,255,0.12)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
+    borderColor: 'rgba(255,255,255,0.14)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   ctrlCircleBtnActive: {
-    backgroundColor: '#f9fafb',
-    borderColor: '#f9fafb',
+    backgroundColor: '#f8fafc',
+    borderColor: '#f8fafc',
     shadowColor: '#ffffff',
-    shadowOpacity: 0.16,
-    shadowRadius: 10,
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
     shadowOffset: { width: 0, height: 2 },
   },
   ctrlBtnMuted: {
-    backgroundColor: 'rgba(239, 68, 68, 0.22)',
-    borderColor: 'rgba(248, 113, 113, 0.44)',
+    backgroundColor: 'rgba(239, 68, 68, 0.24)',
+    borderColor: 'rgba(248, 113, 113, 0.45)',
   },
-  ctrlLabel: { color: '#d1d5db', fontSize: 11.5, fontWeight: '600' },
+  ctrlLabel: { color: 'rgba(226, 232, 240, 0.84)', fontSize: 12, fontWeight: '600' },
   ctrlBtnPrimary: {
     flex: 1,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#f9fafb',
+    height: 66,
+    borderRadius: 33,
+    backgroundColor: '#f8fafc',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2520,21 +2492,21 @@ const styles = StyleSheet.create({
   },
   ctrlPrimaryLabel: { color: '#0d0f14', fontSize: 15, fontWeight: '700' },
   hangUpBtn: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 66,
+    height: 66,
+    borderRadius: 33,
     backgroundColor: '#ef3340',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.2)',
+    borderColor: 'rgba(255,255,255,0.18)',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#ef3340',
-    shadowOpacity: 0.42,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.45,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
     elevation: 6,
   },
-  hangUpLabel: { color: '#d1d5db', fontSize: 11.5, fontWeight: '600' },
+  hangUpLabel: { color: 'rgba(226, 232, 240, 0.84)', fontSize: 12, fontWeight: '600' },
   miniFloatWrap: {
     position: 'absolute',
     left: 0,

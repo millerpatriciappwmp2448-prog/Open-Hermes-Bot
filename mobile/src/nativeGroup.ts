@@ -82,15 +82,17 @@ function readGroupReply(text: string) {
 }
 
 export async function runNativeGroupRound<T extends NativeGroupRecipient>({
-  groupName, brief, recipients, mode, coordinatorId, cancelled, onProgress, runTurn, onReply, onHandoff, onFailure, initialAssignments,
+  groupName, brief, recipients, mode, coordinatorId, sharedMemory, cancelled, onProgress, onStatus, runTurn, onReply, onHandoff, onFailure, initialAssignments,
 }: {
   groupName: string;
   brief: string;
   recipients: readonly T[];
   mode: NativeGroupMode;
   coordinatorId?: string;
+  sharedMemory?: string;
   cancelled?: () => boolean;
   onProgress?: (recipient: T, turn: number) => void;
+  onStatus?: (recipient: T, state: 'queued' | 'received' | 'working' | 'replied' | 'failed', detail?: string) => void;
   runTurn: (recipient: T, prompt: string, turn: number) => Promise<string>;
   onReply: (recipient: T, text: string, turn: number, final: boolean) => void;
   onHandoff: (recipient: T, target: T, text: string) => void;
@@ -107,6 +109,7 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
     roleHint: coordinatorLed && coordinator && recipient.id === coordinator.id ? 'lead' : undefined,
   }));
   if (!queue.length) return 'no-recipient';
+  queue.forEach(item => onStatus?.(item.recipient, 'queued'));
   const queuedRecipientIds = new Set(queue.map(item => item.recipient.id));
   const completedRecipientIds = new Set<string>();
   const replies: NativeGroupReply[] = [];
@@ -119,7 +122,8 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
     queuedRecipientIds.delete(recipient.id);
     const teammates = recipients.filter(member => member.id !== recipient.id);
     onProgress?.(recipient, turn);
-    const prompt = buildNativeGroupPrompt(groupName, recipient.name, brief, replies, teammates.map(member => member.name), { mode, teammates, assignments, coordinatorRole: roleHint });
+    onStatus?.(recipient, 'working');
+    const prompt = buildNativeGroupPrompt(groupName, recipient.name, brief, replies, teammates.map(member => member.name), { mode, teammates, assignments, coordinatorRole: roleHint, sharedMemory });
     try {
       const reply = readGroupReply(await runTurn(recipient, prompt, turn));
       if (cancelled?.()) return 'cancelled';
@@ -134,6 +138,7 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
         (!queue.length || !hasExplicitPendingWork),
       );
       onReply(recipient, reply.text, turn, effectiveFinal);
+      onStatus?.(recipient, 'replied');
       if (effectiveFinal) {
         queue.length = 0;
         return 'complete';
@@ -148,6 +153,7 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
       if (mode === 'auto') for (const target of targets) {
         if (!reply.targetIds.length && completedRecipientIds.has(target.id)) continue;
         onHandoff(recipient, target, reply.text);
+        onStatus?.(target, 'queued');
         const queued = queue.find(item => item.recipient.id === target.id);
         if (queued) queued.assignments.push(publicReply);
         else {
@@ -162,6 +168,7 @@ export async function runNativeGroupRound<T extends NativeGroupRecipient>({
       }
     } catch (error) {
       if (cancelled?.()) return 'cancelled';
+      onStatus?.(recipient, 'failed', error instanceof Error ? error.message : String(error));
       onFailure(recipient, error, turn);
     }
   }
@@ -218,6 +225,7 @@ export function buildNativeGroupPrompt(groupName: string, agentName: string, use
   teammates: readonly NativeGroupRecipient[];
   assignments: NativeGroupReply[];
   coordinatorRole?: 'lead' | 'summary';
+  sharedMemory?: string;
 }): string {
   const shared = priorReplies
     .slice(-8)
@@ -237,5 +245,6 @@ export function buildNativeGroupPrompt(groupName: string, agentName: string, use
   const rules = collaboration?.mode === 'auto'
     ? `${coordinatorNote ? `${coordinatorNote} ` : ''}用户面向全群或直接向你提问时，请从你的职责出发给出具体回答；只有确实需要另一位成员接手时才交接。回复正文提及 @精确成员名会自动将已完成的任务交给该成员；也可在首行写 [HANDOFF] 后跟该成员 ID 的 JSON 数组，下一行写明要执行的任务。仅用于派单的开头 @成员 指令不一定触发交接；汇报结果、引用内容、致谢、代码块、链接与网址中的提及不会交接。被交接成员会看到当前任务和你的公开回复。可交接成员：${roster.join('、') || '无'}。成员 ID：${JSON.stringify(collaboration.teammates.map(member => [member.name, member.id]))}。${finalHint}`
     : `只回复用户，不交接。可交接成员：${roster.join('、') || '无'}。`;
-  return `你是协作群「${groupName}」中的智能体「${agentName}」。只处理当前轮次，不读取其他成员私聊历史。仅依据用户要求和下列群内公开内容，不分享私聊或凭据。${rules}\n\n用户消息：\n${userMessage.trim()}${shared ? `\n\n群内此前智能体公开回复：\n${shared}` : ''}${assignments ? `\n\n分配给你的任务：\n${assignments}` : ''}`;
+  const sharedBlock = collaboration?.sharedMemory?.trim() ? `\n\n${collaboration.sharedMemory.trim()}` : '';
+  return `你是协作群「${groupName}」中的智能体「${agentName}」。只处理当前轮次，不读取其他成员私聊历史。仅依据用户要求和下列群内公开内容，不分享私聊或凭据。${rules}${sharedBlock}\n\n用户消息：\n${userMessage.trim()}${shared ? `\n\n群内此前智能体公开回复：\n${shared}` : ''}${assignments ? `\n\n分配给你的任务：\n${assignments}` : ''}`;
 }

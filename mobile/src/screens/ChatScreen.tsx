@@ -26,7 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
-import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, ShieldIcon } from '../components/Icons';
+import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
@@ -38,6 +38,9 @@ import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseChatMedia } from '../components/MuseChatMedia';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
+import { GroupMemorySheet } from '../components/GroupMemorySheet';
+import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
+import { deriveGroupMemberReceipts } from '../groupMemberStatus';
 import { museNative, readMuseWorkspaceFile, selectMuseImageOption } from '../museNative';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
@@ -148,6 +151,8 @@ export function ChatScreen({ route, navigation }: Props) {
   const [museSheetTab, setMuseSheetTab] = useState<MuseWorkspaceTab>('artifacts');
   const [cueSheetOpen, setCueSheetOpen] = useState(false);
   const [cueSheetTab, setCueSheetTab] = useState<CueWorkspaceTab>('files');
+  const [memorySheetOpen, setMemorySheetOpen] = useState(false);
+  const [groupMemory, setGroupMemory] = useState<GroupSharedMemory>(EMPTY_GROUP_SHARED_MEMORY);
   const [museInitialFile, setMuseInitialFile] = useState<MusePreviewFileInput | null>(null);
   const [musePromptModalId, setMusePromptModalId] = useState<string | null>(null);
   const seenMusePromptIdsRef = useRef<Set<string>>(new Set());
@@ -231,6 +236,24 @@ export function ChatScreen({ route, navigation }: Props) {
   }, [activeCall, focused, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind]);
 
   const groupId = thread?.groupId;
+  const groupMemoryKey = thread?.kind === 'group' ? (groupId || thread.id) : '';
+  useEffect(() => {
+    if (!groupMemoryKey) {
+      setGroupMemory(EMPTY_GROUP_SHARED_MEMORY);
+      return;
+    }
+    let active = true;
+    void readGroupSharedMemory(groupMemoryKey).then(mem => {
+      if (active) setGroupMemory(mem);
+    });
+    const unsub = subscribeGroupSharedMemory(groupMemoryKey, next => {
+      if (active) setGroupMemory(next);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [groupMemoryKey]);
   useEffect(() => {
     if (nativeBotBinding || connection.status !== 'connected') return;
     if ((thread?.kind === 'bot' && sessionId) || (thread?.kind === 'group' && groupId)) {
@@ -264,19 +287,71 @@ export function ChatScreen({ route, navigation }: Props) {
   }, [thread?.typing, thread?.tool, thread?.toolHistory]);
 
   const activeTurns = thread ? (messages[thread.id] ?? []) : [];
-  const activeMusePrompts = (
-    thread?.kind === 'bot' &&
-    nativeHistoryProvider === 'muse' &&
-    nativeHistoryAccountId &&
-    typeof musePromptsForAccount === 'function'
-  )
-    ? musePromptsForAccount(nativeHistoryAccountId).filter(item => {
+  const rawThread = thread;
+  const rawThreadMembers = rawThread?.members;
+  const rawThreadNativeMembers = rawThread?.nativeMembers;
+  const members = useMemo(
+    () => (rawThreadMembers ?? []).map((id) => botById(id)).filter(Boolean) as Bot[],
+    [botById, rawThreadMembers],
+  );
+  const groupMembers = useMemo<Bot[]>(() => [
+    ...members,
+    ...(rawThreadNativeMembers || []).map(member => ({
+      id: member.id,
+      name: member.name,
+      shape: member.avatarShape || 'cercle' as const,
+      color: member.avatarColor || '#8b5cf6',
+      avatarStyle: member.avatarStyle,
+      role: member.provider === 'cue' ? 'Cue' : 'Muse',
+      nativeBinding: member,
+    } as Bot)),
+  ], [members, rawThreadNativeMembers]);
+  const groupMemberMap = useMemo(
+    () => new Map(groupMembers.map(member => [member.id, member])),
+    [groupMembers],
+  );
+  const isGroupThread = rawThread?.kind === 'group';
+  const mentionUsers = useMemo(
+    () => (isGroupThread ? groupMembers : bots),
+    [bots, groupMembers, isGroupThread],
+  );
+  const groupMemberReceipts = useMemo(
+    () => (isGroupThread && rawThread
+      ? deriveGroupMemberReceipts({
+          statuses: rawThread.memberStatuses,
+          members: groupMembers,
+          musePromptsByAccount: musePromptsForAccount,
+          groupMuseSessions: rawThread.nativeGroupMuseSessions,
+        })
+      : []),
+    [groupMembers, isGroupThread, musePromptsForAccount, rawThread],
+  );
+  const activeMusePrompts = useMemo(() => {
+    if (
+      rawThread?.kind === 'bot' &&
+      nativeHistoryProvider === 'muse' &&
+      nativeHistoryAccountId &&
+      typeof musePromptsForAccount === 'function'
+    ) {
+      return musePromptsForAccount(nativeHistoryAccountId).filter(item => {
         if ('sessionId' in item && item.sessionId && nativeHistorySessionId && nativeHistorySessionId !== 'muse:auto') {
           return item.sessionId === nativeHistorySessionId;
         }
         return true;
-      })
-    : [];
+      });
+    }
+    if (isGroupThread && groupMemberReceipts.length > 0) {
+      const seen = new Set<string>();
+      return groupMemberReceipts
+        .map(item => item.prompt)
+        .filter((item): item is NonNullable<typeof item> => {
+          if (!item || seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        });
+    }
+    return [];
+  }, [groupMemberReceipts, isGroupThread, musePromptsForAccount, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, rawThread?.kind]);
   const activeMusePrompt = activeMusePrompts[0] || null;
   const openMusePrompt = musePromptModalId
     ? activeMusePrompts.find(item => item.id === musePromptModalId) || null
@@ -306,35 +381,6 @@ export function ChatScreen({ route, navigation }: Props) {
     if (!known) return;
     for (const item of activeTurns) known.add(item.id);
   }, [activeTurns]);
-
-  const rawThread = thread;
-  const rawThreadMembers = rawThread?.members;
-  const rawThreadNativeMembers = rawThread?.nativeMembers;
-  const members = useMemo(
-    () => (rawThreadMembers ?? []).map((id) => botById(id)).filter(Boolean) as Bot[],
-    [botById, rawThreadMembers],
-  );
-  const groupMembers = useMemo<Bot[]>(() => [
-    ...members,
-    ...(rawThreadNativeMembers || []).map(member => ({
-      id: member.id,
-      name: member.name,
-      shape: member.avatarShape || 'cercle' as const,
-      color: member.avatarColor || '#8b5cf6',
-      avatarStyle: member.avatarStyle,
-      role: member.provider === 'cue' ? 'Cue' : 'Muse',
-      nativeBinding: member,
-    } as Bot)),
-  ], [members, rawThreadNativeMembers]);
-  const groupMemberMap = useMemo(
-    () => new Map(groupMembers.map(member => [member.id, member])),
-    [groupMembers],
-  );
-  const isGroupThread = rawThread?.kind === 'group';
-  const mentionUsers = useMemo(
-    () => (isGroupThread ? groupMembers : bots),
-    [bots, groupMembers, isGroupThread],
-  );
 
   if (!thread) {
     return (
@@ -963,14 +1009,32 @@ export function ChatScreen({ route, navigation }: Props) {
                 </Pressable>
               </View>
             ) : (
-              <Pressable
-                style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
-                onPress={() => setDetailsOpen(true)}
-                accessibilityRole="button"
-                accessibilityLabel={t("群组详情")}
-              >
-                <MoreIcon size={18} color={C.text} />
-              </Pressable>
+              <View style={styles.navRightCapsule}>
+                <Pressable
+                  testID="group-memory-btn"
+                  style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setMemorySheetOpen(true);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('群共享记忆')}
+                >
+                  <SparklesIcon size={16} color={C.text} />
+                  {hasGroupSharedMemoryContent(groupMemory) && groupMemory.enabled ? (
+                    <View style={styles.groupMemoryDot} />
+                  ) : null}
+                </Pressable>
+                <View style={styles.navCapsuleSep} />
+                <Pressable
+                  style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
+                  onPress={() => setDetailsOpen(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("群组详情")}
+                >
+                  <MoreIcon size={17} color={C.text} />
+                </Pressable>
+              </View>
             )}
           </View>
         </View>
@@ -1004,6 +1068,67 @@ export function ChatScreen({ route, navigation }: Props) {
               </View>
             </Pressable>
           </View>
+        ) : null}
+
+        {isGroup && groupMemberReceipts.length > 0 ? (
+          <ScrollView
+            testID="group-member-status-strip"
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.groupStatusStripScroll}
+            contentContainerStyle={styles.groupStatusStrip}
+          >
+            {groupMemberReceipts.map(receipt => {
+              const stateColor = receipt.state === 'needs_action'
+                ? '#d97706'
+                : receipt.state === 'working'
+                  ? C.blue
+                  : receipt.state === 'received'
+                    ? '#0891b2'
+                    : receipt.state === 'replied'
+                      ? '#10b981'
+                      : receipt.state === 'failed'
+                        ? C.red
+                        : C.text2;
+              const stateLabel = receipt.state === 'needs_action'
+                ? (receipt.detail || t('待处理'))
+                : receipt.state === 'working'
+                  ? t('处理中')
+                  : receipt.state === 'received'
+                    ? t('已收到')
+                    : receipt.state === 'replied'
+                      ? t('已回复')
+                      : receipt.state === 'failed'
+                        ? t('失败')
+                        : t('待回复');
+              return (
+                <Pressable
+                  key={receipt.memberId}
+                  testID={`group-status-chip-${receipt.memberId}`}
+                  disabled={!receipt.prompt}
+                  onPress={() => {
+                    if (receipt.prompt) setMusePromptModalId(receipt.prompt.id);
+                  }}
+                  style={({ pressed }) => [
+                    styles.groupStatusChip,
+                    receipt.state === 'needs_action' && styles.groupStatusChipAlert,
+                    receipt.state === 'failed' && styles.groupStatusChipFailed,
+                    receipt.prompt && pressed && styles.navPressed,
+                  ]}
+                >
+                  {receipt.state === 'needs_action' ? (
+                    <ShieldIcon size={11} color="#d97706" />
+                  ) : receipt.state === 'replied' ? (
+                    <CheckIcon size={11} color="#10b981" />
+                  ) : (
+                    <View style={[styles.groupStatusDot, { backgroundColor: stateColor }]} />
+                  )}
+                  <Text numberOfLines={1} style={styles.groupStatusName}>{receipt.name}</Text>
+                  <Text numberOfLines={1} style={[styles.groupStatusLabel, { color: stateColor }]}>{stateLabel}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         ) : null}
 
         <View style={styles.bodyStage}>
@@ -1292,7 +1417,7 @@ export function ChatScreen({ route, navigation }: Props) {
         </View>
 
         {!isGroup ? <TaskDock todos={thread.todos} running={!!thread.typing} /> : null}
-        {isMuseBot && activeMusePrompt ? (
+        {(isMuseBot || isGroup) && activeMusePrompt ? (
           <View testID="muse-prompt-banner" style={styles.musePromptBanner}>
             <Pressable
               style={styles.musePromptBannerMain}
@@ -1320,7 +1445,8 @@ export function ChatScreen({ route, navigation }: Props) {
             </Pressable>
             <Pressable
               onPress={() => {
-                if (nativeBinding?.accountId) dismissMusePrompt?.(nativeBinding.accountId, activeMusePrompt.id);
+                const promptAccountId = activeMusePrompt.accountId || nativeBinding?.accountId;
+                if (promptAccountId) dismissMusePrompt?.(promptAccountId, activeMusePrompt.id);
                 if (musePromptModalId === activeMusePrompt.id) setMusePromptModalId(null);
               }}
               accessibilityLabel={t('关闭')}
@@ -1361,18 +1487,23 @@ export function ChatScreen({ route, navigation }: Props) {
         />
       ) : null}
 
-      {isMuseBot && nativeBinding ? (
+      {(isMuseBot && nativeBinding) || (isGroup && Boolean(openMusePrompt)) ? (
         <MusePromptModal
           visible={Boolean(openMusePrompt)}
           prompt={openMusePrompt}
           onClose={() => setMusePromptModalId(null)}
           onCompleted={promptId => {
             const isOptionsPrompt = openMusePrompt?.id === promptId && openMusePrompt.kind === 'options';
+            const modalAccountId = openMusePrompt?.accountId || nativeBinding?.accountId || '';
             setMusePromptModalId(null);
-            dismissMusePrompt?.(nativeBinding.accountId, promptId);
+            if (modalAccountId) dismissMusePrompt?.(modalAccountId, promptId);
             if (!isOptionsPrompt) {
-              void loadNativeHistory(threadId).catch(() => undefined);
-              void refreshMusePrompts?.(nativeBinding.accountId).catch(() => undefined);
+              if (isMuseBot && modalAccountId) {
+                void loadNativeHistory(threadId).catch(() => undefined);
+              }
+              if (modalAccountId) {
+                void refreshMusePrompts?.(modalAccountId).catch(() => undefined);
+              }
             }
           }}
           onSendPrompt={promptText => delivery({ text: promptText })}
@@ -1458,6 +1589,14 @@ export function ChatScreen({ route, navigation }: Props) {
         onModel={() => navigation.navigate('ChatModel', { threadId: thread.id })}
         onUpdated={id => navigation.setParams({ threadId: id })}
       />
+      {isGroup ? (
+        <GroupMemorySheet
+          visible={memorySheetOpen}
+          onClose={() => setMemorySheetOpen(false)}
+          groupKey={groupMemoryKey || thread.id}
+          groupName={thread.name}
+        />
+      ) : null}
       <MessageSheet
         visible={active !== null}
         onClose={() => setActive(null)}
@@ -2024,6 +2163,63 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   musePromptCloseBtn: {
     padding: 4,
+  },
+  groupMemoryDot: {
+    position: 'absolute',
+    top: 7,
+    right: 6,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: C.blue,
+  },
+  groupStatusStripScroll: {
+    flexGrow: 0,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: C.hairline,
+    backgroundColor: C.bg,
+  },
+  groupStatusStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  groupStatusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    maxWidth: 185,
+  },
+  groupStatusChipAlert: {
+    backgroundColor: '#f59e0b14',
+    borderColor: '#f59e0b66',
+  },
+  groupStatusChipFailed: {
+    backgroundColor: '#dc262610',
+    borderColor: '#dc262640',
+  },
+  groupStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  groupStatusName: {
+    color: C.text,
+    fontSize: 11.5,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  groupStatusLabel: {
+    fontSize: 11,
+    fontWeight: '700',
   },
 }), false);
 /** Friendly label for the tool or live status a bot is running, without raw MCP names. */
