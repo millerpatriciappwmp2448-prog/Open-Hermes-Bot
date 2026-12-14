@@ -263,8 +263,10 @@ actor MuseGatewayPool {
 
   func warmAccountIds() async -> [String] {
     var warm: [(id: String, usedAt: Date)] = []
-    for (id, gw) in gateways where await gw.isWarm() {
-      warm.append((id, lastUsedAt[id] ?? .distantPast))
+    for (id, gw) in gateways {
+      if await gw.isWarm() {
+        warm.append((id, lastUsedAt[id] ?? .distantPast))
+      }
     }
     return warm.sorted { $0.usedAt > $1.usedAt }.map(\.id)
   }
@@ -300,8 +302,10 @@ actor MuseGatewayPool {
 
   func evictExcessIdleGateways(protecting protectedIds: Set<String> = []) async -> [String] {
     var warmIds: [String] = []
-    for (id, gw) in gateways where await gw.isWarm() {
-      warmIds.append(id)
+    for (id, gw) in gateways {
+      if await gw.isWarm() {
+        warmIds.append(id)
+      }
     }
     guard warmIds.count > maxWarmAccounts else { return [] }
     let evictable = warmIds
@@ -319,12 +323,17 @@ actor MuseGatewayPool {
       evicted.append(id)
       remainingWarm -= 1
     }
-    if remainingWarm > maxWarmAccounts, let tailId = lastUsedAccountId, !protectedIds.contains(tailId), let gw = gateways[tailId], !(await gw.hasInFlightActivity()) {
-      gateways.removeValue(forKey: tailId)
-      lastUsedAt.removeValue(forKey: tailId)
-      lastUsedAccountId = nil
-      await gw.disconnect(reason: "pool-hibernate")
-      evicted.append(tailId)
+    if remainingWarm > maxWarmAccounts,
+       let tailId = lastUsedAccountId,
+       !protectedIds.contains(tailId),
+       let gw = gateways[tailId] {
+      if !(await gw.hasInFlightActivity()) {
+        gateways.removeValue(forKey: tailId)
+        lastUsedAt.removeValue(forKey: tailId)
+        lastUsedAccountId = nil
+        await gw.disconnect(reason: "pool-hibernate")
+        evicted.append(tailId)
+      }
     }
     return evicted
   }

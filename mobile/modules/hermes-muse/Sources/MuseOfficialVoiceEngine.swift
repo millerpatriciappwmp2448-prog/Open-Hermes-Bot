@@ -38,7 +38,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
   private var backgroundObserver: NSObjectProtocol?
   private static let warmTtlSeconds: TimeInterval = 420
   private static let preferTcpDefaultsKey = "hermes.muse.voice.prefer-tcp.v1"
-  private var userPreferTcp: Bool = UserDefaults.standard.bool(forKey: preferTcpDefaultsKey)
+  private var userPreferTcp: Bool = UserDefaults.standard.bool(forKey: MuseOfficialVoiceEngine.preferTcpDefaultsKey)
   private var autoTcpFallbackActive = false
   private var effectivePreferTcp: Bool { userPreferTcp || autoTcpFallbackActive }
 
@@ -710,20 +710,20 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     function isTcpCandidateLine(line) {
-      return /\s+tcp\s+/i.test(String(line || ''));
+      return /\\s+tcp\\s+/i.test(String(line || ''));
     }
 
     function isUdpCandidateLine(line) {
-      return /\s+udp\s+/i.test(String(line || ''));
+      return /\\s+udp\\s+/i.test(String(line || ''));
     }
 
     function sdpHasTcpCandidate(sdp) {
-      return typeof sdp === 'string' && /^a=candidate:.*\s+tcp\s+/im.test(sdp);
+      return typeof sdp === 'string' && /^a=candidate:.*\\s+tcp\\s+/im.test(sdp);
     }
 
     function filterSdpForTcp(sdp) {
       if (!sdpHasTcpCandidate(sdp)) return sdp;
-      var lines = sdp.split(/\r\n|\n/);
+      var lines = sdp.split(/\\r\\n|\\n/);
       var kept = [];
       for (var i = 0; i < lines.length; i++) {
         var line = lines[i];
@@ -732,7 +732,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         }
         kept.push(line);
       }
-      return kept.join('\r\n');
+      return kept.join('\\r\\n');
     }
 
     function prioritizeTcpIceServers(rawConfig) {

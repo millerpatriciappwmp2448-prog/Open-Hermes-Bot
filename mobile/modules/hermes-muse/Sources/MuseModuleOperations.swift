@@ -1153,7 +1153,7 @@ extension HermesMuseModule {
     if let clean = accountId?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty {
       protectedIds.insert(clean)
     }
-    if let voiceAccountId = await MainActor.run(body: { MuseOfficialVoiceEngine.shared.currentAccountId() }), !voiceAccountId.isEmpty {
+    if let voiceAccountId = await MainActor.run { MuseOfficialVoiceEngine.shared.currentAccountId() }, !voiceAccountId.isEmpty {
       protectedIds.insert(voiceAccountId)
     }
     let evicted = await gatewayPool.evictExcessIdleGateways(protecting: protectedIds)
@@ -1247,10 +1247,16 @@ extension HermesMuseModule {
           sessRoot["data"] as? [String: Any],
           sessRoot,
         ].compactMap { $0 }
-        let rawStatus = dicts.lazy.compactMap { ($0["status"] as? String ?? $0["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.first(where: { !$0.isEmpty }) ?? ""
-        if !rawStatus.isEmpty { vmStatus = rawStatus }
-        let parsedVmId = dicts.lazy.compactMap { ($0["vmId"] as? String ?? $0["vm_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty })
-        if let parsedVmId { discoveredVmId = parsedVmId }
+        for dict in dicts {
+          let rawStatus = (dict["status"] as? String ?? dict["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+          if vmStatus == "unknown", !rawStatus.isEmpty {
+            vmStatus = rawStatus
+          }
+          let parsedVmId = (dict["vmId"] as? String ?? dict["vm_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          if !parsedVmId.isEmpty, discoveredVmId.isEmpty {
+            discoveredVmId = parsedVmId
+          }
+        }
       }
     }
 

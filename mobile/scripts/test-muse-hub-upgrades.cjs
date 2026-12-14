@@ -381,3 +381,68 @@ test('museEventArtifacts and MuseDocumentPreviewCard support Muse file/slides/le
     await act(async () => tree.unmount());
   }
 });
+
+test('Swift modules compile cleanly (no for-where await, qualified static defaults key, valid bridgeScript escapes & JS)', () => {
+  const modulesDir = path.join(__dirname, '..', 'modules');
+  const modNames = fs.readdirSync(modulesDir).filter(name => {
+    const srcDir = path.join(modulesDir, name, 'Sources');
+    return fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory();
+  });
+  assert.ok(modNames.length >= 2);
+  for (const modName of modNames) {
+    const srcDir = path.join(modulesDir, modName, 'Sources');
+    const files = fs.readdirSync(srcDir).filter(f => f.endsWith('.swift'));
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(srcDir, file), 'utf8');
+      assert.equal(
+        /for\s+.+\s+where\s+[^\n]*\bawait\b/.test(content),
+        false,
+        `${modName}/${file} must not use await inside a for-where clause`,
+      );
+    }
+  }
+
+  const voiceSrc = readSwiftFile('hermes-muse', 'MuseOfficialVoiceEngine.swift');
+  assert.equal(
+    /forKey:\s*preferTcpDefaultsKey\b/.test(voiceSrc),
+    false,
+    'preferTcpDefaultsKey must be qualified with MuseOfficialVoiceEngine. in property initializer',
+  );
+  assert.match(voiceSrc, /forKey:\s*MuseOfficialVoiceEngine\.preferTcpDefaultsKey/);
+
+  const startMarker = 'private static let bridgeScript: String = """';
+  const startIdx = voiceSrc.indexOf(startMarker);
+  assert.ok(startIdx >= 0, 'bridgeScript start marker found');
+  const bodyStart = startIdx + startMarker.length;
+  const endMatch = /\r?\n  """/.exec(voiceSrc.slice(bodyStart));
+  assert.ok(endMatch, 'bridgeScript closing triple-quotes found');
+  const rawBridge = voiceSrc.slice(bodyStart, bodyStart + endMatch.index);
+
+  // Verify every backslash inside Swift multiline string literal forms a valid Swift escape
+  const invalidEscapes = [];
+  for (let i = 0; i < rawBridge.length; i += 1) {
+    if (rawBridge[i] === '\\') {
+      const next = rawBridge[i + 1];
+      if (!next || !['\\', '"', "'", 'n', 'r', 't', '0', '('].includes(next) && !(next === 'u' && rawBridge[i + 2] === '{')) {
+        invalidEscapes.push(rawBridge.slice(Math.max(0, i - 16), i + 20));
+      } else {
+        i += 1;
+      }
+    }
+  }
+  assert.deepEqual(invalidEscapes, [], `Invalid Swift escape sequence(s) in bridgeScript: ${invalidEscapes.join(' | ')}`);
+
+  // Decode Swift string escapes and verify the resulting JS parses cleanly
+  const decodedJs = rawBridge.replace(/\\([\\'"nrt0])/g, (_m, ch) => {
+    if (ch === '\\') return '\\';
+    if (ch === '"') return '"';
+    if (ch === "'") return "'";
+    if (ch === 'n') return '\n';
+    if (ch === 'r') return '\r';
+    if (ch === 't') return '\t';
+    if (ch === '0') return '\0';
+    return ch;
+  });
+  assert.doesNotThrow(() => new Function(decodedJs), 'Decoded bridgeScript JS must parse cleanly');
+});
+
