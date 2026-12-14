@@ -50,7 +50,7 @@ export type MessageArtifact = {
   id: string;
   name: string;
   path?: string;
-  kind: 'image' | 'audio' | 'file' | 'artifact' | 'widget';
+  kind: 'image' | 'audio' | 'file' | 'artifact' | 'widget' | 'action_card' | 'option_group';
   mimeType?: string;
   sizeBytes?: number;
   url?: string;
@@ -63,6 +63,19 @@ export type MessageArtifact = {
   selected?: boolean;
   multiSelect?: boolean;
   optionIndex?: number;
+  subtitle?: string;
+  actionType?: string;
+  actionLabel?: string;
+  connectorId?: string;
+  provider?: string;
+  promptId?: string;
+  imageUrl?: string;
+  completed?: boolean;
+  options?: Array<{ label: string; value: string; description?: string }>;
+  buttonStyle?: 'dotted_lines' | 'center_aligned_filled';
+  selectedText?: string;
+  stateVersion?: number;
+  customInputPlaceholder?: string;
 };
 
 export type Message = {
@@ -111,6 +124,7 @@ export type Thread = {
   /** Unix epoch in seconds when the latest message/activity occurred, used for live relative labels. */
   lastActivityAt?: number;
   unread?: boolean;
+  unreadCount?: number;
   threadModel: string;
   /** Kept at the top of the conversation list. */
   pinned?: boolean;

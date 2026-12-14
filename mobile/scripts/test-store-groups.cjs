@@ -190,7 +190,7 @@ test('a mixed group remains locally orchestrated and restorable after removing i
   } finally { if (tree) await act(async () => tree.unmount()); }
 });
 
-test('group completion notifies only current-round speakers and respects agent mute', async () => {
+test('group completion notifies only current-round speakers in background and marks unread in foreground', async () => {
   reset(); const tree = await mount();
   try {
     await act(async () => latest.send('g-work', { text: 'Only Alpha replies this round' })); await flush();
@@ -198,9 +198,22 @@ test('group completion notifies only current-round speakers and respects agent m
     responded = ['a']; runs[0].status = 'completed';
     history['g-work'].push({ id: 'new-a', from: 'a', text: 'Fresh answer' });
     await appState('active');
+    assert.deepEqual(harness.notificationCalls.presented, [], 'foreground app suppresses system banner');
+    assert.equal(latest.threadById('g-work')?.unread, true, 'foreground off-screen group reply marks unread green dot');
+
+    await act(async () => latest.markRead('g-work'));
+    assert.equal(latest.threadById('g-work')?.unread, false);
+    await act(async () => latest.send('g-work', { text: 'Notify while backgrounded' })); await flush();
+    harness.native.AppState.currentState = 'background';
+    responded = ['a']; runs[0].status = 'completed';
+    history['g-work'].push({ id: 'new-a-bg', from: 'a', text: 'Fresh answer bg' });
+    for (let attempt = 0; attempt < 25 && harness.notificationCalls.presented.length < 1; attempt++) await flush();
     assert.deepEqual(harness.notificationCalls.presented.map(n => n.content.data.botId), ['a']);
     assert.equal(harness.notificationCalls.presented[0].content.data.threadId, 'g-work');
-  } finally { await act(async () => tree.unmount()); }
+  } finally {
+    harness.native.AppState.currentState = 'active';
+    await act(async () => tree.unmount());
+  }
 });
 
 test('accepted group creation and rename remain successful when history is temporarily unavailable', async () => {

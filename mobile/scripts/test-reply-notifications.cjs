@@ -10,39 +10,52 @@ const { attachReplyNotificationAvatar, createReplyNotifier, formatReplyNotificat
 const run = { host: 'https://host.test', botId: 'atlas', threadId: 'bot:atlas', sessionId: 's1', requestId: 'r1', name: 'Atlas' };
 function fixture() {
   const sent = [];
+  const unread = [];
   const state = { enabled: true, foreground: true, viewingThread: null, allowed: true };
   const notifier = createReplyNotifier({
     state: () => state,
     allowed: async () => state.allowed,
     present: async value => { sent.push(value); },
+    onUnread: value => { unread.push(value); },
   });
-  return { notifier, sent, state };
+  return { notifier, sent, unread, state };
 }
-test('a completed reply notifies once when viewing the list or another chat', async () => {
-  const { notifier, sent, state } = fixture();
-  assert.equal(await notifier.complete(run), 'sent');
+test('foreground never pops system banners and marks unread; background notifies once with routing metadata', async () => {
+  const { notifier, sent, unread, state } = fixture();
+  assert.equal(await notifier.complete(run), 'foreground');
   assert.equal(await notifier.complete(run), 'duplicate');
+  assert.equal(unread.length, 1);
+  assert.equal(sent.length, 0);
   state.viewingThread = 'bot:other';
-  assert.equal(await notifier.complete({ ...run, requestId: 'r2' }), 'sent');
-  assert.equal(sent.length, 2);
+  assert.equal(await notifier.complete({ ...run, requestId: 'r2' }), 'foreground');
+  assert.equal(unread.length, 2);
+  assert.equal(sent.length, 0);
+  state.foreground = false;
+  assert.equal(await notifier.complete({ ...run, requestId: 'r3' }), 'sent');
+  assert.equal(unread.length, 3);
+  assert.equal(sent.length, 1);
   assert.equal(sent[0].name, 'Atlas');
   assert.equal(notificationTarget(sent[0]).threadId, 'bot:atlas');
   assert.equal(notificationTarget(sent[0]).sessionId, 's1');
 });
-test('the current chat and muted agents stay quiet; other agents keep their own defaults', async () => {
-  const { notifier, sent, state } = fixture();
+test('the current chat and muted agents stay quiet; muted still marks unread if eligible', async () => {
+  const { notifier, sent, unread, state } = fixture();
   state.viewingThread = run.threadId;
   assert.equal(await notifier.complete(run), 'viewing');
+  assert.equal(unread.length, 0);
   state.foreground = false;
   assert.equal(await notifier.complete({ ...run, requestId: 'background' }), 'sent');
+  assert.equal(unread.length, 1);
   state.enabled = false;
   assert.equal(await notifier.complete({ ...run, requestId: 'muted' }), 'muted');
+  assert.equal(unread.length, 1);
   state.enabled = true;
   assert.equal(await notifier.complete({ ...run, requestId: 'other', botId: 'june' }), 'sent');
   assert.equal(sent.length, 2);
 });
 test('permission is never requested by completion; denial and delivery failures do not break a reply', async () => {
   const { notifier, sent, state } = fixture();
+  state.foreground = false;
   state.allowed = false;
   assert.equal(await notifier.complete(run), 'denied');
   assert.equal(sent.length, 0);
@@ -53,6 +66,7 @@ test('permission is never requested by completion; denial and delivery failures 
 });
 test('pending deliveries recheck focus/mute and share deduplication across simultaneous callbacks', async () => {
   const { state } = fixture();
+  state.foreground = false;
   let release;
   const sent = [];
   const notifier = createReplyNotifier({ state: () => state, allowed: () => new Promise(r => { release = r; }), present: async value => sent.push(value) });
@@ -160,4 +174,14 @@ test('bot reply notifications resolve per-bot avatar specs and configure iOS com
   assert.match(notifierSwift, /INSendMessageIntent\(/);
   assert.match(notifierSwift, /INImage\(imageData:/);
   assert.match(notifierSwift, /content\.updating\(from:\s*intent\)/);
+
+  const convSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ConversationsScreen.tsx'), 'utf8');
+  assert.match(convSrc, /#22c55e/);
+  assert.match(convSrc, /thread-unread-dot-/);
+  assert.match(convSrc, /pinned-unread-dot-/);
+  assert.match(convSrc, /workspace-filter-unread-/);
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /chat-back-unread-dot/);
+  assert.match(chatSrc, /#22c55e/);
 });

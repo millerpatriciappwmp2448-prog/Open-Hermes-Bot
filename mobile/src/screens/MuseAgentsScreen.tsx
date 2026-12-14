@@ -684,7 +684,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('导入 Muse 会话 Cookie')}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel={t('在 Safari 中打开')} onPress={() => void Linking.openURL('https://muse.ai/')}><Text style={{ color: C.green, fontSize: 11 }}>{t('在 Safari 中打开')}</Text></Pressable>
         </View>
-        <TextInput value={credentialInput} onChangeText={setCredentialInput} multiline placeholder={t('粘贴包含 hatch_sess=... 的 Cookie 或 JSON')} placeholderTextColor={C.text2} autoCapitalize="none" autoCorrect={false} style={{ minHeight: 54, maxHeight: 92, padding: 10, color: C.text, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 10, fontSize: 11.5 }} />
+        <TextInput value={credentialInput} onChangeText={setCredentialInput} multiline placeholder={t('粘贴 Cookie 请求头、JSON 或 Netscape cookies.txt（需含 hatch_sess）')} placeholderTextColor={C.text2} autoCapitalize="none" autoCorrect={false} style={{ minHeight: 54, maxHeight: 92, padding: 10, color: C.text, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 10, fontSize: 11.5 }} />
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <View style={{ flex: 1 }}><PrimaryButton tone="quiet" label={t('取消')} onPress={() => setShowImport(false)} /></View>
           <View style={{ flex: 1 }}><PrimaryButton label={busy ? t('正在同步 Muse…') : t('导入并验证')} disabled={busy || !credentialInput.trim() || !loginStoreId} onPress={() => void importCredential()} /></View>

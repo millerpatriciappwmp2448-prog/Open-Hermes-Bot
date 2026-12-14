@@ -164,6 +164,7 @@ export function MusePromptModal({
       }
       await decideMuseApproval(prompt.accountId, prompt.approvalId, decision, {
         ...(credentialId && !isDeny ? { credentialId } : {}),
+        ...(prompt.alwaysScope ? { alwaysScope: prompt.alwaysScope } : {}),
         ...(typeof prompt.messageRevision === 'number' ? { expectedMessageRevision: prompt.messageRevision } : {}),
       }, gatewayRequest);
       if (typeof Haptics.notificationAsync === 'function' && Haptics.NotificationFeedbackType?.Success) {
@@ -188,6 +189,9 @@ export function MusePromptModal({
         provider: prompt.provider,
         key: apiKey,
         sessionId: prompt.sessionId,
+        url: prompt.url,
+        connectorSpec: prompt.connectorSpec,
+        dynamicCredentialSpec: prompt.dynamicCredentialSpec,
       }, gatewayRequest);
       if (typeof Haptics.notificationAsync === 'function' && Haptics.NotificationFeedbackType?.Success) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
@@ -363,8 +367,21 @@ export function MusePromptModal({
 
               {prompt.kind === 'approval' ? (
                 <View style={styles.section}>
+                  {prompt.permissionCaption ? (
+                    <Text style={styles.subtitle}>{prompt.permissionCaption}</Text>
+                  ) : null}
                   {(prompt.reason || prompt.summary) ? (
                     <Text style={styles.summaryText}>{prompt.reason || prompt.summary}</Text>
+                  ) : null}
+                  {prompt.detailRows?.length ? (
+                    <View style={styles.previewBox}>
+                      {prompt.detailRows.map((row, idx) => (
+                        <View key={`${row.label}:${idx}`} style={{ gap: 2 }}>
+                          <Text style={styles.fieldLabel}>{row.label}</Text>
+                          <Text style={styles.previewBody}>{row.value}</Text>
+                        </View>
+                      ))}
+                    </View>
                   ) : null}
                   {prompt.editableMessage ? (
                     <View style={styles.previewBox}>
@@ -439,6 +456,11 @@ export function MusePromptModal({
 
               {prompt.kind === 'api_key' ? (
                 <View style={styles.section}>
+                  {Array.isArray(prompt.connectorSpec?.hosts) && prompt.connectorSpec.hosts.length > 0 ? (
+                    <Text style={styles.summaryText}>
+                      {t('目标域名：{0}', { '0': prompt.connectorSpec.hosts.map((h: unknown) => String(h)).join(', ') })}
+                    </Text>
+                  ) : null}
                   <View style={styles.labelRow}>
                     <Text style={styles.fieldLabel}>{t('API Key')}</Text>
                     <Pressable testID="muse-prompt-toggle-password" onPress={() => setShowSecret(v => !v)}>

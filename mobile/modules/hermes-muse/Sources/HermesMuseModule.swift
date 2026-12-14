@@ -51,10 +51,16 @@ public final class HermesMuseModule: Module {
     networkWatcher.start { [weak self] in
       guard let self else { return }
       self.resetAllAccountSessions()
-      Task { @MainActor in
-        MuseOfficialVoiceEngine.shared.invalidateWarmView()
+      Task {
+        let voiceAcc = await MainActor.run {
+          MuseOfficialVoiceEngine.shared.invalidateWarmView()
+          MuseOfficialVoiceEngine.shared.resetAutoTcpFallback()
+          return MuseOfficialVoiceEngine.shared.currentAccountId()
+        }
+        var protectedIds = Set<String>()
+        if let voiceAcc, !voiceAcc.isEmpty { protectedIds.insert(voiceAcc) }
+        await self.gatewayPool.probeAllOnForeground(protectedIds: protectedIds)
       }
-      Task { await self.gatewayPool.probeAllOnForeground() }
     }
   }
   private func stopNetworkPathMonitor() {
@@ -197,7 +203,12 @@ public final class HermesMuseModule: Module {
           queue: nil
         ) { [weak self] _ in
           guard let self else { return }
-          Task { await self.gatewayPool.probeAllOnForeground() }
+          Task {
+            let voiceAcc = await MainActor.run { MuseOfficialVoiceEngine.shared.currentAccountId() }
+            var protectedIds = Set<String>()
+            if let voiceAcc, !voiceAcc.isEmpty { protectedIds.insert(voiceAcc) }
+            await self.gatewayPool.probeAllOnForeground(protectedIds: protectedIds)
+          }
         }
       }
       self.startNetworkPathMonitor()
@@ -367,7 +378,9 @@ public final class HermesMuseModule: Module {
         let domain = rawDomain.isEmpty ? ".muse.ai" : rawDomain
         let path = (row["path"] as? String)?.isEmpty == false ? (row["path"] as? String ?? "/") : "/"
         let expiry = (row["expires"] as? Double).flatMap { $0 > Date().timeIntervalSince1970 ? Date(timeIntervalSince1970: $0) : nil } ?? defaultExpiry
-        let props: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: path, .name: name, .value: value, .secure: "TRUE", .expires: expiry]
+        let isSecure = (row["secure"] as? Bool) ?? true
+        var props: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: path, .name: name, .value: value, .expires: expiry]
+        if isSecure { props[.secure] = "TRUE" }
         if let cookie = HTTPCookie(properties: props) {
           cookiesToSet.append(cookie)
         }
@@ -380,6 +393,27 @@ public final class HermesMuseModule: Module {
       }
       self.invalidateCookieCache(storeId: storeId)
       await self.cookieMutationGate.release()
+    }
+
+    AsyncFunction("exportSessionCookies") { (accountId: String) async throws -> [[String: Any]] in
+      return try await self.exportCookiesForAccount(accountId)
+    }
+
+    AsyncFunction("diagnoseAccount") { (accountId: String) async -> [String: Any] in
+      return await self.diagnoseAccount(accountId: accountId)
+    }
+
+    AsyncFunction("setWarmPoolLimit") { (limit: Int) async -> [String: Any] in
+      let nextLimit = await self.gatewayPool.setMaxWarmAccounts(limit)
+      await self.enforceWarmPool()
+      let warmIds = await self.gatewayPool.warmAccountIds()
+      return ["limit": nextLimit, "warmAccountIds": warmIds, "warmCount": warmIds.count]
+    }
+
+    AsyncFunction("getWarmPoolStatus") { () async -> [String: Any] in
+      let limit = await self.gatewayPool.warmCap()
+      let warmIds = await self.gatewayPool.warmAccountIds()
+      return ["limit": limit, "warmAccountIds": warmIds, "warmCount": warmIds.count]
     }
 
     AsyncFunction("setProxyConfig") { (config: [String: Any]) async -> Void in
@@ -409,6 +443,7 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("startChatSubscription") { (accountId: String, subscriptionId: String) async throws -> Void in
       guard !accountId.isEmpty, !subscriptionId.isEmpty else { throw self.error("Missing Muse subscription identity", 400) }
+      await self.enforceWarmPool(protecting: accountId)
       let gw = await self.gatewayPool.gateway(for: accountId)
       let active = await gw.hasActiveSubscription(id: subscriptionId)
       if active { return }
@@ -463,6 +498,7 @@ public final class HermesMuseModule: Module {
             try? await Task.sleep(nanoseconds: 400_000_000)
           } catch {
             if Task.isCancelled { break }
+            if error.localizedDescription.contains("(pool-hibernate)") { break }
             let nsError = error as NSError
             let hadSubscribed = await subState.didSubscribe()
             let retry = await subState.incrementRetries()
@@ -753,6 +789,19 @@ public final class HermesMuseModule: Module {
     AsyncFunction("stopOfficialVoiceCall") { () async -> Void in
       await MainActor.run {
         MuseOfficialVoiceEngine.shared.stop()
+      }
+    }
+
+    AsyncFunction("setOfficialVoicePreferTcp") { (enabled: Bool) async -> Bool in
+      await MainActor.run {
+        MuseOfficialVoiceEngine.shared.setPreferTcpTransport(enabled)
+        return MuseOfficialVoiceEngine.shared.getPreferTcpTransport()
+      }
+    }
+
+    AsyncFunction("getOfficialVoicePreferTcp") { () async -> Bool in
+      await MainActor.run {
+        MuseOfficialVoiceEngine.shared.getPreferTcpTransport()
       }
     }
 

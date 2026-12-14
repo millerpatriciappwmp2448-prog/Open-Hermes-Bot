@@ -6,6 +6,7 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   LayoutAnimation,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -34,6 +35,7 @@ import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
+import { MuseInlineApprovalCard, MuseInlineOptionsCard } from '../components/MuseInlineCards';
 import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseChatMedia } from '../components/MuseChatMedia';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
@@ -41,7 +43,7 @@ import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } 
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
-import { museNative, readMuseWorkspaceFile, selectMuseImageOption } from '../museNative';
+import { getMuseConnectorConnectInfo, museNative, parseMuseApiKeyLinkUrl, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
 import { BotSheet } from './BotSheet';
@@ -155,7 +157,10 @@ export function ChatScreen({ route, navigation }: Props) {
   const [groupMemory, setGroupMemory] = useState<GroupSharedMemory>(EMPTY_GROUP_SHARED_MEMORY);
   const [museInitialFile, setMuseInitialFile] = useState<MusePreviewFileInput | null>(null);
   const [musePromptModalId, setMusePromptModalId] = useState<string | null>(null);
+  const [adHocMusePrompt, setAdHocMusePrompt] = useState<MuseInteractivePrompt | null>(null);
+  const [selectedOptionByWidgetId, setSelectedOptionByWidgetId] = useState<Record<string, string>>({});
   const seenMusePromptIdsRef = useRef<Set<string>>(new Set());
+  const lastApprovalRefreshAtRef = useRef<number>(0);
   const [refreshing, setRefreshing] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
@@ -194,6 +199,10 @@ export function ChatScreen({ route, navigation }: Props) {
   const thread = threadById(route.params.threadId);
   const threadId = route.params.threadId;
   const focused = useIsFocused();
+  const otherUnreadCount = useMemo(
+    () => (threads || []).reduce((sum, entry) => (entry.id !== threadId && entry.unread ? sum + Math.max(1, entry.unreadCount || 1) : sum), 0),
+    [threadId, threads],
+  );
   useEffect(() => {
     if (!focused) return;
     setViewingThread(threadId);
@@ -208,6 +217,9 @@ export function ChatScreen({ route, navigation }: Props) {
     setReplyTarget(null);
     knownMessageIdsRef.current = null;
   }, [markRead, threadId]);
+  useEffect(() => {
+    if (focused && thread?.unread) markRead(threadId);
+  }, [focused, markRead, thread?.unread, threadId]);
 
   // The agent's own task list for this session, read from Hermes.
   const sessionId = thread?.sessionId;
@@ -352,21 +364,105 @@ export function ChatScreen({ route, navigation }: Props) {
     }
     return [];
   }, [groupMemberReceipts, isGroupThread, musePromptsForAccount, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, rawThread?.kind]);
-  const activeMusePrompt = activeMusePrompts[0] || null;
-  const openMusePrompt = musePromptModalId
-    ? activeMusePrompts.find(item => item.id === musePromptModalId) || null
-    : null;
+  const inlineWidgetIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const msg of activeTurns) {
+      for (const art of msg.artifacts || []) {
+        if (art.kind === 'option_group' && art.widgetId) ids.add(art.widgetId);
+      }
+    }
+    return ids;
+  }, [activeTurns]);
+  const inlineApprovalPrompts = useMemo(
+    () => activeMusePrompts.filter((item): item is MuseApprovalPrompt => item.kind === 'approval'),
+    [activeMusePrompts],
+  );
+  const bannerMusePrompt = useMemo(
+    () => activeMusePrompts.find(item => {
+      if (item.kind === 'approval') return false;
+      if (item.kind === 'options' && item.widgetId && inlineWidgetIds.has(item.widgetId)) return false;
+      return true;
+    }) || null,
+    [activeMusePrompts, inlineWidgetIds],
+  );
+  const activeMusePrompt = bannerMusePrompt;
+  const openMusePrompt = adHocMusePrompt && (!musePromptModalId || adHocMusePrompt.id === musePromptModalId)
+    ? adHocMusePrompt
+    : musePromptModalId
+      ? activeMusePrompts.find(item => item.id === musePromptModalId) || null
+      : null;
+
+  const handleOpenMarkdownLink = useCallback((rawUrl: string, label?: string) => {
+    const cleanUrl = String(rawUrl || '').trim();
+    if (!cleanUrl) return;
+    const apiKeySpec = parseMuseApiKeyLinkUrl(cleanUrl);
+    if (apiKeySpec && nativeHistoryAccountId) {
+      const prompt: MuseInteractivePrompt = {
+        kind: 'api_key',
+        id: `link:${cleanUrl}`,
+        accountId: nativeHistoryAccountId,
+        ...(nativeHistorySessionId ? { sessionId: nativeHistorySessionId } : {}),
+        title: apiKeySpec.serviceName || label || t('填写 API Key'),
+        subtitle: label && label !== apiKeySpec.serviceName ? label : t('连接器'),
+        provider: apiKeySpec.serviceName,
+        url: apiKeySpec.url,
+        ...(apiKeySpec.connectorSpec ? { connectorSpec: apiKeySpec.connectorSpec } : {}),
+        ...(apiKeySpec.dynamicCredentialSpec ? { dynamicCredentialSpec: apiKeySpec.dynamicCredentialSpec } : {}),
+      };
+      setAdHocMusePrompt(prompt);
+      setMusePromptModalId(prompt.id);
+      return;
+    }
+    if ((cleanUrl.startsWith('password:') || cleanUrl.includes('/connect/password')) && nativeHistoryAccountId) {
+      const prompt: MuseInteractivePrompt = {
+        kind: 'credentials',
+        id: `link:${cleanUrl}`,
+        accountId: nativeHistoryAccountId,
+        ...(nativeHistorySessionId ? { sessionId: nativeHistorySessionId } : {}),
+        title: label || t('输入账号或密码'),
+        pageUrl: cleanUrl,
+        capture: 'sign_in',
+        authMethod: 'login',
+      };
+      setAdHocMusePrompt(prompt);
+      setMusePromptModalId(prompt.id);
+      return;
+    }
+    if (/^https?:\/\//i.test(cleanUrl)) {
+      void Linking.openURL(cleanUrl).catch(() => undefined);
+      return;
+    }
+    if (cleanUrl.startsWith('/')) {
+      void Linking.openURL(`https://muse.ai${cleanUrl}`).catch(() => undefined);
+      return;
+    }
+    if (nativeHistoryProvider === 'muse' && /^(?:connector|connector_scope|oauth):/i.test(cleanUrl)) {
+      setMuseInitialFile(null);
+      setMuseSheetTab('permissions');
+      setMuseSheetOpen(true);
+    }
+  }, [nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId]);
 
   useEffect(() => {
     if (!focused || !activeMusePrompts.length) return;
     const autoCandidate = activeMusePrompts.find(
-      item => (item.kind === 'credentials' || item.kind === 'approval' || item.kind === 'api_key') && !seenMusePromptIdsRef.current.has(item.id),
+      item => (item.kind === 'credentials' || item.kind === 'api_key' || (item.kind === 'approval' && item.credentialSelectionRequired)) && !seenMusePromptIdsRef.current.has(item.id),
     );
     if (autoCandidate) {
       seenMusePromptIdsRef.current.add(autoCandidate.id);
       setMusePromptModalId(autoCandidate.id);
     }
   }, [activeMusePrompts, focused]);
+
+  useEffect(() => {
+    if (!focused || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || typeof refreshMusePrompts !== 'function') return;
+    const statusHint = String(thread?.tool || '');
+    if (!thread?.typing && !/审核|审批|approval|needs_approval/i.test(statusHint)) return;
+    const now = Date.now();
+    if (now - lastApprovalRefreshAtRef.current < 3500) return;
+    lastApprovalRefreshAtRef.current = now;
+    void refreshMusePrompts(nativeHistoryAccountId).catch(() => undefined);
+  }, [focused, nativeHistoryAccountId, nativeHistoryProvider, refreshMusePrompts, thread?.tool, thread?.typing]);
 
   useEffect(() => {
     const typingNow = Boolean(thread?.typing);
@@ -614,14 +710,119 @@ export function ChatScreen({ route, navigation }: Props) {
 
     const isFreshBubble = Boolean(knownMessageIdsRef.current && !knownMessageIdsRef.current.has(message.id));
     const mediaArtifacts = (message.artifacts || []).filter(art => art.kind === 'image' || art.kind === 'audio');
-    const chipArtifacts = (message.artifacts || []).filter(art => art.kind !== 'image' && art.kind !== 'audio');
+    const actionCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'action_card');
+    const optionGroupArtifacts = (message.artifacts || []).filter(art => art.kind === 'option_group' && art.options && art.options.length > 0);
+    const chipArtifacts = (message.artifacts || []).filter(art => art.kind !== 'image' && art.kind !== 'audio' && art.kind !== 'action_card' && art.kind !== 'option_group');
     const showBubbleFrame = Boolean(
       failed
       || message.kind === 'attachment'
       || message.kind === 'voice'
-      || mediaArtifacts.length === 0
+      || (mediaArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0)
       || message.text.trim().length > 0,
     );
+
+    const openActionCard = (art: MessageArtifact) => {
+      void Haptics.selectionAsync?.().catch(() => undefined);
+      if (art.promptId) {
+        const matched = activeMusePrompts.find(item => item.id === art.promptId);
+        if (matched) {
+          setAdHocMusePrompt(null);
+          setMusePromptModalId(matched.id);
+          return;
+        }
+      }
+      const cardAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+      const cardSessionId = nativeBinding?.sessionId || nativeHistorySessionId;
+      const spec = art.url ? parseMuseApiKeyLinkUrl(art.url) : null;
+      if (cardAccountId && (spec || art.actionType === 'api_key' || art.actionType === 'api_key_auth')) {
+        const prompt: MuseInteractivePrompt = {
+          kind: 'api_key',
+          id: art.promptId || art.id,
+          accountId: cardAccountId,
+          ...(cardSessionId ? { sessionId: cardSessionId } : {}),
+          ...(art.widgetId ? { widgetId: art.widgetId } : {}),
+          ...(art.hostMessageId ? { hostMessageId: art.hostMessageId } : {}),
+          ...(art.connectorId ? { connectorId: art.connectorId } : {}),
+          ...(art.actionLabel ? { actionLabel: art.actionLabel } : {}),
+          title: art.name || spec?.serviceName || art.provider || t('填写 API Key'),
+          ...(art.subtitle ? { subtitle: art.subtitle } : {}),
+          provider: spec?.serviceName || art.provider || art.connectorId || art.name || 'api_key',
+          ...(art.url ? { url: art.url } : {}),
+          ...(spec?.connectorSpec ? { connectorSpec: spec.connectorSpec } : {}),
+          ...(spec?.dynamicCredentialSpec ? { dynamicCredentialSpec: spec.dynamicCredentialSpec } : {}),
+        };
+        setAdHocMusePrompt(prompt);
+        setMusePromptModalId(prompt.id);
+        return;
+      }
+      if (cardAccountId && art.actionType === 'credentials_vault') {
+        const prompt: MuseInteractivePrompt = {
+          kind: 'credentials',
+          id: art.promptId || art.id,
+          accountId: cardAccountId,
+          ...(cardSessionId ? { sessionId: cardSessionId } : {}),
+          ...(art.widgetId ? { widgetId: art.widgetId } : {}),
+          ...(art.hostMessageId ? { hostMessageId: art.hostMessageId } : {}),
+          title: art.name || t('输入账号或密码'),
+          ...(art.subtitle ? { subtitle: art.subtitle } : {}),
+          pageUrl: art.url || '',
+          capture: 'sign_in',
+          authMethod: 'login',
+        };
+        setAdHocMusePrompt(prompt);
+        setMusePromptModalId(prompt.id);
+        return;
+      }
+      if (art.url) {
+        if (/^https?:\/\//i.test(art.url)) {
+          void Linking.openURL(art.url).catch(() => undefined);
+          return;
+        }
+        if (art.url.startsWith('/')) {
+          void Linking.openURL(`https://muse.ai${art.url}`).catch(() => undefined);
+          return;
+        }
+      }
+      if (cardAccountId && art.connectorId) {
+        void getMuseConnectorConnectInfo(cardAccountId, art.connectorId, cardSessionId)
+          .then(info => {
+            if (info.type === 'api_key') {
+              const prompt: MuseInteractivePrompt = {
+                kind: 'api_key',
+                id: art.promptId || art.id,
+                accountId: cardAccountId,
+                ...(cardSessionId ? { sessionId: cardSessionId } : {}),
+                connectorId: art.connectorId,
+                title: art.name || info.provider || t('填写 API Key'),
+                ...(art.subtitle ? { subtitle: art.subtitle } : {}),
+                provider: info.provider || art.connectorId || 'api_key',
+                ...(info.url ? { url: info.url } : {}),
+              };
+              setAdHocMusePrompt(prompt);
+              setMusePromptModalId(prompt.id);
+            } else if (info.url) {
+              void Linking.openURL(info.url).catch(() => undefined);
+            } else if (isMuseBot) {
+              setMuseInitialFile(null);
+              setMuseSheetTab('permissions');
+              setMuseSheetOpen(true);
+            }
+          })
+          .catch(() => {
+            if (isMuseBot) {
+              setMuseInitialFile(null);
+              setMuseSheetTab('permissions');
+              setMuseSheetOpen(true);
+            }
+          });
+        return;
+      }
+      if (isMuseBot) {
+        setMuseInitialFile(null);
+        setMuseSheetTab('permissions');
+        setMuseSheetOpen(true);
+      }
+    };
 
     const handleBubbleLongPress = () => {
       if (Haptics.impactAsync && Haptics.ImpactFeedbackStyle?.Light) {
@@ -737,6 +938,7 @@ export function ChatScreen({ route, navigation }: Props) {
             failed={Boolean(failed)}
             baseStyle={ink}
             onPreviewImage={handlePreviewImage}
+            onOpenLink={handleOpenMarkdownLink}
             hideLocalMediaMarkdown={mediaArtifacts.length > 0}
           />
         )}
@@ -821,6 +1023,65 @@ export function ChatScreen({ route, navigation }: Props) {
             ) : null}
 
             {bubble}
+
+            {actionCardArtifacts.length > 0 ? (
+              <View style={styles.actionCardList}>
+                {actionCardArtifacts.map(art => {
+                  const btnLabel = art.completed
+                    ? t('已完成')
+                    : (art.actionLabel || (art.actionType === 'api_key' ? t('填写 API Key') : art.actionType === 'credentials_vault' ? t('立即填写') : t('连接')));
+                  return (
+                    <Pressable
+                      key={art.id}
+                      testID={`muse-action-card-${art.widgetId || art.id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${art.name} ${btnLabel}`}
+                      onPress={() => openActionCard(art)}
+                      style={({ pressed }) => [styles.actionCard, pressed && styles.navPressed]}
+                    >
+                      <View style={styles.actionCardHead}>
+                        <View style={styles.actionCardIcon}>
+                          <ShieldIcon size={16} color={C.blue} />
+                        </View>
+                        <View style={styles.actionCardMeta}>
+                          <Text numberOfLines={1} style={styles.actionCardTitle}>{art.name}</Text>
+                          <Text numberOfLines={1} style={styles.actionCardSub}>
+                            {art.subtitle || (art.actionType === 'api_key' ? t('连接器') : t('安全操作'))}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={[styles.actionCardBtn, art.completed && styles.actionCardBtnDone]}>
+                        <Text style={[styles.actionCardBtnText, art.completed && styles.actionCardBtnTextDone]}>
+                          {btnLabel}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {optionGroupArtifacts.length > 0 ? optionGroupArtifacts.map(art => {
+              const widgetKey = art.widgetId || art.id;
+              return (
+                <MuseInlineOptionsCard
+                  key={art.id}
+                  artifact={art}
+                  disabled={Boolean(thread?.typing)}
+                  locallySelectedText={selectedOptionByWidgetId[widgetKey]}
+                  onSelectOption={(choice, pickedArt) => {
+                    const accId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+                    const key = pickedArt.widgetId || pickedArt.id;
+                    setSelectedOptionByWidgetId(curr => ({ ...curr, [key]: choice }));
+                    if (accId && pickedArt.widgetId) {
+                      dismissMusePrompt?.(accId, `widget:${pickedArt.widgetId}`);
+                      void setMuseWidgetState(accId, pickedArt.widgetId, { selectedText: choice }, pickedArt.stateVersion || 0).catch(() => undefined);
+                    }
+                    delivery({ text: choice });
+                  }}
+                />
+              );
+            }) : null}
 
             {failed && index === turns.length - 1 && !showAuthCheckpoint && !thread?.typing && lastUserPrompt ? (
               <Pressable
@@ -915,6 +1176,16 @@ export function ChatScreen({ route, navigation }: Props) {
           <View style={styles.navLeftGroup}>
             <Pressable style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
               <BackIcon size={17} color={C.text} />
+              {otherUnreadCount > 0 ? (
+                <View
+                  testID="chat-back-unread-dot"
+                  style={otherUnreadCount > 1 ? styles.navBackUnreadPill : styles.navBackUnreadDot}
+                >
+                  {otherUnreadCount > 1 ? (
+                    <Text style={styles.navBackUnreadText}>{otherUnreadCount > 99 ? '99+' : String(otherUnreadCount)}</Text>
+                  ) : null}
+                </View>
+              ) : null}
             </Pressable>
           </View>
 
@@ -1417,6 +1688,26 @@ export function ChatScreen({ route, navigation }: Props) {
         </View>
 
         {!isGroup ? <TaskDock todos={thread.todos} running={!!thread.typing} /> : null}
+        {(isMuseBot || isGroup) && inlineApprovalPrompts.length > 0 ? (
+          <View testID="muse-inline-approvals-list">
+            {inlineApprovalPrompts.map(ap => (
+              <MuseInlineApprovalCard
+                key={ap.id}
+                prompt={ap}
+                onResolved={(promptId) => {
+                  const acc = ap.accountId || nativeBinding?.accountId;
+                  if (acc) dismissMusePrompt?.(acc, promptId);
+                  if (musePromptModalId === promptId) setMusePromptModalId(null);
+                  if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
+                }}
+                onOpenModal={(p) => {
+                  setAdHocMusePrompt(p);
+                  setMusePromptModalId(p.id);
+                }}
+              />
+            ))}
+          </View>
+        ) : null}
         {(isMuseBot || isGroup) && activeMusePrompt ? (
           <View testID="muse-prompt-banner" style={styles.musePromptBanner}>
             <Pressable
@@ -1431,9 +1722,11 @@ export function ChatScreen({ route, navigation }: Props) {
                 <Text style={styles.musePromptBannerSub} numberOfLines={1}>
                   {activeMusePrompt.kind === 'credentials'
                     ? t('Muse 请求安全输入密码或验证码 · 点击填写')
-                    : activeMusePrompt.kind === 'approval'
-                      ? t('Muse 请求确认操作或关联凭证 · 点击处理')
-                      : t('Muse 等待你的操作确认 · 点击打开')}
+                    : activeMusePrompt.kind === 'api_key'
+                      ? t('Muse 请求安全填写 API Key · 点击配置')
+                      : activeMusePrompt.kind === 'approval'
+                        ? t('Muse 请求确认操作或关联凭证 · 点击处理')
+                        : t('Muse 等待你的操作确认 · 点击打开')}
                 </Text>
               </View>
             </Pressable>
@@ -1491,11 +1784,15 @@ export function ChatScreen({ route, navigation }: Props) {
         <MusePromptModal
           visible={Boolean(openMusePrompt)}
           prompt={openMusePrompt}
-          onClose={() => setMusePromptModalId(null)}
+          onClose={() => {
+            setMusePromptModalId(null);
+            setAdHocMusePrompt(null);
+          }}
           onCompleted={promptId => {
             const isOptionsPrompt = openMusePrompt?.id === promptId && openMusePrompt.kind === 'options';
             const modalAccountId = openMusePrompt?.accountId || nativeBinding?.accountId || '';
             setMusePromptModalId(null);
+            setAdHocMusePrompt(null);
             if (modalAccountId) dismissMusePrompt?.(modalAccountId, promptId);
             if (!isOptionsPrompt) {
               if (isMuseBot && modalAccountId) {
@@ -1710,6 +2007,38 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
     shadowColor: '#0f172a', shadowOpacity: 0.05, shadowRadius: 10, shadowOffset: { width: 0, height: 3 },
   },
+  navBackUnreadDot: {
+    position: 'absolute',
+    top: -1,
+    right: -1,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
+    borderColor: C.bg,
+    backgroundColor: '#22c55e',
+  },
+  navBackUnreadPill: {
+    position: 'absolute',
+    top: -3,
+    right: -4,
+    minWidth: 17,
+    height: 17,
+    paddingHorizontal: 4,
+    borderRadius: 8.5,
+    borderWidth: 1.5,
+    borderColor: C.bg,
+    backgroundColor: '#22c55e',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navBackUnreadText: {
+    color: '#ffffff',
+    fontSize: 9.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    lineHeight: 11,
+  },
   navPressed: { opacity: 0.72, transform: [{ scale: 0.96 }] },
   chatId: {
     flexShrink: 1, minWidth: 0, maxWidth: '100%', minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 7,
@@ -1859,7 +2188,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   msgAvatarSpacer: { width: 24 },
   notice: { alignItems: 'center', paddingHorizontal: 18, paddingVertical: 5 },
   noticeText: { color: C.text2, fontSize: 12, lineHeight: 18, textAlign: 'center' },
-  bubbleWrap: { flexShrink: 1, maxWidth: '92%', alignItems: 'flex-start' },
+  bubbleWrap: { flexShrink: 1, minWidth: 0, maxWidth: '92%', alignItems: 'flex-start' },
   bubbleWrapUser: { alignItems: 'flex-end', maxWidth: '82%' },
 
   bubble: { maxWidth: '100%', paddingVertical: 11.5, paddingHorizontal: 14, borderRadius: 20 },
@@ -2118,6 +2447,69 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderColor: C.line,
   },
   artifactChipText: { color: C.text, fontSize: 11.5, fontWeight: '600', maxWidth: 190 },
+  actionCardList: {
+    gap: 8,
+    marginTop: 6,
+    width: '100%',
+    maxWidth: 268,
+  },
+  actionCard: {
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 18,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  actionCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  actionCardIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.field,
+  },
+  actionCardMeta: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  actionCardTitle: {
+    color: C.text,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  actionCardSub: {
+    color: C.text2,
+    fontSize: 12,
+  },
+  actionCardBtn: {
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.field,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  actionCardBtnDone: {
+    backgroundColor: '#10b98118',
+    borderColor: '#10b98144',
+  },
+  actionCardBtnText: {
+    color: C.text,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  actionCardBtnTextDone: {
+    color: '#10b981',
+  },
   musePromptBanner: {
     flexDirection: 'row',
     alignItems: 'center',

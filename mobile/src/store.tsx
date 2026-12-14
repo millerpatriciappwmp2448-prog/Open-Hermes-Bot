@@ -393,10 +393,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /** The pairing this phone last synced with; a later failed refresh keeps it usable. */
   const syncedRef = useRef<string | null>(null);
   const currentReply = useCallback((reply: Pick<ReplyNotice, 'host' | 'threadId' | 'botId' | 'sessionId'>) => {
-    const isNativeHost = reply.host === 'native:muse' || reply.host === 'native:cue';
+    const isNativeHost = reply.host === 'native:muse' || reply.host === 'native:cue' || reply.host === 'native:group';
     if (!isNativeHost && client.current?.baseUrl !== reply.host) return false;
     const thread = threadsRef.current.find(row => row.id === reply.threadId);
     if (!thread) return false;
+    if (reply.host === 'native:group') return thread.kind === 'group';
     if (isNativeHost) return thread.kind !== 'group' && thread.botId === reply.botId;
     return thread.kind === 'group'
       ? thread.members?.includes(reply.botId) === true && thread.memberSessions?.[reply.botId] === reply.sessionId
@@ -415,16 +416,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => { replySpeaker.reconcile(); }, [chatPreferences, connection, replySpeaker]);
   const [replyNotifier] = useState(() => createReplyNotifier({
     state: notice => ({
+      eligible: currentReply(notice),
       enabled: currentReply(notice) && chatPreferencesRef.current[notice.botId]?.notifications !== false,
       foreground: !AppState.currentState || AppState.currentState === 'active',
       viewingThread: viewingThreadRef.current,
     }),
     allowed: async () => await notificationAccess() === 'allowed',
     present: notice => presentReplyNotification(attachReplyNotificationAvatar(notice, botsRef.current, getCachedMuseLiveAvatarAsset)),
+    onUnread: notice => setThreads(current => current.map(row => row.id === notice.threadId ? { ...row, unread: true, unreadCount: (row.unreadCount || 0) + 1 } : row)),
   }));
   useEffect(() => installReplyNotificationHandler(notice =>
     currentReply(notice) && chatPreferencesRef.current[notice.botId]?.notifications !== false &&
-    (AppState.currentState !== 'active' || viewingThreadRef.current !== notice.threadId)), []);
+    AppState.currentState !== 'active'), []);
   useEffect(() => {
     threadsRef.current = threads;
   }, [threads]);
@@ -861,7 +864,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           });
           for (const th of matchingThreads) {
             if (isIdleReplyEvent && (idleText || idleArtifacts.length)) {
-              const allMediaOnly = !idleText && idleArtifacts.every(a => a.kind === 'image' || a.kind === 'audio');
+              const allMediaOnly = !idleText && idleArtifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card');
               const displayIdleText = idleText || (allMediaOnly ? '' : idleArtifacts.map(a => a.name).join(', '));
               const previewText = displayIdleText || (idleArtifacts.some(a => a.kind === 'image') ? t('[图片]') : t('[语音]'));
               const msgId = `muse-history:${idleMsgId || idleTsMs}`;
@@ -959,7 +962,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           pending.reject?.(new Error(String(payload.error || payload.message || row.error || 'Muse 执行失败。')));
           continue;
         }
-        const assistantKey = eventMessageId || '__default__';
+        const assistantKey = (name === 'delta.presentation' ? String(payload.host_message_id || payload.hostMessageId || payload.reply_to_message_id || payload.replyToMessageId || eventMessageId || '') : eventMessageId) || '__default__';
         pending.messageIds ||= {};
         pending.assistantTexts ||= {};
         pending.assistantArtifacts ||= {};
@@ -998,7 +1001,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const text = pending.assistantTexts?.[id] || '';
                 const artifacts = pending.assistantArtifacts?.[id];
                 if (!text && (!artifacts || !artifacts.length)) return null;
-                const mediaOnly = !text && Boolean(artifacts?.length) && artifacts!.every(a => a.kind === 'image' || a.kind === 'audio');
+                const mediaOnly = !text && Boolean(artifacts?.length) && artifacts!.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card');
                 return {
                   id,
                   from: pending.botId,
@@ -1078,7 +1081,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               pending.assistantTexts[targetId] = eventText;
             }
           } else if (!pending.assistantTexts[targetId] && eventArtifacts.length) {
-            const mediaOnly = eventArtifacts.every(a => a.kind === 'image' || a.kind === 'audio');
+            const mediaOnly = eventArtifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card');
             pending.assistantTexts[targetId] = mediaOnly ? '' : eventArtifacts.map(a => a.name).join(', ');
           }
           pending.doneIds.add(targetId);
@@ -1543,8 +1546,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return [
         ...nextThreads.map(thread => {
           const prior = current.find(row => row.id === thread.id);
-          return prior && preserve(thread.id) ? { ...thread, sessionId: prior.sessionId,
-            typing: prior.typing, tool: prior.tool, todos: prior.todos, preview: prior.preview, lastActivityAt: prior.lastActivityAt, time: prior.time } : thread;
+          const keptUnread = sameHost && prior?.unread ? { unread: true, ...(prior.unreadCount ? { unreadCount: prior.unreadCount } : {}) } : {};
+          return prior && preserve(thread.id) ? { ...thread, ...keptUnread, sessionId: prior.sessionId,
+            typing: prior.typing, tool: prior.tool, todos: prior.todos, preview: prior.preview, lastActivityAt: prior.lastActivityAt, time: prior.time } : { ...thread, ...keptUnread };
         }),
         ...retainedHostGroups,
         ...hydratedCachedGroups,
@@ -3085,15 +3089,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const markRead = useCallback<Store['markRead']>(
-    (threadId) => patchThread(threadId, { unread: false }),
-    [patchThread],
-  );
-
-  const markUnread = useCallback<Store['markUnread']>(
-    (threadId) => patchThread(threadId, { unread: true }),
-    [patchThread],
-  );
+  const markRead = useCallback<Store['markRead']>((threadId) => patchThread(threadId, { unread: false, unreadCount: 0 }), [patchThread]);
+  const markUnread = useCallback<Store['markUnread']>((threadId) => setThreads(current => current.map(row => row.id === threadId ? { ...row, unread: true, unreadCount: Math.max(1, row.unreadCount || 0) } : row)), []);
 
   const removeThread = useCallback<Store['removeThread']>(async (threadId) => {
     const thread = threadsRef.current.find((entry) => entry.id === threadId);
@@ -3123,6 +3120,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 lastActivityAt: undefined,
                 time: '',
                 unread: false,
+                unreadCount: 0,
               }
             : entry,
         );
@@ -3168,7 +3166,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         [threadId]: [...(current[threadId] ?? []), userMessage],
       }));
       const sentEpochSec = Math.floor(Date.now() / 1000);
-      patchThread(threadId, { preview: body, unread: false, lastActivityAt: sentEpochSec, time: relativeTime(sentEpochSec) });
+      patchThread(threadId, { preview: body, unread: false, unreadCount: 0, lastActivityAt: sentEpochSec, time: relativeTime(sentEpochSec) });
 
       if (!thread) return;
       if (!online && !nativeOnline && !nativeBot) {
@@ -3757,6 +3755,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   ],
                 }));
                 patchNativeThread(threadId, text, false, Math.floor(Date.now() / 1000));
+                void replyNotifier.complete({ host: 'native:group', botId: recipient.id, threadId, groupId: thread.groupId || threadId, groupName: thread.name, sessionId: `${thread.id}:${recipient.id}`, requestId: id, name: recipient.name, preview: text });
                 void autoUpdateGroupMemoryFromReply(threadId, { author: recipient.name, text, isFinal: final, userBrief: body });
               },
               onHandoff: (recipient, target) => {

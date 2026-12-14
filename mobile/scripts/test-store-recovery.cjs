@@ -132,14 +132,30 @@ test('StoreProvider saves notification choices per profile and notifies completi
     await act(async () => { await latest.saveChatPreferences('default', { notifications: true }); });
     await reply('bot:default');
     assert.equal(harness.notificationCalls.presented.length, 0, 'visible conversation stays quiet');
+    assert.equal(latest.threads.find(row => row.id === 'bot:default')?.unread, false, 'visible conversation stays read');
     await reply('bot:supervisor');
-    assert.equal(harness.notificationCalls.presented.length, 1, 'another screen receives the alert');
+    assert.equal(harness.notificationCalls.presented.length, 0, 'foreground app suppresses system banner');
+    const unreadThread = latest.threads.find(row => row.id === 'bot:default');
+    assert.equal(unreadThread?.unread, true, 'foreground off-screen reply marks thread unread with green dot');
+    assert.ok((unreadThread?.unreadCount || 0) >= 1);
+    await act(async () => { latest.markRead('bot:default'); });
+    assert.equal(latest.threads.find(row => row.id === 'bot:default')?.unread, false);
+    assert.equal(latest.threads.find(row => row.id === 'bot:default')?.unreadCount || 0, 0);
+
+    runStatus = 'running';
+    await act(async () => { latest.setViewingThread('bot:supervisor'); latest.send('bot:default', { text: 'background finish' }); });
+    await flush();
+    harness.native.AppState.currentState = 'background';
+    runStatus = 'completed';
+    await waitFor(() => harness.notificationCalls.presented.length === 1);
+    assert.equal(harness.notificationCalls.presented.length, 1, 'backgrounded app receives system notification');
     const notice = harness.notificationCalls.presented[0];
     assert.equal(notice.content.data.threadId, 'bot:default');
     assert.equal(notice.content.data.sessionId, 's1');
     assert.ok(String(notice.content.body || '').includes('Recovered answer'), 'notification displays WeChat-style reply preview');
     assert.ok(!JSON.stringify(notice.content.data).includes('Recovered answer'), 'notification routing data excludes reply text');
     assert.equal(harness.notificationCalls.permissionRequests, 0, 'authorized devices do not get permission prompts');
+    harness.native.AppState.currentState = 'active';
   } finally { await act(async () => tree.unmount()); }
 });
 
@@ -378,6 +394,7 @@ test('clear suppresses a completed reply whose native notification permission ch
   fake.deleteSession = async () => {};
   const tree = await mount();
   try {
+    harness.native.AppState.currentState = 'background';
     await act(async () => latest.send('bot:default', { text: 'Complete before clear' })); await flush();
     assert.equal(typeof releasePermission, 'function', 'the completed reply reached the native permission boundary');
     await act(async () => latest.clearThread('bot:default'));
@@ -385,6 +402,7 @@ test('clear suppresses a completed reply whose native notification permission ch
     assert.deepEqual(harness.notificationCalls.presented, []);
     assert.deepEqual(latest.messages['bot:default'], []);
   } finally {
+    harness.native.AppState.currentState = 'active';
     releasePermission?.(); harness.notificationNative.getPermissionsAsync = permission;
     await act(async () => tree.unmount()); Object.assign(fake, previous);
   }

@@ -5,6 +5,7 @@ import {
   addMuseOfficialVoiceListener,
   isMuseLazySessionId,
   listMuseAccountSessions,
+  mergeMessageArtifacts,
   museEventArtifacts,
   museEventInteractivePrompts,
   museEventMessageId,
@@ -126,6 +127,8 @@ export async function loadMuseThreadHistory(
   const extractedById = new Map<string, MuseInteractivePrompt>();
   const completedWidgetIds = new Set<string>();
   const widgetSelectedIndicesByWidgetId = new Map<string, number[]>();
+  const widgetSelectedTextByWidgetId = new Map<string, string>();
+  const widgetVersionByWidgetId = new Map<string, number>();
   let lastUserIndex = -1;
   for (const [index, item] of events.entries()) {
     if (!item || typeof item !== 'object') continue;
@@ -148,6 +151,14 @@ export async function loadMuseThreadHistory(
       if (wid && sel) {
         widgetSelectedIndicesByWidgetId.set(wid, sel.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n)));
       }
+      const selectedText = String(stateData.selectedText || stateObj.selectedText || stateData.selectedOption || stateObj.selectedOption || '').trim();
+      if (wid && selectedText) {
+        widgetSelectedTextByWidgetId.set(wid, selectedText);
+      }
+      const ver = Number(stateObj.version ?? stateData.version);
+      if (wid && Number.isFinite(ver) && ver >= 0) {
+        widgetVersionByWidgetId.set(wid, ver);
+      }
     }
     const completedId = museWidgetCompletedId(event);
     if (completedId) completedWidgetIds.add(completedId);
@@ -160,18 +171,29 @@ export async function loadMuseThreadHistory(
     const rawType = String(name || event.type || '').trim().toLowerCase();
     const payload = museEventPayload(event);
     const role = String(payload.role || payload.author_role || '').trim().toLowerCase();
-    if (index >= trailingStart) {
-      for (const prompt of museEventInteractivePrompts(event, binding.accountId, museSessionId)) {
-        if ('widgetId' in prompt && prompt.widgetId && completedWidgetIds.has(prompt.widgetId)) continue;
-        // Options prompts before or at the latest user turn have already been answered/superseded.
-        if (prompt.kind === 'options' && index <= lastUserIndex) continue;
-        extractedById.set(prompt.id, prompt);
-      }
+    for (const prompt of museEventInteractivePrompts(event, binding.accountId, museSessionId)) {
+      if ('widgetId' in prompt && prompt.widgetId && completedWidgetIds.has(prompt.widgetId)) continue;
+      // Options prompts before or at the latest user turn (or outside trailing window) have already been answered/superseded.
+      if (prompt.kind === 'options' && (index < trailingStart || index <= lastUserIndex)) continue;
+      extractedById.set(prompt.id, prompt);
     }
     if (rawType === 'delta.presentation') {
       const presArtifacts = museEventArtifacts({ ...event, ...payload });
       if (!presArtifacts.length) continue;
-      const hostId = String(payload.host_message_id || payload.hostMessageId || payload.reply_to_message_id || payload.message_id || '').trim();
+      const presObj = (payload.presentation && typeof payload.presentation === 'object' ? payload.presentation : {}) as Record<string, any>;
+      const widgetObj = (payload.widget && typeof payload.widget === 'object' ? payload.widget : {}) as Record<string, any>;
+      const hostId = String(
+        payload.host_message_id ||
+        payload.hostMessageId ||
+        presObj.hostMessageId ||
+        presObj.host_message_id ||
+        widgetObj.hostMessageId ||
+        widgetObj.host_message_id ||
+        payload.reply_to_message_id ||
+        payload.replyToMessageId ||
+        payload.message_id ||
+        '',
+      ).trim();
       const targetIdx = (hostId ? historyIdxByMsgId.get(`assistant:${hostId}`) : undefined)
         ?? (() => {
           for (let j = history.length - 1; j >= 0; j -= 1) {
@@ -183,12 +205,8 @@ export async function loadMuseThreadHistory(
       const createdAt = museEventTimestampMs(event);
       if (targetIdx !== undefined) {
         const prev = history[targetIdx];
-        const prevMap = new Map((prev.artifacts || []).map(a => [(a.path || a.url || a.id || a.name).toLowerCase(), a]));
-        for (const a of presArtifacts) {
-          const k = (a.path || a.url || a.id || a.name).toLowerCase();
-          prevMap.set(k, { ...prevMap.get(k), ...a });
-        }
-        history[targetIdx] = { ...prev, artifacts: Array.from(prevMap.values()) };
+        const mergedArtifacts = mergeMessageArtifacts(prev.artifacts, presArtifacts) || [];
+        history[targetIdx] = { ...prev, artifacts: mergedArtifacts };
       } else {
         const msgKey = `muse-history:${hostId || index}`;
         if (hostId) historyIdxByMsgId.set(`assistant:${hostId}`, history.length);
@@ -211,18 +229,13 @@ export async function loadMuseThreadHistory(
     if (!content && !artifacts.length) continue;
     const msgId = museEventMessageId(event);
     const createdAt = museEventTimestampMs(event);
-    const mediaOnly = !content && artifacts.length > 0 && artifacts.every(a => a.kind === 'image' || a.kind === 'audio');
+    const mediaOnly = !content && artifacts.length > 0 && artifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card' || a.kind === 'option_group');
     const textVal = content || (mediaOnly ? '' : artifacts.map(a => a.name).join(', '));
     const dedupKey = msgId ? `${isUser ? 'user' : 'assistant'}:${msgId}` : '';
     const existingIdx = dedupKey ? historyIdxByMsgId.get(dedupKey) : undefined;
     if (existingIdx !== undefined) {
       const prev = history[existingIdx];
-      const mergedMap = new Map((prev.artifacts || []).map(a => [(a.path || a.url || a.id || a.name).toLowerCase(), a]));
-      for (const a of artifacts) {
-        const k = (a.path || a.url || a.id || a.name).toLowerCase();
-        mergedMap.set(k, { ...mergedMap.get(k), ...a });
-      }
-      const mergedArtifacts = Array.from(mergedMap.values());
+      const mergedArtifacts = mergeMessageArtifacts(prev.artifacts, artifacts) || [];
       history[existingIdx] = {
         ...prev,
         text: textVal.length >= prev.text.length ? textVal : prev.text,
@@ -240,11 +253,24 @@ export async function loadMuseThreadHistory(
       ...(createdAt ? { createdAt } : {}),
     });
   }
-  if (widgetSelectedIndicesByWidgetId.size > 0) {
+  if (widgetSelectedIndicesByWidgetId.size > 0 || widgetSelectedTextByWidgetId.size > 0 || completedWidgetIds.size > 0) {
     for (const msg of history) {
       if (!msg.artifacts?.length) continue;
       msg.artifacts = msg.artifacts.map(art => {
-        if (!art.widgetId || art.optionIndex === undefined) return art;
+        if (!art.widgetId) return art;
+        if (art.kind === 'option_group') {
+          const selText = widgetSelectedTextByWidgetId.get(art.widgetId);
+          const nextVer = widgetVersionByWidgetId.get(art.widgetId);
+          const done = completedWidgetIds.has(art.widgetId);
+          if (!selText && nextVer === undefined && !done) return art;
+          return {
+            ...art,
+            ...(selText ? { selectedText: selText } : {}),
+            ...(nextVer !== undefined ? { stateVersion: nextVer } : {}),
+            ...(done || selText ? { completed: true } : {}),
+          };
+        }
+        if (art.optionIndex === undefined) return art;
         const sel = widgetSelectedIndicesByWidgetId.get(art.widgetId);
         return sel ? { ...art, selected: sel.includes(art.optionIndex) } : art;
       });

@@ -194,6 +194,32 @@ export function ConversationsScreen() {
     }
     return counts;
   }, [threads, bots]);
+  const unreadByFilter = useMemo(() => {
+    const counts: Record<WorkspaceFilter, number> = { all: 0, hermes: 0, cue: 0, muse: 0, group: 0 };
+    for (const thread of threads) {
+      if (!thread.unread) continue;
+      const inc = Math.max(1, thread.unreadCount || 1);
+      counts.all += inc;
+      counts[threadKindOf(thread)] += inc;
+    }
+    return counts;
+  }, [threads, bots]);
+
+  const renderUnreadBadge = (thread: Thread, testID: string, pinnedStyle = false) => {
+    if (!thread.unread) return null;
+    const count = Math.max(1, thread.unreadCount || 1);
+    if (count > 1) {
+      return (
+        <View
+          testID={testID}
+          style={[styles.unreadCountPill, pinnedStyle && styles.unreadCountPillPinned]}
+        >
+          <Text style={styles.unreadCountText}>{count > 99 ? '99+' : String(count)}</Text>
+        </View>
+      );
+    }
+    return <View testID={testID} style={pinnedStyle ? styles.pinnedUnread : styles.unread} />;
+  };
 
   const showWorkspaceFilters = filterCounts.cue > 0 || filterCounts.muse > 0 || filterCounts.group > 0;
   const visibleThreads = useMemo(
@@ -496,6 +522,9 @@ export function ConversationsScreen() {
                 onPress={() => setWorkspaceFilter(item.id)}
                 style={[styles.filterPill, active && styles.filterPillActive]}
               >
+                {unreadByFilter[item.id] > 0 ? (
+                  <View testID={`workspace-filter-unread-${item.id}`} style={styles.filterUnreadDot} />
+                ) : null}
                 <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>{item.label}</Text>
                 <Text style={[styles.filterPillCount, active && styles.filterPillTextActive]}>{filterCounts[item.id]}</Text>
               </Pressable>
@@ -590,7 +619,7 @@ export function ConversationsScreen() {
                     >
                       <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive, pinEditMode && styles.pinnedAvatarRingEditing]}>
                         {faceOf(thread, 66)}
-                        {thread.unread ? <View style={styles.pinnedUnread} /> : null}
+                        {renderUnreadBadge(thread, `pinned-unread-dot-${thread.id}`, true)}
                         {isPrimaryBot ? (
                           <View style={styles.pinnedStarBadge}>
                             <StarIcon size={9} color="#ffffff" />
@@ -653,7 +682,7 @@ export function ConversationsScreen() {
                     >
                       <View style={[styles.pinnedAvatarRing, thread.typing && styles.pinnedAvatarRingActive, pinEditMode && styles.pinnedAvatarRingEditing]}>
                         {faceOf(thread, 56)}
-                        {thread.unread ? <View style={styles.pinnedUnread} /> : null}
+                        {renderUnreadBadge(thread, `pinned-unread-dot-${thread.id}`, true)}
                         {isPrimaryBot ? (
                           <View style={styles.pinnedStarBadge}>
                             <StarIcon size={9} color="#ffffff" />
@@ -774,7 +803,7 @@ export function ConversationsScreen() {
                         >
                           <View style={styles.avatarWrap}>
                             {faceOf(thread)}
-                            {thread.unread ? <View style={styles.unread} /> : null}
+                            {renderUnreadBadge(thread, `thread-unread-dot-${thread.id}`)}
                           </View>
                           <View style={styles.threadCopy}>
                             <View style={styles.threadTop}>
@@ -855,7 +884,7 @@ export function ConversationsScreen() {
                     >
                       <View style={styles.avatarWrap}>
                         {faceOf(thread)}
-                        {thread.unread ? <View style={styles.unread} /> : null}
+                        {renderUnreadBadge(thread, `thread-unread-dot-${thread.id}`)}
                       </View>
                       <View style={styles.threadCopy}>
                         <View style={styles.threadTop}>
@@ -1307,6 +1336,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
   filterPillText: { color: C.text, fontSize: 11.5, fontWeight: '500' },
   filterPillCount: { color: INK.quiet, fontSize: 10 },
   filterPillTextActive: { color: INK.onPaper, fontWeight: '700' },
+  filterUnreadDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#22c55e',
+  },
   threadTitleGroup: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0 },
   threadTitleText: { flexShrink: 1 },
   platformBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 99, flexShrink: 0 },
@@ -1459,12 +1494,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
     position: 'absolute',
     top: 2,
     right: 2,
-    width: 10,
-    height: 10,
+    width: 11,
+    height: 11,
     borderWidth: 2,
     borderColor: C.sidebar,
-    borderRadius: 5,
-    backgroundColor: C.blue,
+    borderRadius: 5.5,
+    backgroundColor: '#22c55e',
   },
   pinnedStarBadge: {
     position: 'absolute',
@@ -1533,7 +1568,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     letterSpacing: -0.1,
   },
   sectionCollapsedRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  sectionActivityDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: C.blue },
+  sectionActivityDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#22c55e' },
   sectionMiniAvatars: { flexDirection: 'row', alignItems: 'center' },
   sectionMiniAvatar: { borderRadius: 99 },
   sectionMiniAvatarOverlap: { marginLeft: -5 },
@@ -1597,12 +1632,37 @@ const useStyles = themedStyles(({ C, INK }) => ({
     position: 'absolute',
     top: -1,
     right: -1,
-    width: 9,
-    height: 9,
+    width: 10,
+    height: 10,
     borderWidth: 2,
     borderColor: C.sidebar,
-    borderRadius: 6,
-    backgroundColor: C.blue,
+    borderRadius: 5,
+    backgroundColor: '#22c55e',
+  },
+  unreadCountPill: {
+    position: 'absolute',
+    top: -4,
+    right: -5,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    borderColor: C.sidebar,
+    backgroundColor: '#22c55e',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadCountPillPinned: {
+    top: 0,
+    right: -1,
+  },
+  unreadCountText: {
+    color: '#ffffff',
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    lineHeight: 12,
   },
   threadCopy: { flex: 1, gap: 3 },
   threadTop: { flexDirection: 'row', alignItems: 'baseline', gap: 7 },
@@ -1610,7 +1670,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   threadNameUnread: { fontWeight: '700', color: C.text },
   threadTag: { color: INK.meta, fontSize: 11.5, fontWeight: '400', letterSpacing: -0.1 },
   threadTime: { color: INK.meta, fontSize: 11, fontVariant: ['tabular-nums'] },
-  threadTimeUnread: { color: C.blue, fontWeight: '600' },
+  threadTimeUnread: { color: '#16a34a', fontWeight: '600' },
   threadPreview: { color: INK.quiet, fontSize: 13, lineHeight: 18 },
   threadPreviewUnread: { color: C.text, opacity: 0.82 },
   threadPreviewTyping: { color: C.blue, fontWeight: '500' },

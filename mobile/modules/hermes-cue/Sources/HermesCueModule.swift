@@ -433,7 +433,9 @@ public final class HermesCueModule: Module {
         let domain = rawDomain.isEmpty ? ".cue.im" : rawDomain
         let path = (row["path"] as? String)?.isEmpty == false ? (row["path"] as? String ?? "/") : "/"
         let expiry = (row["expires"] as? Double).flatMap { $0 > Date().timeIntervalSince1970 ? Date(timeIntervalSince1970: $0) : nil } ?? defaultExpiry
-        let props: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: path, .name: name, .value: value, .secure: "TRUE", .expires: expiry]
+        let isSecure = (row["secure"] as? Bool) ?? true
+        var props: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: path, .name: name, .value: value, .expires: expiry]
+        if isSecure { props[.secure] = "TRUE" }
         if let cookie = HTTPCookie(properties: props) {
           cookiesToSet.append(cookie)
           if primaryToken == nil, Self.isCueSessionCookieName(name) { primaryToken = value }
@@ -462,6 +464,42 @@ public final class HermesCueModule: Module {
       }
       self.invalidateCookieCache(storeId: storeId)
       await self.cookieMutationGate.release()
+    }
+
+    AsyncFunction("exportSessionCookies") { (accountId: String) async throws -> [[String: Any]] in
+      let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanId.isEmpty else { throw self.error("Missing Cue account id", code: 400) }
+      var collected: [HTTPCookie] = []
+      if let storeId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId)), UUID(uuidString: storeId) != nil {
+        collected = await self.cookies(storeId: storeId)
+      }
+      if !collected.contains(where: { Self.isCueSessionCookieName($0.name) && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+         let stored = self.loadCookieData(accountId: cleanId),
+         let decoded = HermesKeychainVault.decodeCookies(from: stored) {
+        collected = decoded
+      }
+      let filtered = collected.filter { cookie in
+        let cleanDomain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let domainOk = cleanDomain == "cue.im" || cleanDomain.hasSuffix(".cue.im") || cleanDomain == "manus.im" || cleanDomain.hasSuffix(".manus.im")
+        return domainOk && !cookie.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }
+      guard !filtered.isEmpty else {
+        throw self.error("未找到可导出的 Cue 会话 Cookie，请先登录账号。", code: 404)
+      }
+      return filtered.map { cookie in
+        var row: [String: Any] = [
+          "name": cookie.name,
+          "value": cookie.value,
+          "domain": cookie.domain,
+          "path": cookie.path,
+          "secure": cookie.isSecure,
+          "httpOnly": cookie.isHTTPOnly,
+        ]
+        if let expires = cookie.expiresDate {
+          row["expires"] = expires.timeIntervalSince1970
+        }
+        return row
+      }
     }
 
     AsyncFunction("setProxyConfig") { (config: [String: Any]) async -> Void in

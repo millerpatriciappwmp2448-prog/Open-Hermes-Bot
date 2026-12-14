@@ -37,6 +37,33 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
   private var warmSeq = 0
   private var backgroundObserver: NSObjectProtocol?
   private static let warmTtlSeconds: TimeInterval = 420
+  private static let preferTcpDefaultsKey = "hermes.muse.voice.prefer-tcp.v1"
+  private var userPreferTcp: Bool = UserDefaults.standard.bool(forKey: preferTcpDefaultsKey)
+  private var autoTcpFallbackActive = false
+  private var effectivePreferTcp: Bool { userPreferTcp || autoTcpFallbackActive }
+
+  func currentAccountId() -> String? {
+    guard webView != nil, !activeAccountId.isEmpty else { return nil }
+    return activeAccountId
+  }
+
+  func getPreferTcpTransport() -> Bool {
+    userPreferTcp
+  }
+
+  func setPreferTcpTransport(_ enabled: Bool) {
+    userPreferTcp = enabled
+    UserDefaults.standard.set(enabled, forKey: Self.preferTcpDefaultsKey)
+    invalidateWarmView()
+    webView?.evaluateJavaScript(
+      "window.__hermesMuseVoicePreferTcp = \(effectivePreferTcp ? "true" : "false"); window.__hermesMuseVoiceControl && window.__hermesMuseVoiceControl.setPreferTcp(\(effectivePreferTcp ? "true" : "false"));",
+      completionHandler: nil
+    )
+  }
+
+  func resetAutoTcpFallback() {
+    autoTcpFallbackActive = false
+  }
 
 
 
@@ -62,11 +89,13 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     var trackedAudioContexts = [];
     var desiredMuted = false;
     var desiredSpeaker = true;
+    var preferTcpTransport = Boolean(window.__hermesMuseVoicePreferTcp);
     var autoStartEnabled = (window.__hermesMuseVoiceAutoStart !== false);
     var userHungUp = false;
     var inPageRedialCount = 0;
     var inPageRedialTimer = null;
     var healthyStreakTimer = null;
+    var iceCheckingStallTimer = null;
     var clickStageDone = { call: false, talk: false };
     var lastUserText = '';
     var lastBotText = '';
@@ -680,7 +709,59 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       if (callObserver) { try { callObserver.disconnect(); } catch (_) {} callObserver = null; }
     }
 
+    function isTcpCandidateLine(line) {
+      return /\s+tcp\s+/i.test(String(line || ''));
+    }
+
+    function isUdpCandidateLine(line) {
+      return /\s+udp\s+/i.test(String(line || ''));
+    }
+
+    function sdpHasTcpCandidate(sdp) {
+      return typeof sdp === 'string' && /^a=candidate:.*\s+tcp\s+/im.test(sdp);
+    }
+
+    function filterSdpForTcp(sdp) {
+      if (!sdpHasTcpCandidate(sdp)) return sdp;
+      var lines = sdp.split(/\r\n|\n/);
+      var kept = [];
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (/^a=candidate:/i.test(line) && isUdpCandidateLine(line) && !isTcpCandidateLine(line)) {
+          continue;
+        }
+        kept.push(line);
+      }
+      return kept.join('\r\n');
+    }
+
+    function prioritizeTcpIceServers(rawConfig) {
+      if (!rawConfig || typeof rawConfig !== 'object') return rawConfig;
+      var next = {};
+      var keys = Object.keys(rawConfig);
+      for (var i = 0; i < keys.length; i++) next[keys[i]] = rawConfig[keys[i]];
+      if (!next.bundlePolicy) next.bundlePolicy = 'max-bundle';
+      if (!next.rtcpMuxPolicy) next.rtcpMuxPolicy = 'require';
+      if (preferTcpTransport && Array.isArray(next.iceServers)) {
+        var tcpFirst = [];
+        var others = [];
+        for (var j = 0; j < next.iceServers.length; j++) {
+          var srv = next.iceServers[j];
+          var urls = srv && (Array.isArray(srv.urls) ? srv.urls.join(' ') : String(srv.urls || ''));
+          if (/turns:|transport=tcp/i.test(urls)) tcpFirst.push(srv);
+          else others.push(srv);
+        }
+        next.iceServers = tcpFirst.concat(others);
+      }
+      return next;
+    }
+
+    function clearIceRecoveryTimers() {
+      if (iceCheckingStallTimer) { clearTimeout(iceCheckingStallTimer); iceCheckingStallTimer = null; }
+    }
+
     function markConnectedHealthy() {
+      clearIceRecoveryTimers();
       if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
       if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
       if (inPageRedialTimer) { clearTimeout(inPageRedialTimer); inPageRedialTimer = null; }
@@ -762,11 +843,15 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           }
         }, 2200);
       }
-      // Give Meta's native WebRTC ICE stack 14s to self-recover over mobile/proxy UDP before redialing.
+      // Give Meta's native WebRTC ICE stack 14s to self-recover before switching to ICE-TCP and redialing.
       if (!disconnectGraceTimer) {
         disconnectGraceTimer = setTimeout(function() {
           disconnectGraceTimer = null;
           if (!userHungUp && !pc.__hermesReplaced && !hasOtherLivePeer(pc) && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+            if (!preferTcpTransport) {
+              preferTcpTransport = true;
+              post({ type: 'transport_fallback', mode: 'tcp', reason: reason || 'disconnect_timeout' });
+            }
             if (!triggerInPageRedial(reason)) {
               lastNotifiedConnected = false;
               post({ type: 'state', state: 'ended' });
@@ -780,6 +865,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       if (userHungUp || !isWebRtcConnected || inPageRedialCount >= 4) return false;
       inPageRedialCount += 1;
       lastNotifiedConnected = false;
+      clearIceRecoveryTimers();
       if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
       if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
       if (outboundAudioCheckTimer) { clearTimeout(outboundAudioCheckTimer); outboundAudioCheckTimer = null; }
@@ -858,9 +944,45 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     if (typeof window.RTCPeerConnection === 'function') {
       var OrigPC = window.RTCPeerConnection;
       window.RTCPeerConnection = function() {
-        var pc = new (Function.prototype.bind.apply(OrigPC, [null].concat([].slice.call(arguments))))();
+        var args = [].slice.call(arguments);
+        if (args.length > 0 && args[0] && typeof args[0] === 'object') {
+          args[0] = prioritizeTcpIceServers(args[0]);
+        }
+        var pc = new (Function.prototype.bind.apply(OrigPC, [null].concat(args)))();
+        pc.__hermesSawRemoteTcp = false;
         peerConnections.push(pc);
         try {
+          if (typeof pc.setRemoteDescription === 'function') {
+            var origSetRemote = pc.setRemoteDescription.bind(pc);
+            pc.setRemoteDescription = function(desc) {
+              if (desc && typeof desc.sdp === 'string' && sdpHasTcpCandidate(desc.sdp)) {
+                pc.__hermesSawRemoteTcp = true;
+                if (preferTcpTransport) {
+                  var filteredDesc = { type: desc.type, sdp: filterSdpForTcp(desc.sdp) };
+                  try {
+                    return Promise.resolve(origSetRemote(filteredDesc)).catch(function() {
+                      return origSetRemote(desc);
+                    });
+                  } catch (_) {
+                    return origSetRemote(desc);
+                  }
+                }
+              }
+              return origSetRemote(desc);
+            };
+          }
+          if (typeof pc.addIceCandidate === 'function') {
+            var origAddIce = pc.addIceCandidate.bind(pc);
+            pc.addIceCandidate = function(candidate) {
+              var candStr = candidate && typeof candidate === 'object' ? String(candidate.candidate || '') : '';
+              if (isTcpCandidateLine(candStr)) {
+                pc.__hermesSawRemoteTcp = true;
+              } else if (preferTcpTransport && pc.__hermesSawRemoteTcp && isUdpCandidateLine(candStr) && !isTcpCandidateLine(candStr)) {
+                return Promise.resolve();
+              }
+              return origAddIce(candidate);
+            };
+          }
           if (typeof pc.addTrack === 'function') {
             var origAddTrack = pc.addTrack.bind(pc);
             pc.addTrack = function(track) {
@@ -917,11 +1039,20 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
               scheduleDisconnectHandling(pc, 'connection_disconnected');
             } else if (state === 'failed') {
               if (hasOtherLivePeer(pc)) return;
+              clearIceRecoveryTimers();
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
               if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
-              if (triggerInPageRedial('webrtc_failed')) return;
+              if (!preferTcpTransport) {
+                preferTcpTransport = true;
+                post({ type: 'transport_fallback', mode: 'tcp', reason: 'webrtc_failed' });
+                isWebRtcConnected = true;
+                if (triggerInPageRedial('webrtc_failed')) return;
+                isWebRtcConnected = false;
+              } else if (triggerInPageRedial('webrtc_failed')) {
+                return;
+              }
               lastNotifiedConnected = false;
-              post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC 音频通道受阻，请确认代理已开启 UDP 转发，并放行 facebook.com / fbcdn.net / meta.ai 及 IP-ASN,32934。' });
+              post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC 音频通道受阻，请开启“优先 TCP 穿透”或确认代理已放行 facebook.com / fbcdn.net / meta.ai。' });
             } else if (state === 'closed') {
               if (hasOtherLivePeer(pc)) return;
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
@@ -936,7 +1067,22 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
             var ice = pc.iceConnectionState;
             if (ice === 'checking') {
               if (!isWebRtcConnected) reportStage('joining_rtc');
+              if (iceCheckingStallTimer) { clearTimeout(iceCheckingStallTimer); iceCheckingStallTimer = null; }
+              if (!preferTcpTransport && !isWebRtcConnected) {
+                iceCheckingStallTimer = setTimeout(function() {
+                  iceCheckingStallTimer = null;
+                  if (!userHungUp && !pc.__hermesReplaced && !isWebRtcConnected && pc.iceConnectionState === 'checking' && pc.__hermesSawRemoteTcp) {
+                    preferTcpTransport = true;
+                    post({ type: 'transport_fallback', mode: 'tcp', reason: 'udp_ice_stalled' });
+                    isWebRtcConnected = true;
+                    if (!triggerInPageRedial('udp_ice_stalled_tcp_fallback')) {
+                      isWebRtcConnected = false;
+                    }
+                  }
+                }, 6500);
+              }
             } else if (ice === 'connected' || ice === 'completed') {
+              clearIceRecoveryTimers();
               isWebRtcConnected = true;
               if (!connectedAtMs) connectedAtMs = Date.now();
               markConnectedHealthy();
@@ -950,15 +1096,37 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
               ensureWebMicUnmuted();
               applySpeakerToAudio();
               notifyConnectedOnce(pc);
+              if (typeof pc.getStats === 'function') {
+                pc.getStats().then(function(stats) {
+                  stats.forEach(function(report) {
+                    if (report && report.type === 'candidate-pair' && (report.nominated || report.state === 'succeeded')) {
+                      post({
+                        type: 'transport_info',
+                        state: String(report.state || ''),
+                        rttMs: typeof report.currentRoundTripTime === 'number' ? Math.round(report.currentRoundTripTime * 1000) : 0,
+                      });
+                    }
+                  });
+                }).catch(function() {});
+              }
             } else if (ice === 'disconnected') {
               scheduleDisconnectHandling(pc, 'ice_disconnected');
             } else if (ice === 'failed') {
               if (hasOtherLivePeer(pc)) return;
+              clearIceRecoveryTimers();
               if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
               if (reconnectBannerTimer) { clearTimeout(reconnectBannerTimer); reconnectBannerTimer = null; }
-              if (triggerInPageRedial('ice_failed')) return;
+              if (!preferTcpTransport) {
+                preferTcpTransport = true;
+                post({ type: 'transport_fallback', mode: 'tcp', reason: 'ice_failed' });
+                isWebRtcConnected = true;
+                if (triggerInPageRedial('ice_failed')) return;
+                isWebRtcConnected = false;
+              } else if (triggerInPageRedial('ice_failed')) {
+                return;
+              }
               lastNotifiedConnected = false;
-              post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC ICE 握手失败，请确认代理支持 UDP 转发并放行 facebook.com / fbcdn.net / meta.ai 及 IP-ASN,32934。' });
+              post({ type: 'error', code: 'webrtc_failed', message: 'Muse WebRTC ICE 握手失败，请开启“优先 TCP 穿透”或确认代理支持 UDP 并放行 facebook.com / fbcdn.net / meta.ai。' });
             }
           });
         } catch (_) {}
@@ -1194,9 +1362,13 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         desiredSpeaker = !!enabled;
         applySpeakerToAudio();
       },
+      setPreferTcp: function(enabled) {
+        preferTcpTransport = !!enabled;
+      },
       hangUp: function() {
         userHungUp = true;
         clearCallDiscovery();
+        clearIceRecoveryTimers();
         try { if (audioKeepAliveTimer) { clearInterval(audioKeepAliveTimer); audioKeepAliveTimer = null; } } catch (_) {}
         try { if (captionObserverTimer) { clearInterval(captionObserverTimer); captionObserverTimer = null; } } catch (_) {}
         try { if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; } } catch (_) {}
@@ -1324,8 +1496,9 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       name: "hermesMuseVoice"
     )
     let autoStartLiteral = autoStart ? "true" : "false"
+    let preferTcpLiteral = effectivePreferTcp ? "true" : "false"
     configuration.userContentController.addUserScript(
-      WKUserScript(source: "window.__hermesMuseVoiceAutoStart = \(autoStartLiteral);", injectionTime: .atDocumentStart, forMainFrameOnly: true)
+      WKUserScript(source: "window.__hermesMuseVoiceAutoStart = \(autoStartLiteral); window.__hermesMuseVoicePreferTcp = \(preferTcpLiteral);", injectionTime: .atDocumentStart, forMainFrameOnly: true)
     )
     configuration.userContentController.addUserScript(
       WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
@@ -1631,6 +1804,17 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           }
         }
       }
+      return
+    }
+    if type == "transport_fallback" {
+      if (dict["mode"] as? String) == "tcp" {
+        autoTcpFallbackActive = true
+        lastStage = "reconnecting"
+        emit(["type": "state", "state": "connecting", "stage": "reconnecting"])
+      }
+      return
+    }
+    if type == "transport_info" {
       return
     }
     if type == "error" {

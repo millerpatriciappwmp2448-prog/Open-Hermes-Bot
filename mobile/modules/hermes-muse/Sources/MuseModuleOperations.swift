@@ -1128,6 +1128,192 @@ extension HermesMuseModule {
     let payload: [String: Any] = ["retry_count": retryCount, "vm_id": vmId, "vmId": vmId]
     _ = try? await http(accountId: accountId, path: "/api/hatch/vm/wake", method: "POST", body: Self.jsonString(payload), timeoutInterval: 4)
   }
+
+  func enforceWarmPool(protecting accountId: String? = nil) async {
+    var protectedIds = Set<String>()
+    if let clean = accountId?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty {
+      protectedIds.insert(clean)
+    }
+    if let voiceAccountId = await MainActor.run(body: { MuseOfficialVoiceEngine.shared.currentAccountId() }), !voiceAccountId.isEmpty {
+      protectedIds.insert(voiceAccountId)
+    }
+    let evicted = await gatewayPool.evictExcessIdleGateways(protecting: protectedIds)
+    for evictedId in evicted {
+      await subscriptionRegistry.removeAll(forAccount: evictedId)
+    }
+  }
+
+  func diagnoseAccount(accountId: String) async -> [String: Any] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else {
+      return [
+        "ok": false,
+        "overallStatus": "auth_expired",
+        "cookieStatus": "missing",
+        "vmStatus": "unknown",
+        "gatewayOk": false,
+        "isWarm": false,
+        "errorMessage": "Missing Muse account id",
+      ]
+    }
+    guard let savedCookie = await accountCookieHeader(accountId: cleanId, host: "muse.ai", path: "/"), !savedCookie.isEmpty else {
+      return [
+        "ok": false,
+        "overallStatus": "auth_expired",
+        "cookieStatus": "missing",
+        "vmStatus": "unknown",
+        "gatewayOk": false,
+        "isWarm": false,
+        "errorMessage": "未找到已保存的 Muse 登录 Cookie",
+      ]
+    }
+
+    let authStart = Date()
+    var authHttpStatus = 0
+    var authLatencyMs = 0
+    var cookieStatus = "valid"
+    do {
+      let authRes = try await http(accountId: cleanId, path: "/api/auth/check", method: "POST", body: "{}", timeoutInterval: 10)
+      authLatencyMs = max(1, Int(Date().timeIntervalSince(authStart) * 1000))
+      authHttpStatus = authRes["status"] as? Int ?? 0
+      let authBody = authRes["body"] as? String ?? "{}"
+      let authObj = (try? json(authBody)) ?? [:]
+      if authHttpStatus == 401 || authHttpStatus == 403 || authObj["ok"] as? Bool == false || authObj["authenticated"] as? Bool == false {
+        cookieStatus = "expired"
+        return [
+          "ok": false,
+          "overallStatus": "auth_expired",
+          "cookieStatus": cookieStatus,
+          "authHttpStatus": authHttpStatus,
+          "authLatencyMs": authLatencyMs,
+          "vmStatus": "unknown",
+          "gatewayOk": false,
+          "isWarm": false,
+          "errorMessage": "Muse Cookie 已失效（HTTP \(authHttpStatus)），请重新登录或导入新 Cookie。",
+        ]
+      }
+      if authHttpStatus < 200 || authHttpStatus >= 300 {
+        cookieStatus = "error"
+      }
+    } catch {
+      authLatencyMs = max(1, Int(Date().timeIntervalSince(authStart) * 1000))
+      return [
+        "ok": false,
+        "overallStatus": "network_error",
+        "cookieStatus": "network_error",
+        "authLatencyMs": authLatencyMs,
+        "vmStatus": "unknown",
+        "gatewayOk": false,
+        "isWarm": false,
+        "errorMessage": error.localizedDescription,
+      ]
+    }
+
+    var vmStatus = "unknown"
+    var discoveredVmId = cachedGatewayTicket(for: cleanId)?.vmId ?? cachedKnownVm(for: cleanId)?.vmId ?? ""
+    let sessionStart = Date()
+    var sessionLatencyMs = 0
+    if let sessRes = try? await http(accountId: cleanId, path: "/api/session?vm_state=live", method: "GET", body: nil, timeoutInterval: 10) {
+      sessionLatencyMs = max(1, Int(Date().timeIntervalSince(sessionStart) * 1000))
+      let sessCode = sessRes["status"] as? Int ?? 0
+      if sessCode >= 200 && sessCode < 300,
+         let sessRoot = try? json(sessRes["body"] as? String ?? "{}") {
+        let dicts = [
+          sessRoot["vmSession"] as? [String: Any],
+          sessRoot["vm_session"] as? [String: Any],
+          sessRoot["session"] as? [String: Any],
+          sessRoot["vm"] as? [String: Any],
+          (sessRoot["data"] as? [String: Any])?["vmSession"] as? [String: Any],
+          (sessRoot["data"] as? [String: Any])?["vm_session"] as? [String: Any],
+          sessRoot["data"] as? [String: Any],
+          sessRoot,
+        ].compactMap { $0 }
+        let rawStatus = dicts.lazy.compactMap { ($0["status"] as? String ?? $0["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.first(where: { !$0.isEmpty }) ?? ""
+        if !rawStatus.isEmpty { vmStatus = rawStatus }
+        let parsedVmId = dicts.lazy.compactMap { ($0["vmId"] as? String ?? $0["vm_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty })
+        if let parsedVmId { discoveredVmId = parsedVmId }
+      }
+    }
+
+    let gwStart = Date()
+    var gatewayOk = false
+    var gatewayLatencyMs = 0
+    var gatewayError = ""
+    do {
+      let pingRes = try await gateway(accountId: cleanId, path: "/api/ping", method: "POST", body: "{\"presence\":\"visible\"}", requestId: nil, timeoutSeconds: 10)
+      gatewayLatencyMs = max(1, Int(Date().timeIntervalSince(gwStart) * 1000))
+      let pingStatus = pingRes["status"] as? Int ?? 0
+      gatewayOk = pingStatus >= 200 && pingStatus < 300
+      if !gatewayOk {
+        gatewayError = "HTTP \(pingStatus)"
+      }
+    } catch {
+      gatewayLatencyMs = max(1, Int(Date().timeIntervalSince(gwStart) * 1000))
+      gatewayError = error.localizedDescription
+    }
+
+    let warmIds = await gatewayPool.warmAccountIds()
+    let isWarm = warmIds.contains(cleanId)
+    let overallStatus: String
+    if gatewayOk {
+      overallStatus = "healthy"
+    } else if vmStatus == "waking" || vmStatus == "none" || vmStatus == "unavailable" || vmStatus == "sleeping" {
+      overallStatus = "vm_sleeping"
+    } else {
+      overallStatus = "degraded"
+    }
+    var out: [String: Any] = [
+      "ok": gatewayOk,
+      "overallStatus": overallStatus,
+      "cookieStatus": cookieStatus,
+      "authHttpStatus": authHttpStatus,
+      "authLatencyMs": authLatencyMs,
+      "sessionLatencyMs": sessionLatencyMs,
+      "vmStatus": vmStatus,
+      "gatewayOk": gatewayOk,
+      "gatewayLatencyMs": gatewayLatencyMs,
+      "isWarm": isWarm,
+    ]
+    if !discoveredVmId.isEmpty { out["vmId"] = discoveredVmId }
+    if !gatewayError.isEmpty { out["errorMessage"] = gatewayError }
+    return out
+  }
+
+  func exportCookiesForAccount(_ accountId: String) async throws -> [[String: Any]] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { throw error("Missing Muse account id", 400) }
+    var collected: [HTTPCookie] = []
+    if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(cleanId)), UUID(uuidString: storeId) != nil {
+      collected = await cookies(storeId: storeId)
+    }
+    if !Self.hasValidSessionCookie(collected),
+       let stored = loadCookieData(cleanId),
+       let decoded = HermesKeychainVault.decodeCookies(from: stored) {
+      collected = decoded
+    }
+    let filtered = collected.filter { cookie in
+      let cleanDomain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+      return (cleanDomain == "muse.ai" || cleanDomain.hasSuffix(".muse.ai"))
+        && !cookie.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    guard !filtered.isEmpty else {
+      throw error("未找到可导出的 Muse 会话 Cookie，请先登录账号。", 404)
+    }
+    return filtered.map { cookie in
+      var row: [String: Any] = [
+        "name": cookie.name,
+        "value": cookie.value,
+        "domain": cookie.domain,
+        "path": cookie.path,
+        "secure": cookie.isSecure,
+        "httpOnly": cookie.isHTTPOnly,
+      ]
+      if let expires = cookie.expiresDate {
+        row["expires"] = expires.timeIntervalSince1970
+      }
+      return row
+    }
+  }
   func resolveTicket(
     accountId: String,
     forceRefresh: Bool,

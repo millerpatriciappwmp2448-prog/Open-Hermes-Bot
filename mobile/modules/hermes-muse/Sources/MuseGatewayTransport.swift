@@ -239,11 +239,39 @@ actor MuseAsyncGate {
 }
 
 actor MuseGatewayPool {
+  private static let warmCapDefaultsKey = "hermes.muse.warm-pool-cap.v1"
   private var gateways: [String: MusePersistentGateway] = [:]
+  private var lastUsedAt: [String: Date] = [:]
   private var lastUsedAccountId: String?
+  private var maxWarmAccounts: Int
+
+  init() {
+    let saved = UserDefaults.standard.integer(forKey: Self.warmCapDefaultsKey)
+    self.maxWarmAccounts = saved > 0 ? min(6, max(1, saved)) : 2
+  }
+
+  func setMaxWarmAccounts(_ limit: Int) -> Int {
+    let clamped = min(6, max(1, limit))
+    maxWarmAccounts = clamped
+    UserDefaults.standard.set(clamped, forKey: Self.warmCapDefaultsKey)
+    return clamped
+  }
+
+  func warmCap() -> Int {
+    maxWarmAccounts
+  }
+
+  func warmAccountIds() async -> [String] {
+    var warm: [(id: String, usedAt: Date)] = []
+    for (id, gw) in gateways where await gw.isWarm() {
+      warm.append((id, lastUsedAt[id] ?? .distantPast))
+    }
+    return warm.sorted { $0.usedAt > $1.usedAt }.map(\.id)
+  }
 
   func gateway(for accountId: String) -> MusePersistentGateway {
     lastUsedAccountId = accountId
+    lastUsedAt[accountId] = Date()
     if let existing = gateways[accountId] { return existing }
     let created = MusePersistentGateway()
     gateways[accountId] = created
@@ -254,6 +282,7 @@ actor MuseGatewayPool {
     if lastUsedAccountId == accountId {
       lastUsedAccountId = nil
     }
+    lastUsedAt.removeValue(forKey: accountId)
     if let gw = gateways.removeValue(forKey: accountId) {
       await gw.disconnect(reason: "reset")
     }
@@ -261,6 +290,7 @@ actor MuseGatewayPool {
 
   func resetAll() async {
     lastUsedAccountId = nil
+    lastUsedAt.removeAll()
     let all = Array(gateways.values)
     gateways.removeAll()
     for gw in all {
@@ -268,7 +298,43 @@ actor MuseGatewayPool {
     }
   }
 
+  func evictExcessIdleGateways(protecting protectedIds: Set<String> = []) async -> [String] {
+    var warmIds: [String] = []
+    for (id, gw) in gateways where await gw.isWarm() {
+      warmIds.append(id)
+    }
+    guard warmIds.count > maxWarmAccounts else { return [] }
+    let evictable = warmIds
+      .filter { !protectedIds.contains($0) && $0 != lastUsedAccountId }
+      .sorted { (lastUsedAt[$0] ?? .distantPast) < (lastUsedAt[$1] ?? .distantPast) }
+    var remainingWarm = warmIds.count
+    var evicted: [String] = []
+    for id in evictable {
+      guard remainingWarm > maxWarmAccounts else { break }
+      guard let gw = gateways[id] else { continue }
+      if await gw.hasInFlightActivity() { continue }
+      gateways.removeValue(forKey: id)
+      lastUsedAt.removeValue(forKey: id)
+      await gw.disconnect(reason: "pool-hibernate")
+      evicted.append(id)
+      remainingWarm -= 1
+    }
+    if remainingWarm > maxWarmAccounts, let tailId = lastUsedAccountId, !protectedIds.contains(tailId), let gw = gateways[tailId], !(await gw.hasInFlightActivity()) {
+      gateways.removeValue(forKey: tailId)
+      lastUsedAt.removeValue(forKey: tailId)
+      lastUsedAccountId = nil
+      await gw.disconnect(reason: "pool-hibernate")
+      evicted.append(tailId)
+    }
+    return evicted
+  }
+
   func probeAllOnForeground() async {
+    await probeAllOnForeground(protectedIds: [])
+  }
+
+  func probeAllOnForeground(protectedIds: Set<String>) async {
+    _ = await evictExcessIdleGateways(protecting: protectedIds)
     var ordered: [MusePersistentGateway] = []
     if let priorityId = lastUsedAccountId, let priorityGw = gateways[priorityId] {
       ordered.append(priorityGw)
@@ -347,6 +413,7 @@ actor MusePersistentGateway {
   private var sendCipher: MuseCipher?
   private var recvCipher: MuseCipher?
   private var activeVmId: String?
+  private var lastAttemptedVmId: String?
   private var nextStreamId: UInt64 = 1
   private var streams: [UInt64: PendingStream] = [:]
   private var subscriptionStreams: [String: UInt64] = [:]
@@ -374,6 +441,14 @@ actor MusePersistentGateway {
 
   private func setConnectStage(_ stage: String) {
     connectStage = stage
+  }
+
+  func isWarm() -> Bool {
+    socket != nil && sendCipher != nil && recvCipher != nil
+  }
+
+  func hasInFlightActivity() -> Bool {
+    streams.values.contains { !$0.isSubscription || $0.isBidirectional }
   }
 
   func isSocketAlive() -> Bool {
@@ -521,6 +596,7 @@ actor MusePersistentGateway {
   ) async throws {
     connectStage = "唤醒并申请云端 VM"
     let ticket = try await fetchTicket(forceRefresh)
+    self.lastAttemptedVmId = ticket.vmId
     var queryPairs = [
       "vm_id=\(Self.encodeQueryValue(ticket.vmId))",
       "auth_token=\(Self.encodeQueryValue(ticket.authToken))",
@@ -1214,9 +1290,12 @@ actor MusePersistentGateway {
       if Task.isCancelled || nsError.code == 412 || ((nsError.code == 401 || nsError.code == 403) && !handshakeRejected) {
         throw error
       }
-      if !handshakeRejected {
-        await onWake(activeVmId)
-        try? await Task.sleep(nanoseconds: 800_000_000)
+      let wakeVmId = activeVmId ?? lastAttemptedVmId
+      let shouldWakeFirst = !handshakeRejected || nsError.code == 502 || nsError.code == 503 || nsError.code == 504
+      if shouldWakeFirst {
+        connectStage = "唤醒云端 VM"
+        await onWake(wakeVmId)
+        try? await Task.sleep(nanoseconds: 900_000_000)
       }
       try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: true, fetchTicket: fetchTicket)
     }

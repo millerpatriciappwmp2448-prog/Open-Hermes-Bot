@@ -20,7 +20,15 @@ type CueNativeEvents = {
   onCueOfficialVoiceEvent: (event: CueOfficialVoiceEvent) => void;
 };
 
-type CueCookieEntry = { name: string; value: string; domain?: string; path?: string };
+type CueCookieEntry = {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  expires?: number;
+  secure?: boolean;
+  httpOnly?: boolean;
+};
 type NativeProxyPayload = { enabled: boolean; scheme: string; host: string; port: number; username?: string; password?: string };
 
 export type CueUploadedAttachment = {
@@ -114,6 +122,7 @@ type CueNativeModule = {
   hasAuthCookie(storeId: string): Promise<boolean>;
   startSystemBrowserLogin(storeId: string, preferEphemeral: boolean): Promise<{ ok: boolean }>;
   importSessionCookies(storeId: string, entries: CueCookieEntry[]): Promise<void>;
+  exportSessionCookies?: (accountId: string) => Promise<CueCookieEntry[]>;
   setProxyConfig(config: NativeProxyPayload): Promise<void>;
   currentRequest(path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   stagedRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
@@ -145,6 +154,7 @@ const nativeModule: CueNativeModule = Platform.OS === 'ios' ? requireNativeModul
   hasAuthCookie: async () => false,
   startSystemBrowserLogin: unavailable as CueNativeModule['startSystemBrowserLogin'],
   importSessionCookies: unavailable as CueNativeModule['importSessionCookies'],
+  exportSessionCookies: async () => [],
   setProxyConfig: async () => undefined,
   currentRequest: unavailable as CueNativeModule['currentRequest'],
   stagedRequest: unavailable as CueNativeModule['stagedRequest'],
@@ -179,6 +189,7 @@ export const cueNative = {
   hasAuthCookie: nativeModule.hasAuthCookie,
   startSystemBrowserLogin: nativeModule.startSystemBrowserLogin,
   importSessionCookies: nativeModule.importSessionCookies,
+  exportSessionCookies: nativeModule.exportSessionCookies,
   setProxyConfig: nativeModule.setProxyConfig,
   currentRequest: nativeModule.currentRequest,
   stagedRequest: nativeModule.stagedRequest,

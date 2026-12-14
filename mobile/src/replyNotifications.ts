@@ -17,7 +17,7 @@ export type ReplyNotice = {
   avatar?: ReplyNoticeAvatar;
 };
 export type ReplyNotification = ReplyNotice & { kind: 'hermes-reply' };
-type NoticeState = { enabled: boolean; foreground: boolean; viewingThread: string | null };
+type NoticeState = { eligible?: boolean; enabled: boolean; foreground: boolean; viewingThread: string | null };
 
 export function formatReplyNotificationPreview(
   raw?: string,
@@ -57,12 +57,12 @@ export function createReplyNotifier(device: {
   state(notice: ReplyNotice): NoticeState;
   allowed(): Promise<boolean>;
   present(notice: ReplyNotification): Promise<unknown>;
+  onUnread?: (notice: ReplyNotice) => void;
 }) {
   const handled = new Set<string>();
-  const skip = (notice: ReplyNotice) => {
-    const state = device.state(notice);
+  const skip = (notice: ReplyNotice, state = device.state(notice)) => {
     if (!state.enabled) return 'muted' as const;
-    if (state.foreground && state.viewingThread === notice.threadId) return 'viewing' as const;
+    if (state.foreground) return state.viewingThread === notice.threadId ? ('viewing' as const) : ('foreground' as const);
     return null;
   };
   return {
@@ -74,7 +74,11 @@ export function createReplyNotifier(device: {
       handled.add(key);
       if (handled.size > 512) handled.delete(handled.values().next().value!);
       try {
-        const reason = skip(notice);
+        const state = device.state(notice);
+        if ((state.eligible ?? state.enabled) && !(state.foreground && state.viewingThread === notice.threadId)) {
+          device.onUnread?.(notice);
+        }
+        const reason = skip(notice, state);
         if (reason) return reason;
         if (!await device.allowed()) return 'denied' as const;
         const changed = skip(notice);

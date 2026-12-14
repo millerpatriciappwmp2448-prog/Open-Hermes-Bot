@@ -225,7 +225,7 @@ export function tokenizeInline(text: string, mentionNames: readonly string[]): I
     '`([^`\\n]+)`',
     '\\\\\\((.+?)\\\\\\)',
     '\\$(?!\\s)(?=[^$\\n]*[a-zA-Z\\\\=+\\-*/^_])([^$\\n]+?)(?<!\\s)\\$',
-    '\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)',
+    '\\[([^\\]\\n]+)\\]\\(((?:https?:\\/\\/|api-key:|oauth:|password:|connector:|connector_scope:|hatch:\\/\\/|\\/)[^\\s)]+)\\)',
     '\\*\\*([^\\n*]+?)\\*\\*',
     '__([^\\n_]+?)__',
     '~~([^\\n~]+?)~~',
@@ -319,7 +319,7 @@ function CodeBlock({
           </Text>
         </Pressable>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.codeScroll}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.hScroll} contentContainerStyle={styles.codeScroll}>
         <Text selectable style={styles.codeText}>
           {content}
         </Text>
@@ -372,7 +372,7 @@ function MathBlock({
           </Text>
         </Pressable>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mathScroll}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.hScroll} contentContainerStyle={styles.mathScroll}>
         {layout.kind === 'fraction' ? (
           <View style={styles.mathRow}>
             {layout.prefix ? <Text selectable style={[styles.mathFormula, mine && styles.mathFormulaMine]}>{layout.prefix}</Text> : null}
@@ -400,6 +400,7 @@ type MarkdownMessageProps = {
   failed?: boolean;
   baseStyle: object;
   onPreviewImage?: (url: string, alt?: string) => void;
+  onOpenLink?: (url: string, label: string) => void;
   hideLocalMediaMarkdown?: boolean;
 };
 
@@ -419,6 +420,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   failed = false,
   baseStyle,
   onPreviewImage,
+  onOpenLink,
   hideLocalMediaMarkdown = false,
 }: MarkdownMessageProps) {
   const { styles, themeName } = useStyles();
@@ -432,7 +434,11 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   );
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
 
-  function openUrl(url: string) {
+  function openUrl(url: string, label: string) {
+    if (onOpenLink) {
+      onOpenLink(url, label);
+      return;
+    }
     if (!/^https?:\/\//i.test(url)) return;
     void Linking?.openURL?.(url)?.catch?.(() => undefined);
   }
@@ -474,7 +480,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
               <Text
                 key={idx}
                 style={[styles.link, mine && styles.linkMine]}
-                onPress={() => openUrl(token.url)}
+                onPress={() => openUrl(token.url, token.label)}
               >
                 {token.label}
               </Text>
@@ -606,6 +612,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   && prev.failed === next.failed
   && prev.baseStyle === next.baseStyle
   && prev.onPreviewImage === next.onPreviewImage
+  && prev.onOpenLink === next.onOpenLink
   && prev.hideLocalMediaMarkdown === next.hideLocalMediaMarkdown
   && sameMarkdownUsers(prev.users, next.users)
 ));
@@ -614,7 +621,8 @@ const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 const MATH_FONT = Platform.select({ ios: 'Georgia', default: 'serif' });
 
 const useStyles = themedStyles(({ C, INK }) => ({
-  root: { gap: 8, maxWidth: '100%' },
+  root: { gap: 8, maxWidth: '100%', flexShrink: 1 },
+  hScroll: { flexGrow: 0, flexShrink: 0 },
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
   strike: { textDecorationLine: 'line-through', opacity: 0.7 },
@@ -746,9 +754,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
   quoteText: { fontSize: 13.5, lineHeight: 19, opacity: 0.88 },
 
   list: { gap: 4 },
-  listRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
+  listRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, maxWidth: '100%' },
   listMarker: { minWidth: 16, fontWeight: '600', opacity: 0.72 },
-  listCopy: { flex: 1 },
+  listCopy: { flexShrink: 1, minWidth: 0 },
 
   codeBlock: {
     borderRadius: 12,
@@ -803,6 +811,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
   codeTextMine: { color: C.bg },
 
   tableWrap: {
+    flexGrow: 0,
+    flexShrink: 0,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: C.line,
