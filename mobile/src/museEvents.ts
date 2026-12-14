@@ -23,6 +23,25 @@ export function museActivityBusy(code: string, explicitBusy?: unknown): boolean 
   return !['idle', 'online', 'completed', 'complete', 'finished', 'done', 'ready'].includes(normalized);
 }
 
+/** Detect pre-tool commentary assistant messages that precede the real final reply. */
+export function isMuseCommentaryEvent(value: Record<string, any>): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const payload = nestedObject(value.payload);
+  const message = nestedObject(value.message || payload.message);
+  for (const holder of [value, payload, message]) {
+    const meta = nestedObject(holder.metadata);
+    if (
+      meta.public_commentary ||
+      meta.publicCommentary ||
+      String(meta.message_kind || meta.messageKind || '').trim().toLowerCase() === 'commentary' ||
+      String(meta.recipient || '').trim().toLowerCase() === 'commentary'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function museTurnCanSettle(activityCode: string, completedMessages: number, hasIncompleteMessage: boolean): boolean {
   return completedMessages > 0 && !hasIncompleteMessage && !museActivityBusy(activityCode);
 }
@@ -605,7 +624,12 @@ function collectMusePresentations(
     rowKind === 'image_options' ||
     rowKind === 'external_link' ||
     rowKind === 'text_with_button' ||
-    (row.data && typeof row.data === 'object' && ((row.data as any).images || (row.data as any).action || (row.data as any).options))
+    rowKind === 'file' ||
+    rowKind === 'slides' ||
+    rowKind === 'letter' ||
+    rowKind === 'audio' ||
+    rowKind === 'image' ||
+    (row.data && typeof row.data === 'object' && ((row.data as any).images || (row.data as any).action || (row.data as any).options || (row.data as any).file || (row.data as any).deck || (row.data as any).audio))
   ) {
     candidates.push(row);
   }
@@ -617,7 +641,7 @@ function collectMusePresentations(
     const w = item as Record<string, any>;
     const kind = String(w.kind || w.type || '').trim();
     const data = nestedObject(w.data || w);
-    const hasPayload = Boolean(kind || data.action || data.options || data.images || data.url || data.title);
+    const hasPayload = Boolean(kind || data.action || data.options || data.images || data.file || data.deck || data.audio || data.url || data.title);
     if (!hasPayload) continue;
     const rawId = String(w.widgetId || w.widget_id || w.presentationId || w.presentation_id || w.id || '').trim();
     const actionUrl = String(nestedObject(data.action).url || data.url || '').trim();
@@ -634,6 +658,10 @@ const AUDIO_NAME_RE = /\.(mp3|m4a|wav|ogg|flac|aac|opus)$/i;
 const ARTIFACT_NAME_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|md|markdown|json|svg)$/i;
 const ARTIFACT_PART_TYPES = new Set(['image', 'audio', 'voice', 'voice_note', 'podcast', 'media', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
 const MUSE_LOCAL_MEDIA_RE = /^(?:sandbox:\/\/|\/?(?:workspace|home|tmp|Users)\/|\/(?:fs|media)\/raw\/|\/api\/session\/fileserver-read\?)/i;
+
+function normalizeMuseSandboxPath(raw: string): string {
+  return String(raw || '').trim().replace(/^sandbox:\/\//i, '').replace(/^\/+/, '');
+}
 
 function inferArtifactKind(rawType: string, name: string, mimeType?: string): MessageArtifact['kind'] {
   const cleanMime = String(mimeType || '').toLowerCase();
@@ -921,6 +949,116 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         ...(customInputPlaceholder ? { customInputPlaceholder } : {}),
         ...(completed ? { completed } : {}),
       });
+      continue;
+    }
+
+    if (kind === 'file' || kind === 'slides') {
+      const fileObj = nestedObject(kind === 'slides' ? (data.deck || data.file || data) : (data.file || data));
+      if (!fileObj.missing) {
+        const rawPath = String(fileObj.path || fileObj.file_path || fileObj.filePath || '').trim();
+        const rawUrl = String(fileObj.url || data.url || '').trim();
+        const path = normalizeMuseSandboxPath(rawPath) || (MUSE_LOCAL_MEDIA_RE.test(rawUrl) ? normalizeMuseSandboxPath(rawUrl) : '');
+        const url = rawUrl && !path ? rawUrl : '';
+        if (path || url) {
+          const mimeType = String(fileObj.mime || fileObj.mime_type || fileObj.mimeType || '').trim() || undefined;
+          const sizeBytes = Number(fileObj.byte_len ?? fileObj.byteLen ?? fileObj.size_bytes ?? fileObj.size);
+          const label = String(
+            fileObj.label || fileObj.title || fileObj.filename || fileObj.name ||
+            data.title || data.label || path.split('?')[0].split('/').pop() || '文档',
+          ).trim();
+          const artKind = kind === 'slides' ? 'artifact' : inferArtifactKind('artifact', path || label, mimeType);
+          if (!seenWidgetIds.has(widgetId)) {
+            seenWidgetIds.add(widgetId);
+            found.push({
+              id: `${kind}:${widgetId}`,
+              name: label,
+              ...(path ? { path } : {}),
+              ...(url ? { url } : {}),
+              kind: artKind,
+              ...(mimeType ? { mimeType } : {}),
+              ...(Number.isFinite(sizeBytes) && sizeBytes > 0 ? { sizeBytes } : {}),
+              widgetId,
+              ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (kind === 'letter') {
+      const title = String(data.title || data.label || w.display_text || '简报').trim();
+      const preview = String(data.body_preview || data.bodyPreview || data.subtitle || '').trim() || undefined;
+      const contentObj = nestedObject(data.content);
+      const contentData = nestedObject(contentObj.data);
+      const path = normalizeMuseSandboxPath(String(contentData.path || data.path || '').trim());
+      if ((title || path || preview) && !seenWidgetIds.has(widgetId)) {
+        seenWidgetIds.add(widgetId);
+        found.push({
+          id: `letter:${widgetId}`,
+          name: title,
+          ...(path ? { path } : {}),
+          ...(preview ? { subtitle: preview } : {}),
+          kind: 'artifact',
+          widgetId,
+          ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (kind === 'audio') {
+      const audioObj = nestedObject(data.audio || data);
+      if (!audioObj.missing) {
+        const rawPath = String(audioObj.path || '').trim();
+        const rawUrl = String(audioObj.url || data.url || '').trim();
+        const path = normalizeMuseSandboxPath(rawPath) || (MUSE_LOCAL_MEDIA_RE.test(rawUrl) ? normalizeMuseSandboxPath(rawUrl) : '');
+        const url = rawUrl && !path ? rawUrl : '';
+        if (path || url) {
+          const label = String(audioObj.label || path.split('?')[0].split('/').pop() || '语音消息').trim();
+          const durationMs = Number(audioObj.duration_ms ?? audioObj.durationMs);
+          if (!seenWidgetIds.has(widgetId)) {
+            seenWidgetIds.add(widgetId);
+            found.push({
+              id: `audio:${widgetId}`,
+              name: label,
+              ...(path ? { path } : {}),
+              ...(url ? { url } : {}),
+              kind: 'audio',
+              ...(Number.isFinite(durationMs) && durationMs > 0 ? { durationSec: durationMs / 1000 } : {}),
+              isVoiceNote: true,
+              widgetId,
+              ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (kind === 'image') {
+      const imgs = Array.isArray(data.images) ? data.images : (data.image ? [data.image] : [data]);
+      if (!seenWidgetIds.has(widgetId)) {
+        seenWidgetIds.add(widgetId);
+        imgs.forEach((img: any, imgIdx: number) => {
+          if (!img || typeof img !== 'object' || img.missing) return;
+          const rawImgPath = String(img.path || img.filePath || img.file_path || '').trim();
+          const rawImgUrl = String(img.url || img.image_url || img.imageUrl || '').trim();
+          const path = normalizeMuseSandboxPath(rawImgPath) || (MUSE_LOCAL_MEDIA_RE.test(rawImgUrl) ? normalizeMuseSandboxPath(rawImgUrl) : '');
+          const url = rawImgUrl && !path ? rawImgUrl : '';
+          if (!path && !url) return;
+          const label = String(img.label || img.title || (path || url).split('?')[0].split('/').pop() || `image-${imgIdx + 1}.png`).trim();
+          found.push({
+            id: `image:${widgetId}:${imgIdx}`,
+            name: label,
+            ...(path ? { path } : {}),
+            ...(url ? { url } : {}),
+            kind: 'image',
+            widgetId,
+            ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+          });
+        });
+      }
       continue;
     }
 

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
-import { decideMuseApproval, type MuseApprovalDecisionOption, type MuseApprovalPrompt } from '../museNative';
+import type { MuseYoloAuditEntry } from '../museApprovalPolicy';
+import { decideMuseApproval, fetchMuseDocumentPreview, isMuseTextPreviewableFile, type MuseApprovalDecisionOption, type MuseApprovalPrompt } from '../museNative';
 import { themedStyles } from '../theme';
 import { CheckIcon, ChevronDownIcon, ShieldIcon } from './Icons';
 
@@ -343,6 +344,263 @@ export function MuseInlineOptionsCard({
   );
 }
 
+type PreviewLine = {
+  kind: 'h1' | 'h2' | 'bullet' | 'body';
+  text: string;
+};
+
+function stripInlineMarkdown(raw: string): string {
+  return raw
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .trim();
+}
+
+function parsePreviewLines(raw: string): PreviewLine[] {
+  const lines: PreviewLine[] = [];
+  for (const row of raw.slice(0, 1200).split(/\r?\n/)) {
+    const trimmed = row.trim();
+    if (!trimmed || trimmed === '---' || trimmed === '***') continue;
+    if (/^```/.test(trimmed)) continue;
+    if (/^#\s+/.test(trimmed)) {
+      const text = stripInlineMarkdown(trimmed.replace(/^#\s+/, ''));
+      if (text) lines.push({ kind: 'h1', text });
+    } else if (/^#{2,6}\s+/.test(trimmed)) {
+      const text = stripInlineMarkdown(trimmed.replace(/^#{2,6}\s+/, ''));
+      if (text) lines.push({ kind: 'h2', text });
+    } else if (/^[-*•]\s+/.test(trimmed)) {
+      const text = stripInlineMarkdown(trimmed.replace(/^[-*•]\s+/, ''));
+      if (text) lines.push({ kind: 'bullet', text });
+    } else {
+      const text = stripInlineMarkdown(trimmed.replace(/^>\s?/, ''));
+      if (text) lines.push({ kind: 'body', text });
+    }
+    if (lines.length >= 10) break;
+  }
+  return lines;
+}
+
+function docExtensionBadge(artifact: MessageArtifact): string {
+  const target = (artifact.path || artifact.name || '').split('?')[0].trim();
+  const dotIdx = target.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < target.length - 1) {
+    const ext = target.slice(dotIdx + 1).toUpperCase();
+    if (ext === 'MARKDOWN') return 'MD';
+    if (ext.length <= 5) return ext;
+  }
+  const mime = String(artifact.mimeType || '').toLowerCase();
+  if (mime.includes('markdown')) return 'MD';
+  if (mime.includes('pdf')) return 'PDF';
+  if (mime.includes('html')) return 'HTML';
+  if (mime.includes('csv')) return 'CSV';
+  if (mime.includes('json')) return 'JSON';
+  return 'FILE';
+}
+
+function formatByteSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function DocumentTypeIcon({ ext }: { ext: string }) {
+  const badgeColor = ext === 'PDF'
+    ? '#dc2626'
+    : ext === 'CSV' || ext === 'XLSX' || ext === 'XLS'
+      ? '#059669'
+      : ext === 'HTML' || ext === 'JSON'
+        ? '#2563eb'
+        : '#374151';
+  return (
+    <View style={{ width: 34, height: 42, alignItems: 'center', justifyContent: 'center' }}>
+      <Svg width={34} height={42} viewBox="0 0 34 42" fill="none">
+        <Path
+          d="M5 2H22L31 11V37C31 39.2091 29.2091 41 27 41H5C2.79086 41 1 39.2091 1 37V6C1 3.79086 2.79086 2 5 2Z"
+          fill="#f8fafc"
+          stroke="rgba(15,23,42,0.14)"
+          strokeWidth="1.2"
+        />
+        <Path
+          d="M22 2V9C22 10.1046 22.8954 11 24 11H31"
+          fill="#e2e8f0"
+        />
+        <Rect x="4.5" y="19" width="25" height="12" rx="3" fill={badgeColor} />
+      </Svg>
+      <Text
+        numberOfLines={1}
+        style={{
+          position: 'absolute',
+          top: 20.5,
+          color: '#ffffff',
+          fontSize: ext.length >= 4 ? 7 : 8.5,
+          fontWeight: '800',
+          letterSpacing: 0.3,
+        }}
+      >
+        {ext}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * Native rich inline document preview card matching Muse web's `kind: "file"` / `"letter"`
+ * card: formatted text/markdown snippet above a white file badge + bold title footer.
+ */
+export function MuseDocumentPreviewCard({
+  accountId,
+  artifact,
+  onOpen,
+  fetchPreview = fetchMuseDocumentPreview,
+}: {
+  accountId: string;
+  artifact: MessageArtifact;
+  onOpen: (artifact: MessageArtifact) => void;
+  fetchPreview?: (accountId: string, filePath: string) => Promise<string | null>;
+}) {
+  useTranslation();
+  const { styles, C } = useStyles();
+  const inlineText = typeof artifact.subtitle === 'string' && artifact.subtitle.trim() ? artifact.subtitle.trim() : '';
+  const canFetchText = !inlineText && Boolean(accountId && artifact.path) && isMuseTextPreviewableFile(artifact.path || artifact.name, artifact.mimeType);
+  const [previewText, setPreviewText] = useState<string>(inlineText);
+  const [loadingPreview, setLoadingPreview] = useState<boolean>(canFetchText);
+
+  useEffect(() => {
+    let active = true;
+    if (inlineText) {
+      setPreviewText(inlineText);
+      setLoadingPreview(false);
+      return;
+    }
+    if (!canFetchText || !artifact.path) {
+      setPreviewText('');
+      setLoadingPreview(false);
+      return;
+    }
+    setLoadingPreview(true);
+    void fetchPreview(accountId, artifact.path)
+      .then(text => {
+        if (!active) return;
+        setPreviewText(text || '');
+      })
+      .finally(() => {
+        if (active) setLoadingPreview(false);
+      });
+    return () => { active = false; };
+  }, [accountId, artifact.path, canFetchText, fetchPreview, inlineText]);
+
+  const ext = docExtensionBadge(artifact);
+  const sizeText = formatByteSize(artifact.sizeBytes);
+  const subLabel = sizeText ? `${ext} · ${sizeText}` : ext;
+  const parsedLines = previewText ? parsePreviewLines(previewText) : [];
+
+  return (
+    <Pressable
+      testID={`muse-doc-card-${artifact.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={`${artifact.name} ${ext}`}
+      onPress={() => onOpen(artifact)}
+      style={({ pressed }) => [styles.docCard, pressed && styles.pressed]}
+    >
+      {(parsedLines.length > 0 || loadingPreview) ? (
+        <View style={styles.docPreviewBox}>
+          {loadingPreview && !parsedLines.length ? (
+            <View style={styles.docLoadingRow}>
+              <ActivityIndicator size="small" color={C.text2} />
+              <Text style={styles.docLoadingText}>{t('正在加载文档预览…')}</Text>
+            </View>
+          ) : (
+            <View style={styles.docLinesWrap}>
+              {parsedLines.map((line, i) => (
+                <Text
+                  key={i}
+                  numberOfLines={line.kind === 'body' ? 3 : 2}
+                  style={
+                    line.kind === 'h1'
+                      ? styles.docLineH1
+                      : line.kind === 'h2'
+                        ? styles.docLineH2
+                        : line.kind === 'bullet'
+                          ? styles.docLineBullet
+                          : styles.docLineBody
+                  }
+                >
+                  {line.kind === 'bullet' ? `• ${line.text}` : line.text}
+                </Text>
+              ))}
+            </View>
+          )}
+        </View>
+      ) : null}
+
+      <View style={styles.docFooter}>
+        <DocumentTypeIcon ext={ext} />
+        <View style={styles.docFooterMeta}>
+          <Text numberOfLines={1} style={styles.docFooterTitle}>{artifact.name}</Text>
+          <Text numberOfLines={1} style={styles.docFooterSub}>{subLabel}</Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+export function MuseYoloAuditCapsule({
+  entries,
+  onClear,
+}: {
+  entries: MuseYoloAuditEntry[];
+  onClear?: () => void;
+}) {
+  useTranslation();
+  const { styles } = useStyles();
+  const [expanded, setExpanded] = useState(false);
+
+  if (!entries.length) return null;
+
+  return (
+    <View testID="muse-yolo-audit-capsule" style={styles.yoloWrap}>
+      <Pressable
+        testID="muse-yolo-audit-toggle"
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={() => {
+          void Haptics.selectionAsync?.().catch(() => undefined);
+          setExpanded(v => !v);
+        }}
+        style={({ pressed }) => [styles.yoloPill, pressed && styles.pressed]}
+      >
+        <View style={styles.yoloDot} />
+        <Text style={styles.yoloPillText} numberOfLines={1}>
+          {t('YOLO 自动放行 · 已处理 {0} 项', { '0': String(entries.length) })}
+        </Text>
+        <Text style={styles.yoloChevron}>{expanded ? '⌄' : '›'}</Text>
+      </Pressable>
+      {expanded ? (
+        <View style={styles.yoloBody}>
+          {entries.slice(0, 6).map(entry => (
+            <View key={entry.id} style={styles.yoloRow}>
+              <Text numberOfLines={1} style={styles.yoloRowTitle}>
+                {entry.title}{entry.host ? ` · ${entry.host}` : ''}
+              </Text>
+              {entry.summary ? (
+                <Text numberOfLines={1} style={styles.yoloRowSub}>{entry.summary}</Text>
+              ) : null}
+            </View>
+          ))}
+          {onClear ? (
+            <Pressable onPress={onClear} style={({ pressed }) => [styles.yoloClearBtn, pressed && styles.pressed]}>
+              <Text style={styles.yoloClearText}>{t('清空放行记录')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const useStyles = themedStyles(({ C }) => {
   const dark = C.paper === '#0d0e10' || C.bg === '#000000' || C.bg === '#0d0e10' || C.bg === '#121212';
   const approvalBg = dark ? '#262629' : '#f4f5f7';
@@ -607,6 +865,151 @@ const useStyles = themedStyles(({ C }) => {
     },
     disabled: {
       opacity: 0.5,
+    },
+    yoloWrap: {
+      marginHorizontal: 14,
+      marginBottom: 6,
+      borderRadius: 12,
+      backgroundColor: dark ? 'rgba(245,158,11,0.12)' : 'rgba(245,158,11,0.09)',
+      borderWidth: 1,
+      borderColor: dark ? 'rgba(245,158,11,0.28)' : 'rgba(217,119,6,0.24)',
+      overflow: 'hidden',
+    },
+    yoloPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+      paddingHorizontal: 11,
+      paddingVertical: 7,
+    },
+    yoloDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 3.5,
+      backgroundColor: '#d97706',
+    },
+    yoloPillText: {
+      flex: 1,
+      color: dark ? '#fbbf24' : '#b45309',
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    yoloChevron: {
+      color: dark ? '#fbbf24' : '#b45309',
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    yoloBody: {
+      borderTopWidth: 0.5,
+      borderTopColor: dark ? 'rgba(245,158,11,0.22)' : 'rgba(217,119,6,0.18)',
+      paddingHorizontal: 11,
+      paddingVertical: 8,
+      gap: 6,
+    },
+    yoloRow: {
+      gap: 1,
+    },
+    yoloRowTitle: {
+      color: C.text,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    yoloRowSub: {
+      color: C.text2,
+      fontSize: 11,
+    },
+    yoloClearBtn: {
+      alignSelf: 'flex-end',
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 8,
+      backgroundColor: C.cardRaised,
+    },
+    yoloClearText: {
+      color: C.text2,
+      fontSize: 11,
+      fontWeight: '500',
+    },
+    docCard: {
+      width: '100%',
+      maxWidth: 304,
+      borderRadius: 18,
+      backgroundColor: dark ? '#242529' : '#f4f5f7',
+      borderWidth: 1,
+      borderColor: dark ? 'rgba(255,255,255,0.1)' : C.line,
+      overflow: 'hidden',
+    },
+    docPreviewBox: {
+      maxHeight: 168,
+      overflow: 'hidden',
+      paddingHorizontal: 13,
+      paddingTop: 12,
+      paddingBottom: 9,
+      backgroundColor: dark ? '#1d1e22' : '#ffffff',
+      borderBottomWidth: 1,
+      borderBottomColor: dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)',
+    },
+    docLoadingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingVertical: 14,
+    },
+    docLoadingText: {
+      color: C.text2,
+      fontSize: 11.5,
+    },
+    docLinesWrap: {
+      gap: 4,
+    },
+    docLineH1: {
+      color: C.text,
+      fontSize: 13.5,
+      fontWeight: '700',
+      lineHeight: 18,
+      marginBottom: 1,
+    },
+    docLineH2: {
+      color: C.text,
+      fontSize: 12,
+      fontWeight: '700',
+      lineHeight: 16.5,
+      marginTop: 2,
+    },
+    docLineBullet: {
+      color: C.text2,
+      fontSize: 11,
+      lineHeight: 15,
+      paddingLeft: 4,
+    },
+    docLineBody: {
+      color: C.text2,
+      fontSize: 11,
+      lineHeight: 15,
+    },
+    docFooter: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 11,
+      paddingHorizontal: 13,
+      paddingVertical: 10,
+    },
+    docFooterMeta: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    docFooterTitle: {
+      color: C.text,
+      fontSize: 14.5,
+      fontWeight: '700',
+      lineHeight: 19,
+    },
+    docFooterSub: {
+      color: C.text2,
+      fontSize: 11.5,
+      fontWeight: '600',
+      letterSpacing: 0.3,
     },
   };
 });

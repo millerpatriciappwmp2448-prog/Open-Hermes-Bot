@@ -61,6 +61,8 @@ export type Outgoing = {
   kind?: MessageKind;
   attachment?: Attachment;
   duration?: string;
+  wireText?: string;
+  ephemeralSecret?: boolean;
 };
 
 export type Saved = {

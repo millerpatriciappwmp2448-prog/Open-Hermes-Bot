@@ -12,6 +12,14 @@ import { BrandGlyph, PlatformIconTile, PlatformTagPill, type BrandKind } from '.
 import type { BloubShape } from '../bloubFrames';
 import { diagnoseCueAccount, diagnoseMuseAccount, type AccountHealthReport } from '../accountDiagnostics';
 import { cueNative } from '../cueNative';
+import {
+  getMuseApprovalPolicy,
+  hydrateMuseApprovalPolicies,
+  setMuseApprovalPolicy,
+  subscribeMuseApprovalPolicies,
+  type MuseApprovalPolicy,
+} from '../museApprovalPolicy';
+import { fetchMuseInvite, type MuseInviteInfo } from '../museInvite';
 import { isMuseLazySessionId, MUSE_LAZY_SESSION_ID, museNative } from '../museNative';
 import { formatCookiesForExport, type CookieExportFormat } from '../nativeCredentials';
 import { nativeAccountHeadingInfo } from '../nativeAccountIdentity';
@@ -115,6 +123,13 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const [exportFeedbackByKey, setExportFeedbackByKey] = useState<Record<string, string>>({});
   const [warmPoolLimit, setWarmPoolLimit] = useState<number>(2);
   const [voicePreferTcp, setVoicePreferTcp] = useState<boolean>(false);
+  const [policyFeedback, setPolicyFeedback] = useState<string>('');
+  const [inviteOpenKey, setInviteOpenKey] = useState<string | null>(null);
+  const [inviteLoadingKey, setInviteLoadingKey] = useState<string | null>(null);
+  const [inviteByKey, setInviteByKey] = useState<Record<string, MuseInviteInfo>>({});
+  const [inviteErrorByKey, setInviteErrorByKey] = useState<Record<string, string>>({});
+  const [inviteFeedbackByKey, setInviteFeedbackByKey] = useState<Record<string, string>>({});
+  const [, setPolicyTick] = useState(0);
   const [codexSidebar, setCodexSidebar] = useState<CodexSidebar | null>(null);
   const [codexStatus, setCodexStatus] = useState<CodexSupervisorStatus | null>(null);
   const [codexLoading, setCodexLoading] = useState(false);
@@ -226,7 +241,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     try {
       const next = await museNative.setWarmPoolLimit?.(limit);
       if (next && typeof next.limit === 'number') setWarmPoolLimit(next.limit);
-      setProxyFeedback(t('已将 Muse 同 IP 并发保活上限设为 {0} 个账号。', { '0': String(limit) }));
+      setPolicyFeedback(t('已将 Muse 同 IP 并发保活上限设为 {0} 个账号。', { '0': String(limit) }));
     } catch {}
   }, []);
 
@@ -236,9 +251,43 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     try {
       const confirmed = await museNative.setOfficialVoicePreferTcp?.(target);
       if (typeof confirmed === 'boolean') setVoicePreferTcp(confirmed);
-      setProxyFeedback(target ? t('已开启 Muse 语音通话优先 ICE-TCP 穿透。') : t('已恢复 Muse 语音通话自动传输策略（UDP 优先，受阻自动切 TCP）。'));
+      setPolicyFeedback(target ? t('已开启 Muse 语音通话优先 ICE-TCP 穿透。') : t('已恢复 Muse 语音通话自动传输策略（UDP 优先，受阻自动切 TCP）。'));
     } catch {}
   }, [voicePreferTcp]);
+
+  const loadAccountInvite = useCallback(async (accountId: string, generate = false) => {
+    const rowKey = `muse:${accountId}`;
+    if (inviteLoadingKey === rowKey) return;
+    setInviteLoadingKey(rowKey);
+    setInviteErrorByKey(curr => ({ ...curr, [rowKey]: '' }));
+    if (generate) setInviteFeedbackByKey(curr => ({ ...curr, [rowKey]: '' }));
+    try {
+      const info = await fetchMuseInvite(accountId, generate);
+      setInviteByKey(curr => ({ ...curr, [rowKey]: info }));
+      if (generate && info.code) {
+        setInviteFeedbackByKey(curr => ({ ...curr, [rowKey]: t('已生成新邀请码：{0}', { '0': info.code! }) }));
+      }
+    } catch (error) {
+      setInviteErrorByKey(curr => ({
+        ...curr,
+        [rowKey]: error instanceof Error ? error.message : t('读取邀请码失败，请重试。'),
+      }));
+    } finally {
+      setInviteLoadingKey(curr => (curr === rowKey ? null : curr));
+    }
+  }, [inviteLoadingKey]);
+
+  const copyInviteField = useCallback(async (accountId: string, text: string, label: string) => {
+    const rowKey = `muse:${accountId}`;
+    if (!text) return;
+    await Clipboard.setStringAsync(text);
+    setInviteFeedbackByKey(curr => ({ ...curr, [rowKey]: t('已复制{0}', { '0': label }) }));
+  }, []);
+
+  useEffect(() => {
+    void hydrateMuseApprovalPolicies();
+    return subscribeMuseApprovalPolicies(() => setPolicyTick(v => v + 1));
+  }, []);
 
   useEffect(() => {
     if (focused) void refresh();
@@ -1187,37 +1236,42 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               domain,
             });
             const accountHeading = headingInfo.heading;
+            const approvalPolicy: MuseApprovalPolicy = provider === 'muse' ? getMuseApprovalPolicy(account.accountId) : 'manual';
+            const yoloEnabled = provider === 'muse' && approvalPolicy === 'yolo';
+            const inviteInfo = inviteByKey[rowKey];
+            const inviteErr = inviteErrorByKey[rowKey] || '';
+            const inviteFb = inviteFeedbackByKey[rowKey] || '';
 
             return (
               <View
                 key={rowKey}
                 testID={`native-account-card-${provider}-${account.accountId}`}
                 style={{
-                  borderRadius: 18,
+                  borderRadius: 20,
                   backgroundColor: surface,
                   borderWidth: 1,
-                  borderColor: C.line,
-                  padding: 13,
-                  gap: 10,
+                  borderColor: connected ? C.line : '#f59e0b44',
+                  padding: 15,
+                  gap: 12,
                   ...cardShadow,
                 }}
               >
-                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
                     <Pressable
                       testID={`native-account-${provider}-${account.accountId}`}
                       accessibilityRole="button"
                       accessibilityLabel={account.displayName || accountEmail || label}
                       disabled={busyRow}
                       onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
-                      style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 9, opacity: busyRow ? 0.55 : pressed ? 0.72 : 1, minWidth: 0 })}
+                      style={({ pressed }) => ({ flex: 1, gap: 5, opacity: busyRow ? 0.55 : pressed ? 0.72 : 1, minWidth: 0 })}
                     >
-                      <View style={{ paddingTop: 3, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0 }}>
                         <View
                           testID={`native-account-index-${provider}-${account.accountId}`}
                           style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 7,
+                            paddingHorizontal: 7.5,
+                            paddingVertical: 2.5,
+                            borderRadius: 8,
                             backgroundColor: bluePillBg,
                           }}
                         >
@@ -1233,134 +1287,96 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                             backgroundColor: connected ? emeraldInk : '#d97706',
                           }}
                         />
-                      </View>
-                      <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <Text
-                            testID={`native-account-heading-${provider}-${account.accountId}`}
-                            numberOfLines={1}
-                            ellipsizeMode="middle"
-                            style={{ color: C.text, fontWeight: '700', fontSize: 15, letterSpacing: -0.2, flexShrink: 1 }}
-                          >
-                            {accountHeading}
-                          </Text>
-                          {quotaPercent != null ? (
-                            <View style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: quotaPercent < 15 ? redSoftBg : subtlePillBg }}>
-                              <Text style={{ color: quotaPercent < 15 ? C.red : C.text2, fontSize: 11, fontWeight: '700' }}>
-                                {quotaPercent}%
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-                        <Text numberOfLines={1} style={{ color: C.text2, fontSize: 12, lineHeight: 16 }}>
-                          <Text style={{ color: connected ? emeraldInk : '#d97706', fontWeight: '600' }}>
-                            {connected ? t('已连接') : t('需重新授权')}
-                          </Text>
-                          {headingInfo.subtitleEmail ? ` · ${headingInfo.subtitleEmail}` : ''}
-                          {provider === 'cue'
-                            ? ` · ${count} ${t('个 Cue Agent')}`
-                            : count > 0
-                              ? ` · ${count} ${t('个原生会话')}`
-                              : binding && isMuseLazySessionId(binding.sessionId)
-                                ? ` · ${t('首条消息自动建会话')}`
-                                : ` · 0 ${t('个原生会话')}`}
-                          {!binding ? ` · ${t('尚未创建 Bot')}` : ''}
+                        <Text
+                          testID={`native-account-heading-${provider}-${account.accountId}`}
+                          numberOfLines={1}
+                          ellipsizeMode="middle"
+                          style={{ color: C.text, fontWeight: '700', fontSize: 15.5, letterSpacing: -0.2, flex: 1, minWidth: 0 }}
+                        >
+                          {accountHeading}
                         </Text>
-                        {quotaSummary || quotaPercent != null || quotaDetail ? (
-                          <View style={{ gap: 3, marginTop: 2 }}>
-                            {quotaSummary ? (
-                              <Text
-                                testID={`native-quota-label-${provider}-${account.accountId}`}
-                                numberOfLines={2}
-                                style={{ color: C.text2, fontSize: 11.5, lineHeight: 15 }}
-                              >
-                                {quotaSummary}
-                              </Text>
-                            ) : null}
-                            {quotaPercent != null ? (
-                              <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 3.5, borderRadius: 2, backgroundColor: subtlePillBg, overflow: 'hidden' }}>
-                                <View style={{ height: 3.5, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 2, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
-                              </View>
-                            ) : null}
-                            {quotaDetail && quotaDetail !== quota ? (
-                              <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5, opacity: 0.82 }}>
-                                {quotaDetail}
-                              </Text>
-                            ) : null}
+                        {yoloEnabled ? (
+                          <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: '#f59e0b22' }}>
+                            <Text style={{ color: '#d97706', fontSize: 10.5, fontWeight: '700' }}>YOLO</Text>
+                          </View>
+                        ) : null}
+                        {quotaPercent != null ? (
+                          <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: quotaPercent < 15 ? redSoftBg : subtlePillBg }}>
+                            <Text style={{ color: quotaPercent < 15 ? C.red : C.text2, fontSize: 11, fontWeight: '700' }}>
+                              {quotaPercent}%
+                            </Text>
                           </View>
                         ) : null}
                       </View>
+                      <Text numberOfLines={1} style={{ color: C.text2, fontSize: 12, lineHeight: 16 }}>
+                        <Text style={{ color: connected ? emeraldInk : '#d97706', fontWeight: '600' }}>
+                          {connected ? t('已连接') : t('需重新授权')}
+                        </Text>
+                        {headingInfo.subtitleEmail ? ` · ${headingInfo.subtitleEmail}` : ''}
+                        {provider === 'cue'
+                          ? ` · ${count} ${t('个 Cue Agent')}`
+                          : count > 0
+                            ? ` · ${count} ${t('个原生会话')}`
+                            : binding && isMuseLazySessionId(binding.sessionId)
+                              ? ` · ${t('首条消息自动建会话')}`
+                              : ` · 0 ${t('个原生会话')}`}
+                        {!binding ? ` · ${t('尚未创建 Bot')}` : ''}
+                      </Text>
                     </Pressable>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-                      {!busyRow ? (
-                        <Pressable
-                          testID={`native-account-note-btn-${provider}-${account.accountId}`}
-                          accessibilityRole="button"
-                          accessibilityLabel={t('备注')}
-                          onPress={() => {
-                            if (editingNoteKey === rowKey) {
-                              setEditingNoteKey(null);
-                              setNoteDraft('');
-                            } else {
-                              setEditingNoteKey(rowKey);
-                              setNoteDraft(account.note || accountEmail || '');
-                            }
-                          }}
-                          style={({ pressed }) => ({
-                            paddingHorizontal: 8,
-                            paddingVertical: 4.5,
-                            borderRadius: 999,
-                            backgroundColor: editingNoteKey === rowKey ? bluePillBg : subtlePillBg,
-                            opacity: pressed ? 0.72 : 1,
-                          })}
+                    {busyRow ? (
+                      <ActivityIndicator size="small" color={bluePillInk} style={{ marginTop: 4 }} />
+                    ) : canOpenBot && !hasBotRow ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('打开 Bot')}
+                        onPress={() => navigation.navigate('Chat', { threadId: `bot:${bindingId}` })}
+                        style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6.5, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                      >
+                        <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('打开 Bot')}</Text>
+                      </Pressable>
+                    ) : !canOpenBot && canCreateBot ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('为 {0} 创建 Bot', { '0': account.displayName || label })}
+                        onPress={() => void openBot(provider, account)}
+                        style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6.5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
+                      >
+                        <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('为 {0} 创建 Bot', { '0': account.displayName || label })}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  {quotaSummary || quotaPercent != null || quotaDetail ? (
+                    <View
+                      style={{
+                        borderRadius: 12,
+                        backgroundColor: subtlePillBg,
+                        paddingHorizontal: 11,
+                        paddingVertical: 8.5,
+                        gap: 5,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <Text
+                          testID={`native-quota-label-${provider}-${account.accountId}`}
+                          numberOfLines={1}
+                          style={{ flex: 1, color: C.text2, fontSize: 11.5, fontWeight: '500' }}
                         >
-                          <Text style={{ color: editingNoteKey === rowKey ? bluePillInk : C.text2, fontSize: 11, fontWeight: '600' }}>
-                            {t('备注')}
+                          {quotaSummary || t('账户额度')}
+                        </Text>
+                        {quotaDetail && quotaDetail !== quota ? (
+                          <Text numberOfLines={1} style={{ color: C.text2, fontSize: 10.5, opacity: 0.82 }}>
+                            {quotaDetail}
                           </Text>
-                        </Pressable>
-                      ) : null}
-                      {!busyRow && connected ? (
-                        <Pressable
-                          testID={`native-account-delete-${provider}-${account.accountId}`}
-                          accessibilityRole="button"
-                          accessibilityLabel={confirmingDelete ? t('确认删除账号') : t('删除账号')}
-                          onPress={() => void deleteOneAccount(provider, account)}
-                          style={({ pressed }) => ({
-                            paddingHorizontal: 8,
-                            paddingVertical: 4.5,
-                            borderRadius: 999,
-                            backgroundColor: confirmingDelete ? `${C.red}1f` : subtlePillBg,
-                            opacity: pressed ? 0.72 : 1,
-                          })}
-                        >
-                          <Text style={{ color: confirmingDelete ? C.red : C.text2, fontSize: 11, fontWeight: confirmingDelete ? '600' : '500' }}>
-                            {confirmingDelete ? t('确认删除') : t('删除')}
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                      {busyRow ? (
-                        <ActivityIndicator size="small" color={bluePillInk} />
-                      ) : canOpenBot && !hasBotRow ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('打开 Bot')}
-                          onPress={() => navigation.navigate('Chat', { threadId: `bot:${bindingId}` })}
-                          style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
-                        >
-                          <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('打开 Bot')}</Text>
-                        </Pressable>
-                      ) : !canOpenBot && canCreateBot ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('为 {0} 创建 Bot', { '0': account.displayName || label })}
-                          onPress={() => void openBot(provider, account)}
-                          style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
-                        >
-                          <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('为 {0} 创建 Bot', { '0': account.displayName || label })}</Text>
-                        </Pressable>
+                        ) : null}
+                      </View>
+                      {quotaPercent != null ? (
+                        <View testID={`native-quota-bar-${provider}-${account.accountId}`} style={{ height: 5, borderRadius: 3, backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)', overflow: 'hidden' }}>
+                          <View style={{ height: 5, width: `${Math.max(4, quotaPercent)}%`, borderRadius: 3, backgroundColor: quotaPercent < 15 ? C.red : barColor }} />
+                        </View>
                       ) : null}
                     </View>
-                  </View>
+                  ) : null}
 
                   {editingNoteKey === rowKey ? (
                     <View
@@ -1595,7 +1611,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                     </View>
                   ) : null}
 
-                  <View style={{ gap: 6, paddingTop: 9, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line }}>
+                  <View style={{ gap: 8, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line }}>
                     {connected ? (
                       <>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1604,9 +1620,9 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                             accessibilityLabel={t('同步 {0}', { '0': account.displayName || label })}
                             disabled={busyRow}
                             onPress={() => void syncOneAccount(provider, account)}
-                            style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 6.5, borderRadius: 10, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
+                            style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 11, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                           >
-                            <Text numberOfLines={1} style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>
+                            <Text numberOfLines={1} style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>
                               {syncingAccountKey === rowKey ? t('正在同步…') : t('立即同步')}
                             </Text>
                           </Pressable>
@@ -1614,32 +1630,32 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                             accessibilityRole="button"
                             accessibilityLabel={t('授权 / 管理账号')}
                             onPress={() => openProvider(provider, account.accountId, account.sessionStoreId)}
-                            style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 6.5, borderRadius: 10, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
+                            style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 11, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                           >
-                            <Text numberOfLines={1} style={{ color: C.text, fontSize: 11.5, fontWeight: '500' }}>{t('授权 / 管理账号')}</Text>
+                            <Text numberOfLines={1} style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('授权 / 管理账号')}</Text>
                           </Pressable>
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={confirmingSignOut ? t('确认退出授权') : t('退出授权')}
                             disabled={busyRow}
                             onPress={() => void signOutOneAccount(provider, account)}
-                            style={({ pressed }) => ({ paddingHorizontal: 11, alignItems: 'center', paddingVertical: 6.5, borderRadius: 10, backgroundColor: confirmingSignOut ? `${C.red}1f` : subtlePillBg, opacity: pressed ? 0.72 : 1 })}
+                            style={({ pressed }) => ({ paddingHorizontal: 11, alignItems: 'center', paddingVertical: 7, borderRadius: 11, backgroundColor: confirmingSignOut ? `${C.red}1f` : subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                           >
-                            <Text numberOfLines={1} style={{ color: confirmingSignOut ? C.red : C.text2, fontSize: 11.5, fontWeight: confirmingSignOut ? '600' : '500' }}>
+                            <Text numberOfLines={1} style={{ color: confirmingSignOut ? C.red : C.text2, fontSize: 12, fontWeight: confirmingSignOut ? '600' : '500' }}>
                               {confirmingSignOut ? t('再次点击确认退出') : t('退出授权')}
                             </Text>
                           </Pressable>
                         </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                           <Pressable
                             testID={`native-account-diagnose-${provider}-${account.accountId}`}
                             accessibilityRole="button"
                             accessibilityLabel={t('健康诊断')}
                             disabled={diagnosingKey === rowKey}
                             onPress={() => void runAccountDiagnostics(provider, account)}
-                            style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 10, backgroundColor: diagnosticsByKey[rowKey] ? bluePillBg : subtlePillBg, opacity: pressed ? 0.72 : 1 })}
+                            style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: diagnosticsByKey[rowKey] ? bluePillBg : surface, borderWidth: 1, borderColor: diagnosticsByKey[rowKey] ? `${bluePillInk}44` : C.line, opacity: pressed ? 0.72 : 1 })}
                           >
-                            <Text numberOfLines={1} style={{ color: diagnosticsByKey[rowKey] ? bluePillInk : C.text2, fontSize: 11.5, fontWeight: '500' }}>
+                            <Text numberOfLines={1} style={{ color: diagnosticsByKey[rowKey] ? bluePillInk : C.text2, fontSize: 11, fontWeight: '600' }}>
                               {diagnosingKey === rowKey ? t('诊断中…') : t('健康诊断')}
                             </Text>
                           </Pressable>
@@ -1648,12 +1664,98 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                             accessibilityRole="button"
                             accessibilityLabel={t('导出 Cookie')}
                             onPress={() => setExportingKey(current => (current === rowKey ? null : rowKey))}
-                            style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 10, backgroundColor: exportingKey === rowKey ? bluePillBg : subtlePillBg, opacity: pressed ? 0.72 : 1 })}
+                            style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: exportingKey === rowKey ? bluePillBg : surface, borderWidth: 1, borderColor: exportingKey === rowKey ? `${bluePillInk}44` : C.line, opacity: pressed ? 0.72 : 1 })}
                           >
-                            <Text numberOfLines={1} style={{ color: exportingKey === rowKey ? bluePillInk : C.text2, fontSize: 11.5, fontWeight: '500' }}>
+                            <Text numberOfLines={1} style={{ color: exportingKey === rowKey ? bluePillInk : C.text2, fontSize: 11, fontWeight: '600' }}>
                               {t('导出 Cookie')}
                             </Text>
                           </Pressable>
+                          {provider === 'muse' ? (
+                            <>
+                              <Pressable
+                                testID={`native-account-invite-muse-${account.accountId}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('邀请码')}
+                                onPress={() => {
+                                  if (inviteOpenKey === rowKey) {
+                                    setInviteOpenKey(null);
+                                  } else {
+                                    setInviteOpenKey(rowKey);
+                                    if (!inviteByKey[rowKey]) void loadAccountInvite(account.accountId, false);
+                                  }
+                                }}
+                                style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: inviteOpenKey === rowKey ? bluePillBg : surface, borderWidth: 1, borderColor: inviteOpenKey === rowKey ? `${bluePillInk}44` : C.line, opacity: pressed ? 0.72 : 1 })}
+                              >
+                                <Text numberOfLines={1} style={{ color: inviteOpenKey === rowKey ? bluePillInk : C.text2, fontSize: 11, fontWeight: '600' }}>
+                                  {t('邀请码')}
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                testID={`native-account-yolo-muse-${account.accountId}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('自动放行开关')}
+                                onPress={() => {
+                                  const next: MuseApprovalPolicy = yoloEnabled ? 'manual' : 'yolo';
+                                  void setMuseApprovalPolicy(account.accountId, next);
+                                }}
+                                style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: yoloEnabled ? '#f59e0b1f' : surface, borderWidth: 1, borderColor: yoloEnabled ? '#f59e0b55' : C.line, opacity: pressed ? 0.72 : 1 })}
+                              >
+                                <Text numberOfLines={1} style={{ color: yoloEnabled ? '#d97706' : C.text2, fontSize: 11, fontWeight: '600' }}>
+                                  {yoloEnabled ? t('自动放行: 开') : t('自动放行: 关')}
+                                </Text>
+                              </Pressable>
+                            </>
+                          ) : null}
+                          {!busyRow ? (
+                            <Pressable
+                              testID={`native-account-note-btn-${provider}-${account.accountId}`}
+                              accessibilityRole="button"
+                              accessibilityLabel={t('备注')}
+                              onPress={() => {
+                                if (editingNoteKey === rowKey) {
+                                  setEditingNoteKey(null);
+                                  setNoteDraft('');
+                                } else {
+                                  setEditingNoteKey(rowKey);
+                                  setNoteDraft(account.note || accountEmail || '');
+                                }
+                              }}
+                              style={({ pressed }) => ({
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                backgroundColor: editingNoteKey === rowKey ? bluePillBg : surface,
+                                borderWidth: 1,
+                                borderColor: editingNoteKey === rowKey ? `${bluePillInk}44` : C.line,
+                                opacity: pressed ? 0.72 : 1,
+                              })}
+                            >
+                              <Text style={{ color: editingNoteKey === rowKey ? bluePillInk : C.text2, fontSize: 11, fontWeight: '600' }}>
+                                {t('备注')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          {!busyRow ? (
+                            <Pressable
+                              testID={`native-account-delete-${provider}-${account.accountId}`}
+                              accessibilityRole="button"
+                              accessibilityLabel={confirmingDelete ? t('确认删除账号') : t('删除账号')}
+                              onPress={() => void deleteOneAccount(provider, account)}
+                              style={({ pressed }) => ({
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                backgroundColor: confirmingDelete ? `${C.red}1f` : surface,
+                                borderWidth: 1,
+                                borderColor: confirmingDelete ? `${C.red}55` : C.line,
+                                opacity: pressed ? 0.72 : 1,
+                              })}
+                            >
+                              <Text style={{ color: confirmingDelete ? C.red : C.text2, fontSize: 11, fontWeight: confirmingDelete ? '600' : '500' }}>
+                                {confirmingDelete ? t('确认删除') : t('删除')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
                         </View>
                       </>
                     ) : (
@@ -1662,7 +1764,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           accessibilityRole="button"
                           accessibilityLabel={t('重新登录')}
                           onPress={() => openProvider(provider, account.accountId, undefined, false, 'web')}
-                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 10, backgroundColor: '#f59e0b22', opacity: pressed ? 0.72 : 1 })}
+                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7.5, borderRadius: 11, backgroundColor: '#f59e0b22', opacity: pressed ? 0.72 : 1 })}
                         >
                           <Text style={{ color: '#d97706', fontSize: 12, fontWeight: '600' }}>{t('重新登录')}</Text>
                         </Pressable>
@@ -1670,7 +1772,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           accessibilityRole="button"
                           accessibilityLabel={t('导入凭据重新授权')}
                           onPress={() => openProvider(provider, account.accountId, undefined, false, 'import')}
-                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 10, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
+                          style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingVertical: 7.5, borderRadius: 11, backgroundColor: subtlePillBg, opacity: pressed ? 0.72 : 1 })}
                         >
                           <Text style={{ color: C.text2, fontSize: 12, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
                         </Pressable>
@@ -1680,7 +1782,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                           accessibilityLabel={confirmingDelete ? t('确认删除账号') : t('删除账号')}
                           disabled={busyRow}
                           onPress={() => void deleteOneAccount(provider, account)}
-                          style={({ pressed }) => ({ paddingHorizontal: 11, alignItems: 'center', paddingVertical: 7, borderRadius: 10, backgroundColor: confirmingDelete ? `${C.red}1f` : redSoftBg, opacity: pressed ? 0.72 : 1 })}
+                          style={({ pressed }) => ({ paddingHorizontal: 11, alignItems: 'center', paddingVertical: 7.5, borderRadius: 11, backgroundColor: confirmingDelete ? `${C.red}1f` : redSoftBg, opacity: pressed ? 0.72 : 1 })}
                         >
                           <Text numberOfLines={1} style={{ color: C.red, fontSize: 12, fontWeight: confirmingDelete ? '600' : '500' }}>
                             {confirmingDelete ? t('再次点击确认删除') : t('删除账号')}
@@ -1689,6 +1791,86 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                       </View>
                     )}
                   </View>
+
+                  {provider === 'muse' && inviteOpenKey === rowKey ? (
+                    <View
+                      testID={`native-account-invite-panel-muse-${account.accountId}`}
+                      style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: 13, backgroundColor: subtlePillBg, borderWidth: 1, borderColor: C.line, gap: 7 }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <Text style={{ color: C.text, fontSize: 12.5, fontWeight: '700' }}>{t('Muse 官方邀请码')}</Text>
+                        <Pressable
+                          disabled={inviteLoadingKey === rowKey}
+                          onPress={() => void loadAccountInvite(account.accountId, false)}
+                          style={({ pressed }) => ({ paddingHorizontal: 8, paddingVertical: 3.5, borderRadius: 999, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                        >
+                          <Text style={{ color: C.text2, fontSize: 11, fontWeight: '600' }}>
+                            {inviteLoadingKey === rowKey ? t('读取中…') : t('刷新')}
+                          </Text>
+                        </Pressable>
+                      </View>
+                      {inviteErr ? (
+                        <Text style={{ color: C.red, fontSize: 11.5 }}>{inviteErr}</Text>
+                      ) : inviteInfo?.code ? (
+                        <>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <Text selectable style={{ color: bluePillInk, fontSize: 15, fontWeight: '700', letterSpacing: 0.6 }}>
+                              {inviteInfo.code}
+                            </Text>
+                            {inviteInfo.usesRemaining !== undefined && inviteInfo.maxUses !== undefined ? (
+                              <Text style={{ color: C.text2, fontSize: 11.5 }}>
+                                {t('剩余 {0} / {1} 次', { '0': String(inviteInfo.usesRemaining), '1': String(inviteInfo.maxUses) })}
+                              </Text>
+                            ) : null}
+                          </View>
+                          {inviteInfo.reward?.title || inviteInfo.reward?.body ? (
+                            <Text style={{ color: C.text2, fontSize: 11.5, lineHeight: 16 }}>
+                              {[inviteInfo.reward?.title, inviteInfo.reward?.body].filter(Boolean).join(' · ')}
+                            </Text>
+                          ) : null}
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            <Pressable
+                              onPress={() => void copyInviteField(account.accountId, inviteInfo.code || '', t('邀请码'))}
+                              style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                            >
+                              <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '600' }}>{t('复制邀请码')}</Text>
+                            </Pressable>
+                            {inviteInfo.inviteLink ? (
+                              <Pressable
+                                onPress={() => void copyInviteField(account.accountId, inviteInfo.inviteLink || '', t('邀请链接'))}
+                                style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                              >
+                                <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '600' }}>{t('复制链接')}</Text>
+                              </Pressable>
+                            ) : null}
+                            {inviteInfo.shareText ? (
+                              <Pressable
+                                onPress={() => void copyInviteField(account.accountId, inviteInfo.shareText || '', t('分享文案'))}
+                                style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9, backgroundColor: surface, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}
+                              >
+                                <Text style={{ color: C.text, fontSize: 11.5, fontWeight: '600' }}>{t('复制文案')}</Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        </>
+                      ) : inviteLoadingKey === rowKey ? (
+                        <ActivityIndicator size="small" color={bluePillInk} />
+                      ) : (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <Text style={{ color: C.text2, fontSize: 11.5, flex: 1 }}>
+                            {inviteInfo?.subtitle || t('当前账号尚未生成可用邀请码')}
+                          </Text>
+                          <Pressable
+                            onPress={() => void loadAccountInvite(account.accountId, true)}
+                            style={({ pressed }) => ({ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}
+                          >
+                            <Text style={{ color: bluePillInk, fontSize: 11.5, fontWeight: '600' }}>{t('生成邀请码')}</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                      {inviteFb ? <Text style={{ color: emeraldInk, fontSize: 11.5, fontWeight: '500' }}>{inviteFb}</Text> : null}
+                    </View>
+                  ) : null}
 
                   {diagnosticsByKey[rowKey] ? (() => {
                     const report = diagnosticsByKey[rowKey];
@@ -1874,38 +2056,55 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
         <View
           testID="botark-account-summary"
           style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            paddingHorizontal: 13,
-            paddingVertical: 9,
-            borderRadius: 14,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            borderRadius: 18,
             backgroundColor: surface,
             borderWidth: 1,
             borderColor: C.line,
+            gap: 10,
             ...cardShadow,
           }}
         >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
-            <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: connectedAccountCount > 0 ? '#10b981' : C.text2 }} />
-            <Text numberOfLines={1} style={{ color: C.text, fontSize: 12.5, fontWeight: '600' }}>
-              {`${connectedAccountCount} ${t('已连接账号')} · ${boundNativeCount} ${t('原生 Bot')}`}
-            </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: connectedAccountCount > 0 ? '#10b981' : C.text2 }} />
+              <Text numberOfLines={1} style={{ color: C.text, fontSize: 13, fontWeight: '700' }}>
+                {`${connectedAccountCount} ${t('已连接账号')} · ${boundNativeCount} ${t('原生 Bot')}`}
+              </Text>
+            </View>
+            {connection.status === 'connected' && relayReadyCount > 0 ? (
+              <View testID="native-relay-ready-pill" style={{ paddingHorizontal: 8.5, paddingVertical: 3, borderRadius: 999, backgroundColor: emeraldBg }}>
+                <Text style={{ color: emeraldInk, fontSize: 11, fontWeight: '600' }}>
+                  {t('跨空间就绪')} · {relayReadyCount}
+                </Text>
+              </View>
+            ) : codexProjects.length > 0 ? (
+              <View style={{ paddingHorizontal: 8.5, paddingVertical: 3, borderRadius: 999, backgroundColor: subtlePillBg }}>
+                <Text style={{ color: C.text2, fontSize: 11, fontWeight: '500' }}>
+                  {t('{0} 个项目组', { '0': String(codexProjects.length) })}
+                </Text>
+              </View>
+            ) : null}
           </View>
-          {connection.status === 'connected' && relayReadyCount > 0 ? (
-            <View testID="native-relay-ready-pill" style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: emeraldBg }}>
-              <Text style={{ color: emeraldInk, fontSize: 11, fontWeight: '600' }}>
-                {t('跨空间就绪')} · {relayReadyCount}
-              </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 9, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line }}>
+            <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>
+              <Text style={{ color: C.text, fontSize: 15, fontWeight: '700' }}>{museRows.length}</Text>
+              <Text style={{ color: C.text2, fontSize: 10.5 }}>{t('Muse 账号')}</Text>
             </View>
-          ) : codexProjects.length > 0 ? (
-            <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: subtlePillBg }}>
-              <Text style={{ color: C.text2, fontSize: 11, fontWeight: '500' }}>
-                {t('{0} 个项目组', { '0': String(codexProjects.length) })}
-              </Text>
+            <View style={{ width: StyleSheet.hairlineWidth, height: 22, backgroundColor: C.line }} />
+            <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>
+              <Text style={{ color: C.text, fontSize: 15, fontWeight: '700' }}>{cueRows.length}</Text>
+              <Text style={{ color: C.text2, fontSize: 10.5 }}>{t('Cue 账号')}</Text>
             </View>
-          ) : null}
+            <View style={{ width: StyleSheet.hairlineWidth, height: 22, backgroundColor: C.line }} />
+            <View style={{ flex: 1, alignItems: 'center', gap: 2 }}>
+              <Text style={{ color: bluePillInk, fontSize: 15, fontWeight: '700' }}>
+                {museRows.filter(row => getMuseApprovalPolicy(row.accountId) === 'yolo').length}
+              </Text>
+              <Text style={{ color: C.text2, fontSize: 10.5 }}>{t('自动放行')}</Text>
+            </View>
+          </View>
         </View>
 
         {accountStatusMessage ? (
@@ -2021,6 +2220,81 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             </View>
           </View>
         ) : null}
+
+        <View
+          testID="muse-connection-policy-card"
+          style={{
+            borderRadius: 18,
+            backgroundColor: surface,
+            borderWidth: 1,
+            borderColor: C.line,
+            padding: 14,
+            gap: 11,
+            ...cardShadow,
+          }}
+        >
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <Text style={{ color: C.text, fontSize: 13.5, fontWeight: '600' }}>
+                {t('Muse 同 IP 并发保活上限')}
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 5 }}>
+                {[1, 2, 3, 4].map(limitOption => {
+                  const selected = warmPoolLimit === limitOption;
+                  return (
+                    <Pressable
+                      key={limitOption}
+                      testID={`muse-warm-limit-${limitOption}`}
+                      accessibilityRole="button"
+                      onPress={() => void updateWarmPoolLimit(limitOption)}
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 4.5,
+                        borderRadius: 999,
+                        backgroundColor: selected ? activePillBg : subtlePillBg,
+                      }}
+                    >
+                      <Text style={{ color: selected ? activePillInk : C.text2, fontSize: 11.5, fontWeight: '600' }}>
+                        {limitOption === 2 ? `${limitOption} (${t('推荐')})` : String(limitOption)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+            <Text style={{ color: C.text2, fontSize: 11.5, lineHeight: 16 }}>
+              {t('限制同一代理节点下同时保活的 Muse 账号数，超出自动休眠并在打开对话时自动唤醒，降低风控与断连。')}
+            </Text>
+          </View>
+
+          <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, paddingTop: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={{ color: C.text, fontSize: 13.5, fontWeight: '600' }}>
+                {t('Muse 语音通话优先 ICE-TCP')}
+              </Text>
+              <Text style={{ color: C.text2, fontSize: 11.5, lineHeight: 16 }}>
+                {t('代理不支持 UDP 或语音易断连时开启；未开启时若 UDP 受阻也会自动切换为 TCP。')}
+              </Text>
+            </View>
+            <Pressable
+              testID="muse-voice-prefer-tcp-toggle"
+              accessibilityRole="button"
+              onPress={() => void toggleVoicePreferTcp()}
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 6.5,
+                borderRadius: 999,
+                backgroundColor: voicePreferTcp ? bluePillBg : subtlePillBg,
+              }}
+            >
+              <Text style={{ color: voicePreferTcp ? bluePillInk : C.text2, fontSize: 11.5, fontWeight: '600' }}>
+                {voicePreferTcp ? t('已开启') : t('自动')}
+              </Text>
+            </Pressable>
+          </View>
+
+          {policyFeedback ? <Text style={{ color: emeraldInk, fontSize: 12, fontWeight: '500' }}>{policyFeedback}</Text> : null}
+        </View>
 
         <View
           testID="native-proxy-card"
@@ -2160,68 +2434,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
 
               {proxyFeedback ? <Text style={{ color: emeraldInk, fontSize: 12, fontWeight: '500' }}>{proxyFeedback}</Text> : null}
               {proxyError ? <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12 }}>{proxyError}</Text> : null}
-
-              <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, paddingTop: 10, gap: 9 }}>
-                <View style={{ gap: 5 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <Text style={{ color: C.text, fontSize: 12.5, fontWeight: '600' }}>
-                      {t('Muse 同 IP 并发保活上限')}
-                    </Text>
-                    <View style={{ flexDirection: 'row', gap: 5 }}>
-                      {[1, 2, 3, 4].map(limitOption => {
-                        const selected = warmPoolLimit === limitOption;
-                        return (
-                          <Pressable
-                            key={limitOption}
-                            testID={`muse-warm-limit-${limitOption}`}
-                            accessibilityRole="button"
-                            onPress={() => void updateWarmPoolLimit(limitOption)}
-                            style={{
-                              paddingHorizontal: 9,
-                              paddingVertical: 4,
-                              borderRadius: 999,
-                              backgroundColor: selected ? activePillBg : subtlePillBg,
-                            }}
-                          >
-                            <Text style={{ color: selected ? activePillInk : C.text2, fontSize: 11.5, fontWeight: '600' }}>
-                              {limitOption === 2 ? `${limitOption} (${t('推荐')})` : String(limitOption)}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                  <Text style={{ color: C.text2, fontSize: 11, lineHeight: 15 }}>
-                    {t('限制同一代理节点下同时保活的 Muse 账号数，超出自动休眠并在打开对话时自动唤醒，降低风控与断连。')}
-                  </Text>
-                </View>
-
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={{ color: C.text, fontSize: 12.5, fontWeight: '600' }}>
-                      {t('Muse 语音通话优先 ICE-TCP')}
-                    </Text>
-                    <Text style={{ color: C.text2, fontSize: 11, lineHeight: 15 }}>
-                      {t('代理不支持 UDP 或语音易断连时开启；未开启时若 UDP 受阻也会自动切换为 TCP。')}
-                    </Text>
-                  </View>
-                  <Pressable
-                    testID="muse-voice-prefer-tcp-toggle"
-                    accessibilityRole="button"
-                    onPress={() => void toggleVoicePreferTcp()}
-                    style={{
-                      paddingHorizontal: 11,
-                      paddingVertical: 6,
-                      borderRadius: 999,
-                      backgroundColor: voicePreferTcp ? bluePillBg : subtlePillBg,
-                    }}
-                  >
-                    <Text style={{ color: voicePreferTcp ? bluePillInk : C.text2, fontSize: 11.5, fontWeight: '600' }}>
-                      {voicePreferTcp ? t('已开启') : t('自动')}
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
             </View>
           ) : null}
         </View>

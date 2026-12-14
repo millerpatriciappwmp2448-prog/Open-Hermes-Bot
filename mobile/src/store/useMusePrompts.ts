@@ -1,11 +1,21 @@
-import { useCallback, useRef, useState } from 'react';
-import type { listMuseApprovals, MuseInteractivePrompt } from '../museNative';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  hydrateMuseApprovalPolicies,
+  recordMuseYoloAudit,
+  shouldAutoApproveMusePrompt,
+} from '../museApprovalPolicy';
+import { decideMuseApproval, type listMuseApprovals, type MuseInteractivePrompt } from '../museNative';
 
 const MAX_DISMISSED_PROMPT_IDS = 200;
 
 export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
   const [musePromptsByAccount, setMusePromptsByAccount] = useState<Record<string, MuseInteractivePrompt[]>>({});
   const dismissedIdsRef = useRef<Set<string>>(new Set());
+  const autoApprovedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    void hydrateMuseApprovalPolicies();
+  }, []);
 
   const recordDismissed = useCallback((cleanAcc: string, promptId: string) => {
     const cleanPrompt = String(promptId || '').trim();
@@ -27,7 +37,46 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
       const filteredIncoming = incoming.filter(
         item => item?.id && !dismissedIdsRef.current.has(`${cleanAcc}::${item.id}`),
       );
-      if (!filteredIncoming.length && !opts?.replaceApprovals) return;
+      const autoEligible: typeof filteredIncoming = [];
+      const retainedIncoming = filteredIncoming.filter(item => {
+        if (item.kind !== 'approval' || !shouldAutoApproveMusePrompt(cleanAcc, item)) {
+          return true;
+        }
+        const autoKey = `${cleanAcc}::${item.approvalId}`;
+        if (!autoApprovedIdsRef.current.has(autoKey)) {
+          autoApprovedIdsRef.current.add(autoKey);
+          autoEligible.push(item);
+        }
+        return true;
+      });
+      for (const ap of autoEligible) {
+        if (ap.kind !== 'approval') continue;
+        void decideMuseApproval(
+          cleanAcc,
+          ap.approvalId,
+          'allow_once',
+          typeof ap.messageRevision === 'number' ? { expectedMessageRevision: ap.messageRevision } : undefined,
+        ).then(() => {
+          recordDismissed(cleanAcc, ap.id);
+          setMusePromptsByAccount(curr => {
+            const list = curr[cleanAcc];
+            if (!list?.length) return curr;
+            const next = list.filter(x => x.id !== ap.id);
+            return next.length === list.length ? curr : { ...curr, [cleanAcc]: next };
+          });
+          recordMuseYoloAudit({
+            accountId: cleanAcc,
+            approvalId: ap.approvalId,
+            title: ap.title,
+            host: ap.host,
+            summary: ap.summary || ap.reason,
+          });
+        }).catch(() => {
+          // Leave prompt in UI on failure so the user can still review manually.
+          autoApprovedIdsRef.current.delete(`${cleanAcc}::${ap.approvalId}`);
+        });
+      }
+      if (!retainedIncoming.length && !opts?.replaceApprovals) return;
       setMusePromptsByAccount(current => {
         let prev = current[cleanAcc] || [];
         if (opts?.replaceApprovals) {
@@ -35,7 +84,7 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
         }
         const byId = new Map<string, MuseInteractivePrompt>();
         for (const item of prev) byId.set(item.id, item);
-        for (const item of filteredIncoming) byId.set(item.id, item);
+        for (const item of retainedIncoming) byId.set(item.id, item);
         const nextList = Array.from(byId.values());
         return { ...current, [cleanAcc]: nextList };
       });

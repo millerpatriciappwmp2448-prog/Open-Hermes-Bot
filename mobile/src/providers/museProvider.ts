@@ -20,6 +20,7 @@ import {
   type MuseInteractivePrompt,
 } from '../museNative';
 import { attachMuseBindingSession, type NativeBinding } from '../nativeAgents';
+import { redactEphemeralSecretText } from '../ephemeralSecret';
 import type {
   AgentProviderDescriptor,
   NativeHistoryLoadResult,
@@ -224,12 +225,13 @@ export async function loadMuseThreadHistory(
     const isAssistant = rawType === 'message.assistant' || rawType === 'delta.message_done' || (!rawType && role === 'assistant');
     if (!isUser && !isAssistant) continue;
     const textMode = rawType === 'delta.message_done' ? 'delta.message_done' : isUser ? 'message.user' : 'message.assistant';
-    const content = museEventText(textMode, { ...event, ...payload });
+    const rawContent = museEventText(textMode, { ...event, ...payload });
+    const content = isUser ? redactEphemeralSecretText(rawContent) : rawContent;
     const artifacts = museEventArtifacts({ ...event, ...payload });
     if (!content && !artifacts.length) continue;
     const msgId = museEventMessageId(event);
     const createdAt = museEventTimestampMs(event);
-    const mediaOnly = !content && artifacts.length > 0 && artifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card' || a.kind === 'option_group');
+    const mediaOnly = !content && artifacts.length > 0 && artifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card' || a.kind === 'option_group' || a.kind === 'artifact' || a.kind === 'file');
     const textVal = content || (mediaOnly ? '' : artifacts.map(a => a.name).join(', '));
     const dedupKey = msgId ? `${isUser ? 'user' : 'assistant'}:${msgId}` : '';
     const existingIdx = dedupKey ? historyIdxByMsgId.get(dedupKey) : undefined;

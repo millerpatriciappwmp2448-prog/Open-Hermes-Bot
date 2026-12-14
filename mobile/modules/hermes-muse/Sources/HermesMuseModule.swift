@@ -429,6 +429,10 @@ public final class HermesMuseModule: Module {
       return try await self.quotaAction(accountId: accountId)
     }
 
+    AsyncFunction("inviteAction") { (accountId: String, generate: Bool?) async throws -> [String: Any] in
+      return try await self.inviteAction(accountId: accountId, generate: generate ?? false)
+    }
+
     AsyncFunction("gatewayRequest") { (accountId: String, path: String, method: String, body: String?) async throws -> [String: Any] in
       return try await self.gateway(accountId: accountId, path: path, method: method, body: body, requestId: nil, timeoutSeconds: 20)
     }

@@ -35,7 +35,8 @@ import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
-import { MuseInlineApprovalCard, MuseInlineOptionsCard } from '../components/MuseInlineCards';
+import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard, MuseYoloAuditCapsule } from '../components/MuseInlineCards';
+import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseChatMedia } from '../components/MuseChatMedia';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
@@ -231,6 +232,16 @@ export function ChatScreen({ route, navigation }: Props) {
   const nativeHistoryProvider = nativeBotBinding?.provider;
   const nativeHistoryAccountId = nativeBotBinding?.accountId;
   const nativeHistorySessionId = nativeBotBinding?.sessionId;
+  const [yoloAuditEntries, setYoloAuditEntries] = useState<MuseYoloAuditEntry[]>(() =>
+    nativeHistoryAccountId ? getMuseYoloAuditLog(nativeHistoryAccountId) : [],
+  );
+  useEffect(() => {
+    setYoloAuditEntries(nativeHistoryAccountId ? getMuseYoloAuditLog(nativeHistoryAccountId) : []);
+    if (!nativeHistoryAccountId) return;
+    return subscribeMuseYoloAudit(() => {
+      setYoloAuditEntries(getMuseYoloAuditLog(nativeHistoryAccountId));
+    });
+  }, [nativeHistoryAccountId]);
   useEffect(() => {
     if (focused && thread?.kind === 'bot' && (nativeHistoryProvider === 'muse' || nativeHistoryProvider === 'cue') && nativeHistoryAccountId && nativeHistorySessionId) {
       void loadNativeHistory(threadId).catch(() => undefined);
@@ -713,11 +724,13 @@ export function ChatScreen({ route, navigation }: Props) {
     const actionCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'action_card');
     const optionGroupArtifacts = (message.artifacts || []).filter(art => art.kind === 'option_group' && art.options && art.options.length > 0);
     const chipArtifacts = (message.artifacts || []).filter(art => art.kind !== 'image' && art.kind !== 'audio' && art.kind !== 'action_card' && art.kind !== 'option_group');
+    const docCardArtifacts = chipArtifacts.filter(art => art.kind === 'artifact' || art.kind === 'file');
+    const otherChipArtifacts = chipArtifacts.filter(art => art.kind !== 'artifact' && art.kind !== 'file');
     const showBubbleFrame = Boolean(
       failed
       || message.kind === 'attachment'
       || message.kind === 'voice'
-      || (mediaArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0)
+      || (mediaArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0 && docCardArtifacts.length === 0)
       || message.text.trim().length > 0,
     );
 
@@ -1061,6 +1074,36 @@ export function ChatScreen({ route, navigation }: Props) {
               </View>
             ) : null}
 
+            {(docCardArtifacts.length > 0 || otherChipArtifacts.length > 0) ? (
+              <View testID="message-artifact-row" style={styles.artifactStack}>
+                {docCardArtifacts.map(art => (
+                  <MuseDocumentPreviewCard
+                    key={art.id}
+                    accountId={nativeBinding?.accountId || nativeHistoryAccountId || ''}
+                    artifact={art}
+                    onOpen={openArtifactItem}
+                  />
+                ))}
+                {otherChipArtifacts.length > 0 ? (
+                  <View style={styles.artifactRow}>
+                    {otherChipArtifacts.map(art => (
+                      <Pressable
+                        key={art.id}
+                        accessibilityRole="button"
+                        accessibilityLabel={art.name}
+                        onPress={() => openArtifactItem(art)}
+                        style={({ pressed }) => [styles.artifactChip, pressed && styles.navPressed]}
+                      >
+                        {art.kind === 'image' ? <PhotoIcon size={13} color={C.blue} /> : <FileIcon size={13} color={C.text} />}
+                        <Text numberOfLines={1} style={styles.artifactChipText}>{art.name}</Text>
+                        <ChevronIcon size={10} color={C.text2} />
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
             {optionGroupArtifacts.length > 0 ? optionGroupArtifacts.map(art => {
               const widgetKey = art.widgetId || art.id;
               return (
@@ -1096,24 +1139,6 @@ export function ChatScreen({ route, navigation }: Props) {
               >
                 <Text style={styles.inlineRetryText}>↻ {t('重试发送')}</Text>
               </Pressable>
-            ) : null}
-
-            {chipArtifacts.length > 0 ? (
-              <View testID="message-artifact-row" style={styles.artifactRow}>
-                {chipArtifacts.map(art => (
-                  <Pressable
-                    key={art.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={art.name}
-                    onPress={() => openArtifactItem(art)}
-                    style={({ pressed }) => [styles.artifactChip, pressed && styles.navPressed]}
-                  >
-                    {art.kind === 'image' ? <PhotoIcon size={13} color={C.blue} /> : <FileIcon size={13} color={C.text} />}
-                    <Text numberOfLines={1} style={styles.artifactChipText}>{art.name}</Text>
-                    <ChevronIcon size={10} color={C.text2} />
-                  </Pressable>
-                ))}
-              </View>
             ) : null}
 
             {handoffTargets.length > 0 ? (
@@ -1688,6 +1713,12 @@ export function ChatScreen({ route, navigation }: Props) {
         </View>
 
         {!isGroup ? <TaskDock todos={thread.todos} running={!!thread.typing} /> : null}
+        {isMuseBot && yoloAuditEntries.length > 0 && nativeHistoryAccountId ? (
+          <MuseYoloAuditCapsule
+            entries={yoloAuditEntries}
+            onClear={() => clearMuseYoloAudit(nativeHistoryAccountId)}
+          />
+        ) : null}
         {(isMuseBot || isGroup) && inlineApprovalPrompts.length > 0 ? (
           <View testID="muse-inline-approvals-list">
             {inlineApprovalPrompts.map(ap => (
@@ -2427,6 +2458,11 @@ const useStyles = themedStyles(({ C, INK }) => ({
     color: '#2563eb',
     fontSize: 12,
     fontWeight: '700',
+  },
+  artifactStack: {
+    gap: 7,
+    marginTop: 6,
+    alignSelf: 'stretch',
   },
   artifactRow: {
     flexDirection: 'row',

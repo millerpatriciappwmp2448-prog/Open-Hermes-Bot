@@ -6,7 +6,7 @@ import { t } from './i18n';
 import { parseMuseQuota } from './museQuota';
 import { sortSchedules, type Schedule } from './schedules';
 import { parseMuseApprovalObject, type MuseApprovalDecisionOption } from './museEvents';
-export { museEventName, museEventText, museEventArtifacts, mergeMessageArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, parseMuseApiKeyLinkUrl, parseMuseApprovalObject, type MuseApiKeyLinkSpec, type MuseApprovalDecisionOption, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
+export { museEventName, museEventText, museEventArtifacts, mergeMessageArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, isMuseCommentaryEvent, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, parseMuseApiKeyLinkUrl, parseMuseApprovalObject, type MuseApiKeyLinkSpec, type MuseApprovalDecisionOption, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
 
 type MuseCookieEntry = {
   name: string;
@@ -79,6 +79,7 @@ type MuseModule = {
   getOfficialVoicePreferTcp?: () => Promise<boolean>;
   setProxyConfig(config: NativeProxyPayload): Promise<void>;
   quotaAction(accountId: string): Promise<{ status: number; body: string }>;
+  inviteAction?: (accountId: string, generate?: boolean) => Promise<{ status: number; body: string }>;
   gatewayRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   gatewayServiceRequest?: (accountId: string, service: string, path: string, method: string, body?: string | null) => Promise<{ status: number; body: string }>;
   gatewayBinaryBase64?: (accountId: string, path: string, method?: string, body?: string | null, service?: string | null) => Promise<{ status: number; dataBase64: string; mimeType: string }>;
@@ -127,6 +128,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   setProxyConfig: async () => undefined, captureAccount: unavailable as MuseModule['captureAccount'],
   commitStagedAccount: unavailable as MuseModule['commitStagedAccount'], discardStagedAccount: unavailable as MuseModule['discardStagedAccount'],
   quotaAction: unavailable as MuseModule['quotaAction'],
+  inviteAction: async () => ({ status: 0, body: '{}' }),
   gatewayRequest: unavailable as MuseModule['gatewayRequest'],
   gatewayServiceRequest: (async (acc: string, _svc: string, p: string, m: string, b?: string | null) => native.gatewayRequest(acc, p, m, b)) as NonNullable<MuseModule['gatewayServiceRequest']>,
   gatewayBinaryBase64: (async () => ({ status: 501, dataBase64: '', mimeType: 'application/octet-stream' })) as NonNullable<MuseModule['gatewayBinaryBase64']>,
@@ -3293,6 +3295,84 @@ export async function resolveMuseChatMedia(
   })();
   chatMediaInFlight.set(cacheKey, work);
   return work;
+}
+
+const docPreviewCache = new Map<string, string | null>();
+const docPreviewInFlight = new Map<string, Promise<string | null>>();
+const MAX_DOC_PREVIEW_CACHE = 60;
+const DOC_PREVIEW_TEXT_RE = /\.(md|markdown|mdx|txt|csv|tsv|json|jsonl|html?|ya?ml|xml|js|jsx|ts|tsx|py|sh|sql|log)$/i;
+
+export function clearMuseDocumentPreviewCache(): void {
+  docPreviewCache.clear();
+}
+
+export function isMuseTextPreviewableFile(pathOrName?: string, mimeType?: string): boolean {
+  const cleanMime = String(mimeType || '').trim().toLowerCase();
+  if (cleanMime.startsWith('text/') || cleanMime === 'application/json' || cleanMime === 'application/xml') {
+    return true;
+  }
+  const cleanName = String(pathOrName || '').split('?')[0].trim();
+  return DOC_PREVIEW_TEXT_RE.test(cleanName);
+}
+
+/**
+ * Lazily fetch and cache a snippet of text/markdown content from Muse VM (`fs.read`)
+ * for inline document preview cards in chat.
+ */
+export async function fetchMuseDocumentPreview(
+  accountId: string,
+  filePath: string,
+  reader: (acc: string, p: string) => Promise<{ text?: string }> = readMuseWorkspaceFile,
+): Promise<string | null> {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanPath = String(filePath || '').trim().replace(/^sandbox:\/\//i, '').replace(/^\/+/, '');
+  if (!cleanAcc || !cleanPath) return null;
+  const cacheKey = `${cleanAcc}::${cleanPath}`;
+  if (docPreviewCache.has(cacheKey)) {
+    return docPreviewCache.get(cacheKey) ?? null;
+  }
+  const inflight = docPreviewInFlight.get(cacheKey);
+  if (inflight) return inflight;
+  const work = (async () => {
+    try {
+      const res = await reader(cleanAcc, cleanPath);
+      const raw = typeof res?.text === 'string' ? res.text.trim() : '';
+      const snippet = raw ? raw.slice(0, 1600) : null;
+      if (docPreviewCache.size >= MAX_DOC_PREVIEW_CACHE) {
+        const oldest = docPreviewCache.keys().next().value;
+        if (oldest) docPreviewCache.delete(oldest);
+      }
+      docPreviewCache.set(cacheKey, snippet);
+      return snippet;
+    } catch {
+      return null;
+    } finally {
+      docPreviewInFlight.delete(cacheKey);
+    }
+  })();
+  docPreviewInFlight.set(cacheKey, work);
+  return work;
+}
+
+export async function cancelMuseChat(
+  accountId: string,
+  sessionId?: string,
+  gatewayRequest = museNative.gatewayRequest,
+): Promise<void> {
+  const cleanAccount = String(accountId || '').trim();
+  const cleanSession = String(sessionId || '').trim();
+  if (!cleanAccount || !cleanSession || isMuseLazySessionId(cleanSession) || typeof gatewayRequest !== 'function') {
+    return;
+  }
+  const payload = JSON.stringify({ session_id: cleanSession });
+  try {
+    const res = await gatewayRequest(cleanAccount, '/chat/cancel', 'POST', payload);
+    if (res.status === 404 || res.status === 405) {
+      await gatewayRequest(cleanAccount, '/api/chat/cancel', 'POST', payload).catch(() => undefined);
+    }
+  } catch {
+    // Best-effort server cancellation must never break local stop.
+  }
 }
 
 export async function selectMuseImageOption(

@@ -12,6 +12,7 @@ import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import { createDictation, type DictationError, type DictationState } from '../dictation';
 import { getDictationRecognizer } from '../dictationDevice';
+import { buildEphemeralSecretPayload } from '../ephemeralSecret';
 import { insertNativeGroupMention, nativeGroupMentionDraft } from '../nativeGroup';
 import {
   ArrowUpIcon,
@@ -25,6 +26,7 @@ import {
   PhoneIcon,
   PhotoIcon,
   PlusIcon,
+  ShieldIcon,
   StopIcon,
   VoiceWaveIcon,
 } from './Icons';
@@ -58,6 +60,8 @@ export type Outgoing = {
   kind?: MessageKind;
   attachment?: Attachment;
   duration?: string;
+  wireText?: string;
+  ephemeralSecret?: boolean;
 };
 
 export type ReplyTarget = {
@@ -104,6 +108,12 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
   const [attaching, setAttaching] = useState(false);
+  const [secretOpen, setSecretOpen] = useState(false);
+  const [secretLabel, setSecretLabel] = useState('登录密码');
+  const [secretAccount, setSecretAccount] = useState('');
+  const [secretValue, setSecretValue] = useState('');
+  const [secretNote, setSecretNote] = useState('');
+  const [secretVisible, setSecretVisible] = useState(false);
   const [pickerBusy, setPickerBusy] = useState(false);
   // iOS sizes a multiline field to its text by itself; the web preview does not.
   const [webHeight, setWebHeight] = useState(INPUT_MIN);
@@ -617,6 +627,34 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             <ChevronIcon size={13} color={INK.meta} />
           </Pressable>
 
+          {/* Full-width Ephemeral Secret Card */}
+          <Pressable
+            testID="composer-ephemeral-secret-tile"
+            accessibilityRole="button"
+            accessibilityLabel={t("阅后即焚密文投递")}
+            disabled={Boolean(thread.typing)}
+            style={({ pressed }) => [styles.attachFileCard, thread.typing && styles.attachCardDisabled, pressed && styles.attachTilePressed]}
+            onPress={() => {
+              if (thread.typing) return;
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              setAttaching(false);
+              setTimeout(() => {
+                if (mounted.current) setSecretOpen(true);
+              }, 160);
+            }}
+          >
+            <View style={[styles.attachFileIcon, { backgroundColor: 'rgba(124, 58, 237, 0.14)' }]}>
+              <ShieldIcon size={19} color="#7c3aed" />
+            </View>
+            <View style={styles.attachFileCopy}>
+              <Text style={styles.attachFileTitle}>{t("密文投递（阅后即焚）")}</Text>
+              <Text style={styles.attachFileSub} numberOfLines={1}>
+                {t("账号密码、验证码或 API Key 仅内存直发，本地不落盘")}
+              </Text>
+            </View>
+            <ChevronIcon size={13} color={INK.meta} />
+          </Pressable>
+
           {/* Bottom Quick Utility Row */}
           <View style={styles.attachUtilRow}>
             <Pressable
@@ -645,6 +683,129 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
               </Pressable>
             ) : null}
           </View>
+        </View>
+      </Sheet>
+
+      <Sheet
+        visible={secretOpen}
+        onClose={() => {
+          setSecretOpen(false);
+          setSecretVisible(false);
+        }}
+      >
+        <View style={styles.attachSheet} testID="composer-ephemeral-secret-sheet">
+          <View style={styles.attachHeader}>
+            <View style={styles.attachHeaderCopy}>
+              <Text style={styles.attachHeaderTitle}>{t("阅后即焚密文投递")}</Text>
+              <Text style={styles.attachHeaderSub} numberOfLines={2}>
+                {t("敏感凭证仅在内存中直发给智能体，聊天记录与手机缓存只保留脱敏回执，绝不保存明文。")}
+              </Text>
+            </View>
+            <Pressable
+              style={({ pressed }) => [styles.attachCloseBtn, pressed && styles.attachTilePressed]}
+              onPress={() => {
+                setSecretOpen(false);
+                setSecretVisible(false);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t("关闭")}
+            >
+              <CloseIcon size={12} color={INK.quiet} />
+            </Pressable>
+          </View>
+
+          <View style={styles.secretChipRow}>
+            {(['登录密码', '验证码', 'API Key', 'Cookie / Token'] as const).map(chip => {
+              const selected = secretLabel === chip;
+              return (
+                <Pressable
+                  key={chip}
+                  accessibilityRole="button"
+                  onPress={() => setSecretLabel(chip)}
+                  style={[styles.secretChip, selected && styles.secretChipOn]}
+                >
+                  <Text style={[styles.secretChipText, selected && styles.secretChipTextOn]}>
+                    {t(chip)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <TextInput
+            keyboardAppearance={scheme}
+            value={secretAccount}
+            onChangeText={setSecretAccount}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={t("账号 / 用户名（可选，本地自动打码）")}
+            placeholderTextColor={INK.meta}
+            style={styles.secretInput}
+          />
+
+          <View style={styles.secretValueRow}>
+            <TextInput
+              testID="composer-ephemeral-secret-input"
+              keyboardAppearance={scheme}
+              value={secretValue}
+              onChangeText={setSecretValue}
+              secureTextEntry={!secretVisible}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder={t("密文内容（必填，发送后立即清空）")}
+              placeholderTextColor={INK.meta}
+              style={[styles.secretInput, { flex: 1, marginBottom: 0 }]}
+            />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setSecretVisible(v => !v)}
+              style={({ pressed }) => [styles.secretEyeBtn, pressed && styles.attachTilePressed]}
+            >
+              <Text style={styles.secretEyeText}>{secretVisible ? t("隐藏") : t("显示")}</Text>
+            </Pressable>
+          </View>
+
+          <TextInput
+            keyboardAppearance={scheme}
+            value={secretNote}
+            onChangeText={setSecretNote}
+            placeholder={t("使用说明（可选，例如：用于登录某网站）")}
+            placeholderTextColor={INK.meta}
+            style={styles.secretInput}
+          />
+
+          <Pressable
+            testID="composer-ephemeral-secret-send"
+            accessibilityRole="button"
+            disabled={!secretValue.trim() || Boolean(thread.typing)}
+            style={({ pressed }) => [
+              styles.secretSendBtn,
+              (!secretValue.trim() || thread.typing) && styles.attachCardDisabled,
+              pressed && styles.attachTilePressed,
+            ]}
+            onPress={() => {
+              if (!secretValue.trim() || thread.typing) return;
+              const payload = buildEphemeralSecretPayload({
+                label: secretLabel,
+                account: secretAccount,
+                secret: secretValue,
+                note: secretNote,
+              });
+              setSecretValue('');
+              setSecretAccount('');
+              setSecretNote('');
+              setSecretVisible(false);
+              setSecretOpen(false);
+              void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+              onSend({
+                text: payload.receiptText,
+                wireText: payload.wireText,
+                ephemeralSecret: true,
+              });
+            }}
+          >
+            <Text style={styles.secretSendText}>{t("阅后即焚发送")}</Text>
+          </Pressable>
         </View>
       </Sheet>
     </View>
@@ -840,6 +1001,53 @@ const useStyles = themedStyles(({ C, INK }) => ({
   attachUtilText: { fontSize: 13.5, fontWeight: '600', color: C.text },
   attachCardDisabled: { opacity: 0.45 },
   attachTilePressed: { opacity: 0.72, transform: [{ scale: 0.97 }] },
+  secretChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  secretChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  secretChipOn: {
+    backgroundColor: '#7c3aed',
+    borderColor: '#7c3aed',
+  },
+  secretChipText: { fontSize: 12, fontWeight: '600', color: INK.quiet },
+  secretChipTextOn: { color: '#ffffff' },
+  secretInput: {
+    minHeight: 42,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.cardRaised,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    color: C.text,
+    fontSize: 14,
+  },
+  secretValueRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  secretEyeBtn: {
+    minHeight: 42,
+    paddingHorizontal: 12,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.cardRaised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secretEyeText: { fontSize: 12.5, fontWeight: '600', color: INK.quiet },
+  secretSendBtn: {
+    marginTop: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 13,
+    borderRadius: 15,
+    backgroundColor: '#7c3aed',
+  },
+  secretSendText: { fontSize: 14.5, fontWeight: '700', color: '#ffffff' },
 
   recorder: {
     flexDirection: 'row',

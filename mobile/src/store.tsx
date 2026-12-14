@@ -46,7 +46,7 @@ import {
   type CueUploadedAttachment,
 } from './cueNative';
 import { parseCueSocketEvent } from './cueAdapter';
-import { addMuseGatewayListener, createMuseAccountSession, isMuseLazySessionId, listMuseAccountSessions, listMuseApprovals, mergeMessageArtifacts, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, type MuseChatItem } from './museNative';
+import { addMuseGatewayListener, cancelMuseChat, createMuseAccountSession, isMuseCommentaryEvent, isMuseLazySessionId, listMuseAccountSessions, listMuseApprovals, mergeMessageArtifacts, mergeNativeHistoryMessages, museNative, museNodeId, museJson, prepareMuseAttachmentItem, museEventName, museEventText, museEventArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, museEventSequence, museEventActivityCode, museActivityBusy, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, type MuseChatItem } from './museNative';
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { autoUpdateGroupMemoryFromReply, formatGroupSharedMemoryForPrompt, getCachedGroupSharedMemory, readGroupSharedMemory } from './groupMemory';
 import { patchMemberReceipt } from './groupMemberStatus';
@@ -1001,7 +1001,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const text = pending.assistantTexts?.[id] || '';
                 const artifacts = pending.assistantArtifacts?.[id];
                 if (!text && (!artifacts || !artifacts.length)) return null;
-                const mediaOnly = !text && Boolean(artifacts?.length) && artifacts!.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card');
+                const mediaOnly = !text && Boolean(artifacts?.length) && artifacts!.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card' || a.kind === 'artifact' || a.kind === 'file');
                 return {
                   id,
                   from: pending.botId,
@@ -1074,6 +1074,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
         }
         else if ((name === 'delta.message_done' || name === 'message.assistant') && (eventText || eventArtifacts.length)) {
+          const commentary = isMuseCommentaryEvent(event);
           pending.lastDeltaAt = Date.now();
           if (eventText) {
             const prevText = pending.assistantTexts[targetId] || '';
@@ -1081,8 +1082,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               pending.assistantTexts[targetId] = eventText;
             }
           } else if (!pending.assistantTexts[targetId] && eventArtifacts.length) {
-            const mediaOnly = eventArtifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card');
+            const mediaOnly = eventArtifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card' || a.kind === 'artifact' || a.kind === 'file');
             pending.assistantTexts[targetId] = mediaOnly ? '' : eventArtifacts.map(a => a.name).join(', ');
+          }
+          if (commentary) {
+            if (pending.doneTimer) { clearTimeout(pending.doneTimer); pending.doneTimer = undefined; }
+            pending.text = Object.values(pending.assistantTexts).filter(Boolean).join('\n\n');
+            flushMusePendingText(true);
+            continue;
           }
           pending.doneIds.add(targetId);
           if (pending.toolHistory?.some(step => step.status === 'running')) {
@@ -3144,6 +3151,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const send = useCallback<Store['send']>(
     (threadId, payload) => {
       const body = payload.text.trim();
+      const wireBody = payload.wireText?.trim() || body;
       if (!body) return;
       const thread = threadsRef.current.find((entry) => entry.id === threadId);
       const nativeBot = thread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding : undefined;
@@ -3301,14 +3309,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               delete musePendingRef.current[museRequestId];
               pending.resolve?.(partialText);
             }
-            if (activeMuseSessionId && !isMuseLazySessionId(activeMuseSessionId)) {
-              void museNative.gatewayRequest(
-                nativeBot.accountId,
-                '/chat/cancel',
-                'POST',
-                JSON.stringify({ session_id: activeMuseSessionId }),
-              ).catch(() => undefined);
-            }
+            void cancelMuseChat(nativeBot.accountId, activeMuseSessionId); // '/chat/cancel'
           }
           const preview = partialText.replace(/\s+/g, ' ').trim().slice(0, 90) || t('已停止');
           const stopEpoch = Math.floor(Date.now() / 1000);
@@ -3323,7 +3324,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         void (async () => {
           try {
             if (nativeBot.provider === 'cue' && nativeBot.sessionId) {
-              const prompt = payload.kind === 'attachment' ? (payload.attachment?.name || body) : body;
+              const prompt = payload.kind === 'attachment' ? (payload.attachment?.name || body) : wireBody;
               const text = await withNativeSessionQueue(nativeBot.accountId, nativeBot.sessionId, async () => {
                 let cueAttachments: CueUploadedAttachment[] | undefined;
                 if (payload.kind === 'attachment' && payload.attachment) {
@@ -3420,7 +3421,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     chatItems.push({ type: 'text', text: promptText }, mediaItem);
                     patchThread(threadId, { tool: t('正在连接 Muse 云端通道…') });
                   } else {
-                    chatItems.push({ type: 'text', text: body });
+                    chatItems.push({ type: 'text', text: wireBody });
                   }
                   const streamPayload: Record<string, unknown> = {
                     ...(isMuseLazySessionId(activeSessionId) ? {} : { session_id: activeSessionId }),
@@ -3438,9 +3439,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     const lateAck = museStreamAck(result.body) || museJson(result.body);
                     const lateResult = lateAck.result && typeof lateAck.result === 'object' ? lateAck.result as Record<string, any> : {};
                     const cancelSession = String(lateAck.session_id || lateAck.sessionId || lateResult.session_id || lateResult.sessionId || activeSessionId || '').trim();
-                    if (cancelSession && !isMuseLazySessionId(cancelSession)) {
-                      void museNative.gatewayRequest(nativeBot.accountId, '/chat/cancel', 'POST', JSON.stringify({ session_id: cancelSession })).catch(() => undefined);
-                    }
+                    void cancelMuseChat(nativeBot.accountId, cancelSession);
                     return '';
                   }
                   if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
@@ -3799,7 +3798,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         turnsRef.current[threadId] = () => { cancelled = true; controller.abort(); delete turnsRef.current[threadId]; patchThread(threadId, { typing: false }); };
         void (async () => {
           try {
-            let outgoing = body;
+            let outgoing = wireBody;
             if (payload.kind === 'attachment') {
               if (!payload.attachment) throw new BridgeError(t('请选择要发送的附件。'), 'bad_attachment');
               const uploaded = await active.uploadAttachment(payload.attachment, controller.signal);
@@ -3891,7 +3890,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       void (async () => {
         try {
-          let outgoing = body;
+          let outgoing = wireBody;
           if (payload.kind === 'attachment') {
             if (!payload.attachment) throw new BridgeError(t("请选择要发送的附件。"), 'bad_attachment');
             const uploaded = await active.uploadAttachment(payload.attachment, uploadController.signal);
@@ -3973,14 +3972,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (pending.flushTimer) clearTimeout(pending.flushTimer);
       delete musePendingRef.current[key];
       pending.resolve?.(pending.text || '');
-      if (pending.sessionId && !isMuseLazySessionId(pending.sessionId)) {
-        void museNative.gatewayRequest(
-          pending.accountId,
-          '/chat/cancel',
-          'POST',
-          JSON.stringify({ session_id: pending.sessionId }),
-        ).catch(() => undefined);
-      }
+      void cancelMuseChat(pending.accountId, pending.sessionId);
     }
     const targetThread = threadsRef.current.find(row => row.id === threadId);
     const isNativeBot = Boolean(

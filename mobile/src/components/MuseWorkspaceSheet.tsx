@@ -106,6 +106,14 @@ import {
   SparklesIcon,
 } from './Icons';
 import { refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { MusePersonaPanel } from './MusePersonaPanel';
+import {
+  getMuseApprovalPolicy,
+  hydrateMuseApprovalPolicies,
+  setMuseApprovalPolicy,
+  subscribeMuseApprovalPolicies,
+  type MuseApprovalPolicy,
+} from '../museApprovalPolicy';
 import { Sheet } from './Sheet';
 import {
   WorkspaceErrorBanner,
@@ -316,6 +324,18 @@ export function MuseWorkspaceSheet({
   const [memoryNotice, setMemoryNotice] = useState('');
   const [avatarSyncing, setAvatarSyncing] = useState(false);
   const [avatarSyncNote, setAvatarSyncNote] = useState('');
+  const [personaExpanded, setPersonaExpanded] = useState(false);
+  const [approvalPolicy, setApprovalPolicyState] = useState<MuseApprovalPolicy>(() => getMuseApprovalPolicy(accountId));
+
+  useEffect(() => {
+    void hydrateMuseApprovalPolicies().then(() => {
+      setApprovalPolicyState(getMuseApprovalPolicy(accountId));
+    });
+    setApprovalPolicyState(getMuseApprovalPolicy(accountId));
+    return subscribeMuseApprovalPolicies(() => {
+      setApprovalPolicyState(getMuseApprovalPolicy(accountId));
+    });
+  }, [accountId]);
   const [avatarGallery, setAvatarGallery] = useState<MuseAccountAvatarOption[]>([]);
   const [avatarSelectingStem, setAvatarSelectingStem] = useState<string | null>(null);
 
@@ -1553,6 +1573,25 @@ export function MuseWorkspaceSheet({
 
             {tab === 'files' ? (
               <>
+                <Pressable
+                  testID="muse-files-open-persona"
+                  onPress={() => {
+                    setPersonaExpanded(true);
+                    handleSelectTab('more');
+                  }}
+                  style={({ pressed }) => [styles.detailCard, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10 }, pressed && styles.pressed]}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                    <ShieldIcon size={15} color="#7c3aed" />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.itemTitle} numberOfLines={1}>{t('灵魂与档案 5 件套')}</Text>
+                      <Text style={styles.itemSub} numberOfLines={1}>{t('一键编辑 SOUL / IDENTITY / AGENTS / USER / MEMORY')}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.smallPillBtn}>
+                    <Text style={styles.smallPillText}>{t('去编辑')}</Text>
+                  </View>
+                </Pressable>
                 <View style={styles.pathBar}>
                   <FolderIcon size={13} color={TAB_ACCENTS.files} />
                   {pathSegments.length > 1 ? (
@@ -1868,6 +1907,35 @@ export function MuseWorkspaceSheet({
 
             {tab === 'permissions' ? (
               <View testID="muse-pane-permissions" style={{ gap: 8 }}>
+                <View style={styles.detailCard} testID="muse-approval-policy-card">
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text style={styles.itemTitle}>{t('审批放行策略')}</Text>
+                      <Text style={styles.itemSub}>
+                        {approvalPolicy === 'yolo'
+                          ? t('YOLO 自动放行已开启：常规网页与权限确认将自动允许并留存记录。')
+                          : t('手动审批：遇到网页分享或敏感操作时弹出确认卡片。')}
+                      </Text>
+                    </View>
+                    <Pressable
+                      testID="muse-approval-policy-toggle"
+                      accessibilityRole="button"
+                      onPress={() => {
+                        const next: MuseApprovalPolicy = approvalPolicy === 'yolo' ? 'manual' : 'yolo';
+                        void setMuseApprovalPolicy(accountId, next);
+                      }}
+                      style={({ pressed }) => [
+                        styles.smallPillBtn,
+                        approvalPolicy === 'yolo' && { backgroundColor: '#f59e0b22', borderColor: '#f59e0b66' },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={[styles.smallPillText, approvalPolicy === 'yolo' && { color: '#d97706' }]}>
+                        {approvalPolicy === 'yolo' ? t('YOLO 自动放行') : t('手动审批')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
                 {permissionsLoading ? (
                   <View style={styles.emptyCard}>
                     <ActivityIndicator size="small" color={C.text} />
@@ -2879,6 +2947,8 @@ export function MuseWorkspaceSheet({
                     </Pressable>
                   ) : null}
                 </View>
+
+                <MusePersonaPanel accountId={accountId} initialExpanded={personaExpanded} />
 
                 <View style={styles.detailCard}>
                   <View style={styles.summaryTop}>

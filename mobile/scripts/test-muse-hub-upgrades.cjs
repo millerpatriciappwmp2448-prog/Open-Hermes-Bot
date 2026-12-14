@@ -1,0 +1,383 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const React = require('react');
+const { act, create } = require('react-test-renderer');
+const { readSwiftFile } = require('./swift-module-reader.cjs');
+const harness = require('./helpers/native-screen-harness.cjs');
+
+const { cancelMuseChat } = require('../src/museNative.ts');
+const { isMuseCommentaryEvent, museEventArtifacts } = require('../src/museEvents.ts');
+const { loadMuseThreadHistory } = require('../src/providers/museProvider.ts');
+const {
+  MAX_MUSE_PERSONA_CHARS,
+  buildPersonaBackupPath,
+  saveMusePersonaFile,
+  syncMusePersonaAcrossAccounts,
+} = require('../src/musePersona.ts');
+const {
+  clearMuseYoloAudit,
+  getMuseApprovalPolicy,
+  getMuseYoloAuditLog,
+  recordMuseYoloAudit,
+  resetMuseApprovalPolicyForTests,
+  setMuseApprovalPolicy,
+  shouldAutoApproveMusePrompt,
+} = require('../src/museApprovalPolicy.ts');
+const { fetchMuseInvite, parseMuseInvite } = require('../src/museInvite.ts');
+const {
+  EPHEMERAL_SECRET_MARKER,
+  buildEphemeralSecretPayload,
+  maskSecretAccount,
+  redactEphemeralSecretText,
+} = require('../src/ephemeralSecret.ts');
+const { MuseDocumentPreviewCard, MuseYoloAuditCapsule } = require('../src/components/MuseInlineCards.tsx');
+const { NativeAccountsScreen } = require('../src/screens/NativeAccountsScreen.tsx');
+
+test('cancelMuseChat calls /chat/cancel, falls back to /api/chat/cancel on 404, and skips lazy sessions', async () => {
+  const calls = [];
+  const mockGateway = async (accountId, reqPath, method, body) => {
+    calls.push({ accountId, reqPath, method, body: body ? JSON.parse(body) : null });
+    if (reqPath === '/chat/cancel') return { status: 404, body: '{}' };
+    return { status: 200, body: '{"ok":true}' };
+  };
+
+  await cancelMuseChat('acc-1', 'muse:auto', mockGateway);
+  assert.equal(calls.length, 0);
+
+  await cancelMuseChat('acc-1', 'sess-live-1', mockGateway);
+  assert.deepEqual(
+    calls.map(c => `${c.method} ${c.reqPath}`),
+    ['POST /chat/cancel', 'POST /api/chat/cancel'],
+  );
+  assert.deepEqual(calls[0].body, { session_id: 'sess-live-1' });
+});
+
+test('isMuseCommentaryEvent identifies pre-tool commentary without misclassifying final replies', () => {
+  assert.equal(isMuseCommentaryEvent({ payload: { metadata: { public_commentary: true } } }), true);
+  assert.equal(isMuseCommentaryEvent({ payload: { metadata: { message_kind: 'commentary' } } }), true);
+  assert.equal(isMuseCommentaryEvent({ message: { metadata: { recipient: 'commentary' } } }), true);
+  assert.equal(isMuseCommentaryEvent({ payload: { metadata: { message_kind: 'final' }, display_text: '完成' } }), false);
+
+  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  assert.match(storeSrc, /const commentary = isMuseCommentaryEvent\(event\);[\s\S]*?if \(commentary\) \{[\s\S]*?continue;\s*\}/);
+  assert.match(storeSrc, /cancelMuseChat\(/);
+});
+
+test('musePersona validates whitelist & 50k limit, writes auto-backup, and syncs USER.md across accounts', async () => {
+  const writes = [];
+  const mockWriter = async (acc, filePath, text) => {
+    writes.push({ acc, filePath, text });
+  };
+  const mockReader = async (_acc, filePath) => ({ text: `old:${filePath}` });
+
+  const backupPath = buildPersonaBackupPath('SOUL.md', new Date(Date.UTC(2026, 11, 14, 10, 20, 30)));
+  assert.equal(backupPath, 'your_files/backups/SOUL.md.20261214-102030.bak.md');
+
+  const saveRes = await saveMusePersonaFile('acc-muse-1', 'SOUL.md', 'new soul content', {
+    reader: mockReader,
+    writer: mockWriter,
+    now: new Date(Date.UTC(2026, 11, 14, 10, 20, 30)),
+  });
+  assert.equal(saveRes.backupPath, 'your_files/backups/SOUL.md.20261214-102030.bak.md');
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].filePath, 'your_files/backups/SOUL.md.20261214-102030.bak.md');
+  assert.equal(writes[0].text, 'old:SOUL.md');
+  assert.equal(writes[1].filePath, 'SOUL.md');
+  assert.equal(writes[1].text, 'new soul content');
+
+  await assert.rejects(
+    () => saveMusePersonaFile('acc-muse-1', '.ssh/id_rsa', 'bad'),
+    /不支持该灵魂文件类型|Unsupported persona file name/,
+  );
+  await assert.rejects(
+    () => saveMusePersonaFile('acc-muse-1', 'SOUL.md', 'x'.repeat(MAX_MUSE_PERSONA_CHARS + 1)),
+    /50,?000/,
+  );
+  await assert.rejects(
+    () => syncMusePersonaAcrossAccounts(['acc-1'], 'SOUL.md', 'hi'),
+    /USER\.md|AGENTS\.md/,
+  );
+
+  const syncRes = await syncMusePersonaAcrossAccounts(
+    ['acc-1', 'acc-2', 'acc-1'],
+    'USER.md',
+    'User likes concise replies.',
+    { reader: mockReader, writer: mockWriter },
+  );
+  assert.deepEqual(syncRes.syncedAccountIds.sort(), ['acc-1', 'acc-2']);
+  assert.equal(syncRes.failedAccountIds.length, 0);
+  assert.equal(syncRes.backups.length, 2);
+});
+
+test('museApprovalPolicy enforces manual default, YOLO eligibility guards, and renders MuseYoloAuditCapsule', async () => {
+  resetMuseApprovalPolicyForTests();
+  assert.equal(getMuseApprovalPolicy('acc-muse-yolo'), 'manual');
+
+  await setMuseApprovalPolicy('acc-muse-yolo', 'yolo');
+  assert.equal(getMuseApprovalPolicy('acc-muse-yolo'), 'yolo');
+  assert.equal(
+    shouldAutoApproveMusePrompt('acc-muse-yolo', { approvalId: 'apr-1' }),
+    true,
+  );
+  assert.equal(
+    shouldAutoApproveMusePrompt('acc-muse-yolo', { approvalId: 'apr-2', credentialSelectionRequired: true }),
+    false,
+  );
+  assert.equal(
+    shouldAutoApproveMusePrompt('acc-muse-yolo', { approvalId: 'apr-3', editableMessage: { body: 'hi' } }),
+    false,
+  );
+
+  recordMuseYoloAudit({
+    accountId: 'acc-muse-yolo',
+    approvalId: 'apr-1',
+    title: '允许分享网页数据',
+    host: 'example.com',
+    summary: 'GET /api/data',
+  });
+  assert.equal(getMuseYoloAuditLog('acc-muse-yolo').length, 1);
+
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(MuseYoloAuditCapsule, {
+        entries: getMuseYoloAuditLog('acc-muse-yolo'),
+        onClear: () => clearMuseYoloAudit('acc-muse-yolo'),
+      }),
+      { createNodeMock: harness.createNodeMock },
+    );
+  });
+  try {
+    const toggle = tree.root.findByProps({ testID: 'muse-yolo-audit-toggle' });
+    await act(async () => toggle.props.onPress());
+    const text = JSON.stringify(tree.toJSON());
+    assert.ok(text.includes('允许分享网页数据'), 'expanded YOLO capsule shows approved title');
+    assert.ok(text.includes('example.com'), 'expanded YOLO capsule shows target host');
+  } finally {
+    await act(async () => tree.unmount());
+    resetMuseApprovalPolicyForTests();
+  }
+});
+
+test('museInvite parses /api/hatch/invite payload, maps 401 errors, and matches Swift inviteAction bridge', async () => {
+  const info = await fetchMuseInvite('acc-muse-1', false, async (_id, generate) => ({
+    status: 200,
+    body: JSON.stringify({
+      invite_state: 'active',
+      code: 'MUSE-8899',
+      invite_link: 'https://muse.ai/invite/MUSE-8899',
+      max_uses: 5,
+      use_count: 2,
+      share_text: 'Use my code MUSE-8899',
+      reward: { title: 'Bonus Tokens', body: '+5000 words' },
+    }),
+  }));
+  assert.equal(info.code, 'MUSE-8899');
+  assert.equal(info.usesRemaining, 3);
+  assert.equal(info.reward?.title, 'Bonus Tokens');
+
+  await assert.rejects(
+    () => fetchMuseInvite('acc-muse-1', false, async () => ({ status: 401, body: '{}' })),
+    /重新授权/,
+  );
+
+  assert.throws(() => parseMuseInvite('{bad json'), /异常/);
+
+  const swiftOps = readSwiftFile('hermes-muse', 'MuseModuleOperations.swift');
+  const swiftMod = readSwiftFile('hermes-muse', 'HermesMuseModule.swift');
+  assert.match(swiftOps, /func inviteAction\(accountId: String, generate: Bool = false\)[\s\S]*?muse\.ai\/api\/hatch\/invite/);
+  assert.match(swiftMod, /AsyncFunction\("inviteAction"\)/);
+});
+
+test('ephemeralSecret builds masked receipts and redacts synced cloud history messages', async () => {
+  assert.equal(maskSecretAccount('alice@example.com'), 'al***@example.com');
+  assert.equal(maskSecretAccount('13812345678'), '138****5678');
+
+  const payload = buildEphemeralSecretPayload({
+    label: '登录密码',
+    account: 'alice@example.com',
+    secret: 'SuperSecretPass!987',
+    note: 'Only for GitHub login',
+  });
+  assert.equal(payload.receiptText.includes('SuperSecretPass!987'), false);
+  assert.equal(payload.receiptText.includes('al***@example.com'), true);
+  assert.equal(payload.wireText.startsWith(EPHEMERAL_SECRET_MARKER), true);
+  assert.equal(payload.wireText.includes('SuperSecretPass!987'), true);
+
+  const redacted = redactEphemeralSecretText(payload.wireText);
+  assert.equal(redacted.includes('SuperSecretPass!987'), false);
+  assert.equal(redacted.includes('al***@example.com'), true);
+
+  const historyRes = await loadMuseThreadHistory(
+    {
+      museNative: {
+        gatewayRequest: async () => ({
+          status: 200,
+          body: JSON.stringify({
+            chat_events: [
+              { event: 'message.user', seq: 1, payload: { message_id: 'u1', text: payload.wireText } },
+              { event: 'message.assistant', seq: 2, payload: { message_id: 'a1', display_text: '已收到，请稍候' } },
+            ],
+          }),
+        }),
+      },
+      ensureSubscription: async () => 'muse-sub:acc-1',
+      reloadBindings: async () => undefined,
+    },
+    {
+      id: 'muse:acc-1',
+      provider: 'muse',
+      accountId: 'acc-1',
+      agentId: 'sess-1',
+      sessionId: 'sess-1',
+      name: 'Muse',
+    },
+  );
+  assert.ok(historyRes);
+  assert.equal(historyRes.messages.length, 2);
+  assert.equal(historyRes.messages[0].text.includes('SuperSecretPass!987'), false);
+  assert.equal(historyRes.messages[0].text.includes('al***@example.com'), true);
+});
+
+test('NativeAccountsScreen exposes redesigned Muse invite, YOLO toggle, and connection policy card without breaking required testIDs', async () => {
+  const accountsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'NativeAccountsScreen.tsx'), 'utf8');
+  assert.match(accountsSrc, /testID=\{`native-account-invite-muse-\$\{account\.accountId\}`\}/);
+  assert.match(accountsSrc, /testID=\{`native-account-invite-panel-muse-\$\{account\.accountId\}`\}/);
+  assert.match(accountsSrc, /testID=\{`native-account-yolo-muse-\$\{account\.accountId\}`\}/);
+  assert.match(accountsSrc, /testID="muse-connection-policy-card"/);
+  assert.match(accountsSrc, /testID=\{`muse-warm-limit-\$\{limitOption\}`\}/);
+  assert.match(accountsSrc, /testID="muse-voice-prefer-tcp-toggle"/);
+
+  harness.setStore({
+    bots: [],
+    threads: [],
+    messages: {},
+    connection: { status: 'offline', url: '', device: 'iPhone', model: '', provider: '' },
+    prefs: { connected: false, host: '' },
+    loadCodexStatus: async () => ({ enabled: false, state: 'stopped' }),
+    loadCodexChats: async () => ({ projects: [], sections: [], threads: [] }),
+    reloadNativeBindings: async () => {},
+  });
+
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(NativeAccountsScreen, {
+        navigation: harness.navigation,
+        route: { key: 'na-hub', name: 'NativeAccounts', params: {} },
+      }),
+      { createNodeMock: harness.createNodeMock },
+    );
+  });
+  try {
+    await act(async () => new Promise(resolve => setTimeout(resolve, 25)));
+    assert.ok(tree.root.findByProps({ testID: 'botark-account-summary' }));
+    assert.ok(tree.root.findByProps({ testID: 'muse-connection-policy-card' }));
+    assert.ok(tree.root.findByProps({ testID: 'muse-warm-limit-2' }));
+    assert.ok(tree.root.findByProps({ testID: 'muse-voice-prefer-tcp-toggle' }));
+    assert.ok(tree.root.findByProps({ testID: 'native-proxy-card' }));
+  } finally {
+    await act(async () => tree.unmount());
+  }
+});
+
+test('museEventArtifacts and MuseDocumentPreviewCard support Muse file/slides/letter inline preview cards', async () => {
+  const artifacts = museEventArtifacts({
+    event_name: 'delta.presentation',
+    payload: {
+      presentation: {
+        presentation_id: 'pres-doc-1',
+        host_message_id: 'msg-doc-1',
+        kind: 'file',
+        data: {
+          file: {
+            path: 'sandbox://workspace/english/week1_practice.md',
+            label: '旅行英语第一周练习卡',
+            mime: 'text/markdown',
+            byte_len: 2048,
+          },
+        },
+      },
+    },
+  });
+  assert.equal(artifacts.length, 1);
+  assert.equal(artifacts[0].kind, 'artifact');
+  assert.equal(artifacts[0].name, '旅行英语第一周练习卡');
+  assert.equal(artifacts[0].path, 'workspace/english/week1_practice.md');
+  assert.equal(artifacts[0].sizeBytes, 2048);
+
+  const slidesAndLetter = museEventArtifacts({
+    presentations: [
+      { id: 's-1', kind: 'slides', data: { deck: { path: 'sandbox://workspace/deck.html', label: '季度汇报' } } },
+      { id: 'l-1', kind: 'letter', data: { title: '每日简报', body_preview: '今日重点摘要', content: { data: { path: 'sandbox://workspace/brief.md' } } } },
+    ],
+  });
+  assert.equal(slidesAndLetter.length, 2);
+  assert.equal(slidesAndLetter[0].path, 'workspace/deck.html');
+  assert.equal(slidesAndLetter[1].subtitle, '今日重点摘要');
+
+  const history = await loadMuseThreadHistory(
+    {
+      museNative: {
+        gatewayRequest: async () => ({
+          status: 200,
+          body: JSON.stringify({
+            chat_events: [
+              {
+                event: 'delta.presentation',
+                seq: 1,
+                payload: {
+                  presentation: {
+                    presentation_id: 'pres-hist-1',
+                    kind: 'file',
+                    data: {
+                      file: {
+                        path: 'sandbox://workspace/english/week1_practice.md',
+                        label: '旅行英语第一周练习卡',
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        }),
+      },
+      ensureSubscription: async () => 'muse-sub:acc-1',
+      reloadBindings: async () => undefined,
+    },
+    { id: 'muse:acc-1', provider: 'muse', accountId: 'acc-1', agentId: 'sess-1', sessionId: 'sess-1', name: 'Muse' },
+  );
+  assert.equal(history?.messages.length, 1);
+  assert.equal(history?.messages[0].text, '');
+  assert.equal(history?.messages[0].artifacts?.[0].name, '旅行英语第一周练习卡');
+
+  let opened = null;
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(MuseDocumentPreviewCard, {
+        accountId: 'acc-1',
+        artifact: artifacts[0],
+        onOpen: art => { opened = art; },
+        fetchPreview: async () => '# 旅行英语第一周练习卡\n\n## 第一课：机场三句\n- **Excuse me**, where is the check-in counter?',
+      }),
+      { createNodeMock: harness.createNodeMock },
+    );
+  });
+  try {
+    await act(async () => new Promise(resolve => setTimeout(resolve, 15)));
+    const serialized = JSON.stringify(tree.toJSON());
+    assert.ok(serialized.includes('旅行英语第一周练习卡'), 'card renders bold document title');
+    assert.ok(serialized.includes('MD'), 'card renders uppercase extension badge');
+    assert.ok(serialized.includes('第一课：机场三句'), 'card renders loaded Markdown preview content');
+    assert.equal(serialized.includes('**Excuse me**'), false, 'card strips raw markdown bold markers');
+    const cardBtn = tree.root.findByProps({ testID: `muse-doc-card-${artifacts[0].id}` });
+    await act(async () => cardBtn.props.onPress());
+    assert.equal(opened?.path, 'workspace/english/week1_practice.md');
+  } finally {
+    await act(async () => tree.unmount());
+  }
+});

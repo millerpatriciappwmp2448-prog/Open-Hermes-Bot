@@ -436,6 +436,25 @@ extension HermesMuseModule {
     }
     throw error("Muse quota Server Action is unavailable on this page", 404)
   }
+  func inviteAction(accountId: String, generate: Bool = false) async throws -> [String: Any] {
+    guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
+    guard let saved = await accountCookieHeader(accountId: accountId, host: "muse.ai", path: "/api/hatch/invite"), !saved.isEmpty else {
+      throw error("Saved Muse account session not found. Sign in again.", 401)
+    }
+    guard let url = URL(string: "https://muse.ai/api/hatch/invite") else {
+      throw error("Invalid Muse invite URL", 400)
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = generate ? "POST" : "GET"
+    request.timeoutInterval = 20
+    applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: saved, accept: "application/json", contentType: nil, refererPath: "/invite")
+    let (data, response) = try await accountSession(for: accountId).data(for: request)
+    if let http = response as? HTTPURLResponse {
+      await persistResponseCookies(http, accountId: accountId, staged: false)
+    }
+    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+    return ["status": statusCode, "body": String(data: data, encoding: .utf8) ?? "{}"]
+  }
   func cachedGatewayTicket(for accountId: String) -> MuseGatewayTicket? {
     ticketLock.lock()
     defer { ticketLock.unlock() }
