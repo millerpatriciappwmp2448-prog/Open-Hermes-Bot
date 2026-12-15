@@ -50,6 +50,7 @@ test('HermesPilot native module files follow safe dual-engine Swift contracts', 
   assert.match(modSwift, /AsyncFunction\("startBackgroundKeepAlive"\)\s*\{\s*\(\s*\)\s*async\s*->\s*Bool\s+in/);
   assert.match(modSwift, /AsyncFunction\("stopBackgroundKeepAlive"\)\s*\{\s*\(\s*\)\s*async\s*->\s*Bool\s+in/);
   assert.match(modSwift, /AsyncFunction\("notifyPilotEvent"\)\s*\{\s*\([^)]*\)\s*async\s*->\s*Bool\s+in/);
+  assert.equal(/Thread\.sleep/.test(modSwift), false, 'HermesPilotModule.swift must not call Thread.sleep in async closures');
 
   assert.match(vncSwift, /import CommonCrypto/);
   assert.match(vncSwift, /CCCryptorStatus\(kCCSuccess\)/);
@@ -65,7 +66,7 @@ test('HermesPilot native module files follow safe dual-engine Swift contracts', 
   const cConvLines = nativeSwift.split(/\r?\n/).filter(l => /@convention\(c\)/.test(l));
   assert.ok(cConvLines.length >= 4);
   for (const line of cConvLines) {
-    assert.equal(/\b(CFTypeRef|CFString|CFAllocator|IOSurfaceRef|NSString|AnyObject|Bool)\b/.test(line), false, `@convention(c) must only use C-ABI types: ${line}`);
+    assert.equal(/\b(CFTypeRef|CFString|CFAllocator|IOSurfaceRef|NSString|AnyObject|Bool|ObjCBool)\b/.test(line), false, `@convention(c) must only use C-ABI types: ${line}`);
   }
 
   assert.match(bgSwift, /session\.category != \.playAndRecord/);

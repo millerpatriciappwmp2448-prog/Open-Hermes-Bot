@@ -262,11 +262,14 @@ final class NativeTouchCaptureEngine {
       let ptr = IOSurfaceGetBaseAddress(surface).assumingMemoryBound(to: UInt8.self)
       var hasPixels = false
       var packed = [UInt8](repeating: 0, count: dims.width * dims.height * 4)
-      for row in 0..<dims.height {
-        let srcOffset = row * bytesPerRow
-        let dstOffset = row * dims.width * 4
-        if srcOffset + dims.width * 4 <= allocSize {
-          memcpy(&packed[dstOffset], ptr.advanced(by: srcOffset), dims.width * 4)
+      packed.withUnsafeMutableBytes { dstRaw in
+        guard let dstBase = dstRaw.baseAddress else { return }
+        for row in 0..<dims.height {
+          let srcOffset = row * bytesPerRow
+          let dstOffset = row * dims.width * 4
+          if srcOffset + dims.width * 4 <= allocSize {
+            memcpy(dstBase.advanced(by: dstOffset), ptr.advanced(by: srcOffset), dims.width * 4)
+          }
         }
       }
       var checkIdx = 0
@@ -489,10 +492,10 @@ final class NativeTouchCaptureEngine {
              let openImp = class_getMethodImplementation(wsCls, openSel) {
             let callOpen = unsafeBitCast(
               openImp,
-              to: (@convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer) -> ObjCBool).self
+              to: (@convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer) -> UInt8).self
             )
             let nsBundle = clean as NSString
-            let ok = callOpen(wsPtr, openSel, Unmanaged.passUnretained(nsBundle).toOpaque()).boolValue
+            let ok = callOpen(wsPtr, openSel, Unmanaged.passUnretained(nsBundle).toOpaque()) != 0
             if ok {
               return "launched \(clean) via LSApplicationWorkspace"
             }

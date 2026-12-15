@@ -65,7 +65,7 @@ public final class HermesPilotModule: Module {
 
       if type == "wait" {
         let durMs = max(100, min(10000, (action["durationMs"] as? NSNumber)?.intValue ?? 1000))
-        Thread.sleep(forTimeInterval: Double(durMs) / 1000.0)
+        try? await Task.sleep(nanoseconds: UInt64(durMs) * 1_000_000)
         return [
           "ok": true,
           "engine": mode,
