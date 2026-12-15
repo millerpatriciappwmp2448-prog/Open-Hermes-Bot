@@ -2203,7 +2203,7 @@ extension HermesMuseModule {
     if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
       return false
     }
-    guard let presenter = HermesWebKitPrimitives.topViewController() else {
+    guard let presenter = HermesWebKitUtils.topViewController() else {
       return false
     }
     let session = AVAudioSession.sharedInstance()
@@ -2267,10 +2267,10 @@ extension HermesMuseModule {
     var responseMime = ""
 
     if let gatewayPath = resolved.gatewayPath {
-      var res = try await gatewayRaw(accountId: cleanId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: timeoutSec, maxBodyBytes: maxBytes)
+      var res = try await gatewayRaw(accountId: cleanId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: UInt64(timeoutSec), maxBodyBytes: maxBytes)
       if res.status == 404, gatewayPath.hasPrefix("/fs/raw/") {
         let altPath = "/media/raw/" + String(gatewayPath.dropFirst("/fs/raw/".count))
-        if let altRes = try? await gatewayRaw(accountId: cleanId, path: altPath, method: "GET", body: nil, timeoutSeconds: timeoutSec, maxBodyBytes: maxBytes) {
+        if let altRes = try? await gatewayRaw(accountId: cleanId, path: altPath, method: "GET", body: nil, timeoutSeconds: UInt64(timeoutSec), maxBodyBytes: maxBytes) {
           res = altRes
         }
       }
