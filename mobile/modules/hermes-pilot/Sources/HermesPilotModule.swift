@@ -1,0 +1,184 @@
+import ExpoModulesCore
+import Foundation
+
+public final class HermesPilotModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("HermesPilot")
+
+    AsyncFunction("probeEngines") { (rawConfig: [String: Any]) -> [String: Any] in
+      let config = VncServerConfig(from: rawConfig)
+      let vncResult = TrollVncClient.shared.probe(config: config)
+      let nativeResult = NativeTouchCaptureEngine.shared.probeCapabilities()
+      let vncOk = (vncResult["ok"] as? Bool) == true
+      let nativeFull = ((nativeResult["captureReady"] as? Bool) == true) && ((nativeResult["hidReady"] as? Bool) == true)
+      let recommended = vncOk ? "trollvnc" : (nativeFull ? "native" : "trollvnc")
+      return [
+        "recommendedEngine": recommended,
+        "trollvnc": vncResult,
+        "native": nativeResult,
+      ]
+    }
+
+    AsyncFunction("captureScreen") { (rawConfig: [String: Any]) -> [String: Any] in
+      let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let maxLongEdge = (rawConfig["maxLongEdge"] as? NSNumber)?.intValue ?? 960
+      let quality = (rawConfig["jpegQuality"] as? NSNumber)?.doubleValue ?? 0.72
+      let config = VncServerConfig(from: rawConfig)
+
+      if mode == "native" {
+        do {
+          return try NativeTouchCaptureEngine.shared.captureFrame(maxLongEdge: maxLongEdge, quality: quality)
+        } catch {
+          return ["ok": false, "engine": "native", "error": error.localizedDescription]
+        }
+      }
+
+      if mode == "trollvnc" {
+        do {
+          return try TrollVncClient.shared.captureFrame(config: config, maxLongEdge: maxLongEdge, quality: quality)
+        } catch {
+          return ["ok": false, "engine": "trollvnc", "error": error.localizedDescription]
+        }
+      }
+
+      // Auto mode: prefer battle-tested TrollVNC first, fall back to built-in native engine.
+      do {
+        return try TrollVncClient.shared.captureFrame(config: config, maxLongEdge: maxLongEdge, quality: quality)
+      } catch let vncError {
+        do {
+          return try NativeTouchCaptureEngine.shared.captureFrame(maxLongEdge: maxLongEdge, quality: quality)
+        } catch let nativeError {
+          return [
+            "ok": false,
+            "engine": "auto",
+            "error": "TrollVNC: \(vncError.localizedDescription) | Native: \(nativeError.localizedDescription)",
+          ]
+        }
+      }
+    }
+
+    AsyncFunction("executeAction") { (rawConfig: [String: Any], action: [String: Any]) -> [String: Any] in
+      let started = Date()
+      let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let type = (action["type"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let config = VncServerConfig(from: rawConfig)
+
+      if type == "wait" {
+        let durMs = max(100, min(10000, (action["durationMs"] as? NSNumber)?.intValue ?? 1000))
+        Thread.sleep(forTimeInterval: Double(durMs) / 1000.0)
+        return [
+          "ok": true,
+          "engine": mode,
+          "detail": "waited \(durMs)ms",
+          "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+        ]
+      }
+
+      if type == "open_app" {
+        do {
+          let detail = try NativeTouchCaptureEngine.shared.executeAction(action)
+          return [
+            "ok": true,
+            "engine": "native",
+            "detail": detail,
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        } catch {
+          return [
+            "ok": false,
+            "engine": "native",
+            "error": error.localizedDescription,
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        }
+      }
+
+      if mode == "native" {
+        do {
+          let detail = try NativeTouchCaptureEngine.shared.executeAction(action)
+          return [
+            "ok": true,
+            "engine": "native",
+            "detail": detail,
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        } catch {
+          return [
+            "ok": false,
+            "engine": "native",
+            "error": error.localizedDescription,
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        }
+      }
+
+      if mode == "trollvnc" {
+        do {
+          let detail = try TrollVncClient.shared.executeAction(config: config, action: action)
+          return [
+            "ok": true,
+            "engine": "trollvnc",
+            "detail": detail,
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        } catch {
+          return [
+            "ok": false,
+            "engine": "trollvnc",
+            "error": error.localizedDescription,
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        }
+      }
+
+      // Auto mode: prefer TrollVNC, fall back to built-in native HID engine.
+      do {
+        let detail = try TrollVncClient.shared.executeAction(config: config, action: action)
+        return [
+          "ok": true,
+          "engine": "trollvnc",
+          "detail": detail,
+          "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+        ]
+      } catch let vncError {
+        do {
+          let detail = try NativeTouchCaptureEngine.shared.executeAction(action)
+          return [
+            "ok": true,
+            "engine": "native",
+            "detail": detail,
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        } catch let nativeError {
+          return [
+            "ok": false,
+            "engine": "auto",
+            "error": "TrollVNC: \(vncError.localizedDescription) | Native: \(nativeError.localizedDescription)",
+            "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+          ]
+        }
+      }
+    }
+
+    AsyncFunction("startBackgroundKeepAlive") { () -> Bool in
+      await MainActor.run {
+        PhonePilotBackgroundKeeper.shared.start()
+      }
+      return true
+    }
+
+    AsyncFunction("stopBackgroundKeepAlive") { () -> Bool in
+      await MainActor.run {
+        PhonePilotBackgroundKeeper.shared.stop()
+      }
+      return true
+    }
+
+    AsyncFunction("notifyPilotEvent") { (title: String, body: String, requiresUserAction: Bool) -> Bool in
+      await MainActor.run {
+        PhonePilotBackgroundKeeper.shared.notifyEvent(title: title, body: body, requiresUserAction: requiresUserAction)
+      }
+      return true
+    }
+  }
+}

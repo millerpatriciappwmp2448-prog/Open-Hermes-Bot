@@ -44,6 +44,13 @@ with open(sys.argv[2], 'wb') as out:
         'com.apple.developer.team-identifier': 'TROLLTROLL',
         'com.apple.developer.usernotifications.communication': True,
         'keychain-access-groups': [identifier],
+        # Container-safe additive TrollStore entitlements for optional built-in Phone Pilot engine & app launching.
+        'com.apple.QuartzCore.global-capture': True,
+        'com.apple.QuartzCore.secure-capture': True,
+        'com.apple.private.hid.client.event-dispatch': True,
+        'com.apple.private.hid.client.event-dispatch.internal': True,
+        'com.apple.frontboard.launchapplications': True,
+        'com.apple.springboard.opensensitiveurl': True,
     }, out)
 PY
 

@@ -1,0 +1,581 @@
+import { t } from './i18n';
+import {
+  addMuseGatewayListener,
+  cancelMuseChat,
+  createMuseAccountSession,
+  isMuseLazySessionId,
+  MUSE_LAZY_SESSION_ID,
+  museAssistantReplyAfterAck,
+  museEventMessageId,
+  museEventName,
+  museEventPayload,
+  museEventSessionId,
+  museEventText,
+  museEventUserMessageId,
+  museJson,
+  museNative,
+  museNodeId,
+  museStreamAck,
+  museStreamAckError,
+} from './museNative';
+import { MUSE_CHAT_CAPABILITIES } from './store/helpers';
+import {
+  buildPhonePilotStepPrompt,
+  classifySensitivePilotAction,
+  formatPilotActionLabel,
+  parseMusePilotAction,
+  pilotNative,
+  type PhonePilotAction,
+  type PhonePilotCaptureResult,
+  type PhonePilotConfig,
+  type PhonePilotExecResult,
+  type PhonePilotResolvedEngine,
+  type PhonePilotStepRecord,
+} from './phonePilot';
+
+export type PhonePilotStatus =
+  | 'idle'
+  | 'running'
+  | 'waiting_user'
+  | 'done'
+  | 'stopped'
+  | 'error';
+
+export type PhonePilotPauseInfo = {
+  step: number;
+  reason: string;
+  isCaptcha: boolean;
+  proposedAction: PhonePilotAction;
+  thought: string;
+  screenshotBase64?: string;
+};
+
+export type PhonePilotUserDecision = 'resume_after_manual' | 'execute_proposed' | 'stop';
+
+export type PhonePilotRunnerDeps = {
+  captureScreen?: (config: PhonePilotConfig) => Promise<PhonePilotCaptureResult>;
+  executeAction?: (config: PhonePilotConfig, action: PhonePilotAction) => Promise<PhonePilotExecResult>;
+  startKeepAlive?: () => Promise<boolean>;
+  stopKeepAlive?: () => Promise<boolean>;
+  notifyEvent?: (title: string, body: string, requiresUserAction: boolean) => Promise<boolean>;
+  askMuse?: (opts: {
+    accountId: string;
+    sessionId: string;
+    prompt: string;
+    jpegBase64: string;
+    step: number;
+    signal: AbortSignal;
+    onSessionResolved?: (sessionId: string) => void;
+  }) => Promise<string>;
+  createSession?: (accountId: string) => Promise<string>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+};
+
+export type PhonePilotRunCallbacks = {
+  onPhase?: (phase: string) => void;
+  onStatusChange?: (status: PhonePilotStatus, pauseInfo?: PhonePilotPauseInfo | null) => void;
+  onStepRecorded?: (step: PhonePilotStepRecord) => void;
+  onFinish?: (result: { status: PhonePilotStatus; summary: string; error?: string }) => void;
+  waitForUserDecision?: (pauseInfo: PhonePilotPauseInfo) => Promise<PhonePilotUserDecision>;
+};
+
+const pilotSessionByAccount = new Map<string, string>();
+
+export function clearPhonePilotSessionCache(): void {
+  pilotSessionByAccount.clear();
+}
+
+export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function askMuseWithScreenshotDefault(opts: {
+  accountId: string;
+  sessionId: string;
+  prompt: string;
+  jpegBase64: string;
+  step: number;
+  signal: AbortSignal;
+  onSessionResolved?: (sessionId: string) => void;
+}): Promise<string> {
+  if (opts.signal.aborted) throw new Error(t('已停止'));
+
+  const subId = `pilot-sub:${opts.accountId}:${Date.now().toString(36)}`;
+  const requestId = `pilot-req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  let activeSessionId = opts.sessionId || '';
+  let accumulatedText = '';
+  let userMessageId = '';
+  let acknowledged = false;
+  let settled = false;
+  let backfillTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleWatchdog: ReturnType<typeof setTimeout> | null = null;
+  const earlyLines: Array<{ accountId?: string; requestId: string; line: string }> = [];
+
+  await museNative.startChatSubscription(opts.accountId, subId);
+
+  return await new Promise<string>((resolve, reject) => {
+    let listenerSub: { remove(): void } = { remove() {} };
+
+    const cleanup = () => {
+      if (backfillTimer) {
+        clearTimeout(backfillTimer);
+        backfillTimer = null;
+      }
+      if (idleWatchdog) {
+        clearTimeout(idleWatchdog);
+        idleWatchdog = null;
+      }
+      listenerSub.remove();
+      opts.signal.removeEventListener('abort', onAbort);
+      void museNative.stopChatSubscription(subId).catch(() => undefined);
+    };
+
+    const finishResolve = (value: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const bumpWatchdog = () => {
+      if (idleWatchdog) clearTimeout(idleWatchdog);
+      idleWatchdog = setTimeout(() => {
+        if (accumulatedText.trim()) {
+          finishResolve(accumulatedText.trim());
+        } else {
+          finishReject(new Error(t('Muse 看图决策超时，请重试。')));
+        }
+      }, 65_000);
+    };
+
+    const onAbort = () => {
+      if (activeSessionId && !isMuseLazySessionId(activeSessionId)) {
+        void cancelMuseChat(opts.accountId, activeSessionId);
+      }
+      finishReject(new Error(t('已停止')));
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+    bumpWatchdog();
+
+    const processEvent = (event: { accountId?: string; requestId: string; line: string }) => {
+      if (settled) return;
+      const row = museJson(event.line);
+      if (String(row.type || '') !== 'event') return;
+      const eventAcc = String(event.accountId || '').trim();
+      if (eventAcc && eventAcc !== opts.accountId) return;
+      const sid = museEventSessionId(row);
+      if (activeSessionId && !isMuseLazySessionId(activeSessionId) && sid && sid !== activeSessionId) return;
+
+      if (!acknowledged && event.requestId !== requestId) {
+        if (earlyLines.length < 128) earlyLines.push(event);
+        return;
+      }
+
+      const evUserId = museEventUserMessageId(row);
+      if (userMessageId && evUserId && evUserId !== userMessageId && event.requestId !== requestId) {
+        return;
+      }
+
+      const name = museEventName(row);
+      const payload = museEventPayload(row);
+
+      if (name === 'delta.text') {
+        const chunk = museEventText('delta.text', { ...row, ...payload });
+        if (chunk) {
+          accumulatedText += chunk;
+          bumpWatchdog();
+        }
+      } else if (name === 'delta.message_done' || name === 'message.assistant') {
+        const finalText = museEventText(
+          name === 'delta.message_done' ? 'delta.message_done' : 'message.assistant',
+          { ...row, ...payload },
+        );
+        const text = (finalText || accumulatedText).trim();
+        if (text) {
+          finishResolve(text);
+        }
+      } else if (name === 'gateway.error' || name === 'message.error' || name === 'turn.error') {
+        const msg = String(payload.message || payload.error || payload.reason || '').trim();
+        finishReject(new Error(msg || t('Muse 请求失败')));
+      } else {
+        const msgId = museEventMessageId(row);
+        if (msgId && accumulatedText.trim()) bumpWatchdog();
+      }
+    };
+
+    const scheduleBackfill = (delayMs: number) => {
+      if (settled || !activeSessionId || isMuseLazySessionId(activeSessionId) || !userMessageId) return;
+      backfillTimer = setTimeout(() => {
+        if (settled) return;
+        void museNative.gatewayRequest(
+          opts.accountId,
+          '/chat/history?session_id=' + encodeURIComponent(activeSessionId) + '&limit=20',
+          'GET',
+          null,
+        ).then(res => {
+          if (settled) return;
+          if (res.status >= 200 && res.status < 300) {
+            const recovered = museAssistantReplyAfterAck(res.body, userMessageId);
+            if (recovered && recovered.trim()) {
+              finishResolve(recovered.trim());
+              return;
+            }
+          }
+          scheduleBackfill(3000);
+        }).catch(() => {
+          scheduleBackfill(4000);
+        });
+      }, delayMs);
+    };
+
+    listenerSub = addMuseGatewayListener(processEvent);
+
+    const payload: Record<string, unknown> = {
+      ...(activeSessionId && !isMuseLazySessionId(activeSessionId) ? { session_id: activeSessionId } : {}),
+      node_id: museNodeId(opts.accountId),
+      items: [
+        { type: 'text', text: opts.prompt },
+        {
+          type: 'image',
+          mime_type: 'image/jpeg',
+          data_base64: opts.jpegBase64,
+          filename: `phone-step-${opts.step}.jpg`,
+        },
+      ],
+      capabilities: MUSE_CHAT_CAPABILITIES,
+    };
+
+    void museNative.gatewayStream(
+      opts.accountId,
+      '/chat/stream',
+      'POST',
+      JSON.stringify(payload),
+      requestId,
+    ).then(result => {
+      if (settled) return;
+      if (result.status < 200 || result.status >= 300) {
+        finishReject(new Error(`Muse HTTP ${result.status}`));
+        return;
+      }
+      const ackErr = museStreamAckError(result.body);
+      if (ackErr) {
+        finishReject(new Error(ackErr));
+        return;
+      }
+      const ack = museStreamAck(result.body) || museJson(result.body);
+      const ackResult = ack.result && typeof ack.result === 'object' ? ack.result as Record<string, any> : {};
+      const ackSessionId = String(ack.session_id || ack.sessionId || ackResult.session_id || ackResult.sessionId || '').trim();
+      if (ackSessionId && ackSessionId !== opts.accountId) {
+        activeSessionId = ackSessionId;
+        opts.onSessionResolved?.(ackSessionId);
+      }
+      userMessageId = String(
+        ack.user_message_id || ack.userMessageId || ack.message_id ||
+        ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '',
+      );
+      acknowledged = true;
+      bumpWatchdog();
+      const queued = earlyLines.splice(0, earlyLines.length);
+      for (const ev of queued) processEvent(ev);
+      if (!settled && userMessageId && activeSessionId && !isMuseLazySessionId(activeSessionId)) {
+        scheduleBackfill(2500);
+      }
+    }).catch(err => {
+      if (!settled) {
+        finishReject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  });
+}
+
+export async function runPhonePilotTask(opts: {
+  accountId: string;
+  task: string;
+  config: PhonePilotConfig;
+  signal: AbortSignal;
+  deps?: PhonePilotRunnerDeps;
+  callbacks?: PhonePilotRunCallbacks;
+}): Promise<{ status: PhonePilotStatus; summary: string; steps: PhonePilotStepRecord[] }> {
+  const deps = opts.deps ?? {};
+  const callbacks = opts.callbacks ?? {};
+  const captureFn = deps.captureScreen ?? (cfg => pilotNative.captureScreen(cfg));
+  const execFn = deps.executeAction ?? ((cfg, action) => pilotNative.executeAction(cfg, action as Record<string, unknown>));
+  const startKeepAliveFn = deps.startKeepAlive ?? (() => pilotNative.startBackgroundKeepAlive());
+  const stopKeepAliveFn = deps.stopKeepAlive ?? (() => pilotNative.stopBackgroundKeepAlive());
+  const notifyFn = deps.notifyEvent ?? ((title, body, urgent) => pilotNative.notifyPilotEvent(title, body, urgent));
+  const askMuseFn = deps.askMuse ?? askMuseWithScreenshotDefault;
+  const createSessionFn = deps.createSession ?? (acc => createMuseAccountSession(acc, museNative.gatewayRequest));
+  const sleepFn = deps.sleep ?? defaultSleep;
+
+  const history: PhonePilotStepRecord[] = [];
+  let sessionId = opts.config.isolateSession ? (pilotSessionByAccount.get(opts.accountId) || '') : '';
+  if (opts.config.isolateSession && !sessionId) {
+    callbacks.onPhase?.(t('正在准备独立 Muse 操控会话…'));
+    sessionId = await createSessionFn(opts.accountId).catch(() => '');
+    if (sessionId && sessionId !== opts.accountId && !isMuseLazySessionId(sessionId)) {
+      pilotSessionByAccount.set(opts.accountId, sessionId);
+    } else {
+      sessionId = MUSE_LAZY_SESSION_ID;
+    }
+  } else if (!sessionId) {
+    sessionId = MUSE_LAZY_SESSION_ID;
+  }
+
+  let finalStatus: PhonePilotStatus = 'stopped';
+  let finalSummary = '';
+
+  await startKeepAliveFn().catch(() => false);
+  callbacks.onStatusChange?.('running', null);
+
+  try {
+    for (let step = 1; step <= opts.config.maxSteps; step += 1) {
+      if (opts.signal.aborted) {
+        finalStatus = 'stopped';
+        finalSummary = t('已手动停止手机操控');
+        break;
+      }
+
+      const stepStart = Date.now();
+      callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在截取手机屏幕…', { '0': String(step), '1': String(opts.config.maxSteps) }));
+      const frame = await captureFn(opts.config);
+      if (opts.signal.aborted) {
+        finalStatus = 'stopped';
+        finalSummary = t('已手动停止手机操控');
+        break;
+      }
+      if (!frame.ok || !frame.jpegBase64) {
+        const errMsg = frame.error || t('无法截取手机画面，请先检查 TrollVNC 或原生引擎状态。');
+        finalStatus = 'error';
+        finalSummary = errMsg;
+        callbacks.onStatusChange?.('error', null);
+        callbacks.onFinish?.({ status: 'error', summary: errMsg, error: errMsg });
+        return { status: 'error', summary: errMsg, steps: history };
+      }
+
+      const activeEngine: PhonePilotResolvedEngine = frame.engine || opts.config.engineMode;
+      const prompt = buildPhonePilotStepPrompt({
+        task: opts.task,
+        step,
+        maxSteps: opts.config.maxSteps,
+        screenWidth: frame.width,
+        screenHeight: frame.height,
+        history,
+      });
+
+      callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在等待 Muse 看图决策…', { '0': String(step), '1': String(opts.config.maxSteps) }));
+      const rawReply = await askMuseFn({
+        accountId: opts.accountId,
+        sessionId,
+        prompt,
+        jpegBase64: frame.jpegBase64,
+        step,
+        signal: opts.signal,
+        onSessionResolved: nextSid => {
+          if (opts.config.isolateSession && nextSid && !isMuseLazySessionId(nextSid)) {
+            sessionId = nextSid;
+            pilotSessionByAccount.set(opts.accountId, nextSid);
+          }
+        },
+      });
+
+      if (opts.signal.aborted) {
+        finalStatus = 'stopped';
+        finalSummary = t('已手动停止手机操控');
+        break;
+      }
+
+      const parsed = parseMusePilotAction(rawReply);
+      let action = parsed.action;
+      const safety = classifySensitivePilotAction(action, parsed.thought);
+
+      if (action.type === 'done') {
+        const record: PhonePilotStepRecord = {
+          step,
+          at: Date.now(),
+          engine: activeEngine,
+          screenWidth: frame.width,
+          screenHeight: frame.height,
+          screenshotBase64: frame.jpegBase64,
+          thought: parsed.thought,
+          action,
+          actionLabel: formatPilotActionLabel(action),
+          execOk: true,
+          execDetail: action.summary,
+          durationMs: Date.now() - stepStart,
+        };
+        history.push(record);
+        callbacks.onStepRecorded?.(record);
+        finalStatus = 'done';
+        finalSummary = action.summary || t('Muse 已完成手机操控任务');
+        void notifyFn(t('Muse 手机操控已完成'), finalSummary, false);
+        callbacks.onStatusChange?.('done', null);
+        callbacks.onFinish?.({ status: 'done', summary: finalSummary });
+        return { status: 'done', summary: finalSummary, steps: history };
+      }
+
+      if (action.type === 'fail') {
+        const record: PhonePilotStepRecord = {
+          step,
+          at: Date.now(),
+          engine: activeEngine,
+          screenWidth: frame.width,
+          screenHeight: frame.height,
+          screenshotBase64: frame.jpegBase64,
+          thought: parsed.thought,
+          action,
+          actionLabel: formatPilotActionLabel(action),
+          execOk: false,
+          error: action.reason,
+          durationMs: Date.now() - stepStart,
+        };
+        history.push(record);
+        callbacks.onStepRecorded?.(record);
+        finalStatus = 'error';
+        finalSummary = action.reason;
+        void notifyFn(t('Muse 手机操控已中止'), action.reason, false);
+        callbacks.onStatusChange?.('error', null);
+        callbacks.onFinish?.({ status: 'error', summary: action.reason, error: action.reason });
+        return { status: 'error', summary: action.reason, steps: history };
+      }
+
+      if (action.type === 'ask_user' || (opts.config.requireConfirmSensitive && safety.sensitive)) {
+        const pauseInfo: PhonePilotPauseInfo = {
+          step,
+          reason: safety.reason || t('当前界面需要你本人处理'),
+          isCaptcha: safety.isCaptcha,
+          proposedAction: action,
+          thought: parsed.thought,
+          screenshotBase64: frame.jpegBase64,
+        };
+        callbacks.onStatusChange?.('waiting_user', pauseInfo);
+        callbacks.onPhase?.(t('已暂停 · 等待你本人确认或手动处理'));
+        void notifyFn(t('Muse 手机操控需要你确认'), pauseInfo.reason, true);
+
+        const decision = callbacks.waitForUserDecision
+          ? await callbacks.waitForUserDecision(pauseInfo)
+          : 'stop';
+
+        if (opts.signal.aborted || decision === 'stop') {
+          const stoppedRec: PhonePilotStepRecord = {
+            step,
+            at: Date.now(),
+            engine: activeEngine,
+            screenWidth: frame.width,
+            screenHeight: frame.height,
+            screenshotBase64: frame.jpegBase64,
+            thought: parsed.thought,
+            action: { type: 'ask_user', reason: pauseInfo.reason },
+            actionLabel: formatPilotActionLabel({ type: 'ask_user', reason: pauseInfo.reason }),
+            execOk: true,
+            execDetail: t('用户已停止任务'),
+            durationMs: Date.now() - stepStart,
+          };
+          history.push(stoppedRec);
+          callbacks.onStepRecorded?.(stoppedRec);
+          finalStatus = 'stopped';
+          finalSummary = t('已手动停止手机操控');
+          break;
+        }
+
+        callbacks.onStatusChange?.('running', null);
+
+        if (decision === 'resume_after_manual' || action.type === 'ask_user' || safety.isCaptcha) {
+          const resumedRec: PhonePilotStepRecord = {
+            step,
+            at: Date.now(),
+            engine: activeEngine,
+            screenWidth: frame.width,
+            screenHeight: frame.height,
+            screenshotBase64: frame.jpegBase64,
+            thought: parsed.thought,
+            action: { type: 'ask_user', reason: pauseInfo.reason },
+            actionLabel: formatPilotActionLabel({ type: 'ask_user', reason: pauseInfo.reason }),
+            execOk: true,
+            execDetail: t('用户已手动处理并继续'),
+            durationMs: Date.now() - stepStart,
+          };
+          history.push(resumedRec);
+          callbacks.onStepRecorded?.(resumedRec);
+          await sleepFn(Math.min(800, opts.config.stepDelayMs), opts.signal);
+          continue;
+        }
+      }
+
+      callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在执行：{2}', {
+        '0': String(step),
+        '1': String(opts.config.maxSteps),
+        '2': formatPilotActionLabel(action),
+      }));
+
+      const execRes = await execFn(opts.config, action);
+      const record: PhonePilotStepRecord = {
+        step,
+        at: Date.now(),
+        engine: execRes.engine || activeEngine,
+        screenWidth: frame.width,
+        screenHeight: frame.height,
+        screenshotBase64: frame.jpegBase64,
+        thought: parsed.thought,
+        action,
+        actionLabel: formatPilotActionLabel(action),
+        execOk: execRes.ok,
+        execDetail: execRes.detail,
+        error: execRes.error,
+        durationMs: Date.now() - stepStart,
+      };
+      history.push(record);
+      callbacks.onStepRecorded?.(record);
+
+      if (step < opts.config.maxSteps && !opts.signal.aborted) {
+        const waitMs = action.type === 'open_app'
+          ? Math.max(opts.config.stepDelayMs, 1800)
+          : opts.config.stepDelayMs;
+        await sleepFn(waitMs, opts.signal);
+      }
+    }
+
+    if (finalStatus === 'stopped' && !opts.signal.aborted && history.length >= opts.config.maxSteps) {
+      finalStatus = 'done';
+      finalSummary = t('已达到最大步数（{0} 步），停止继续点击。', { '0': String(opts.config.maxSteps) });
+      void notifyFn(t('Muse 手机操控已暂停'), finalSummary, false);
+      callbacks.onStatusChange?.('done', null);
+      callbacks.onFinish?.({ status: 'done', summary: finalSummary });
+      return { status: 'done', summary: finalSummary, steps: history };
+    }
+
+    callbacks.onStatusChange?.('stopped', null);
+    callbacks.onFinish?.({ status: 'stopped', summary: finalSummary || t('已停止') });
+    return { status: 'stopped', summary: finalSummary || t('已停止'), steps: history };
+  } catch (err) {
+    if (opts.signal.aborted) {
+      callbacks.onStatusChange?.('stopped', null);
+      callbacks.onFinish?.({ status: 'stopped', summary: t('已停止') });
+      return { status: 'stopped', summary: t('已停止'), steps: history };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    callbacks.onStatusChange?.('error', null);
+    callbacks.onFinish?.({ status: 'error', summary: msg, error: msg });
+    void notifyFn(t('Muse 手机操控出错'), msg, false);
+    return { status: 'error', summary: msg, steps: history };
+  } finally {
+    await stopKeepAliveFn().catch(() => false);
+  }
+}

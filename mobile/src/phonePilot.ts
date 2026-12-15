@@ -1,0 +1,616 @@
+import { Platform } from 'react-native';
+import { requireNativeModule } from 'expo-modules-core';
+import * as SecureStore from 'expo-secure-store';
+import { t } from './i18n';
+
+export type PhonePilotEngineMode = 'auto' | 'trollvnc' | 'native';
+export type PhonePilotResolvedEngine = 'trollvnc' | 'native' | 'auto';
+
+export type PhonePilotConfig = {
+  engineMode: PhonePilotEngineMode;
+  vncHost: string;
+  vncPort: number;
+  vncPassword: string;
+  maxSteps: number;
+  stepDelayMs: number;
+  maxLongEdge: number;
+  jpegQuality: number;
+  requireConfirmSensitive: boolean;
+  isolateSession: boolean;
+};
+
+export const DEFAULT_PHONE_PILOT_CONFIG: PhonePilotConfig = {
+  engineMode: 'auto',
+  vncHost: '127.0.0.1',
+  vncPort: 5901,
+  vncPassword: '',
+  maxSteps: 15,
+  stepDelayMs: 1400,
+  maxLongEdge: 960,
+  jpegQuality: 0.72,
+  requireConfirmSensitive: true,
+  isolateSession: true,
+};
+
+export type PhonePilotProbeResult = {
+  recommendedEngine: PhonePilotResolvedEngine;
+  trollvnc: {
+    ok: boolean;
+    width?: number;
+    height?: number;
+    serverName?: string;
+    latencyMs?: number;
+    error?: string;
+  };
+  native: {
+    captureReady: boolean;
+    hidReady: boolean;
+    launchReady: boolean;
+    screenWidth?: number;
+    screenHeight?: number;
+    captureDetail?: string;
+    hidDetail?: string;
+    launchDetail?: string;
+  };
+};
+
+export type PhonePilotCaptureResult = {
+  ok: boolean;
+  engine: PhonePilotResolvedEngine;
+  width?: number;
+  height?: number;
+  imageWidth?: number;
+  imageHeight?: number;
+  jpegBase64?: string;
+  latencyMs?: number;
+  serverName?: string;
+  error?: string;
+};
+
+export type PhonePilotExecResult = {
+  ok: boolean;
+  engine: PhonePilotResolvedEngine;
+  detail?: string;
+  latencyMs?: number;
+  error?: string;
+};
+
+export type PhonePilotKeyName =
+  | 'home'
+  | 'lock'
+  | 'enter'
+  | 'backspace'
+  | 'escape'
+  | 'tab'
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'app_switcher'
+  | 'select_all'
+  | 'copy'
+  | 'paste';
+
+export type PhonePilotAction =
+  | { type: 'tap'; x: number; y: number }
+  | { type: 'double_tap'; x: number; y: number }
+  | { type: 'long_press'; x: number; y: number; durationMs?: number }
+  | { type: 'swipe'; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
+  | { type: 'type_text'; text: string; submit?: boolean }
+  | { type: 'press_key'; key: PhonePilotKeyName }
+  | { type: 'open_app'; app: string }
+  | { type: 'wait'; durationMs?: number }
+  | { type: 'ask_user'; reason: string }
+  | { type: 'done'; summary: string }
+  | { type: 'fail'; reason: string };
+
+export type ParsedPilotTurn = {
+  thought: string;
+  action: PhonePilotAction;
+  rawText: string;
+  parseWarning?: string;
+};
+
+export type PhonePilotStepRecord = {
+  step: number;
+  at: number;
+  engine: PhonePilotResolvedEngine;
+  screenWidth?: number;
+  screenHeight?: number;
+  screenshotBase64?: string;
+  thought: string;
+  action: PhonePilotAction;
+  actionLabel: string;
+  execOk: boolean;
+  execDetail?: string;
+  error?: string;
+  durationMs?: number;
+};
+
+type HermesPilotNativeModule = {
+  probeEngines(config: Record<string, unknown>): Promise<PhonePilotProbeResult>;
+  captureScreen(config: Record<string, unknown>): Promise<PhonePilotCaptureResult>;
+  executeAction(config: Record<string, unknown>, action: Record<string, unknown>): Promise<PhonePilotExecResult>;
+  startBackgroundKeepAlive(): Promise<boolean>;
+  stopBackgroundKeepAlive(): Promise<boolean>;
+  notifyPilotEvent(title: string, body: string, requiresUserAction: boolean): Promise<boolean>;
+};
+
+const unavailableError = 'Phone Pilot native module is only available on iOS.';
+
+const fallbackNativeModule: HermesPilotNativeModule = {
+  probeEngines: async () => ({
+    recommendedEngine: 'trollvnc',
+    trollvnc: { ok: false, error: unavailableError },
+    native: {
+      captureReady: false,
+      hidReady: false,
+      launchReady: false,
+      captureDetail: unavailableError,
+      hidDetail: unavailableError,
+      launchDetail: unavailableError,
+    },
+  }),
+  captureScreen: async () => ({ ok: false, engine: 'auto', error: unavailableError }),
+  executeAction: async () => ({ ok: false, engine: 'auto', error: unavailableError }),
+  startBackgroundKeepAlive: async () => false,
+  stopBackgroundKeepAlive: async () => false,
+  notifyPilotEvent: async () => false,
+};
+
+let cachedNativeModule: HermesPilotNativeModule | null = null;
+
+export function getPilotNative(): HermesPilotNativeModule {
+  if (cachedNativeModule) return cachedNativeModule;
+  if (Platform.OS !== 'ios') {
+    cachedNativeModule = fallbackNativeModule;
+    return cachedNativeModule;
+  }
+  try {
+    cachedNativeModule = requireNativeModule<HermesPilotNativeModule>('HermesPilot');
+  } catch {
+    cachedNativeModule = fallbackNativeModule;
+  }
+  return cachedNativeModule;
+}
+
+export const pilotNative: HermesPilotNativeModule = {
+  probeEngines: config => getPilotNative().probeEngines(config),
+  captureScreen: config => getPilotNative().captureScreen(config),
+  executeAction: (config, action) => getPilotNative().executeAction(config, action),
+  startBackgroundKeepAlive: () => getPilotNative().startBackgroundKeepAlive(),
+  stopBackgroundKeepAlive: () => getPilotNative().stopBackgroundKeepAlive(),
+  notifyPilotEvent: (title, body, requiresUserAction) =>
+    getPilotNative().notifyPilotEvent(title, body, requiresUserAction),
+};
+
+const PILOT_CONFIG_STORAGE_KEY = 'hermes.mobile.phone-pilot-config.v1';
+
+export function sanitizePhonePilotConfig(raw?: Partial<PhonePilotConfig> | null): PhonePilotConfig {
+  const mode = raw?.engineMode === 'trollvnc' || raw?.engineMode === 'native' || raw?.engineMode === 'auto'
+    ? raw.engineMode
+    : DEFAULT_PHONE_PILOT_CONFIG.engineMode;
+  const host = String(raw?.vncHost ?? DEFAULT_PHONE_PILOT_CONFIG.vncHost).trim() || DEFAULT_PHONE_PILOT_CONFIG.vncHost;
+  const portNum = Number(raw?.vncPort ?? DEFAULT_PHONE_PILOT_CONFIG.vncPort);
+  const vncPort = Number.isFinite(portNum) ? Math.max(1, Math.min(65535, Math.round(portNum))) : DEFAULT_PHONE_PILOT_CONFIG.vncPort;
+  const stepsNum = Number(raw?.maxSteps ?? DEFAULT_PHONE_PILOT_CONFIG.maxSteps);
+  const maxSteps = Number.isFinite(stepsNum) ? Math.max(1, Math.min(40, Math.round(stepsNum))) : DEFAULT_PHONE_PILOT_CONFIG.maxSteps;
+  const delayNum = Number(raw?.stepDelayMs ?? DEFAULT_PHONE_PILOT_CONFIG.stepDelayMs);
+  const stepDelayMs = Number.isFinite(delayNum) ? Math.max(400, Math.min(5000, Math.round(delayNum))) : DEFAULT_PHONE_PILOT_CONFIG.stepDelayMs;
+  const edgeNum = Number(raw?.maxLongEdge ?? DEFAULT_PHONE_PILOT_CONFIG.maxLongEdge);
+  const maxLongEdge = Number.isFinite(edgeNum) ? Math.max(480, Math.min(1440, Math.round(edgeNum))) : DEFAULT_PHONE_PILOT_CONFIG.maxLongEdge;
+  const qualNum = Number(raw?.jpegQuality ?? DEFAULT_PHONE_PILOT_CONFIG.jpegQuality);
+  const jpegQuality = Number.isFinite(qualNum) ? Math.max(0.4, Math.min(0.92, qualNum)) : DEFAULT_PHONE_PILOT_CONFIG.jpegQuality;
+  return {
+    engineMode: mode,
+    vncHost: host,
+    vncPort,
+    vncPassword: String(raw?.vncPassword ?? ''),
+    maxSteps,
+    stepDelayMs,
+    maxLongEdge,
+    jpegQuality,
+    requireConfirmSensitive: raw?.requireConfirmSensitive !== false,
+    isolateSession: raw?.isolateSession !== false,
+  };
+}
+
+export async function loadPhonePilotConfig(): Promise<PhonePilotConfig> {
+  try {
+    const raw = await SecureStore.getItemAsync?.(PILOT_CONFIG_STORAGE_KEY);
+    if (!raw) return DEFAULT_PHONE_PILOT_CONFIG;
+    return sanitizePhonePilotConfig(JSON.parse(raw) as Partial<PhonePilotConfig>);
+  } catch {
+    return DEFAULT_PHONE_PILOT_CONFIG;
+  }
+}
+
+export async function savePhonePilotConfig(config: PhonePilotConfig): Promise<PhonePilotConfig> {
+  const clean = sanitizePhonePilotConfig(config);
+  try {
+    await SecureStore.setItemAsync?.(PILOT_CONFIG_STORAGE_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage unavailability in headless tests.
+  }
+  return clean;
+}
+
+const APP_ALIAS_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/微信|wechat/i, 'com.tencent.xin'],
+  [/支付宝|alipay/i, 'com.alipay.iphoneclient'],
+  [/淘宝|taobao/i, 'com.taobao.taobao4iphone'],
+  [/小红书|xiaohongshu|rednote/i, 'com.xingin.discover'],
+  [/抖音|douyin/i, 'com.ss.iphone.ugc.Aweme'],
+  [/美团|meituan/i, 'com.meituan.imeituan'],
+  [/京东|\bjd\b/i, 'com.360buy.jdmobile'],
+  [/拼多多|\bpdd\b/i, 'com.xunmeng.pinduoduo'],
+  [/哔哩哔哩|b站|bilibili/i, 'tv.danmaku.bilianime'],
+  [/高德地图|高德/i, 'com.autonavi.minimap'],
+  [/百度地图/i, 'com.baidu.map'],
+  [/知乎/i, 'com.zhihu.ios'],
+  [/微博/i, 'com.sina.weibo'],
+  [/设置|settings/i, 'com.apple.Preferences'],
+  [/safari|浏览器/i, 'com.apple.mobilesafari'],
+  [/相册|photos/i, 'com.apple.mobileslideshow'],
+  [/备忘录|notes/i, 'com.apple.mobilenotes'],
+  [/日历/i, 'com.apple.mobilecal'],
+  [/地图|maps/i, 'com.apple.Maps'],
+  [/短信|信息/i, 'com.apple.MobileSMS'],
+  [/快捷指令|shortcuts/i, 'com.apple.shortcuts'],
+  [/电话/i, 'com.apple.mobilephone'],
+  [/trollstore/i, 'com.opa334.TrollStore'],
+  [/trollvnc/i, 'com.82flex.TrollVNC'],
+];
+
+export function resolveAppTarget(rawTarget: string): string {
+  const clean = String(rawTarget || '').trim();
+  if (!clean) return '';
+  if (clean.includes('://')) return clean;
+  if (/^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+){2,}$/.test(clean)) return clean;
+  for (const [pattern, bundleId] of APP_ALIAS_RULES) {
+    if (pattern.test(clean)) return bundleId;
+  }
+  return clean;
+}
+
+export function clampNormCoord(value: unknown, fallback = 500): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1000, Math.round(num)));
+}
+
+export function buildPhonePilotStepPrompt(opts: {
+  task: string;
+  step: number;
+  maxSteps: number;
+  screenWidth?: number;
+  screenHeight?: number;
+  history: PhonePilotStepRecord[];
+}): string {
+  const recentHistory = opts.history.slice(-6).map(item => (
+    `- Step ${item.step}: action=${JSON.stringify(item.action)} | result=${item.execOk ? (item.execDetail || 'ok') : `failed(${item.error || 'unknown'})`}`
+  )).join('\n');
+
+  const sizeInfo = opts.screenWidth && opts.screenHeight
+    ? `${opts.screenWidth}x${opts.screenHeight}`
+    : 'unknown';
+
+  return [
+    'You are controlling an iPhone screen step-by-step via an attached screenshot.',
+    `User goal: ${opts.task}`,
+    `Progress: step ${opts.step} of ${opts.maxSteps}. Screen pixel size: ${sizeInfo}.`,
+    recentHistory ? `Recent actions:\n${recentHistory}` : 'Recent actions: none yet.',
+    '',
+    'Coordinate system:',
+    '- Normalized integer coordinates from 0 to 1000: (0, 0) is top-left, (1000, 1000) is bottom-right.',
+    '',
+    'Reply with STRICT JSON only (no markdown outside the JSON object, no extra prose):',
+    '{"thought":"brief observation of current screen and next intent","action":{"type":"...","..."}}',
+    '',
+    'Allowed action objects:',
+    '- {"type":"tap","x":500,"y":500}',
+    '- {"type":"double_tap","x":500,"y":500}',
+    '- {"type":"long_press","x":500,"y":500,"durationMs":800}',
+    '- {"type":"swipe","x1":500,"y1":760,"x2":500,"y2":260,"durationMs":380}',
+    '- {"type":"type_text","text":"search keywords","submit":true}',
+    '- {"type":"press_key","key":"home|app_switcher|enter|backspace|escape|select_all|copy|paste"}',
+    '- {"type":"open_app","app":"com.tencent.xin or app name"}',
+    '- {"type":"wait","durationMs":1200}',
+    '- {"type":"ask_user","reason":"Explain what manual input is needed"}',
+    '- {"type":"done","summary":"Final concise result for the user"}',
+    '- {"type":"fail","reason":"Why the goal cannot be completed"}',
+    '',
+    'Strict safety & anti-loop rules:',
+    '1. If you see a payment sheet, bank/transfer confirmation, password/Face ID prompt, SMS/OTP verification code, login screen, CAPTCHA/human-check slider, or irreversible delete confirmation, NEVER tap confirm or bypass it — ALWAYS return {"type":"ask_user","reason":"..."}.',
+    '2. To type into a text field, first tap the input field if not focused, then on the next step use type_text.',
+    '3. If the screen shows the target goal is already achieved, immediately return {"type":"done","summary":"..."}.',
+    '4. Avoid repeating the exact same tap twice if the screen did not change; try scrolling, open_app, or ask_user.',
+  ].join('\n');
+}
+
+function extractJsonCandidates(rawText: string): string[] {
+  const candidates: string[] = [];
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return candidates;
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null = null;
+  while ((match = fenceMatch.exec(trimmed)) !== null) {
+    if (match[1]?.trim()) candidates.push(match[1].trim());
+  }
+  candidates.push(trimmed);
+
+  // Balanced brace scan for embedded JSON objects in prose replies.
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== '{') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let j = i; j < trimmed.length; j += 1) {
+      const ch = trimmed[j];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\' && inString) {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          candidates.push(trimmed.slice(i, j + 1));
+          break;
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
+const VALID_KEYS = new Set<PhonePilotKeyName>([
+  'home',
+  'lock',
+  'enter',
+  'backspace',
+  'escape',
+  'tab',
+  'up',
+  'down',
+  'left',
+  'right',
+  'app_switcher',
+  'select_all',
+  'copy',
+  'paste',
+]);
+
+function normalizePilotActionObject(raw: Record<string, any>): PhonePilotAction | null {
+  const rawType = String(raw.type || raw.action || raw.op || '').trim().toLowerCase();
+  switch (rawType) {
+    case 'tap':
+    case 'click':
+    case 'press':
+      return {
+        type: 'tap',
+        x: clampNormCoord(raw.x ?? raw.cx ?? raw.point?.[0], 500),
+        y: clampNormCoord(raw.y ?? raw.cy ?? raw.point?.[1], 500),
+      };
+    case 'double_tap':
+    case 'doubletap':
+    case 'double_click':
+      return {
+        type: 'double_tap',
+        x: clampNormCoord(raw.x ?? raw.cx ?? raw.point?.[0], 500),
+        y: clampNormCoord(raw.y ?? raw.cy ?? raw.point?.[1], 500),
+      };
+    case 'long_press':
+    case 'longpress':
+    case 'hold': {
+      const dur = Number(raw.durationMs ?? raw.duration_ms ?? 750);
+      return {
+        type: 'long_press',
+        x: clampNormCoord(raw.x ?? raw.cx ?? raw.point?.[0], 500),
+        y: clampNormCoord(raw.y ?? raw.cy ?? raw.point?.[1], 500),
+        durationMs: Number.isFinite(dur) ? Math.max(300, Math.min(3000, Math.round(dur))) : 750,
+      };
+    }
+    case 'swipe':
+    case 'scroll':
+    case 'drag': {
+      let x1 = raw.x1 ?? raw.startX ?? raw.start?.[0];
+      let y1 = raw.y1 ?? raw.startY ?? raw.start?.[1];
+      let x2 = raw.x2 ?? raw.endX ?? raw.end?.[0];
+      let y2 = raw.y2 ?? raw.endY ?? raw.end?.[1];
+      const dir = String(raw.direction || '').trim().toLowerCase();
+      if ((x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) && dir) {
+        if (dir === 'up') { x1 = 500; y1 = 740; x2 = 500; y2 = 260; }
+        else if (dir === 'down') { x1 = 500; y1 = 260; x2 = 500; y2 = 740; }
+        else if (dir === 'left') { x1 = 800; y1 = 500; x2 = 200; y2 = 500; }
+        else if (dir === 'right') { x1 = 200; y1 = 500; x2 = 800; y2 = 500; }
+      }
+      const dur = Number(raw.durationMs ?? raw.duration_ms ?? 360);
+      return {
+        type: 'swipe',
+        x1: clampNormCoord(x1, 500),
+        y1: clampNormCoord(y1, 740),
+        x2: clampNormCoord(x2, 500),
+        y2: clampNormCoord(y2, 260),
+        durationMs: Number.isFinite(dur) ? Math.max(160, Math.min(2000, Math.round(dur))) : 360,
+      };
+    }
+    case 'type_text':
+    case 'type':
+    case 'input':
+    case 'paste_text':
+      return {
+        type: 'type_text',
+        text: String(raw.text ?? raw.value ?? ''),
+        submit: raw.submit === true || raw.enter === true,
+      };
+    case 'press_key':
+    case 'key': {
+      const k = String(raw.key || raw.name || 'home').trim().toLowerCase() as PhonePilotKeyName;
+      return {
+        type: 'press_key',
+        key: VALID_KEYS.has(k) ? k : 'home',
+      };
+    }
+    case 'home':
+      return { type: 'press_key', key: 'home' };
+    case 'open_app':
+    case 'launch_app':
+    case 'launch':
+    case 'open': {
+      const target = String(raw.app ?? raw.bundleId ?? raw.bundle_id ?? raw.target ?? raw.name ?? '').trim();
+      if (!target) return null;
+      return { type: 'open_app', app: resolveAppTarget(target) };
+    }
+    case 'wait':
+    case 'sleep': {
+      const dur = Number(raw.durationMs ?? raw.duration_ms ?? 1200);
+      return {
+        type: 'wait',
+        durationMs: Number.isFinite(dur) ? Math.max(200, Math.min(8000, Math.round(dur))) : 1200,
+      };
+    }
+    case 'ask_user':
+    case 'confirm':
+    case 'need_user':
+      return {
+        type: 'ask_user',
+        reason: String(raw.reason || raw.message || raw.summary || t('需要你本人确认或手动处理当前界面')).trim(),
+      };
+    case 'done':
+    case 'complete':
+    case 'completed':
+    case 'finish':
+      return {
+        type: 'done',
+        summary: String(raw.summary || raw.message || raw.result || t('任务已完成')).trim(),
+      };
+    case 'fail':
+    case 'failed':
+    case 'error':
+      return {
+        type: 'fail',
+        reason: String(raw.reason || raw.message || raw.error || t('无法继续执行当前任务')).trim(),
+      };
+    default:
+      return null;
+  }
+}
+
+export function parseMusePilotAction(rawText: string): ParsedPilotTurn {
+  const candidates = extractJsonCandidates(rawText);
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const obj = parsed as Record<string, any>;
+      const thought = String(obj.thought || obj.reasoning || obj.observation || '').trim();
+      const actionInput = obj.action && typeof obj.action === 'object' && !Array.isArray(obj.action)
+        ? obj.action as Record<string, any>
+        : obj;
+      const normalized = normalizePilotActionObject(actionInput);
+      if (normalized) {
+        return { thought: thought || rawText.slice(0, 120), action: normalized, rawText };
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
+  const cleanSnippet = String(rawText || '').trim().slice(0, 180);
+  return {
+    thought: cleanSnippet || t('Muse 返回了非结构化回复'),
+    action: {
+      type: 'ask_user',
+      reason: cleanSnippet
+        ? t('Muse 未按动作指令格式返回，请查看说明后决定是否继续：{0}', { '0': cleanSnippet })
+        : t('Muse 返回内容为空，请确认当前画面后重试或停止。'),
+    },
+    rawText,
+    parseWarning: 'unstructured_reply',
+  };
+}
+
+const SENSITIVE_TEXT_RE = /支付|付款|转账|红包|扣款|收银台|面容\s*id|指纹|输入密码|交易密码|解锁密码|验证码|人机验证|滑块|拼图|确认购买|立即支付|确认删除|注销账号|confirm\s+pay(ment)?|\bpayment\b|\bpay\s+now\b|checkout|transfer\s+money|wire\s+transfer|passcode|password|face\s*id|touch\s*id|verification\s*code|\botp\b|captcha|turnstile|recaptcha|delete\s+account/i;
+const CAPTCHA_RE = /验证码|人机验证|滑块|拼图|captcha|turnstile|recaptcha|verify\s*you\s*are\s*human/i;
+
+export function classifySensitivePilotAction(
+  action: PhonePilotAction,
+  thought = '',
+): { sensitive: boolean; isCaptcha: boolean; reason: string } {
+  if (action.type === 'ask_user') {
+    const isCaptcha = CAPTCHA_RE.test(action.reason) || CAPTCHA_RE.test(thought);
+    return { sensitive: true, isCaptcha, reason: action.reason };
+  }
+  if (action.type === 'done' || action.type === 'fail' || action.type === 'wait') {
+    return { sensitive: false, isCaptcha: false, reason: '' };
+  }
+  if (action.type === 'press_key' && action.key === 'lock') {
+    return {
+      sensitive: true,
+      isCaptcha: false,
+      reason: t('Muse 请求锁屏，需要你确认后再继续。'),
+    };
+  }
+  const combined = [
+    thought,
+    action.type === 'type_text' ? action.text : '',
+    action.type === 'open_app' ? action.app : '',
+  ].join(' ');
+  const isCaptcha = CAPTCHA_RE.test(combined);
+  if (isCaptcha) {
+    return {
+      sensitive: true,
+      isCaptcha: true,
+      reason: t('检测到验证码或人机校验画面，请本人手动完成后再点“继续”。'),
+    };
+  }
+  if (SENSITIVE_TEXT_RE.test(combined)) {
+    return {
+      sensitive: true,
+      isCaptcha: false,
+      reason: t('检测到涉及支付、密码或不可逆敏感操作，请本人确认后再继续。'),
+    };
+  }
+  return { sensitive: false, isCaptcha: false, reason: '' };
+}
+
+export function formatPilotActionLabel(action: PhonePilotAction): string {
+  switch (action.type) {
+    case 'tap':
+      return t('点击 ({0}, {1})', { '0': String(action.x), '1': String(action.y) });
+    case 'double_tap':
+      return t('双击 ({0}, {1})', { '0': String(action.x), '1': String(action.y) });
+    case 'long_press':
+      return t('长按 ({0}, {1})', { '0': String(action.x), '1': String(action.y) });
+    case 'swipe':
+      return t('滑动 ({0},{1}) → ({2},{3})', {
+        '0': String(action.x1),
+        '1': String(action.y1),
+        '2': String(action.x2),
+        '3': String(action.y2),
+      });
+    case 'type_text':
+      return t('输入：{0}', { '0': action.text.slice(0, 24) });
+    case 'press_key':
+      return t('按键：{0}', { '0': action.key });
+    case 'open_app':
+      return t('打开：{0}', { '0': action.app });
+    case 'wait':
+      return t('等待 {0} ms', { '0': String(action.durationMs ?? 1200) });
+    case 'ask_user':
+      return t('等待本人处理');
+    case 'done':
+      return t('已完成');
+    case 'fail':
+      return t('执行中断');
+  }
+}

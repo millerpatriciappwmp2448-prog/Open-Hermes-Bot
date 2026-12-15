@@ -34,12 +34,14 @@ import { DepartmentsScreen } from './src/screens/DepartmentsScreen';
 import { ToolsScreen } from './src/screens/ToolsScreen';
 import { AutomationsScreen } from './src/screens/AutomationsScreen';
 import { ComputerViewerScreen } from './src/screens/ComputerViewerScreen';
+import { PhonePilotScreen } from './src/screens/PhonePilotScreen';
 import type { RootStackParamList } from './src/nav';
 import { useEffect, useMemo, useState } from 'react';
 import { useTheme } from './src/theme';
 import { useInitializeAppearance } from './src/appearance';
 import { useInitializeLanguage } from './src/i18n';
 import { AvatarMotionProvider } from './src/components/AvatarMotion';
+import { PhonePilotOverlay } from './src/components/PhonePilotOverlay';
 import { ReplyNotificationRouter } from './src/components/ReplyNotificationRouter';
 import { VoiceCallOverlay } from './src/components/VoiceCallOverlay';
 import { ShareLinkRouter } from './src/components/ShareLinkRouter';
@@ -117,9 +119,11 @@ function AppRoot() {
               <Stack.Screen name="Tools" component={ToolsScreen} />
               <Stack.Screen name="Automations" component={AutomationsScreen} />
               <Stack.Screen name="ComputerViewer" component={ComputerViewerScreen} />
+              <Stack.Screen name="PhonePilot" component={PhonePilotScreen} />
             </Stack.Navigator>
           </NavigationContainer>
           <VoiceCallOverlay navigation={navigation} ready={navigationReady} />
+          <PhonePilotOverlay navigation={navigation} ready={navigationReady} />
           <ShareLinkRouter navigation={navigation} ready={navigationReady} />
         </AvatarMotionProvider>
       </StoreProvider>

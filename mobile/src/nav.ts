@@ -66,6 +66,7 @@ export type RootStackParamList = {
   Tools: { botId?: string } | undefined;
   Automations: undefined;
   ComputerViewer: { threadId: string };
+  PhonePilot: { accountId?: string; botName?: string } | undefined;
   Chat: { threadId: string };
   ChatSettings: { threadId: string };
   ChatModel: { threadId: string };

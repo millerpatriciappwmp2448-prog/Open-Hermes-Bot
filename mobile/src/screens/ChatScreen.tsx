@@ -2253,6 +2253,7 @@ export function ChatScreen({ route, navigation }: Props) {
             setTimeout(() => openOrExpandVoiceCall(), 120);
           }}
           onOpenComputer={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
+          onOpenPhonePilot={() => navigation.navigate('PhonePilot', { accountId: nativeBinding.accountId, botName: bot?.name })}
           onOpenAutomations={() => navigation.navigate('Automations')}
         />
       ) : null}

@@ -218,6 +218,7 @@ export function MuseWorkspaceSheet({
   onPreviewImage,
   onStartCall,
   onOpenComputer,
+  onOpenPhonePilot,
   onOpenAutomations,
 }: {
   visible: boolean;
@@ -231,6 +232,7 @@ export function MuseWorkspaceSheet({
   onPreviewImage: (url: string, title: string) => void;
   onStartCall: () => void;
   onOpenComputer?: () => void;
+  onOpenPhonePilot?: () => void;
   onOpenAutomations?: () => void;
 }) {
   useTranslation();
@@ -2974,6 +2976,22 @@ export function MuseWorkspaceSheet({
                       </View>
                       <Text style={styles.quickActionTitle}>{t('云端浏览器')}</Text>
                       <Text style={styles.quickActionSub}>{t('实时画面')}</Text>
+                    </Pressable>
+                  ) : null}
+                  {onOpenPhonePilot ? (
+                    <Pressable
+                      testID="muse-workspace-phone-pilot"
+                      onPress={() => {
+                        onClose();
+                        onOpenPhonePilot();
+                      }}
+                      style={({ pressed }) => [styles.quickActionCard, { borderColor: '#f59e0b35' }, pressed && styles.pressed]}
+                    >
+                      <View style={[styles.quickActionIconBox, { backgroundColor: '#f59e0b18' }]}>
+                        <ShieldIcon size={17} color="#d97706" />
+                      </View>
+                      <Text style={styles.quickActionTitle}>{t('手机操控')}</Text>
+                      <Text style={styles.quickActionSub}>{t('跨 App 接管')}</Text>
                     </Pressable>
                   ) : null}
                   {onOpenAutomations ? (
