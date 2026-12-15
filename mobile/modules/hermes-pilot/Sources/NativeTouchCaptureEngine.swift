@@ -23,22 +23,22 @@ enum NativePilotError: LocalizedError {
 final class NativeTouchCaptureEngine {
   static let shared = NativeTouchCaptureEngine()
 
-  private typealias CARenderServerRenderDisplayFn = @convention(c) (UInt32, CFString, IOSurfaceRef, Int32, Int32) -> Void
-  private typealias IOHIDEventSystemClientCreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
+  private typealias CARenderServerRenderDisplayFn = @convention(c) (UInt32, UnsafeRawPointer, UnsafeRawPointer, Int32, Int32) -> Void
+  private typealias IOHIDEventSystemClientCreateFn = @convention(c) (UnsafeRawPointer?) -> UnsafeMutableRawPointer?
   private typealias IOHIDEventCreateDigitizerEventFn = @convention(c) (
-    CFAllocator?, UInt64, UInt32, UInt32, UInt32, UInt32, UInt32,
-    Double, Double, Double, Double, Double, Bool, Bool, UInt32
-  ) -> CFTypeRef?
+    UnsafeRawPointer?, UInt64, UInt32, UInt32, UInt32, UInt32, UInt32,
+    Double, Double, Double, Double, Double, UInt8, UInt8, UInt32
+  ) -> UnsafeMutableRawPointer?
   private typealias IOHIDEventCreateDigitizerFingerEventFn = @convention(c) (
-    CFAllocator?, UInt64, UInt32, UInt32, UInt32,
-    Double, Double, Double, Double, Double, Bool, Bool, UInt32
-  ) -> CFTypeRef?
+    UnsafeRawPointer?, UInt64, UInt32, UInt32, UInt32,
+    Double, Double, Double, Double, Double, UInt8, UInt8, UInt32
+  ) -> UnsafeMutableRawPointer?
   private typealias IOHIDEventCreateKeyboardEventFn = @convention(c) (
-    CFAllocator?, UInt64, UInt32, UInt32, Bool, UInt32
-  ) -> CFTypeRef?
-  private typealias IOHIDEventAppendEventFn = @convention(c) (CFTypeRef, CFTypeRef, UInt32) -> Void
-  private typealias IOHIDEventSetSenderIDFn = @convention(c) (CFTypeRef, UInt64) -> Void
-  private typealias IOHIDEventSystemClientDispatchEventFn = @convention(c) (CFTypeRef, CFTypeRef) -> Void
+    UnsafeRawPointer?, UInt64, UInt32, UInt32, UInt8, UInt32
+  ) -> UnsafeMutableRawPointer?
+  private typealias IOHIDEventAppendEventFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt32) -> Void
+  private typealias IOHIDEventSetSenderIDFn = @convention(c) (UnsafeMutableRawPointer, UInt64) -> Void
+  private typealias IOHIDEventSystemClientDispatchEventFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
 
   private let queue = DispatchQueue(label: "com.hermesbot.pilot.native", qos: .userInitiated)
   private let lock = NSLock()
@@ -53,7 +53,7 @@ final class NativeTouchCaptureEngine {
   private var hidAppendEventFn: IOHIDEventAppendEventFn?
   private var hidSetSenderIDFn: IOHIDEventSetSenderIDFn?
   private var hidDispatchEventFn: IOHIDEventSystemClientDispatchEventFn?
-  private var hidClient: CFTypeRef?
+  private var hidClient: UnsafeMutableRawPointer?
   private var loadedSymbols = false
 
   private let defaultSenderID: UInt64 = 0x8000000817319372
@@ -121,13 +121,13 @@ final class NativeTouchCaptureEngine {
     }
   }
 
-  private func ensureHidClient() -> CFTypeRef? {
+  private func ensureHidClient() -> UnsafeMutableRawPointer? {
     ensureSymbolsLoaded()
     lock.lock()
     defer { lock.unlock() }
     if let existing = hidClient { return existing }
     guard let createFn = hidCreateClientFn else { return nil }
-    hidClient = createFn(kCFAllocatorDefault)
+    hidClient = createFn(nil)
     return hidClient
   }
 
@@ -170,15 +170,16 @@ final class NativeTouchCaptureEngine {
       var captureDetail = "CARenderServerRenderDisplay symbol unavailable."
       if let renderFn = renderDisplayFn {
         if let surface = createSurface(width: 64, height: 64) {
-          IOSurfaceLock(surface, [], nil)
+          _ = IOSurfaceLock(surface, [], nil)
           let base = IOSurfaceGetBaseAddress(surface)
           let totalBytes = IOSurfaceGetAllocSize(surface)
           memset(base, 0, totalBytes)
-          IOSurfaceUnlock(surface, [], nil)
+          _ = IOSurfaceUnlock(surface, [], nil)
 
-          renderFn(0, "LCD" as CFString, surface, 0, 0)
+          let lcd = "LCD" as CFString
+          renderFn(0, Unmanaged.passUnretained(lcd).toOpaque(), Unmanaged.passUnretained(surface).toOpaque(), 0, 0)
 
-          IOSurfaceLock(surface, .readOnly, nil)
+          _ = IOSurfaceLock(surface, .readOnly, nil)
           let readBase = IOSurfaceGetBaseAddress(surface).assumingMemoryBound(to: UInt8.self)
           var nonZero = false
           let sampleCount = min(totalBytes, 4096)
@@ -190,7 +191,7 @@ final class NativeTouchCaptureEngine {
             }
             idx += 4
           }
-          IOSurfaceUnlock(surface, .readOnly, nil)
+          _ = IOSurfaceUnlock(surface, .readOnly, nil)
 
           if nonZero {
             captureReady = true
@@ -250,13 +251,14 @@ final class NativeTouchCaptureEngine {
 
       let bytesPerRow = IOSurfaceGetBytesPerRow(surface)
       let allocSize = IOSurfaceGetAllocSize(surface)
-      IOSurfaceLock(surface, [], nil)
+      _ = IOSurfaceLock(surface, [], nil)
       memset(IOSurfaceGetBaseAddress(surface), 0, allocSize)
-      IOSurfaceUnlock(surface, [], nil)
+      _ = IOSurfaceUnlock(surface, [], nil)
 
-      renderFn(0, "LCD" as CFString, surface, 0, 0)
+      let lcd = "LCD" as CFString
+      renderFn(0, Unmanaged.passUnretained(lcd).toOpaque(), Unmanaged.passUnretained(surface).toOpaque(), 0, 0)
 
-      IOSurfaceLock(surface, .readOnly, nil)
+      _ = IOSurfaceLock(surface, .readOnly, nil)
       let ptr = IOSurfaceGetBaseAddress(surface).assumingMemoryBound(to: UInt8.self)
       var hasPixels = false
       var packed = [UInt8](repeating: 0, count: dims.width * dims.height * 4)
@@ -276,7 +278,7 @@ final class NativeTouchCaptureEngine {
         }
         checkIdx += strideCheck
       }
-      IOSurfaceUnlock(surface, .readOnly, nil)
+      _ = IOSurfaceUnlock(surface, .readOnly, nil)
 
       guard hasPixels else {
         throw NativePilotError.captureDenied("Native screen capture returned a blank frame; switch to TrollVNC engine on iOS 17.0.")
@@ -474,14 +476,23 @@ final class NativeTouchCaptureEngine {
       if let metaCls = object_getClass(workspaceCls),
          class_respondsToSelector(metaCls, defaultSel),
          let defaultImp = class_getMethodImplementation(metaCls, defaultSel) {
-        let getDefault = unsafeBitCast(defaultImp, to: (@convention(c) (AnyObject, Selector) -> AnyObject?).self)
-        if let workspace = getDefault(workspaceCls as AnyObject, defaultSel) {
+        let getDefault = unsafeBitCast(
+          defaultImp,
+          to: (@convention(c) (UnsafeRawPointer, Selector) -> UnsafeMutableRawPointer?).self
+        )
+        let clsPtr = Unmanaged.passUnretained(workspaceCls as AnyObject).toOpaque()
+        if let wsPtr = getDefault(clsPtr, defaultSel) {
+          let workspace = Unmanaged<AnyObject>.fromOpaque(wsPtr).takeUnretainedValue()
           let openSel = NSSelectorFromString("openApplicationWithBundleID:")
           if let wsCls = object_getClass(workspace),
              class_respondsToSelector(wsCls, openSel),
              let openImp = class_getMethodImplementation(wsCls, openSel) {
-            let callOpen = unsafeBitCast(openImp, to: (@convention(c) (AnyObject, Selector, NSString) -> Bool).self)
-            let ok = callOpen(workspace, openSel, clean as NSString)
+            let callOpen = unsafeBitCast(
+              openImp,
+              to: (@convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer) -> ObjCBool).self
+            )
+            let nsBundle = clean as NSString
+            let ok = callOpen(wsPtr, openSel, Unmanaged.passUnretained(nsBundle).toOpaque()).boolValue
             if ok {
               return "launched \(clean) via LSApplicationWorkspace"
             }
@@ -498,7 +509,7 @@ final class NativeTouchCaptureEngine {
   }
 
   private func dispatchTouch(
-    client: CFTypeRef,
+    client: UnsafeMutableRawPointer,
     x: Double,
     y: Double,
     touch: Bool,
@@ -511,8 +522,10 @@ final class NativeTouchCaptureEngine {
     let ts = mach_absolute_time()
     // Digitizer eventMask: range(1) | touch(2) | position(4)
     let eventMask: UInt32 = touch ? 7 : 6
+    let touchFlag: UInt8 = touch ? 1 : 0
+    let rangeFlag: UInt8 = inRange ? 1 : 0
     guard let parent = createDigitizer(
-      kCFAllocatorDefault,
+      nil,
       ts,
       2, // kIOHIDDigitizerTransducerTypeHand
       0,
@@ -524,12 +537,15 @@ final class NativeTouchCaptureEngine {
       0.0,
       touch ? 1.0 : 0.0,
       0.0,
-      inRange,
-      touch,
+      rangeFlag,
+      touchFlag,
       0
-    ),
-    let child = createFinger(
-      kCFAllocatorDefault,
+    ) else {
+      throw NativePilotError.actionFailed("Failed to construct IOHID digitizer event.")
+    }
+    defer { Unmanaged<AnyObject>.fromOpaque(parent).release() }
+    guard let child = createFinger(
+      nil,
       ts,
       2,
       1,
@@ -539,19 +555,20 @@ final class NativeTouchCaptureEngine {
       0.0,
       touch ? 1.0 : 0.0,
       0.0,
-      inRange,
-      touch,
+      rangeFlag,
+      touchFlag,
       0
     ) else {
-      throw NativePilotError.actionFailed("Failed to construct IOHID digitizer event.")
+      throw NativePilotError.actionFailed("Failed to construct IOHID finger event.")
     }
+    defer { Unmanaged<AnyObject>.fromOpaque(child).release() }
     appendEvent(parent, child, 0)
     hidSetSenderIDFn?(parent, defaultSenderID)
     dispatchEvent(client, parent)
   }
 
   private func dispatchHidKey(
-    client: CFTypeRef,
+    client: UnsafeMutableRawPointer,
     page: UInt32,
     usage: UInt32,
     down: Bool,
@@ -559,13 +576,14 @@ final class NativeTouchCaptureEngine {
     dispatchEvent: IOHIDEventSystemClientDispatchEventFn
   ) {
     let ts = mach_absolute_time()
-    guard let ev = createKeyboard(kCFAllocatorDefault, ts, page, usage, down, 0) else { return }
+    guard let ev = createKeyboard(nil, ts, page, usage, down ? 1 : 0, 0) else { return }
+    defer { Unmanaged<AnyObject>.fromOpaque(ev).release() }
     hidSetSenderIDFn?(ev, defaultSenderID)
     dispatchEvent(client, ev)
   }
 
   private func dispatchHidKeyTap(
-    client: CFTypeRef,
+    client: UnsafeMutableRawPointer,
     page: UInt32,
     usage: UInt32,
     createKeyboard: IOHIDEventCreateKeyboardEventFn,

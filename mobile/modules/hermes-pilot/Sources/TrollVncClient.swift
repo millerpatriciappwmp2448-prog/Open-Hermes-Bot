@@ -98,6 +98,72 @@ final class TrollVncClient {
       return try session.executeAction(action)
     }
   }
+
+  static func encodeBgraJpeg(
+    pixels: [UInt8],
+    width: Int,
+    height: Int,
+    maxLongEdge: Int,
+    quality: Double
+  ) throws -> (base64: String, imageWidth: Int, imageHeight: Int) {
+    let clampedEdge = max(480, min(1440, maxLongEdge))
+    let clampedQuality = max(0.4, min(0.92, quality))
+    let bytesPerRow = width * 4
+    guard let provider = CGDataProvider(data: Data(pixels) as CFData) else {
+      throw TrollVncError.frameFailed("Failed to allocate pixel provider.")
+    }
+    let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    guard let cgImage = CGImage(
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: bytesPerRow,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: bitmapInfo,
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    ) else {
+      throw TrollVncError.frameFailed("Failed to construct screen CGImage.")
+    }
+
+    let longEdge = max(width, height)
+    let scale = longEdge > clampedEdge ? Double(clampedEdge) / Double(longEdge) : 1.0
+    let targetW = max(1, Int(round(Double(width) * scale)))
+    let targetH = max(1, Int(round(Double(height) * scale)))
+
+    let outputImage: CGImage
+    if targetW != width || targetH != height,
+       let ctx = CGContext(
+         data: nil,
+         width: targetW,
+         height: targetH,
+         bitsPerComponent: 8,
+         bytesPerRow: targetW * 4,
+         space: CGColorSpaceCreateDeviceRGB(),
+         bitmapInfo: bitmapInfo.rawValue
+       ) {
+      ctx.interpolationQuality = .high
+      ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+      outputImage = ctx.makeImage() ?? cgImage
+    } else {
+      outputImage = cgImage
+    }
+
+    let outData = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(outData, UTType.jpeg.identifier as CFString, 1, nil) else {
+      throw TrollVncError.frameFailed("Failed to create JPEG encoder.")
+    }
+    let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: clampedQuality]
+    CGImageDestinationAddImage(dest, outputImage, props as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else {
+      throw TrollVncError.frameFailed("JPEG encoding failed.")
+    }
+
+    return ((outData as Data).base64EncodedString(), outputImage.width, outputImage.height)
+  }
 }
 
 private final class VncSession {
@@ -130,16 +196,10 @@ private final class VncSession {
       throw TrollVncError.invalidEndpoint("Empty TrollVNC host.")
     }
 
-    var hints = addrinfo(
-      ai_flags: 0,
-      ai_family: AF_UNSPEC,
-      ai_socktype: SOCK_STREAM,
-      ai_protocol: IPPROTO_TCP,
-      ai_addrlen: 0,
-      ai_canonname: nil,
-      ai_addr: nil,
-      ai_next: nil
-    )
+    var hints = addrinfo()
+    hints.ai_family = AF_UNSPEC
+    hints.ai_socktype = SOCK_STREAM
+    hints.ai_protocol = IPPROTO_TCP
     var infoList: UnsafeMutablePointer<addrinfo>?
     let portStr = String(config.port)
     let gaiStatus = getaddrinfo(cleanHost, portStr, &hints, &infoList)
@@ -391,7 +451,7 @@ private final class VncSession {
       key[i] = Self.reverseBits(pwBytes[i])
     }
     var out = [UInt8](repeating: 0, count: 16)
-    var moved: size_t = 0
+    var moved: Int = 0
     let status = CCCrypt(
       CCOperation(kCCEncrypt),
       CCAlgorithm(kCCAlgorithmDES),
@@ -405,7 +465,7 @@ private final class VncSession {
       out.count,
       &moved
     )
-    guard status == kCCSuccess, moved == 16 else {
+    guard status == CCCryptorStatus(kCCSuccess), moved == 16 else {
       throw TrollVncError.authFailed("VNC DES encryption failed (\(status)).")
     }
     try sendAll(out)
@@ -498,7 +558,7 @@ private final class VncSession {
       throw TrollVncError.frameFailed("TrollVNC returned no screen rectangles.")
     }
 
-    let encoded = try Self.encodeBgraJpeg(
+    let encoded = try TrollVncClient.encodeBgraJpeg(
       pixels: pixelBuffer,
       width: fbWidth,
       height: fbHeight,
@@ -795,71 +855,5 @@ private final class VncSession {
         buf[dStart..<(dStart + rowBytes)] = snapshot[sStart..<(sStart + rowBytes)]
       }
     }
-  }
-
-  static func encodeBgraJpeg(
-    pixels: [UInt8],
-    width: Int,
-    height: Int,
-    maxLongEdge: Int,
-    quality: Double
-  ) throws -> (base64: String, imageWidth: Int, imageHeight: Int) {
-    let clampedEdge = max(480, min(1440, maxLongEdge))
-    let clampedQuality = max(0.4, min(0.92, quality))
-    let bytesPerRow = width * 4
-    guard let provider = CGDataProvider(data: Data(pixels) as CFData) else {
-      throw TrollVncError.frameFailed("Failed to allocate pixel provider.")
-    }
-    let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-    guard let cgImage = CGImage(
-      width: width,
-      height: height,
-      bitsPerComponent: 8,
-      bitsPerPixel: 32,
-      bytesPerRow: bytesPerRow,
-      space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: bitmapInfo,
-      provider: provider,
-      decode: nil,
-      shouldInterpolate: true,
-      intent: .defaultIntent
-    ) else {
-      throw TrollVncError.frameFailed("Failed to construct screen CGImage.")
-    }
-
-    let longEdge = max(width, height)
-    let scale = longEdge > clampedEdge ? Double(clampedEdge) / Double(longEdge) : 1.0
-    let targetW = max(1, Int(round(Double(width) * scale)))
-    let targetH = max(1, Int(round(Double(height) * scale)))
-
-    let outputImage: CGImage
-    if targetW != width || targetH != height,
-       let ctx = CGContext(
-         data: nil,
-         width: targetW,
-         height: targetH,
-         bitsPerComponent: 8,
-         bytesPerRow: targetW * 4,
-         space: CGColorSpaceCreateDeviceRGB(),
-         bitmapInfo: bitmapInfo.rawValue
-       ) {
-      ctx.interpolationQuality = .high
-      ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
-      outputImage = ctx.makeImage() ?? cgImage
-    } else {
-      outputImage = cgImage
-    }
-
-    let outData = NSMutableData()
-    guard let dest = CGImageDestinationCreateWithData(outData, UTType.jpeg.identifier as CFString, 1, nil) else {
-      throw TrollVncError.frameFailed("Failed to create JPEG encoder.")
-    }
-    let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: clampedQuality]
-    CGImageDestinationAddImage(dest, outputImage, props as CFDictionary)
-    guard CGImageDestinationFinalize(dest) else {
-      throw TrollVncError.frameFailed("JPEG encoding failed.")
-    }
-
-    return ((outData as Data).base64EncodedString(), outputImage.width, outputImage.height)
   }
 }

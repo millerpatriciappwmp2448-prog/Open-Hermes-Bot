@@ -44,22 +44,29 @@ test('HermesPilot native module files follow safe dual-engine Swift contracts', 
   }
 
   assert.match(modSwift, /Name\("HermesPilot"\)/);
-  assert.match(modSwift, /AsyncFunction\("probeEngines"\)/);
-  assert.match(modSwift, /AsyncFunction\("captureScreen"\)/);
-  assert.match(modSwift, /AsyncFunction\("executeAction"\)/);
-  assert.match(modSwift, /AsyncFunction\("startBackgroundKeepAlive"\)/);
-  assert.match(modSwift, /AsyncFunction\("stopBackgroundKeepAlive"\)/);
-  assert.match(modSwift, /AsyncFunction\("notifyPilotEvent"\)/);
+  assert.match(modSwift, /AsyncFunction\("probeEngines"\)\s*\{\s*\([^)]*\)\s*async\s*->/);
+  assert.match(modSwift, /AsyncFunction\("captureScreen"\)\s*\{\s*\([^)]*\)\s*async\s*->/);
+  assert.match(modSwift, /AsyncFunction\("executeAction"\)\s*\{\s*\([^)]*\)\s*async\s*->/);
+  assert.match(modSwift, /AsyncFunction\("startBackgroundKeepAlive"\)\s*\{\s*\(\s*\)\s*async\s*->\s*Bool\s+in/);
+  assert.match(modSwift, /AsyncFunction\("stopBackgroundKeepAlive"\)\s*\{\s*\(\s*\)\s*async\s*->\s*Bool\s+in/);
+  assert.match(modSwift, /AsyncFunction\("notifyPilotEvent"\)\s*\{\s*\([^)]*\)\s*async\s*->\s*Bool\s+in/);
 
   assert.match(vncSwift, /import CommonCrypto/);
+  assert.match(vncSwift, /CCCryptorStatus\(kCCSuccess\)/);
   assert.match(vncSwift, /kCCAlgorithmDES/);
   assert.match(vncSwift, /SO_NOSIGPIPE/);
   assert.match(vncSwift, /RFB 003\.008/);
+  assert.match(vncSwift, /final class TrollVncClient[\s\S]*static func encodeBgraJpeg[\s\S]*private final class VncSession/);
 
   assert.match(nativeSwift, /dlopen\("\/System\/Library\/Frameworks\/QuartzCore\.framework\/QuartzCore"/);
   assert.match(nativeSwift, /dlsym\([^,]+,\s*"CARenderServerRenderDisplay"\)/);
   assert.match(nativeSwift, /dlsym\([^,]+,\s*"IOHIDEventSystemClientDispatchEvent"\)/);
   assert.match(nativeSwift, /NSClassFromString\("LSApplicationWorkspace"\)/);
+  const cConvLines = nativeSwift.split(/\r?\n/).filter(l => /@convention\(c\)/.test(l));
+  assert.ok(cConvLines.length >= 4);
+  for (const line of cConvLines) {
+    assert.equal(/\b(CFTypeRef|CFString|CFAllocator|IOSurfaceRef|NSString|AnyObject|Bool)\b/.test(line), false, `@convention(c) must only use C-ABI types: ${line}`);
+  }
 
   assert.match(bgSwift, /session\.category != \.playAndRecord/);
 });

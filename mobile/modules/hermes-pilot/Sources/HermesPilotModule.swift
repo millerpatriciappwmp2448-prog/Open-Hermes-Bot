@@ -5,7 +5,7 @@ public final class HermesPilotModule: Module {
   public func definition() -> ModuleDefinition {
     Name("HermesPilot")
 
-    AsyncFunction("probeEngines") { (rawConfig: [String: Any]) -> [String: Any] in
+    AsyncFunction("probeEngines") { (rawConfig: [String: Any]) async -> [String: Any] in
       let config = VncServerConfig(from: rawConfig)
       let vncResult = TrollVncClient.shared.probe(config: config)
       let nativeResult = NativeTouchCaptureEngine.shared.probeCapabilities()
@@ -19,7 +19,7 @@ public final class HermesPilotModule: Module {
       ]
     }
 
-    AsyncFunction("captureScreen") { (rawConfig: [String: Any]) -> [String: Any] in
+    AsyncFunction("captureScreen") { (rawConfig: [String: Any]) async -> [String: Any] in
       let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       let maxLongEdge = (rawConfig["maxLongEdge"] as? NSNumber)?.intValue ?? 960
       let quality = (rawConfig["jpegQuality"] as? NSNumber)?.doubleValue ?? 0.72
@@ -57,7 +57,7 @@ public final class HermesPilotModule: Module {
       }
     }
 
-    AsyncFunction("executeAction") { (rawConfig: [String: Any], action: [String: Any]) -> [String: Any] in
+    AsyncFunction("executeAction") { (rawConfig: [String: Any], action: [String: Any]) async -> [String: Any] in
       let started = Date()
       let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       let type = (action["type"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -160,21 +160,21 @@ public final class HermesPilotModule: Module {
       }
     }
 
-    AsyncFunction("startBackgroundKeepAlive") { () -> Bool in
+    AsyncFunction("startBackgroundKeepAlive") { () async -> Bool in
       await MainActor.run {
         PhonePilotBackgroundKeeper.shared.start()
       }
       return true
     }
 
-    AsyncFunction("stopBackgroundKeepAlive") { () -> Bool in
+    AsyncFunction("stopBackgroundKeepAlive") { () async -> Bool in
       await MainActor.run {
         PhonePilotBackgroundKeeper.shared.stop()
       }
       return true
     }
 
-    AsyncFunction("notifyPilotEvent") { (title: String, body: String, requiresUserAction: Bool) -> Bool in
+    AsyncFunction("notifyPilotEvent") { (title: String, body: String, requiresUserAction: Bool) async -> Bool in
       await MainActor.run {
         PhonePilotBackgroundKeeper.shared.notifyEvent(title: title, body: body, requiresUserAction: requiresUserAction)
       }

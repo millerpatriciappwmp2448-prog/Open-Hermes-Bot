@@ -9,7 +9,7 @@ final class PhonePilotBackgroundKeeper {
 
   private var silentPlayer: AVAudioPlayer?
   private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
-  private var active = false
+  private(set) var isActive = false
 
   private init() {}
 
@@ -38,7 +38,7 @@ final class PhonePilotBackgroundKeeper {
   }
 
   func start() {
-    active = true
+    isActive = true
     if backgroundTaskId == .invalid {
       backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "hermes.phone.pilot") { [weak self] in
         Task { @MainActor in
@@ -72,7 +72,7 @@ final class PhonePilotBackgroundKeeper {
   }
 
   func stop() {
-    active = false
+    isActive = false
     silentPlayer?.stop()
     silentPlayer = nil
     if backgroundTaskId != .invalid {
