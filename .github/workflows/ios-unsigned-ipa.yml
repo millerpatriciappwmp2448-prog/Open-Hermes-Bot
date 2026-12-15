@@ -19,8 +19,8 @@ concurrency:
 jobs:
   build-ios:
     name: Build TrollStore IPA
-    # Apple Silicon macos-26 compiles React Native from source much faster and avoids macos-26-intel OOM/lost-communication hangs.
-    runs-on: macos-26
+    # Use macos-26-intel because macos-26 (arm64) rejected runner acquisition under hosted capacity limits (Build #98).
+    runs-on: macos-26-intel
     timeout-minutes: 90
     env:
       CI: '1'

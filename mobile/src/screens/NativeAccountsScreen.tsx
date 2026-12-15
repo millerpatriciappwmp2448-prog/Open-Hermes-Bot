@@ -9,6 +9,7 @@ import { Bloub } from '../components/Bloub';
 import { BotAvatar, type BotAvatarStyle } from '../components/BotAvatar';
 import { MuseLiveAvatar } from '../components/MuseLiveAvatar';
 import { BrandGlyph, PlatformIconTile, PlatformTagPill, type BrandKind } from '../components/PlatformIcons';
+import { PhoneIcon, PhoneOffIcon } from '../components/Icons';
 import type { BloubShape } from '../bloubFrames';
 import { diagnoseCueAccount, diagnoseMuseAccount, type AccountHealthReport } from '../accountDiagnostics';
 import { cueNative } from '../cueNative';
@@ -38,6 +39,7 @@ import {
   persistNativeBinding,
   readNativeAccountDirectory,
   readNativeBindings,
+  refreshMuseAccountVoiceCapability,
   refreshNativeAccountQuota,
   signOutNativeAccountDirectoryItem,
   syncNativeAccountDirectoryItem,
@@ -142,6 +144,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const codexStatusPending = useRef<symbol | null>(null);
   const museEmailBackfillAttemptedRef = useRef<Set<string>>(new Set());
   const quotaRefreshAttemptedRef = useRef<Set<string>>(new Set());
+  const voiceCapRefreshAttemptedRef = useRef<Set<string>>(new Set());
   const hasLoadedOnceRef = useRef(false);
 
   const surface = C.cardRaised;
@@ -291,7 +294,10 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
 
   useEffect(() => {
     if (focused) void refresh();
-    else quotaRefreshAttemptedRef.current.clear();
+    else {
+      quotaRefreshAttemptedRef.current.clear();
+      voiceCapRefreshAttemptedRef.current.clear();
+    }
   }, [focused, refresh]);
 
   useEffect(() => {
@@ -344,6 +350,37 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
         }
       });
     return () => { active = false; };
+  }, [accounts, focused]);
+
+  useEffect(() => {
+    if (!focused || Platform.OS !== 'ios' || !accounts.length || typeof refreshMuseAccountVoiceCapability !== 'function') return;
+    const targets = accounts.filter(row =>
+      row.provider === 'muse'
+      && isNativeAccountConnected(row)
+      && !voiceCapRefreshAttemptedRef.current.has(row.accountId),
+    );
+    if (!targets.length) return;
+    let active = true;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const tasks = targets.map((row, idx) => new Promise<boolean>(resolve => {
+      voiceCapRefreshAttemptedRef.current.add(row.accountId);
+      const timer = setTimeout(() => {
+        if (!active) { resolve(false); return; }
+        void refreshMuseAccountVoiceCapability(row.accountId).then(resolve, () => resolve(false));
+      }, idx * 300);
+      timers.push(timer);
+    }));
+    void Promise.all(tasks).then(results => {
+      if (active && results.some(Boolean)) {
+        void readNativeAccountDirectory().then(next => {
+          if (active) setAccounts(next);
+        }).catch(() => undefined);
+      }
+    });
+    return () => {
+      active = false;
+      timers.forEach(timer => clearTimeout(timer));
+    };
   }, [accounts, focused]);
 
   const refreshCodexChats = useCallback(async (cursor?: string) => {
@@ -1295,6 +1332,44 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         >
                           {accountHeading}
                         </Text>
+                        {provider === 'muse' && connected && typeof account.voiceCallEnabled === 'boolean' ? (
+                          account.voiceCallEnabled ? (
+                            <View
+                              testID={`muse-voice-badge-on-${account.accountId}`}
+                              accessibilityLabel={t('支持语音通话')}
+                              style={{
+                                width: 22,
+                                height: 22,
+                                borderRadius: 11,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: emeraldBg,
+                                borderWidth: 1,
+                                borderColor: `${emeraldInk}44`,
+                              }}
+                            >
+                              <PhoneIcon size={11.5} color={emeraldInk} />
+                            </View>
+                          ) : (
+                            <View
+                              testID={`muse-voice-badge-off-${account.accountId}`}
+                              accessibilityLabel={t('暂不支持语音通话')}
+                              style={{
+                                width: 22,
+                                height: 22,
+                                borderRadius: 11,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: subtlePillBg,
+                                borderWidth: 1,
+                                borderColor: C.line,
+                                opacity: 0.72,
+                              }}
+                            >
+                              <PhoneOffIcon size={11.5} color={C.text2} />
+                            </View>
+                          )
+                        ) : null}
                         {yoloEnabled ? (
                           <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: '#f59e0b22' }}>
                             <Text style={{ color: '#d97706', fontSize: 10.5, fontWeight: '700' }}>YOLO</Text>

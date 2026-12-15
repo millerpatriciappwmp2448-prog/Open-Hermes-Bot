@@ -3,6 +3,7 @@ import type { BloubShape } from './bloubFrames';
 import { parseCueQuota } from './cueAdapter';
 import { parseMuseQuota } from './museQuota';
 import { isGenericNativeLabel, nativeAccountEmail, pickPreferredAccountEmail } from './nativeAccountIdentity';
+import { probeMuseVoiceCallCapability, type MuseVoiceCapabilityResult } from './museVoiceCapability';
 
 export type NativeProvider = 'cue' | 'muse';
 
@@ -61,6 +62,8 @@ export type NativeAccountSnapshot = {
   }>;
   sessions?: Array<{ id: string; title?: string; displayName?: string; preview?: string; section?: string; isPrimary?: boolean; isThread?: boolean; pinned?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' }>;
   quota?: NativeQuota | Record<string, any>;
+  voiceCallEnabled?: boolean;
+  vmType?: string;
 };
 
 export function normalizeNativeQuota(value?: NativeQuota | Record<string, any> | null): NativeQuota | undefined {
@@ -174,6 +177,8 @@ const CUE_ACCOUNTS_KEY = 'hermes.cue.accounts';
 const MUSE_ACCOUNTS_KEY = 'hermes.muse.accounts';
 const quotaRefreshes = new Map<string, Promise<boolean>>();
 const quotaRefreshAt = new Map<string, number>();
+const voiceCapRefreshes = new Map<string, Promise<boolean>>();
+const voiceCapRefreshAt = new Map<string, number>();
 let bindingMutationQueue: Promise<void> = Promise.resolve();
 
 async function serializeBindingMutation<T>(mutation: () => Promise<T>): Promise<T> {
@@ -945,6 +950,64 @@ export async function refreshNativeAccountQuota(provider: NativeProvider, accoun
   return refresh;
 }
 
+export async function persistMuseAccountVoiceCapability(
+  accountId: string,
+  capability: MuseVoiceCapabilityResult,
+): Promise<boolean> {
+  const cleanId = String(accountId || '').trim();
+  if (!cleanId) return false;
+  if (capability.voiceCallEnabled === undefined && capability.vmType === undefined) return false;
+  return serializeBindingMutation(async () => {
+    let changed = false;
+    const patchAccount = (acc: NativeAccountSnapshot): NativeAccountSnapshot => {
+      const nextVoice = capability.voiceCallEnabled !== undefined ? capability.voiceCallEnabled : acc.voiceCallEnabled;
+      const nextVmType = capability.vmType !== undefined ? capability.vmType : acc.vmType;
+      if (nextVoice === acc.voiceCallEnabled && nextVmType === acc.vmType) return acc;
+      changed = true;
+      return {
+        ...acc,
+        ...(nextVoice !== undefined ? { voiceCallEnabled: nextVoice } : {}),
+        ...(nextVmType !== undefined ? { vmType: nextVmType } : {}),
+      };
+    };
+    const latestAccounts = await readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+    const nextAccounts = latestAccounts.map(acc => (acc.accountId === cleanId ? patchAccount(acc) : acc));
+    if (changed) {
+      await SecureStore.setItemAsync(MUSE_ACCOUNTS_KEY, JSON.stringify(nextAccounts));
+    }
+    const active = await readJson<NativeAccountSnapshot | null>(MUSE_KEY, null);
+    if (active?.accountId === cleanId) {
+      const nextActive = patchAccount(active);
+      if (nextActive !== active) {
+        await SecureStore.setItemAsync(MUSE_KEY, JSON.stringify(nextActive));
+      }
+    }
+    return changed;
+  });
+}
+
+export async function refreshMuseAccountVoiceCapability(
+  accountId: string,
+  opts: { force?: boolean } = {},
+): Promise<boolean> {
+  const cleanId = String(accountId || '').trim();
+  if (!cleanId) return false;
+  const inFlight = voiceCapRefreshes.get(cleanId);
+  if (inFlight) return inFlight;
+  if (!opts.force && Date.now() - (voiceCapRefreshAt.get(cleanId) || 0) < 60_000) return false;
+  voiceCapRefreshAt.set(cleanId, Date.now());
+  const task = (async () => {
+    const accounts = await readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+    const active = await readJson<NativeAccountSnapshot | null>(MUSE_KEY, null);
+    const exists = accounts.some(acc => acc.accountId === cleanId) || active?.accountId === cleanId;
+    if (!exists) return false;
+    const cap = await probeMuseVoiceCallCapability(cleanId);
+    return persistMuseAccountVoiceCapability(cleanId, cap);
+  })().catch(() => false).finally(() => voiceCapRefreshes.delete(cleanId));
+  voiceCapRefreshes.set(cleanId, task);
+  return task;
+}
+
 export async function readNativePickerAgents(): Promise<NativeBinding[]> {
   const [bindings, cue, muse, cueRegistry, museRegistry] = await Promise.all([
     readNativeBindings(),
@@ -1106,7 +1169,7 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   const existingLinkedEmail = (await readNativeBindings().catch(() => []))
     .find(row => row.provider === 'muse' && row.accountId === accountId && row.accountEmail)?.accountEmail || '';
   let sessionWarning = '';
-  const [listedSessions, quotaRes, discoveredEmailInfo] = await Promise.all([
+  const [listedSessions, quotaRes, discoveredEmailInfo, voiceCap] = await Promise.all([
     listMuseAccountSessions(accountId).catch(err => {
       sessionWarning = err instanceof Error ? err.message : String(err);
       return null;
@@ -1116,6 +1179,7 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
       authData,
       hintEmail: saved.email || existingLinkedEmail,
     }).catch((): { email?: string; displayName?: string } => ({})),
+    probeMuseVoiceCallCapability(accountId).catch((): MuseVoiceCapabilityResult => ({})),
   ]);
   const parsedQuota = quotaRes.status >= 200 && quotaRes.status < 300 ? parseMuseQuota(quotaRes.body) : null;
   const noteEmail = saved.note && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(saved.note.trim()) ? saved.note.trim() : undefined;
@@ -1145,7 +1209,17 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
       if (!sessionWarning) sessionWarning = err instanceof Error ? err.message : String(err);
     }
   }
-  const next: NativeAccountSnapshot = { ...saved, displayName: museName || saved.displayName, email: museEmail, signedOut: false, signedInAt: Date.now(), sessions, quota: parsedQuota || saved.quota };
+  const next: NativeAccountSnapshot = {
+    ...saved,
+    displayName: museName || saved.displayName,
+    email: museEmail,
+    signedOut: false,
+    signedInAt: Date.now(),
+    sessions,
+    quota: parsedQuota || saved.quota,
+    ...(voiceCap.voiceCallEnabled !== undefined ? { voiceCallEnabled: voiceCap.voiceCallEnabled } : {}),
+    ...(voiceCap.vmType !== undefined ? { vmType: voiceCap.vmType } : {}),
+  };
   await serializeBindingMutation(async () => {
     const latest = await readJson<NativeAccountSnapshot[]>(accountKey, []);
     await SecureStore.setItemAsync(accountKey, JSON.stringify([...latest.filter(row => row.accountId !== accountId), next]));

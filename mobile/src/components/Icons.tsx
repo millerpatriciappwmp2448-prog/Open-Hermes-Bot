@@ -395,6 +395,16 @@ export function PhoneIcon({ size = 17, color: customColor }: IconProps) {
   );
 }
 
+export function PhoneOffIcon({ size = 17, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text, 1.8)}>
+      <Path d="M21.2 16.6v2.7a1.9 1.9 0 0 1-2.08 1.9 18.6 18.6 0 0 1-8.1-2.88 18.3 18.3 0 0 1-5.64-5.64 18.6 18.6 0 0 1-2.88-8.14A1.9 1.9 0 0 1 4.4 2.5h2.7a1.9 1.9 0 0 1 1.9 1.63c.12.9.34 1.79.66 2.64a1.9 1.9 0 0 1-.43 2l-1.15 1.15a15 15 0 0 0 5.64 5.64l1.15-1.15a1.9 1.9 0 0 1 2-.43c.85.32 1.74.54 2.64.66a1.9 1.9 0 0 1 1.69 1.96Z" />
+      <Path d="M3.5 3.5L20.5 20.5" />
+    </Svg>
+  );
+}
+
 export function GridIcon({ size = 16, color: customColor }: IconProps) {
   const { C } = useTheme();
   const s = stroke(customColor ?? C.text, 1.75);

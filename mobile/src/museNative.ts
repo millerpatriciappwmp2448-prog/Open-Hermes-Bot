@@ -6,6 +6,7 @@ import { t } from './i18n';
 import { parseMuseQuota } from './museQuota';
 import { sortSchedules, type Schedule } from './schedules';
 import { parseMuseApprovalObject, type MuseApprovalDecisionOption } from './museEvents';
+import { resolveMuseConnectorIconSource, resolveMuseUrl } from './museConnectorHelpers';
 export { museEventName, museEventText, museEventArtifacts, mergeMessageArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, isMuseCommentaryEvent, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, parseMuseApiKeyLinkUrl, parseMuseApprovalObject, matchMusePromptsForThread, type MuseApiKeyLinkSpec, type MuseApprovalDecisionOption, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
 
 type MuseCookieEntry = {
@@ -1017,6 +1018,10 @@ export type MuseConnectorItem = {
   state?: 'connected' | 'needs_reauth' | 'coming_soon' | 'disconnected';
   needsReauth?: boolean;
   iconUrl?: string;
+  iconSlug?: string;
+  inlineSvg?: string;
+  consentUrl?: string;
+  connectUrl?: string;
   category?: string;
   isCustom?: boolean;
   supportsMultipleAccounts?: boolean;
@@ -1048,11 +1053,36 @@ export type MuseConnectorPermissions = {
   sections: MuseConnectorPermissionSection[];
 };
 
+export type MuseConnectorFormField = {
+  name: string;
+  label: string;
+  type: 'text' | 'email' | 'password' | 'url';
+  placeholder?: string;
+  required?: boolean;
+  defaultValue?: string;
+};
+
 export type MuseConnectorConnectAction = {
-  type: 'oauth' | 'api_key' | 'consent_only' | 'username_password' | 'messenger' | 'whatsapp' | 'foa_auth' | 'none';
+  type:
+    | 'oauth'
+    | 'api_key'
+    | 'consent_only'
+    | 'username_password'
+    | 'messenger'
+    | 'whatsapp'
+    | 'foa_auth'
+    | 'meta_business'
+    | 'web_setup'
+    | 'none';
+  rawType?: string;
   url?: string;
   provider?: string;
-  form?: Record<string, any>;
+  form?: {
+    title?: string;
+    description?: string;
+    fields: MuseConnectorFormField[];
+    raw?: Record<string, any>;
+  };
   phoneNumber?: string;
 };
 
@@ -1520,7 +1550,25 @@ export function parseMuseConnectors(raw: unknown): MuseConnectorItem[] {
       ? state === 'connected'
       : row.connected !== false && row.enabled !== false && row.status !== 'disconnected';
     const description = String(row.description || row.url || row.endpoint || '').trim() || undefined;
-    const iconUrl = String(row.icon_url || row.iconUrl || '').trim() || undefined;
+    const iconResolved = resolveMuseConnectorIconSource(row);
+    const consentUrl = resolveMuseUrl(
+      row.consent?.account_center?.consent_url
+      || row.consent_url
+      || row.consentUrl
+      || row.consent?.url,
+    );
+    const connectUrl = resolveMuseUrl(
+      row.connect_url
+      || row.connectUrl
+      || row.link_url
+      || row.linkUrl
+      || row.auth_url
+      || row.authUrl
+      || row.oauth_url
+      || row.oauthUrl
+      || row.action?.url
+      || row.action?.link_url,
+    );
     const category = String(categoryTitle || row.category?.title || row.category_title || row.category || '').trim() || undefined;
     const isCustom = Boolean(row.is_custom || row.isCustom || row.display_as_custom);
     const supportsMultipleAccounts = Boolean(row.supports_multiple_accounts || row.supportsMultipleAccounts);
@@ -1533,7 +1581,11 @@ export function parseMuseConnectors(raw: unknown): MuseConnectorItem[] {
       ...(description ? { description } : {}),
       ...(state ? { state } : {}),
       ...(needsReauth ? { needsReauth } : {}),
-      ...(iconUrl ? { iconUrl } : {}),
+      ...(iconResolved.iconUrl ? { iconUrl: iconResolved.iconUrl } : {}),
+      ...(iconResolved.iconSlug ? { iconSlug: iconResolved.iconSlug } : {}),
+      ...(iconResolved.inlineSvg ? { inlineSvg: iconResolved.inlineSvg } : {}),
+      ...(consentUrl ? { consentUrl } : {}),
+      ...(connectUrl ? { connectUrl } : {}),
       ...(category ? { category } : {}),
       ...(isCustom ? { isCustom } : {}),
       ...(supportsMultipleAccounts ? { supportsMultipleAccounts } : {}),
@@ -1566,8 +1618,16 @@ export function parseMuseConnectors(raw: unknown): MuseConnectorItem[] {
             const existing = seen.get(item.id);
             if (!existing) {
               seen.set(item.id, item);
-            } else if (catTitle && !existing.category) {
-              seen.set(item.id, { ...existing, category: catTitle });
+            } else {
+              seen.set(item.id, {
+                ...existing,
+                ...(catTitle && !existing.category ? { category: catTitle } : {}),
+                ...(!existing.iconUrl && item.iconUrl ? { iconUrl: item.iconUrl } : {}),
+                ...(!existing.iconSlug && item.iconSlug ? { iconSlug: item.iconSlug } : {}),
+                ...(!existing.inlineSvg && item.inlineSvg ? { inlineSvg: item.inlineSvg } : {}),
+                ...(!existing.consentUrl && item.consentUrl ? { consentUrl: item.consentUrl } : {}),
+                ...(!existing.connectUrl && item.connectUrl ? { connectUrl: item.connectUrl } : {}),
+              });
             }
           });
         });
@@ -2899,6 +2959,165 @@ export async function getMuseConnectorDetail(
   return list[0] ?? null;
 }
 
+function normalizeConnectorFieldType(rawType: unknown, name: string): MuseConnectorFormField['type'] {
+  const clean = String(rawType || '').trim().toLowerCase();
+  const key = name.trim().toLowerCase();
+  if (clean === 'password' || clean === 'secret' || /password|passcode|secret|token|key/.test(key)) return 'password';
+  if (clean === 'email' || /email|mail/.test(key)) return 'email';
+  if (clean === 'url' || /url|endpoint|domain|host/.test(key)) return 'url';
+  return 'text';
+}
+
+function normalizeConnectorFormFields(rawFields: unknown): MuseConnectorFormField[] {
+  if (!Array.isArray(rawFields)) return [];
+  const fields: MuseConnectorFormField[] = [];
+  rawFields.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, any>;
+    const name = String(obj.name || obj.key || obj.id || `field_${idx}`).trim();
+    if (!name) return;
+    const label = String(obj.label || obj.title || obj.display_name || name).trim();
+    const placeholder = String(obj.placeholder || obj.hint || '').trim() || undefined;
+    const defaultValue = String(obj.default_value || obj.defaultValue || obj.value || '').trim() || undefined;
+    const required = obj.required !== false;
+    fields.push({
+      name,
+      label,
+      type: normalizeConnectorFieldType(obj.type || obj.input_type || obj.inputType, name),
+      ...(placeholder ? { placeholder } : {}),
+      ...(defaultValue ? { defaultValue } : {}),
+      required,
+    });
+  });
+  return fields;
+}
+
+export function parseMuseConnectorConnectAction(raw: unknown, connectorId: string): MuseConnectorConnectAction {
+  let root: Record<string, any> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, any>;
+    root = (obj.result && typeof obj.result === 'object'
+      ? obj.result
+      : obj.data && typeof obj.data === 'object'
+        ? obj.data
+        : obj) as Record<string, any>;
+  }
+  const nestedAction =
+    (root.action && typeof root.action === 'object' ? root.action : null)
+    || (root.connect_action && typeof root.connect_action === 'object' ? root.connect_action : null)
+    || (root.connectAction && typeof root.connectAction === 'object' ? root.connectAction : null);
+  const action = (nestedAction || root) as Record<string, any>;
+
+  const rawType = String(action.type || action.kind || action.flow || root.type || '').trim().toLowerCase();
+  const url = resolveMuseUrl(
+    action.url
+    || action.link_url
+    || action.linkUrl
+    || action.auth_url
+    || action.authUrl
+    || action.oauth_url
+    || action.oauthUrl
+    || action.authorize_url
+    || action.authorization_url
+    || action.consent_url
+    || action.consentUrl
+    || action.setup_url
+    || action.setupUrl
+    || root.link_url
+    || root.linkUrl
+    || root.url
+    || root.consent?.account_center?.consent_url,
+  );
+  const provider = String(action.provider || root.provider || connectorId).trim() || connectorId;
+  const phoneNumber = String(action.phone_number || action.phoneNumber || root.phone_number || root.phoneNumber || '').trim() || undefined;
+
+  const rawFormObj =
+    (action.form && typeof action.form === 'object' ? action.form : null)
+    || (action.credential_form && typeof action.credential_form === 'object' ? action.credential_form : null)
+    || (root.form && typeof root.form === 'object' ? root.form : null)
+    || (root.credential_form && typeof root.credential_form === 'object' ? root.credential_form : null);
+
+  let fields = normalizeConnectorFormFields(
+    rawFormObj?.fields
+    || action.fields
+    || root.fields,
+  );
+
+  let type: MuseConnectorConnectAction['type'] = 'none';
+  if (['oauth', 'direct_oauth', 'ac_web_oauth', 'web_oauth', 'oauth2', 'link'].includes(rawType)) {
+    type = 'oauth';
+  } else if (['foa_auth', 'foa', 'meta_auth', 'account_center'].includes(rawType)) {
+    type = 'foa_auth';
+  } else if (['api_key', 'apikey', 'token', 'bearer_token'].includes(rawType)) {
+    type = 'api_key';
+  } else if (['consent_only', 'consent'].includes(rawType)) {
+    type = 'consent_only';
+  } else if (['username_password', 'credentials', 'credential_form', 'basic_auth', 'login_form', 'password'].includes(rawType)) {
+    type = 'username_password';
+  } else if (rawType === 'messenger') {
+    type = 'messenger';
+  } else if (rawType === 'whatsapp') {
+    type = 'whatsapp';
+  } else if (rawType === 'meta_business') {
+    type = 'meta_business';
+  } else if (['web_setup', 'web'].includes(rawType)) {
+    type = 'web_setup';
+  } else if (url) {
+    type = 'oauth';
+  } else if (fields.length > 0) {
+    const singleKeyOnly = fields.length === 1 && /key|token/i.test(fields[0].name);
+    type = singleKeyOnly ? 'api_key' : 'username_password';
+  }
+
+  if (type === 'username_password' && fields.length === 0) {
+    fields = [
+      { name: 'username', label: t('账号 / 邮箱'), type: 'email', placeholder: t('输入登录账号或邮箱'), required: true },
+      { name: 'password', label: t('密码'), type: 'password', placeholder: t('输入登录密码'), required: true },
+    ];
+  }
+
+  const formTitle = String(rawFormObj?.title || action.title || '').trim() || undefined;
+  const formDesc = String(rawFormObj?.description || action.description || '').trim() || undefined;
+  const form = fields.length > 0 || rawFormObj
+    ? {
+        ...(formTitle ? { title: formTitle } : {}),
+        ...(formDesc ? { description: formDesc } : {}),
+        fields,
+        ...(rawFormObj ? { raw: rawFormObj } : {}),
+      }
+    : undefined;
+
+  return {
+    type,
+    ...(rawType ? { rawType } : {}),
+    ...(url ? { url } : {}),
+    ...(provider ? { provider } : {}),
+    ...(form ? { form } : {}),
+    ...(phoneNumber ? { phoneNumber } : {}),
+  };
+}
+
+export async function linkMuseConnectorAccount(
+  accountId: string,
+  connectorId: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseConnectorConnectAction> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/connectors/${encoded}/accounts/link?capabilities=credential_forms_v1`,
+    'POST',
+    JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('获取 Muse 连接器授权链接失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+  return parseMuseConnectorConnectAction(museJson(res.body), connectorId);
+}
+
 export async function getMuseConnectorConnectInfo(
   accountId: string,
   connectorId: string,
@@ -2915,28 +3134,75 @@ export async function getMuseConnectorConnectInfo(
     null,
     gatewayRequest,
   );
-  if (res.status < 200 || res.status >= 300) {
+  let action: MuseConnectorConnectAction = { type: 'none', provider: connectorId };
+  if (res.status >= 200 && res.status < 300) {
+    action = parseMuseConnectorConnectAction(museJson(res.body), connectorId);
+  } else if (![400, 404, 405, 501].includes(res.status)) {
     throw new Error(t('获取 Muse 连接器授权方式失败（HTTP {0}）。', { '0': res.status || 0 }));
   }
-  const parsed = museJson(res.body);
-  const action = (parsed.action && typeof parsed.action === 'object' ? parsed.action : parsed) as Record<string, any>;
-  const rawType = String(action.type || 'none').trim().toLowerCase();
-  const type: MuseConnectorConnectAction['type'] =
-    rawType === 'oauth' || rawType === 'api_key' || rawType === 'consent_only' || rawType === 'username_password'
-    || rawType === 'messenger' || rawType === 'whatsapp' || rawType === 'foa_auth'
-      ? rawType
-      : 'none';
-  const url = String(action.url || action.link_url || '').trim() || undefined;
-  const provider = String(action.provider || connectorId).trim() || undefined;
-  const phoneNumber = String(action.phone_number || action.phoneNumber || '').trim() || undefined;
-  const form = action.form && typeof action.form === 'object' ? action.form : undefined;
-  return {
-    type,
-    ...(url ? { url } : {}),
-    ...(provider ? { provider } : {}),
-    ...(form ? { form } : {}),
-    ...(phoneNumber ? { phoneNumber } : {}),
-  };
+
+  const needsLinkFallback =
+    action.type === 'none'
+    || ((action.type === 'oauth' || action.type === 'foa_auth') && !action.url);
+
+  if (!needsLinkFallback) {
+    return action;
+  }
+
+  const linked = await linkMuseConnectorAccount(accountId, connectorId, sessionId, gatewayRequest).catch(() => null);
+  if (linked && (linked.url || linked.type !== 'none')) {
+    return linked;
+  }
+
+  if (connectorId.trim().toLowerCase() === 'meta_business') {
+    return { type: 'meta_business', provider: connectorId };
+  }
+
+  const detail = await getMuseConnectorDetail(accountId, connectorId, sessionId, gatewayRequest).catch(() => null);
+  const detailUrl = detail?.connectUrl || detail?.consentUrl;
+  if (detailUrl) {
+    return { type: 'oauth', url: detailUrl, provider: connectorId };
+  }
+
+  if (action.type === 'none' || action.type === 'foa_auth' || action.type === 'messenger' || action.type === 'whatsapp') {
+    return {
+      ...action,
+      type: action.type === 'none' ? 'web_setup' : action.type,
+      url: 'https://muse.ai/',
+      provider: action.provider || connectorId,
+    };
+  }
+  return action;
+}
+
+export async function connectMuseConnectorDirect(
+  accountId: string,
+  connectorId: string,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const encoded = encodeURIComponent(connectorId);
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      {
+        service: 'daemon',
+        path: `/connectors/${encoded}/connect`,
+        method: 'POST',
+        body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+      },
+      {
+        service: 'daemon',
+        path: '/consent_auth/callback',
+        method: 'POST',
+        body: JSON.stringify({ provider: connectorId, ...(sessionId ? { session_id: sessionId } : {}) }),
+      },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('连接 Muse 连接器失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
 }
 
 export async function connectMuseConnectorConsent(
@@ -2969,17 +3235,80 @@ export async function connectMuseConnectorConsent(
   }
 }
 
+export async function connectMuseConnectorUsernamePassword(
+  accountId: string,
+  provider: string,
+  values: Record<string, string>,
+  sessionId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const cleaned: Record<string, string> = {};
+  Object.entries(values || {}).forEach(([key, val]) => {
+    const cleanKey = key.trim();
+    const cleanVal = String(val ?? '').trim();
+    if (cleanKey && cleanVal) cleaned[cleanKey] = cleanVal;
+  });
+  const username = cleaned.username || cleaned.email || cleaned.account || cleaned.login || Object.values(cleaned)[0] || '';
+  const password = cleaned.password || cleaned.passcode || cleaned.secret || '';
+  if (!username && !password) {
+    throw new Error(t('请输入账号或登录凭据。'));
+  }
+
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      {
+        service: 'authd',
+        path: '/username_password_auth/callback',
+        method: 'POST',
+        body: JSON.stringify({
+          provider,
+          ...cleaned,
+          ...(username ? { username } : {}),
+          ...(password ? { password } : {}),
+          fields: cleaned,
+          ...(sessionId ? { session_id: sessionId } : {}),
+        }),
+      },
+      {
+        service: 'authd',
+        path: '/v1/credentials/capture',
+        method: 'POST',
+        body: JSON.stringify({
+          idempotency_key: makeMuseIdempotencyKey(),
+          label: provider,
+          auth_method: 'password',
+          lifetime: 'persist',
+          fields: Object.entries(cleaned).map(([name, value]) => ({ name, value })),
+          ...(sessionId ? { session_id: sessionId } : {}),
+        }),
+      },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('提交 Muse 连接器登录凭据失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
 export async function connectMuseConnectorApiKey(
   accountId: string,
   provider: string,
   key: string,
   sessionId?: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+  extraFields?: Record<string, string>,
 ): Promise<void> {
   const trimmedKey = key.trim();
   if (!trimmedKey) {
     throw new Error(t('请输入有效的 API Key。'));
   }
+  const extraPayload: Record<string, string> = {};
+  Object.entries(extraFields || {}).forEach(([k, v]) => {
+    const ck = k.trim();
+    const cv = String(v ?? '').trim();
+    if (ck && cv) extraPayload[ck] = cv;
+  });
   const res = await museServiceGatewayRequest(
     accountId,
     'authd',
@@ -2988,6 +3317,7 @@ export async function connectMuseConnectorApiKey(
     JSON.stringify({
       provider,
       key: trimmedKey,
+      ...extraPayload,
       ...(sessionId ? { session_id: sessionId } : {}),
     }),
     gatewayRequest,

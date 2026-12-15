@@ -4,6 +4,7 @@ import {
   Alert,
   Image,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -17,6 +18,8 @@ import { t, useTranslation } from '../i18n';
 import {
   connectMuseConnectorApiKey,
   connectMuseConnectorConsent,
+  connectMuseConnectorDirect,
+  connectMuseConnectorUsernamePassword,
   consolidateMuseMemory,
   createMuseWorkspaceFolder,
   decideMuseApproval,
@@ -28,6 +31,7 @@ import {
   getMuseConnectorConnectInfo,
   getMuseConnectorDetail,
   getMuseConnectorPermissions,
+  linkMuseConnectorAccount,
   listMuseApprovals,
   listMuseArtifacts,
   listMuseAvailableVoices,
@@ -61,6 +65,7 @@ import {
   wakeMuseVm,
   writeMuseWorkspaceTextFile,
   type MuseApprovalItem,
+  type MuseConnectorFormField,
   type MuseConnectorItem,
   type MuseConnectorPermissionMode,
   type MuseConnectorPermissions,
@@ -108,6 +113,8 @@ import {
   SparklesIcon,
 } from './Icons';
 import { refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { MuseConnectorAuthOverlay } from './MuseConnectorAuthOverlay';
+import { MuseConnectorIcon } from './MuseConnectorIcon';
 import { MuseGoalsPanel } from './MuseGoalsPanel';
 import { MusePersonaPanel } from './MusePersonaPanel';
 import {
@@ -297,8 +304,29 @@ export function MuseWorkspaceSheet({
   const [connectorSearching, setConnectorSearching] = useState(false);
   const [connectorBusyId, setConnectorBusyId] = useState('');
   const [pendingOAuthConnector, setPendingOAuthConnector] = useState<{ id: string; name: string } | null>(null);
-  const [apiKeyPrompt, setApiKeyPrompt] = useState<{ id: string; provider: string; name: string } | null>(null);
+  const [connectorAuthOverlay, setConnectorAuthOverlay] = useState<{
+    connector: MuseConnectorItem;
+    url: string;
+    mode: 'oauth' | 'web_setup';
+    hintText?: string;
+  } | null>(null);
+  const [apiKeyPrompt, setApiKeyPrompt] = useState<{
+    id: string;
+    provider: string;
+    name: string;
+    connector?: MuseConnectorItem;
+    extraFields?: MuseConnectorFormField[];
+    extraValues?: Record<string, string>;
+  } | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [credentialFormPrompt, setCredentialFormPrompt] = useState<{
+    connector: MuseConnectorItem;
+    provider: string;
+    title?: string;
+    description?: string;
+    fields: MuseConnectorFormField[];
+    values: Record<string, string>;
+  } | null>(null);
   const [expandedPermConnectorId, setExpandedPermConnectorId] = useState('');
   const [connectorPermsMap, setConnectorPermsMap] = useState<Record<string, MuseConnectorPermissions>>({});
   const [connectorPermBusyKey, setConnectorPermBusyKey] = useState('');
@@ -383,6 +411,11 @@ export function MuseWorkspaceSheet({
     setConnectors([]);
     setCredentialsList([]);
     setPermissionsError('');
+    setPendingOAuthConnector(null);
+    setConnectorAuthOverlay(null);
+    setApiKeyPrompt(null);
+    setApiKeyDraft('');
+    setCredentialFormPrompt(null);
     setConnectorPermsMap({});
     setSharedAgents([]);
     setPodcasts([]);
@@ -401,6 +434,10 @@ export function MuseWorkspaceSheet({
 
   useEffect(() => {
     if (!visible) {
+      setConnectorAuthOverlay(null);
+      setCredentialFormPrompt(null);
+      setApiKeyPrompt(null);
+      setApiKeyDraft('');
       setVoicePreviewing(false);
       void stopReplySpeech().catch(() => undefined);
     }
@@ -572,44 +609,103 @@ export function MuseWorkspaceSheet({
     }
   }, [accountId]);
 
+  const openConnectorWebAuth = useCallback(
+    async (
+      conn: MuseConnectorItem,
+      targetUrl: string,
+      mode: 'oauth' | 'web_setup',
+      hintText?: string,
+    ) => {
+      if (Platform.OS === 'ios') {
+        setConnectorAuthOverlay({
+          connector: conn,
+          url: targetUrl,
+          mode,
+          ...(hintText ? { hintText } : {}),
+        });
+        return;
+      }
+      setPendingOAuthConnector({ id: conn.id, name: conn.name });
+      await Linking.openURL(targetUrl);
+    },
+    [],
+  );
+
   const handleConnectConnector = useCallback(async (conn: MuseConnectorItem) => {
     if (!accountId || connectorBusyId) return;
     setConnectorBusyId(conn.id);
     setPermissionsError('');
     setApiKeyPrompt(null);
     setApiKeyDraft('');
+    setCredentialFormPrompt(null);
     try {
       const action = await getMuseConnectorConnectInfo(accountId, conn.id, sessionId);
       if (action.type === 'oauth' || action.type === 'foa_auth') {
         if (action.url) {
-          setPendingOAuthConnector({ id: conn.id, name: conn.name });
-          await Linking.openURL(action.url);
+          await openConnectorWebAuth(conn, action.url, 'oauth');
         } else {
-          Alert.alert(t('需要网页授权'), t('请在 muse.ai 设置中完成「{0}」授权。', { '0': conn.name }));
+          await openConnectorWebAuth(conn, conn.consentUrl || conn.connectUrl || 'https://muse.ai/', 'web_setup');
         }
         return;
       }
       if (action.type === 'api_key') {
-        setApiKeyPrompt({ id: conn.id, provider: action.provider || conn.id, name: conn.name });
+        const extraFields = (action.form?.fields || []).filter(f => !/^(key|api_key|apiKey|token)$/i.test(f.name));
+        const extraValues: Record<string, string> = {};
+        extraFields.forEach(f => {
+          extraValues[f.name] = f.defaultValue || '';
+        });
+        setApiKeyPrompt({
+          id: conn.id,
+          provider: action.provider || conn.id,
+          name: conn.name,
+          connector: conn,
+          ...(extraFields.length > 0 ? { extraFields, extraValues } : {}),
+        });
         return;
       }
-      if (action.type === 'consent_only') {
-        await connectMuseConnectorConsent(accountId, conn.id, sessionId);
+      if (action.type === 'username_password') {
+        const fields = action.form?.fields?.length
+          ? action.form.fields
+          : [
+              { name: 'username', label: t('账号 / 邮箱'), type: 'email' as const, placeholder: t('输入登录账号或邮箱'), required: true },
+              { name: 'password', label: t('密码'), type: 'password' as const, placeholder: t('输入登录密码'), required: true },
+            ];
+        const initialValues: Record<string, string> = {};
+        fields.forEach(f => {
+          initialValues[f.name] = f.defaultValue || '';
+        });
+        setCredentialFormPrompt({
+          connector: conn,
+          provider: action.provider || conn.id,
+          title: action.form?.title,
+          description: action.form?.description,
+          fields,
+          values: initialValues,
+        });
+        return;
+      }
+      if (action.type === 'consent_only' || action.type === 'meta_business') {
+        if (action.type === 'meta_business') {
+          await connectMuseConnectorDirect(accountId, conn.id, sessionId);
+        } else {
+          await connectMuseConnectorConsent(accountId, conn.id, sessionId);
+        }
         await loadPermissions();
         return;
       }
-      if (action.url) {
-        setPendingOAuthConnector({ id: conn.id, name: conn.name });
-        await Linking.openURL(action.url);
+      if (action.url && action.url !== 'https://muse.ai/') {
+        await openConnectorWebAuth(conn, action.url, 'oauth');
         return;
       }
-      Alert.alert(t('暂不支持一键授权'), t('该连接器（{0}）暂需在网页端配置后同步。', { '0': conn.name }));
+      const fallbackUrl = conn.connectUrl || conn.consentUrl || action.url || 'https://muse.ai/';
+      const phoneHint = action.phoneNumber ? t('当前绑定手机号：{0}', { '0': action.phoneNumber }) : undefined;
+      await openConnectorWebAuth(conn, fallbackUrl, 'web_setup', phoneHint);
     } catch (err) {
       setPermissionsError(err instanceof Error ? err.message : t('发起连接器授权失败。'));
     } finally {
       setConnectorBusyId('');
     }
-  }, [accountId, connectorBusyId, loadPermissions, sessionId]);
+  }, [accountId, connectorBusyId, loadPermissions, openConnectorWebAuth, sessionId]);
 
   const handleReconnectConnector = useCallback(async (conn: MuseConnectorItem) => {
     if (!accountId || connectorBusyId) return;
@@ -618,17 +714,37 @@ export function MuseWorkspaceSheet({
     try {
       const { linkUrl } = await reconnectMuseConnector(accountId, conn.id, sessionId);
       if (linkUrl) {
-        setPendingOAuthConnector({ id: conn.id, name: conn.name });
-        await Linking.openURL(linkUrl);
+        await openConnectorWebAuth(conn, linkUrl, 'oauth');
       } else {
+        setConnectorBusyId('');
         await handleConnectConnector(conn);
+        return;
       }
     } catch (err) {
       setPermissionsError(err instanceof Error ? err.message : t('重新授权连接器失败。'));
     } finally {
       setConnectorBusyId('');
     }
-  }, [accountId, connectorBusyId, handleConnectConnector, sessionId]);
+  }, [accountId, connectorBusyId, handleConnectConnector, openConnectorWebAuth, sessionId]);
+
+  const handleAddConnectorAccount = useCallback(async (conn: MuseConnectorItem) => {
+    if (!accountId || connectorBusyId) return;
+    setConnectorBusyId(conn.id);
+    setPermissionsError('');
+    try {
+      const action = await linkMuseConnectorAccount(accountId, conn.id, sessionId).catch(() => null);
+      if (action?.url) {
+        await openConnectorWebAuth(conn, action.url, 'oauth');
+        return;
+      }
+      setConnectorBusyId('');
+      await handleConnectConnector(conn);
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('添加连接器账号失败。'));
+    } finally {
+      setConnectorBusyId('');
+    }
+  }, [accountId, connectorBusyId, handleConnectConnector, openConnectorWebAuth, sessionId]);
 
   const handleDisconnectConnector = useCallback((conn: MuseConnectorItem) => {
     if (!accountId || connectorBusyId) return;
@@ -2130,9 +2246,14 @@ export function MuseWorkspaceSheet({
 
                       {apiKeyPrompt ? (
                         <View testID="muse-connector-apikey-box" style={styles.taskCard}>
-                          <Text style={styles.itemTitle}>
-                            {t('配置「{0}」API Key', { '0': apiKeyPrompt.name })}
-                          </Text>
+                          <View style={styles.subItemRow}>
+                            {apiKeyPrompt.connector ? (
+                              <MuseConnectorIcon connector={apiKeyPrompt.connector} accountId={accountId} size={28} />
+                            ) : null}
+                            <Text style={[styles.itemTitle, { flex: 1 }]}>
+                              {t('配置「{0}」API Key', { '0': apiKeyPrompt.name })}
+                            </Text>
+                          </View>
                           <TextInput
                             value={apiKeyDraft}
                             onChangeText={setApiKeyDraft}
@@ -2143,6 +2264,31 @@ export function MuseWorkspaceSheet({
                             autoCorrect={false}
                             style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
                           />
+                          {(apiKeyPrompt.extraFields || []).map(field => (
+                            <View key={field.name} style={{ gap: 4 }}>
+                              <Text style={styles.itemSub}>{field.label}</Text>
+                              <TextInput
+                                value={apiKeyPrompt.extraValues?.[field.name] ?? ''}
+                                onChangeText={val =>
+                                  setApiKeyPrompt(prev =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          extraValues: { ...(prev.extraValues || {}), [field.name]: val },
+                                        }
+                                      : prev,
+                                  )
+                                }
+                                placeholder={field.placeholder || field.label}
+                                placeholderTextColor={INK.meta}
+                                secureTextEntry={field.type === 'password'}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                keyboardType={field.type === 'email' ? 'email-address' : field.type === 'url' ? 'url' : 'default'}
+                                style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                              />
+                            </View>
+                          ))}
                           <View style={styles.taskBtns}>
                             <Pressable
                               onPress={() => {
@@ -2158,13 +2304,81 @@ export function MuseWorkspaceSheet({
                               onPress={() => {
                                 const target = apiKeyPrompt;
                                 setConnectorBusyId(target.id);
-                                void connectMuseConnectorApiKey(accountId, target.provider, apiKeyDraft, sessionId)
+                                void connectMuseConnectorApiKey(accountId, target.provider, apiKeyDraft, sessionId, undefined, target.extraValues)
                                   .then(async () => {
                                     setApiKeyPrompt(null);
                                     setApiKeyDraft('');
                                     await loadPermissions();
                                   })
                                   .catch(err => setPermissionsError(err instanceof Error ? err.message : t('提交 API Key 失败。')))
+                                  .finally(() => setConnectorBusyId(''));
+                              }}
+                              style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.primaryPillText}>{t('保存连接')}</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      ) : null}
+
+                      {credentialFormPrompt ? (
+                        <View testID="muse-connector-credform-box" style={styles.taskCard}>
+                          <View style={styles.subItemRow}>
+                            <MuseConnectorIcon connector={credentialFormPrompt.connector} accountId={accountId} size={28} />
+                            <Text style={[styles.itemTitle, { flex: 1 }]}>
+                              {credentialFormPrompt.title || t('连接「{0}」', { '0': credentialFormPrompt.connector.name })}
+                            </Text>
+                          </View>
+                          {credentialFormPrompt.description ? (
+                            <Text style={styles.itemSub}>{credentialFormPrompt.description}</Text>
+                          ) : null}
+                          {credentialFormPrompt.fields.map(field => (
+                            <View key={field.name} style={{ gap: 4 }}>
+                              <Text style={styles.itemSub}>{field.label}</Text>
+                              <TextInput
+                                testID={`muse-connector-credform-input-${field.name}`}
+                                value={credentialFormPrompt.values[field.name] ?? ''}
+                                onChangeText={val =>
+                                  setCredentialFormPrompt(prev =>
+                                    prev
+                                      ? { ...prev, values: { ...prev.values, [field.name]: val } }
+                                      : prev,
+                                  )
+                                }
+                                placeholder={field.placeholder || field.label}
+                                placeholderTextColor={INK.meta}
+                                secureTextEntry={field.type === 'password'}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                keyboardType={field.type === 'email' ? 'email-address' : field.type === 'url' ? 'url' : 'default'}
+                                style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                              />
+                            </View>
+                          ))}
+                          <View style={styles.taskBtns}>
+                            <Pressable
+                              onPress={() => setCredentialFormPrompt(null)}
+                              style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.tinyBtnText}>{t('取消')}</Text>
+                            </Pressable>
+                            <Pressable
+                              testID="muse-connector-credform-submit"
+                              disabled={connectorBusyId === credentialFormPrompt.connector.id}
+                              onPress={() => {
+                                const target = credentialFormPrompt;
+                                setConnectorBusyId(target.connector.id);
+                                void connectMuseConnectorUsernamePassword(
+                                  accountId,
+                                  target.provider,
+                                  target.values,
+                                  sessionId,
+                                )
+                                  .then(async () => {
+                                    setCredentialFormPrompt(null);
+                                    await loadPermissions();
+                                  })
+                                  .catch(err => setPermissionsError(err instanceof Error ? err.message : t('提交登录凭据失败。')))
                                   .finally(() => setConnectorBusyId(''));
                               }}
                               style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
@@ -2198,9 +2412,7 @@ export function MuseWorkspaceSheet({
                           return (
                             <View key={conn.id} style={styles.taskCard}>
                               <View style={styles.subItemRow}>
-                                <View style={[styles.itemIcon, { backgroundColor: statusBadgeBg }]}>
-                                  <SparklesIcon size={15} color={statusBadgeColor} />
-                                </View>
+                                <MuseConnectorIcon connector={conn} accountId={accountId} size={36} />
                                 <View style={styles.itemCopy}>
                                   <Text numberOfLines={1} style={styles.itemTitle}>{conn.name}</Text>
                                   {conn.category || conn.kind || conn.description ? (
@@ -2235,6 +2447,16 @@ export function MuseWorkspaceSheet({
                                 ) : null}
                                 {conn.connected ? (
                                   <>
+                                    {conn.supportsMultipleAccounts ? (
+                                      <Pressable
+                                        testID={`muse-connector-add-account-${conn.id}`}
+                                        disabled={isBusy}
+                                        onPress={() => void handleAddConnectorAccount(conn)}
+                                        style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                                      >
+                                        <Text style={styles.tinyBtnText}>{t('添加账号')}</Text>
+                                      </Pressable>
+                                    ) : null}
                                     <Pressable
                                       testID={`muse-connector-perms-${conn.id}`}
                                       disabled={isBusy}
@@ -3357,6 +3579,26 @@ export function MuseWorkspaceSheet({
             ) : null}
           </ScrollView>
         )}
+        {connectorAuthOverlay ? (
+          <MuseConnectorAuthOverlay
+            accountId={accountId}
+            connector={connectorAuthOverlay.connector}
+            url={connectorAuthOverlay.url}
+            mode={connectorAuthOverlay.mode}
+            sessionId={sessionId}
+            hintText={connectorAuthOverlay.hintText}
+            onClose={() => {
+              const targetId = connectorAuthOverlay.connector.id;
+              setConnectorAuthOverlay(null);
+              void getMuseConnectorDetail(accountId, targetId, sessionId).catch(() => null).finally(() => void loadPermissions());
+            }}
+            onConnected={() => {
+              const targetId = connectorAuthOverlay.connector.id;
+              setConnectorAuthOverlay(null);
+              void getMuseConnectorDetail(accountId, targetId, sessionId).catch(() => null).finally(() => void loadPermissions());
+            }}
+          />
+        ) : null}
       </View>
     </Sheet>
   );
