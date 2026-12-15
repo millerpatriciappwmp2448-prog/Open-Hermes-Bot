@@ -6,7 +6,7 @@ import { t } from './i18n';
 import { parseMuseQuota } from './museQuota';
 import { sortSchedules, type Schedule } from './schedules';
 import { parseMuseApprovalObject, type MuseApprovalDecisionOption } from './museEvents';
-export { museEventName, museEventText, museEventArtifacts, mergeMessageArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, isMuseCommentaryEvent, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, parseMuseApiKeyLinkUrl, parseMuseApprovalObject, type MuseApiKeyLinkSpec, type MuseApprovalDecisionOption, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
+export { museEventName, museEventText, museEventArtifacts, mergeMessageArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, isMuseCommentaryEvent, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, parseMuseApiKeyLinkUrl, parseMuseApprovalObject, matchMusePromptsForThread, type MuseApiKeyLinkSpec, type MuseApprovalDecisionOption, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
 
 type MuseCookieEntry = {
   name: string;
@@ -94,7 +94,17 @@ type MuseModule = {
   speakVoice?: (utteranceId: string, text: string, language: string, rate: number, pitch: number, loudspeaker: boolean) => Promise<void>;
   speakMuseCloudVoice?: (accountId: string, utteranceId: string, text: string, voiceId?: string | null, loudspeaker?: boolean) => Promise<boolean>;
   stopVoice?: () => Promise<void>;
-  fetchChatMedia?: (accountId: string, rawPathOrUrl: string, kindHint?: string | null) => Promise<{ localUri: string; mimeType: string; sizeBytes: number; cached: boolean }>;
+  fetchChatMedia?: (accountId: string, rawPathOrUrl: string, kindHint?: string | null) => Promise<{
+    localUri: string;
+    mimeType: string;
+    sizeBytes: number;
+    cached: boolean;
+    posterUri?: string;
+    durationSec?: number;
+    width?: number;
+    height?: number;
+  }>;
+  presentVideoPlayer?: (fileUri: string) => Promise<boolean>;
   togglePlayAudioFile?: (clipId: string, fileUri: string, loudspeaker: boolean) => Promise<{ ok: boolean; status: string; positionMs?: number; durationMs?: number; error?: string }>;
   pauseAudioFile?: (clipId?: string | null) => Promise<boolean>;
   stopAudioFile?: (clipId?: string | null) => Promise<void>;
@@ -144,6 +154,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   speakMuseCloudVoice: async () => false,
   stopVoice: async () => undefined,
   fetchChatMedia: unavailable as NonNullable<MuseModule['fetchChatMedia']>,
+  presentVideoPlayer: async () => false,
   togglePlayAudioFile: async () => ({ ok: false, status: 'error', error: 'Audio playback unavailable' }),
   pauseAudioFile: async () => false,
   stopAudioFile: async () => undefined,
@@ -180,13 +191,17 @@ export type MuseCommunicationNotificationPayload = {
 };
 
 export type MuseOfficialVoiceEvent = {
-  type: 'state' | 'phase' | 'transcript' | 'error';
+  type: 'state' | 'phase' | 'transcript' | 'error' | 'audio_level' | 'mic_status';
   state?: 'connecting' | 'connected' | 'ready' | 'ended';
   stage?: string;
   phase?: 'listening' | 'thinking' | 'speaking';
   role?: 'user' | 'assistant';
   text?: string;
   isFinal?: boolean;
+  inputLevel?: number;
+  outputLevel?: number;
+  status?: string;
+  reason?: string;
   code?: string;
   message?: string;
 };
@@ -249,7 +264,7 @@ async function museRequestWithFallback(
   return lastRes;
 }
 
-export function museSessions(value: unknown): { id: string; title: string; preview?: string; isThread?: boolean }[] {
+export function museSessions(value: unknown): { id: string; title: string; preview?: string; isThread?: boolean; isPrimary?: boolean; pinned?: boolean }[] {
   let payload = value;
   for (let depth = 0; depth < 3; depth++) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) break;
@@ -295,12 +310,14 @@ export function museSessions(value: unknown): { id: string; title: string; previ
       || kind === 'main'
       || kind === 'primary'
       || kind === 'default';
+    const pinned = row.pinned === true || row.is_pinned === true || row.isPinned === true;
     return {
       id: String(row.id || row.session_id || row.sessionId || row.thread_id || row.threadId || row.conversation_id || row.conversationId || ''),
       title: String(row.title || row.name || row.display_title || row.displayTitle || 'Muse session'),
       preview: String(row.preview || row.snippet || row.last_message_preview || row.subtitle || ''),
       isThread,
       ...(explicitPrimary || isThread === false ? { isPrimary: true } : {}),
+      ...(pinned ? { pinned: true } : {}),
     };
   }).filter((row: any) => row.id);
 }
@@ -1862,6 +1879,9 @@ export type MuseApprovalItem = {
   createdAtMs?: number;
   host?: string;
   sessionId?: string;
+  threadId?: string;
+  sessionScopeId?: string;
+  scopeType?: string;
   approvalType?: string;
   permissionCaption?: string;
   detailSummary?: string;
@@ -2080,6 +2100,9 @@ export function parseMuseApprovals(raw: unknown): MuseApprovalItem[] {
       ...(createdAtMs ? { createdAtMs } : {}),
       ...(parsedPrompt?.host ? { host: parsedPrompt.host } : {}),
       ...(parsedPrompt?.sessionId ? { sessionId: parsedPrompt.sessionId } : {}),
+      ...(parsedPrompt?.threadId ? { threadId: parsedPrompt.threadId } : {}),
+      ...(parsedPrompt?.sessionScopeId ? { sessionScopeId: parsedPrompt.sessionScopeId } : {}),
+      ...(parsedPrompt?.scopeType ? { scopeType: parsedPrompt.scopeType } : {}),
       ...(parsedPrompt?.approvalType ? { approvalType: parsedPrompt.approvalType } : {}),
       ...(parsedPrompt?.permissionCaption ? { permissionCaption: parsedPrompt.permissionCaption } : {}),
       ...(parsedPrompt?.detailSummary ? { detailSummary: parsedPrompt.detailSummary } : {}),
@@ -2100,9 +2123,15 @@ export function parseMuseApprovals(raw: unknown): MuseApprovalItem[] {
 export async function listMuseApprovals(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+  opts?: { throwOnError?: boolean },
 ): Promise<MuseApprovalItem[]> {
   const res = await museServiceGatewayRequest(accountId, 'sentinel', '/approvals', 'GET', null, gatewayRequest);
-  if (res.status < 200 || res.status >= 300) return [];
+  if (res.status < 200 || res.status >= 300) {
+    if (opts?.throwOnError) {
+      throw new Error(`HTTP ${res.status || 0}`);
+    }
+    return [];
+  }
   return parseMuseApprovals(res.body);
 }
 
@@ -2262,6 +2291,26 @@ export async function deleteMuseWorkspaceEntry(
   );
   if (res.status < 200 || res.status >= 300) {
     throw new Error(t('删除 Muse 文件失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
+export async function pinMuseSession(
+  accountId: string,
+  sessionId: string,
+  pinned: boolean,
+  gatewayReq: (acc: string, path: string, method: string, body?: string | null) => Promise<{ status: number; body: string }> = museNative.gatewayRequest,
+): Promise<void> {
+  const cleanId = String(sessionId || '').trim();
+  if (!cleanId) throw new Error('Muse 会话 ID 无效。');
+  const action = pinned ? 'pin' : 'unpin';
+  const rpcMethod = `/api/session/${action}`;
+  const payload = JSON.stringify({ method: rpcMethod, session_id: cleanId });
+  let res = await gatewayReq(accountId, `/session/${action}`, 'POST', payload);
+  if ([400, 404, 405, 501].includes(res.status)) {
+    res = await gatewayReq(accountId, `/api/session/${action}`, 'POST', payload);
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`Muse ${pinned ? '置顶' : '取消置顶'}会话失败（HTTP ${res.status}）`);
   }
 }
 
@@ -3247,11 +3296,22 @@ export async function selectMuseAccountAvatar(
   return await museNative.setAccountAvatarOverride(cleanId, cleanStem);
 }
 
+export type MuseResolvedChatMedia = {
+  localUri: string;
+  mimeType?: string;
+  posterUri?: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+};
+
 const chatMediaUriCache = new Map<string, string>();
-const chatMediaInFlight = new Map<string, Promise<string | null>>();
+const chatMediaMetaCache = new Map<string, MuseResolvedChatMedia>();
+const chatMediaInFlight = new Map<string, Promise<MuseResolvedChatMedia | null>>();
 
 export function clearMuseChatMediaMemoryCache(): void {
   chatMediaUriCache.clear();
+  chatMediaMetaCache.clear();
 }
 
 export function getCachedMuseChatMediaUri(accountId: string, source?: string): string | null {
@@ -3261,40 +3321,72 @@ export function getCachedMuseChatMediaUri(accountId: string, source?: string): s
   return chatMediaUriCache.get(`${accountId}::${cleanSrc}`) || null;
 }
 
-export async function resolveMuseChatMedia(
-  accountId: string,
-  source?: string,
-  kindHint?: 'image' | 'audio',
-): Promise<string | null> {
+export function getCachedMuseChatMediaMeta(accountId: string, source?: string): MuseResolvedChatMedia | null {
   const cleanSrc = String(source || '').trim();
   if (!cleanSrc) return null;
-  if (/^(?:data:|file:\/\/)/i.test(cleanSrc)) return cleanSrc;
+  if (/^(?:data:|file:\/\/)/i.test(cleanSrc)) return { localUri: cleanSrc };
+  return chatMediaMetaCache.get(`${accountId}::${cleanSrc}`) || null;
+}
+
+export async function resolveMuseChatMediaMeta(
+  accountId: string,
+  source?: string,
+  kindHint?: 'image' | 'audio' | 'video',
+): Promise<MuseResolvedChatMedia | null> {
+  const cleanSrc = String(source || '').trim();
+  if (!cleanSrc) return null;
+  if (/^(?:data:|file:\/\/)/i.test(cleanSrc)) return { localUri: cleanSrc };
   const cleanAcc = String(accountId || '').trim();
-  if (!cleanAcc) return /^https?:\/\//i.test(cleanSrc) && kindHint === 'image' ? cleanSrc : null;
+  if (!cleanAcc) {
+    return /^https?:\/\//i.test(cleanSrc) && (kindHint === 'image' || kindHint === 'video')
+      ? { localUri: cleanSrc }
+      : null;
+  }
   const cacheKey = `${cleanAcc}::${cleanSrc}`;
-  const cached = chatMediaUriCache.get(cacheKey);
-  if (cached) return cached;
+  const cachedMeta = chatMediaMetaCache.get(cacheKey);
+  if (cachedMeta) return cachedMeta;
   const inflight = chatMediaInFlight.get(cacheKey);
   if (inflight) return inflight;
-  const work = (async () => {
+  const work = (async (): Promise<MuseResolvedChatMedia | null> => {
     try {
       if (typeof museNative.fetchChatMedia === 'function') {
         const res = await museNative.fetchChatMedia(cleanAcc, cleanSrc, kindHint ?? null);
         const uri = String(res?.localUri || '').trim();
         if (uri) {
+          const meta: MuseResolvedChatMedia = {
+            localUri: uri,
+            ...(res?.mimeType ? { mimeType: res.mimeType } : {}),
+            ...(typeof res?.posterUri === 'string' && res.posterUri.trim() ? { posterUri: res.posterUri.trim() } : {}),
+            ...(typeof res?.durationSec === 'number' && Number.isFinite(res.durationSec) && res.durationSec > 0 ? { durationSec: res.durationSec } : {}),
+            ...(typeof res?.width === 'number' && res.width > 0 ? { width: res.width } : {}),
+            ...(typeof res?.height === 'number' && res.height > 0 ? { height: res.height } : {}),
+          };
           chatMediaUriCache.set(cacheKey, uri);
-          return uri;
+          chatMediaMetaCache.set(cacheKey, meta);
+          return meta;
         }
       }
-      return /^https?:\/\//i.test(cleanSrc) ? cleanSrc : null;
+      if (/^https?:\/\//i.test(cleanSrc)) {
+        return { localUri: cleanSrc };
+      }
+      return null;
     } catch {
-      return /^https?:\/\//i.test(cleanSrc) ? cleanSrc : null;
+      return /^https?:\/\//i.test(cleanSrc) ? { localUri: cleanSrc } : null;
     } finally {
       chatMediaInFlight.delete(cacheKey);
     }
   })();
   chatMediaInFlight.set(cacheKey, work);
   return work;
+}
+
+export async function resolveMuseChatMedia(
+  accountId: string,
+  source?: string,
+  kindHint?: 'image' | 'audio' | 'video',
+): Promise<string | null> {
+  const meta = await resolveMuseChatMediaMeta(accountId, source, kindHint);
+  return meta?.localUri || null;
 }
 
 const docPreviewCache = new Map<string, string | null>();

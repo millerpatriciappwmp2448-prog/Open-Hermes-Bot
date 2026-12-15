@@ -609,6 +609,12 @@ public final class HermesMuseModule: Module {
       return try await self.fetchChatMedia(accountId: accountId, rawPathOrUrl: rawPathOrUrl, kindHint: kindHint)
     }
 
+    AsyncFunction("presentVideoPlayer") { (fileUri: String) async -> Bool in
+      await MainActor.run {
+        self.presentVideoPlayer(fileUri: fileUri)
+      }
+    }
+
     AsyncFunction("togglePlayAudioFile") { (clipId: String, fileUri: String, loudspeaker: Bool) async -> [String: Any] in
       await MainActor.run {
         let speaker = MuseVoiceSpeaker.shared

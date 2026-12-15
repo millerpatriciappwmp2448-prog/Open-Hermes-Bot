@@ -1,0 +1,668 @@
+import { useState, type ComponentType } from 'react';
+import { Image, Modal, Pressable, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import type { MessageArtifact } from '../data';
+import { t, useTranslation } from '../i18n';
+import { themedStyles } from '../theme';
+import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, ShieldIcon } from './Icons';
+
+function getWebViewComponent(): ComponentType<any> | null {
+  try {
+    const mod = require('react-native-webview');
+    return (mod?.WebView || mod?.default || null) as ComponentType<any> | null;
+  } catch {
+    return null;
+  }
+}
+
+function injectResponsiveHtml(rawHtml: string, dark: boolean): string {
+  const bg = dark ? '#0b101b' : '#ffffff';
+  const fg = dark ? '#f3f4f6' : '#111827';
+  if (/<!doctype|<html/i.test(rawHtml)) return rawHtml;
+  return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" /><style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}</body></html>`;
+}
+
+export function MuseHtmlViewerModal({
+  visible,
+  title,
+  html,
+  onClose,
+}: {
+  visible: boolean;
+  title: string;
+  html: string;
+  onClose: () => void;
+}) {
+  useTranslation();
+  const { styles, C } = useStyles();
+  const dark = /^#0|^#1/i.test(C.bg);
+  const NativeWebView = getWebViewComponent();
+  const documentHtml = injectResponsiveHtml(html || '', dark);
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <SafeAreaView style={styles.modalRoot} edges={['top', 'bottom']}>
+        <View style={styles.modalHeader}>
+          <Text numberOfLines={1} style={styles.modalTitle}>{title || t('交互页面')}</Text>
+          <Pressable
+            testID="muse-html-modal-close"
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
+            onPress={onClose}
+            style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
+          >
+            <CloseIcon size={16} color={C.text} />
+          </Pressable>
+        </View>
+        {NativeWebView ? (
+          <NativeWebView
+            source={{ html: documentHtml }}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            style={styles.modalWebView}
+          />
+        ) : (
+          <View style={styles.modalFallback}>
+            <Text style={styles.modalFallbackText}>{t('交互页面预览仅在 iPhone 应用内可用。')}</Text>
+          </View>
+        )}
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+export function MuseHtmlWidgetCard({
+  artifact,
+  onOpenHtml,
+}: {
+  artifact: MessageArtifact;
+  onOpenHtml: (title: string, html: string) => void;
+}) {
+  useTranslation();
+  const { styles, C } = useStyles();
+  const html = artifact.htmlContent || '';
+  if (!html) return null;
+
+  return (
+    <Pressable
+      testID={`muse-html-card-${artifact.widgetId || artifact.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={artifact.name}
+      onPress={() => {
+        void Haptics.selectionAsync?.().catch(() => undefined);
+        onOpenHtml(artifact.name || t('交互页面'), html);
+      }}
+      style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+    >
+      <View style={styles.cardHeaderRow}>
+        <View style={styles.iconCircle}>
+          <MonitorIcon size={16} color={C.blue} />
+        </View>
+        <View style={styles.headerMeta}>
+          <Text numberOfLines={1} style={styles.cardTitle}>{artifact.name || t('交互页面')}</Text>
+          <Text numberOfLines={2} style={styles.cardSubtitle}>
+            {artifact.subtitle || t('包含可交互网页内容 · 点击全屏浏览')}
+          </Text>
+        </View>
+        <View style={styles.pillBtn}>
+          <Text style={styles.pillBtnText}>{t('查看')}</Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+type ListRowDisplay = {
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  imageUrl?: string;
+  url?: string;
+  sendText?: string;
+  path?: string;
+  actionLabel?: string;
+};
+
+function cardBadgeText(cardType: string): string {
+  switch (cardType) {
+    case 'local_map': return t('地图地点');
+    case 'maps_navigation': return t('路线导航');
+    case 'shopping_results': return t('商品清单');
+    case 'shopping_cart': return t('购物车');
+    case 'hotel_results': return t('住宿推荐');
+    case 'experience_options': return t('体验项目');
+    case 'idea': return t('创意方案');
+    case 'navigation': return t('快捷入口');
+    case 'avatar_share': return t('形象动态');
+    case 'space_proposal': return t('空间提案');
+    case 'space_build_completed': return t('空间已就绪');
+    case 'shared_space': return t('共享空间');
+    case 'shared_game': return t('联机互动');
+    case 'pairing_launcher': return t('配对邀请');
+    case 'meeting': return t('会议纪要');
+    case 'phone_call': return t('通话任务');
+    case 'payment_handoff': return t('支付确认');
+    case 'professional_consent': return t('工具授权');
+    case 'peloton_classes': return t('课程推荐');
+    case 'generic_list': return t('列表');
+    case 'fallback': return t('卡片摘要');
+    default: return '';
+  }
+}
+
+function collectNormalizedRows(cardType: string, data: Record<string, any>): ListRowDisplay[] {
+  if (cardType === 'generic_list' || cardType === 'shopping_results' || cardType === 'shopping_cart' || cardType === 'hotel_results' || cardType === 'experience_options') {
+    return (Array.isArray(data.items) ? data.items : []).map((item: any) => ({
+      title: String(item.title || '').trim(),
+      subtitle: [item.brand, item.subtitle, item.selectionSummary, item.quantity ? `×${item.quantity}` : ''].filter(Boolean).join(' · ') || undefined,
+      badge: item.price ? String(item.price) : undefined,
+      imageUrl: item.imageUrl,
+      url: item.url,
+      sendText: item.sendText,
+      path: item.path,
+    })).filter((r: ListRowDisplay) => r.title);
+  }
+  if (cardType === 'local_map') {
+    return (Array.isArray(data.places) ? data.places : []).map((p: any) => ({
+      title: String(p.name || '').trim(),
+      subtitle: p.subtitle,
+      badge: p.category,
+      imageUrl: p.imageUrl,
+      url: p.url,
+      actionLabel: t('地图'),
+    })).filter((r: ListRowDisplay) => r.title);
+  }
+  if (cardType === 'idea') {
+    return (Array.isArray(data.ideas) ? data.ideas : []).map((idea: any) => ({
+      title: String(idea.title || '').trim(),
+      subtitle: [idea.categoryLabel, idea.summary].filter(Boolean).join(' · ') || undefined,
+      imageUrl: idea.imageUrl,
+      sendText: idea.showDoIt ? t('按这个方案执行：{0}', { 0: idea.title }) : undefined,
+      actionLabel: idea.showDoIt ? t('立即执行') : undefined,
+    })).filter((r: ListRowDisplay) => r.title);
+  }
+  if (cardType === 'peloton_classes') {
+    return (Array.isArray(data.classes) ? data.classes : []).map((c: any) => ({
+      title: String(c.title || '').trim(),
+      subtitle: c.subtitle,
+      imageUrl: c.imageUrl,
+    })).filter((r: ListRowDisplay) => r.title);
+  }
+  return [];
+}
+
+export function MuseRichCard({
+  artifact,
+  onOpenUrl,
+  onSendMessage,
+  onOpenHtml,
+  onOpenWorkspaceTab,
+  onOpenFile,
+}: {
+  artifact: MessageArtifact;
+  onOpenUrl: (url: string) => void;
+  onSendMessage: (text: string) => void;
+  onOpenHtml: (title: string, html: string) => void;
+  onOpenWorkspaceTab?: (tab: 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more') => void;
+  onOpenFile?: (path: string, name: string) => void;
+}) {
+  useTranslation();
+  const { styles, C } = useStyles();
+  const [expanded, setExpanded] = useState(false);
+
+  const cardType = artifact.cardType || 'fallback';
+  const data = artifact.cardData || {};
+  const NativeImage = Image;
+
+  if (cardType === 'text_with_button') {
+    const btn = data.button;
+    const secButtons = Array.isArray(data.secondaryButtons) ? data.secondaryButtons : [];
+    const triggerBtn = (b: any) => {
+      if (!b || b.disabled) return;
+      void Haptics.selectionAsync?.().catch(() => undefined);
+      if (b.url) onOpenUrl(b.url);
+      else if (b.value) onSendMessage(b.value);
+      else if (b.label) onSendMessage(b.label);
+    };
+    return (
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <View style={styles.iconCircle}>
+            <ShieldIcon size={15} color={C.blue} />
+          </View>
+          <View style={styles.headerMeta}>
+            <Text style={styles.cardTitle}>{artifact.name}</Text>
+            {artifact.subtitle ? <Text style={styles.cardSubtitle}>{artifact.subtitle}</Text> : null}
+          </View>
+        </View>
+        {data.text ? <Text style={styles.bodyText}>{String(data.text)}</Text> : null}
+        {(btn || secButtons.length > 0) ? (
+          <View style={styles.btnRow}>
+            {btn ? (
+              <Pressable
+                testID={`muse-rich-primary-${artifact.id}`}
+                disabled={Boolean(btn.disabled)}
+                onPress={() => triggerBtn(btn)}
+                style={({ pressed }) => [styles.primaryBtn, btn.disabled && styles.disabled, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryBtnText}>{String(btn.label)}</Text>
+              </Pressable>
+            ) : null}
+            {secButtons.map((sb: any, idx: number) => (
+              <Pressable
+                key={`${sb.label}:${idx}`}
+                disabled={Boolean(sb.disabled)}
+                onPress={() => triggerBtn(sb)}
+                style={({ pressed }) => [styles.secondaryBtn, sb.disabled && styles.disabled, pressed && styles.pressed]}
+              >
+                <Text style={styles.secondaryBtnText}>{String(sb.label)}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  const allRows = collectNormalizedRows(cardType, data);
+  const initialCount = Math.min(allRows.length, cardType === 'generic_list' && typeof data.primaryCount === 'number' ? data.primaryCount : 4);
+  const visibleRows = expanded ? allRows : allRows.slice(0, Math.max(1, initialCount));
+  const badge = cardBadgeText(cardType);
+
+  const primaryAction = (() => {
+    if (artifact.htmlContent) {
+      return {
+        label: cardType === 'local_map' || cardType === 'maps_navigation' ? t('交互地图') : t('打开页面'),
+        onPress: () => onOpenHtml(artifact.name, artifact.htmlContent!),
+      };
+    }
+    if (cardType === 'maps_navigation' || cardType === 'local_map') {
+      const targetUrl = String(data.mapUrl || artifact.url || '').trim();
+      if (targetUrl) return { label: t('打开苹果地图'), onPress: () => onOpenUrl(targetUrl) };
+    }
+    if (cardType === 'navigation') {
+      const target = String(data.target || '').toLowerCase();
+      return {
+        label: String(data.ctaLabel || t('前往查看')),
+        onPress: () => {
+          if (target.includes('file') || target.includes('artifact')) onOpenWorkspaceTab?.('files');
+          else if (target.includes('task') || target.includes('schedule')) onOpenWorkspaceTab?.('tasks');
+          else onOpenWorkspaceTab?.('permissions');
+        },
+      };
+    }
+    if (artifact.url) {
+      return {
+        label: String(data.buttonLabel || t('打开链接')),
+        onPress: () => onOpenUrl(artifact.url!),
+      };
+    }
+    if (cardType === 'avatar_share') {
+      return {
+        label: String(data.buttonText || t('查看形象')),
+        onPress: () => onOpenWorkspaceTab?.('more'),
+      };
+    }
+    return null;
+  })();
+
+  const extraBullets: string[] = [];
+  if (cardType === 'space_proposal' && Array.isArray(data.features)) {
+    for (const f of data.features.slice(0, 4)) {
+      if (typeof f === 'string' && f.trim()) extraBullets.push(f.trim());
+    }
+  }
+  if ((cardType === 'meeting' || cardType === 'phone_call') && Array.isArray(data.summary)) {
+    for (const line of data.summary.slice(0, 4)) extraBullets.push(String(line));
+  }
+  if ((cardType === 'meeting' || cardType === 'phone_call') && !extraBullets.length && Array.isArray(data.insights)) {
+    for (const line of data.insights.slice(0, 4)) extraBullets.push(String(line));
+  }
+  if (cardType === 'maps_navigation' && data.destination) {
+    extraBullets.push(data.source ? `${data.source} → ${data.destination}` : String(data.destination));
+  }
+  if (cardType === 'fallback' && data.markdown) {
+    extraBullets.push(String(data.markdown).slice(0, 360));
+  }
+
+  return (
+    <View testID={`muse-rich-card-${artifact.id}`} style={styles.card}>
+      <View style={styles.cardHeaderRow}>
+        {artifact.imageUrl && NativeImage ? (
+          <NativeImage source={{ uri: artifact.imageUrl }} style={styles.headerThumb} resizeMode="cover" />
+        ) : (
+          <View style={styles.iconCircle}>
+            {cardType.includes('map') ? <MonitorIcon size={15} color={C.blue} /> : <FileIcon size={15} color={C.blue} />}
+          </View>
+        )}
+        <View style={styles.headerMeta}>
+          <View style={styles.titleLine}>
+            <Text numberOfLines={2} style={styles.cardTitle}>{artifact.name}</Text>
+            {badge ? (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>{badge}</Text>
+              </View>
+            ) : null}
+          </View>
+          {artifact.subtitle ? (
+            <Text numberOfLines={2} style={styles.cardSubtitle}>{artifact.subtitle}</Text>
+          ) : null}
+        </View>
+      </View>
+
+      {extraBullets.length > 0 ? (
+        <View style={styles.bullets}>
+          {extraBullets.map((line, i) => (
+            <Text key={i} style={styles.bodyText}>{line}</Text>
+          ))}
+        </View>
+      ) : null}
+
+      {visibleRows.length > 0 ? (
+        <View style={styles.rowsWrap}>
+          {visibleRows.map((row, idx) => {
+            const tappable = Boolean(row.url || row.sendText || row.path);
+            return (
+              <Pressable
+                key={`${row.title}:${idx}`}
+                disabled={!tappable}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  if (row.url) onOpenUrl(row.url);
+                  else if (row.sendText) onSendMessage(row.sendText);
+                  else if (row.path) onOpenFile?.(row.path, row.title);
+                }}
+                style={({ pressed }) => [
+                  styles.listRow,
+                  idx > 0 && styles.listRowBorder,
+                  pressed && tappable && styles.pressed,
+                ]}
+              >
+                {row.imageUrl && NativeImage ? (
+                  <NativeImage source={{ uri: row.imageUrl }} style={styles.rowThumb} resizeMode="cover" />
+                ) : null}
+                <View style={styles.rowBody}>
+                  <Text numberOfLines={1} style={styles.rowTitle}>{row.title}</Text>
+                  {row.subtitle ? <Text numberOfLines={2} style={styles.rowSub}>{row.subtitle}</Text> : null}
+                </View>
+                {row.badge ? <Text style={styles.rowPrice}>{row.badge}</Text> : null}
+                {tappable ? (
+                  row.actionLabel ? (
+                    <View style={styles.rowActionChip}>
+                      <Text style={styles.rowActionText}>{row.actionLabel}</Text>
+                    </View>
+                  ) : row.url ? (
+                    <ExportIcon size={13} color={C.blue} />
+                  ) : (
+                    <ChevronIcon size={11} color={C.text2} />
+                  )
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
+      <View style={styles.footerRow}>
+        {allRows.length > visibleRows.length || expanded ? (
+          <Pressable
+            onPress={() => setExpanded(v => !v)}
+            style={({ pressed }) => [styles.expandBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.expandBtnText}>
+              {expanded ? t('收起') : t('展开全部 {0} 项', { 0: String(allRows.length) })}
+            </Text>
+          </Pressable>
+        ) : null}
+        {primaryAction ? (
+          <Pressable
+            testID={`muse-rich-action-${artifact.id}`}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              primaryAction.onPress();
+            }}
+            style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.primaryBtnText}>{primaryAction.label}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+const useStyles = themedStyles(({ C, INK }) => ({
+  card: {
+    marginTop: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.cardRaised,
+    padding: 12,
+    gap: 10,
+    maxWidth: 312,
+  },
+  cardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  iconCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  headerThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: C.field,
+  },
+  headerMeta: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  titleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  cardTitle: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  badge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+    backgroundColor: C.field,
+  },
+  badgeText: {
+    color: INK.quiet,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  cardSubtitle: {
+    color: INK.quiet,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  bodyText: {
+    color: C.text,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  bullets: {
+    gap: 4,
+  },
+  rowsWrap: {
+    borderRadius: 12,
+    backgroundColor: C.field,
+    overflow: 'hidden',
+  },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8.5,
+  },
+  listRowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: C.line,
+  },
+  rowThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: 7,
+    backgroundColor: C.cardRaised,
+  },
+  rowBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  rowTitle: {
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  rowSub: {
+    color: INK.quiet,
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  rowPrice: {
+    color: C.blue,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  rowActionChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: C.blue,
+  },
+  rowActionText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  btnRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  primaryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: C.blue,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  secondaryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.field,
+  },
+  secondaryBtnText: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  expandBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  expandBtnText: {
+    color: C.blue,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  pillBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: C.blue,
+    alignSelf: 'center',
+  },
+  pillBtnText: {
+    color: '#ffffff',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  modalRoot: {
+    flex: 1,
+    backgroundColor: C.bg,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.line,
+    gap: 12,
+  },
+  modalTitle: {
+    flex: 1,
+    color: C.text,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalWebView: {
+    flex: 1,
+    backgroundColor: C.bg,
+  },
+  modalFallback: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  modalFallbackText: {
+    color: INK.quiet,
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  disabled: {
+    opacity: 0.45,
+  },
+  pressed: {
+    opacity: 0.72,
+  },
+}));

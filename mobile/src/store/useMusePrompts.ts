@@ -12,9 +12,17 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
   const [musePromptsByAccount, setMusePromptsByAccount] = useState<Record<string, MuseInteractivePrompt[]>>({});
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const autoApprovedIdsRef = useRef<Set<string>>(new Set());
+  const inFlightRefreshRef = useRef<Record<string, Promise<void>>>({});
+  const refreshTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   useEffect(() => {
     void hydrateMuseApprovalPolicies();
+    return () => {
+      for (const timer of Object.values(refreshTimersRef.current)) {
+        clearTimeout(timer);
+      }
+      refreshTimersRef.current = {};
+    };
   }, []);
 
   const recordDismissed = useCallback((cleanAcc: string, promptId: string) => {
@@ -137,34 +145,70 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
     async (accountId: string) => {
       const cleanAcc = String(accountId || '').trim();
       if (!cleanAcc) return;
-      const approvals = await listApprovals(cleanAcc).catch(() => []);
-      const prompts: MuseInteractivePrompt[] = approvals
-        .filter(ap => !ap.status || ap.status.toLowerCase() === 'pending')
-        .map(ap => ({
-          kind: 'approval' as const,
-          id: `approval:${ap.id}`,
-          accountId: cleanAcc,
-          approvalId: ap.id,
-          ...(ap.sessionId ? { sessionId: ap.sessionId } : {}),
-          title: ap.title,
-          ...(ap.summary ? { summary: ap.summary, reason: ap.summary } : {}),
-          ...(ap.detailSummary ? { detailSummary: ap.detailSummary } : {}),
-          ...(ap.approvalType ? { approvalType: ap.approvalType } : {}),
-          ...(ap.host || ap.connector ? { host: ap.host || ap.connector } : {}),
-          ...(ap.permissionCaption ? { permissionCaption: ap.permissionCaption } : {}),
-          ...(ap.detailRows ? { detailRows: ap.detailRows } : {}),
-          decisionOptions: ap.decisionOptions?.length ? ap.decisionOptions : ['allow_once', 'allow_always', 'deny'],
-          ...(ap.decisionOptionItems ? { decisionOptionItems: ap.decisionOptionItems } : {}),
-          ...(ap.alwaysScope ? { alwaysScope: ap.alwaysScope } : {}),
-          ...(ap.candidates ? { candidates: ap.candidates } : {}),
-          ...(ap.credentialSelectionRequired ? { credentialSelectionRequired: true } : {}),
-          ...(ap.origin ? { origin: ap.origin } : {}),
-          ...(ap.editableMessage ? { editableMessage: ap.editableMessage } : {}),
-          ...(typeof ap.messageRevision === 'number' ? { messageRevision: ap.messageRevision } : {}),
-        }));
-      upsertMusePrompts(cleanAcc, prompts, { replaceApprovals: true });
+      const existingInFlight = inFlightRefreshRef.current[cleanAcc];
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+      const task = (async () => {
+        let approvals: Awaited<ReturnType<typeof listApprovals>>;
+        try {
+          approvals = await listApprovals(cleanAcc, undefined, { throwOnError: true });
+        } catch {
+          // Keep any existing live approval cards when GET /approvals hits a transient error or timeout.
+          return;
+        }
+        if (!Array.isArray(approvals)) return;
+        const prompts: MuseInteractivePrompt[] = approvals
+          .filter(ap => !ap.status || ap.status.toLowerCase() === 'pending')
+          .map(ap => ({
+            kind: 'approval' as const,
+            id: `approval:${ap.id}`,
+            accountId: cleanAcc,
+            approvalId: ap.id,
+            ...(ap.sessionId ? { sessionId: ap.sessionId } : {}),
+            ...(ap.threadId ? { threadId: ap.threadId } : {}),
+            ...(ap.sessionScopeId ? { sessionScopeId: ap.sessionScopeId } : {}),
+            ...(ap.scopeType ? { scopeType: ap.scopeType } : {}),
+            title: ap.title,
+            ...(ap.summary ? { summary: ap.summary, reason: ap.summary } : {}),
+            ...(ap.detailSummary ? { detailSummary: ap.detailSummary } : {}),
+            ...(ap.approvalType ? { approvalType: ap.approvalType } : {}),
+            ...(ap.host || ap.connector ? { host: ap.host || ap.connector } : {}),
+            ...(ap.permissionCaption ? { permissionCaption: ap.permissionCaption } : {}),
+            ...(ap.detailRows ? { detailRows: ap.detailRows } : {}),
+            decisionOptions: ap.decisionOptions?.length ? ap.decisionOptions : ['allow_once', 'allow_always', 'deny'],
+            ...(ap.decisionOptionItems ? { decisionOptionItems: ap.decisionOptionItems } : {}),
+            ...(ap.alwaysScope ? { alwaysScope: ap.alwaysScope } : {}),
+            ...(ap.candidates ? { candidates: ap.candidates } : {}),
+            ...(ap.credentialSelectionRequired ? { credentialSelectionRequired: true } : {}),
+            ...(ap.origin ? { origin: ap.origin } : {}),
+            ...(ap.editableMessage ? { editableMessage: ap.editableMessage } : {}),
+            ...(typeof ap.messageRevision === 'number' ? { messageRevision: ap.messageRevision } : {}),
+          }));
+        upsertMusePrompts(cleanAcc, prompts, { replaceApprovals: true });
+      })().finally(() => {
+        if (inFlightRefreshRef.current[cleanAcc] === task) {
+          delete inFlightRefreshRef.current[cleanAcc];
+        }
+      });
+      inFlightRefreshRef.current[cleanAcc] = task;
+      return task;
     },
     [listApprovals, upsertMusePrompts],
+  );
+
+  const scheduleRefreshMusePrompts = useCallback(
+    (accountId: string, delayMs = 200) => {
+      const cleanAcc = String(accountId || '').trim();
+      if (!cleanAcc) return;
+      const existing = refreshTimersRef.current[cleanAcc];
+      if (existing) clearTimeout(existing);
+      refreshTimersRef.current[cleanAcc] = setTimeout(() => {
+        delete refreshTimersRef.current[cleanAcc];
+        void refreshMusePrompts(cleanAcc).catch(() => undefined);
+      }, Math.max(0, delayMs));
+    },
+    [refreshMusePrompts],
   );
 
   return {
@@ -175,5 +219,6 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
     dismissMusePrompt,
     dismissMuseOptionsForSession,
     refreshMusePrompts,
+    scheduleRefreshMusePrompts,
   };
 }

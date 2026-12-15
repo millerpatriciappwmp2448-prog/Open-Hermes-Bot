@@ -227,6 +227,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     dismissMusePrompt,
     dismissMuseOptionsForSession,
     refreshMusePrompts,
+    scheduleRefreshMusePrompts,
   } = useMusePrompts(listMuseApprovals);
   const museIdleSyncTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   botsRef.current = bots;
@@ -797,6 +798,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const eventAcc = String(event.accountId || '').trim();
       if (eventAcc) {
         if (name === 'subscription.reconnected') {
+          scheduleRefreshMusePrompts(eventAcc, 250);
           for (const [reqKey, p] of Object.entries(musePendingRef.current)) {
             if (p.accountId === eventAcc && p.acknowledged && !isMuseLazySessionId(p.sessionId)) {
               scheduleMuseHistoryBackfill(reqKey, p.accountId, p.sessionId, p.userMessageId || '', 500);
@@ -806,6 +808,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         if (/identity|avatar/i.test(name)) {
           scheduleMuseAvatarRefresh(eventAcc, 3000);
+        }
+        if (name === 'activity.updated' || name === 'agent.status' || name === 'task.status') {
+          scheduleRefreshMusePrompts(eventAcc, 200);
         }
         if (name === 'message.user') {
           dismissMuseOptionsForSession(eventAcc, sessionId);
@@ -1157,7 +1162,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       subscription.remove();
       if (museEventHandlerRef.current === handleEvent) museEventHandlerRef.current = () => {};
     };
-  }, [dismissMuseOptionsForSession, dismissMusePrompt, patchNativeThread, scheduleMuseAvatarRefresh, scheduleMuseHistoryBackfill, upsertMusePrompts]);
+  }, [dismissMuseOptionsForSession, dismissMusePrompt, patchNativeThread, scheduleMuseAvatarRefresh, scheduleMuseHistoryBackfill, scheduleRefreshMusePrompts, upsertMusePrompts]);
 
   const toggle = useCallback((key: keyof Toggles) => {
     setToggles((current) => ({ ...current, [key]: !current[key] }));

@@ -12,6 +12,9 @@ public final class HermesVoiceAudioController {
   private var foregroundObserver: NSObjectProtocol?
   private var backgroundKeepAlivePlayer: AVAudioPlayer?
   private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+  private var sessionActivated = false
+  private var onRouteChangedCallback: (@MainActor () -> Void)?
+  private var onEnterForegroundCallback: (@MainActor () -> Void)?
 
   public init() {}
 
@@ -96,7 +99,10 @@ public final class HermesVoiceAudioController {
     if session.category != .playAndRecord || session.mode != .voiceChat || session.categoryOptions != options {
       try? session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
     }
-    try? session.setActive(true)
+    if !sessionActivated {
+      try? session.setActive(true)
+      sessionActivated = true
+    }
     let onSpeaker = session.currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
     if loudspeaker && !Self.hasExternalOutputRoute(session) {
       if !onSpeaker {
@@ -120,9 +126,13 @@ public final class HermesVoiceAudioController {
     isActive: @escaping @MainActor () -> Bool,
     onInterruptionEnded: (@MainActor () -> Void)? = nil,
     onMediaServicesReset: (@MainActor () -> Void)? = nil,
-    onEnterBackground: (@MainActor () -> Void)? = nil
+    onEnterBackground: (@MainActor () -> Void)? = nil,
+    onRouteChanged: (@MainActor () -> Void)? = nil,
+    onEnterForeground: (@MainActor () -> Void)? = nil
   ) {
     self.loudspeaker = loudspeaker
+    self.onRouteChangedCallback = onRouteChanged
+    self.onEnterForegroundCallback = onEnterForeground
     applyCategoryAndRoute()
     if UIApplication.shared.applicationState == .background {
       startBackgroundKeepAlive()
@@ -143,6 +153,7 @@ public final class HermesVoiceAudioController {
           if self.loudspeaker && !Self.hasExternalOutputRoute(activeSession) && !alreadySpeaker {
             try? activeSession.overrideOutputAudioPort(.speaker)
           }
+          self.onRouteChangedCallback?()
         }
       }
     }
@@ -159,6 +170,7 @@ public final class HermesVoiceAudioController {
           guard let self, isActive() else { return }
           guard rawType == AVAudioSession.InterruptionType.ended.rawValue else { return }
           let _ = rawOpts
+          self.sessionActivated = false
           self.applyCategoryAndRoute()
           onInterruptionEnded?()
         }
@@ -173,6 +185,7 @@ public final class HermesVoiceAudioController {
       ) { [weak self] _ in
         Task { @MainActor [weak self] in
           guard let self, isActive() else { return }
+          self.sessionActivated = false
           self.applyCategoryAndRoute()
           onMediaServicesReset?()
         }
@@ -223,6 +236,7 @@ public final class HermesVoiceAudioController {
           // Stop silent keepalive player in foreground so WebRTC audio unit runs without CoreAudio contention.
           self.stopBackgroundKeepAlive()
           self.reassertOutputRouteOnly()
+          self.onEnterForegroundCallback?()
         }
       }
     }
@@ -231,6 +245,10 @@ public final class HermesVoiceAudioController {
   public func setSpeaker(_ enabled: Bool) {
     self.loudspeaker = enabled
     applyCategoryAndRoute()
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 300_000_000)
+      self?.onRouteChangedCallback?()
+    }
   }
 
   public func schedulePostConnectRouteReassert(
@@ -275,6 +293,9 @@ public final class HermesVoiceAudioController {
       foregroundObserver = nil
     }
     if deactivateAudioSession {
+      sessionActivated = false
+      onRouteChangedCallback = nil
+      onEnterForegroundCallback = nil
       stopBackgroundKeepAlive()
       let session = AVAudioSession.sharedInstance()
       try? session.overrideOutputAudioPort(.none)

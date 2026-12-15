@@ -20,6 +20,11 @@ export interface OfficialVoiceEvent {
   phase?: 'listening' | 'thinking' | 'speaking';
   role?: string;
   text?: string;
+  isFinal?: boolean;
+  inputLevel?: number;
+  outputLevel?: number;
+  status?: string;
+  reason?: string;
   code?: string;
   message?: string;
 }

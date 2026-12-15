@@ -247,3 +247,114 @@ test('MuseInlineApprovalCard and MuseInlineOptionsCard render natively and dispa
   tree.unmount();
   optTree.unmount();
 });
+
+test('Sentinel ApprovalLegacy parsing, thread_id scope matching, error-safe refresh, and ChatScreen polling contracts', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { matchMusePromptsForThread } = require('../src/museEvents.ts');
+  const { listMuseApprovals } = require('../src/museNative.ts');
+  const { useMusePrompts } = require('../src/store/useMusePrompts.ts');
+
+  // 1. ApprovalLegacy flat top-level fields + thread_id prioritized over session_scope_id
+  const legacyItem = {
+    approval_id: 'apr_google_1',
+    status: 'pending',
+    display_name: 'Share info with google.com',
+    short_explanation: 'Camoucat 正在访问 google.com 获取截图',
+    host: 'google.com',
+    method: 'POST',
+    path: '/v1/search',
+    decision_options: ['allow_once', 'allow_always', 'deny'],
+    scope: {
+      thread_id: 'thread-main',
+      session_scope_id: 'bg-camoucat-subscope',
+      scope_type: 'space',
+    },
+  };
+  const parsedLegacy = parseMuseApprovalObject(legacyItem, 'acc-sentinel');
+  assert.ok(parsedLegacy);
+  assert.equal(parsedLegacy.title, 'Share info with google.com');
+  assert.equal(parsedLegacy.detailSummary, 'Camoucat 正在访问 google.com 获取截图');
+  assert.equal(parsedLegacy.threadId, 'thread-main');
+  assert.equal(parsedLegacy.sessionScopeId, 'bg-camoucat-subscope');
+  assert.equal(parsedLegacy.sessionId, 'thread-main');
+  assert.ok(parsedLegacy.detailRows?.some(r => r.label === '目标域名' && r.value === 'google.com'));
+  assert.ok(parsedLegacy.detailRows?.some(r => r.label === '请求路径' && r.value === 'POST /v1/search'));
+
+  // 2. matchMusePromptsForThread: thread_id match, primary-thread background capture, and side-session banner fallback
+  const prompts = [
+    parsedLegacy,
+    parseMuseApprovalObject({
+      approval_id: 'apr_bg_main',
+      title: 'Background subagent web access',
+      scope: { session_scope_id: 'camoucat-ephemeral-task-9' },
+    }, 'acc-sentinel'),
+    parseMuseApprovalObject({
+      approval_id: 'apr_side_other',
+      title: 'Side thread confirmation',
+      scope: { thread_id: 'thread-side-2' },
+    }, 'acc-sentinel'),
+  ].filter(Boolean);
+
+  const mainRes = matchMusePromptsForThread(prompts, {
+    sessionId: 'thread-main',
+    isPrimaryThread: true,
+    otherSessionIds: ['thread-side-2'],
+  });
+  assert.deepEqual(
+    mainRes.matched.map(p => p.approvalId),
+    ['apr_google_1', 'apr_bg_main'],
+    'Primary thread must match exact thread_id AND background approvals not owned by another side-session bot',
+  );
+  assert.deepEqual(
+    mainRes.otherSessionApprovals.map(p => p.approvalId),
+    ['apr_side_other'],
+    'Other side-session approvals must remain surfaced via otherSessionApprovals fallback',
+  );
+
+  // Strict non-throw vs strict throw behavior on listMuseApprovals
+  const failGw = async () => ({ status: 502, body: '{}' });
+  assert.deepEqual(await listMuseApprovals('acc-sentinel', failGw), []);
+  await assert.rejects(() => listMuseApprovals('acc-sentinel', failGw, { throwOnError: true }), /HTTP 502/);
+
+  // 3. useMusePrompts.refreshMusePrompts must NOT wipe live cards on transient error
+  let failMode = false;
+  let nextRows = [
+    { id: 'apr_live_1', title: 'Share info with google.com', status: 'pending', host: 'google.com' },
+  ];
+  let hookApi;
+  function Harness() {
+    hookApi = useMusePrompts(async () => {
+      if (failMode) throw new Error('HTTP 502');
+      return nextRows;
+    });
+    return null;
+  }
+  let hTree;
+  await act(async () => { hTree = create(React.createElement(Harness)); });
+  try {
+    await act(async () => { await hookApi.refreshMusePrompts('acc-sentinel'); });
+    assert.equal(hookApi.musePromptsForAccount('acc-sentinel').length, 1);
+
+    failMode = true;
+    await act(async () => { await hookApi.refreshMusePrompts('acc-sentinel'); });
+    assert.equal(hookApi.musePromptsForAccount('acc-sentinel').length, 1, 'Transient GET /approvals error must preserve existing approval cards');
+
+    failMode = false;
+    nextRows = [];
+    await act(async () => { await hookApi.refreshMusePrompts('acc-sentinel'); });
+    assert.equal(hookApi.musePromptsForAccount('acc-sentinel').length, 0, 'Empty 200 response should clear resolved approvals');
+  } finally {
+    if (hTree) await act(async () => hTree.unmount());
+  }
+
+  // 4. store.tsx & ChatScreen.tsx event/polling/banner contracts
+  const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store.tsx'), 'utf8');
+  assert.match(storeSrc, /name === 'activity\.updated' \|\| name === 'agent\.status' \|\| name === 'task\.status'/);
+  assert.match(storeSrc, /scheduleRefreshMusePrompts\(eventAcc,\s*200\)/);
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /matchMusePromptsForThread\(/);
+  assert.match(chatSrc, /testID="muse-other-session-approvals-banner"/);
+  assert.match(chatSrc, /setInterval\(triggerRefresh,\s*3500\)/);
+});

@@ -1,3 +1,6 @@
+import AVFoundation
+import AVKit
+import CoreMedia
 import CryptoKit
 import Foundation
 import HermesCore
@@ -2116,9 +2119,106 @@ extension HermesMuseModule {
     case "flac": return "audio/flac"
     case "aac": return "audio/aac"
     case "opus": return "audio/opus"
+    case "mp4": return "video/mp4"
+    case "m4v": return "video/x-m4v"
+    case "mov": return "video/quicktime"
+    case "webm": return "video/webm"
+    case "mkv": return "video/x-matroska"
     default:
-      return (kindHint ?? "").lowercased() == "audio" ? "audio/mpeg" : "image/png"
+      let lowerHint = (kindHint ?? "").lowercased()
+      if lowerHint == "video" { return "video/mp4" }
+      return lowerHint == "audio" ? "audio/mpeg" : "image/png"
     }
+  }
+
+  private static func isVideoMedia(mime: String, ext: String, kindHint: String) -> Bool {
+    if kindHint == "video" || mime.lowercased().hasPrefix("video/") { return true }
+    return ["mp4", "m4v", "mov", "webm", "mkv"].contains(ext.lowercased())
+  }
+
+  private static func extractVideoMetadataAndPoster(videoUrl: URL, posterUrl: URL) async -> (posterUri: String?, durationSec: Double?, width: Int?, height: Int?) {
+    let asset = AVURLAsset(url: videoUrl)
+    var durationSec: Double?
+    if let durationTime = try? await asset.load(.duration) {
+      let secs = CMTimeGetSeconds(durationTime)
+      if secs.isFinite && secs > 0 {
+        durationSec = secs
+      }
+    }
+    var width: Int?
+    var height: Int?
+    if let tracks = try? await asset.loadTracks(withMediaType: .video), let track = tracks.first {
+      if let natural = try? await track.load(.naturalSize),
+         let transform = try? await track.load(.preferredTransform) {
+        let transformed = natural.applying(transform)
+        let w = Int(abs(transformed.width).rounded())
+        let h = Int(abs(transformed.height).rounded())
+        if w > 0 && h > 0 {
+          width = w
+          height = h
+        }
+      }
+    }
+
+    var posterUri: String?
+    if FileManager.default.fileExists(atPath: posterUrl.path),
+       let attrs = try? posterUrl.resourceValues(forKeys: [.fileSizeKey]),
+       (attrs.fileSize ?? 0) > 0 {
+      posterUri = posterUrl.absoluteString
+    } else {
+      let generated: URL? = await Task.detached(priority: .userInitiated) { () -> URL? in
+        let localAsset = AVURLAsset(url: videoUrl)
+        let generator = AVAssetImageGenerator(asset: localAsset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 720, height: 720)
+        let targetTime = CMTime(seconds: 0.1, preferredTimescale: 600)
+        guard let cgImage = (try? generator.copyCGImage(at: targetTime, actualTime: nil))
+          ?? (try? generator.copyCGImage(at: .zero, actualTime: nil)) else {
+          return nil
+        }
+        guard let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.82) else {
+          return nil
+        }
+        try? jpegData.write(to: posterUrl, options: .atomic)
+        return FileManager.default.fileExists(atPath: posterUrl.path) ? posterUrl : nil
+      }.value
+      posterUri = generated?.absoluteString
+    }
+    return (posterUri, durationSec, width, height)
+  }
+
+  @MainActor
+  func presentVideoPlayer(fileUri: String) -> Bool {
+    let clean = fileUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return false }
+    let targetUrl: URL?
+    if let parsed = URL(string: clean), parsed.scheme != nil {
+      targetUrl = parsed
+    } else if clean.hasPrefix("/") {
+      targetUrl = URL(fileURLWithPath: clean)
+    } else {
+      targetUrl = nil
+    }
+    guard let url = targetUrl else { return false }
+    if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+      return false
+    }
+    guard let presenter = HermesWebKitPrimitives.topViewController() else {
+      return false
+    }
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+    try? session.setActive(true)
+    let player = AVPlayer(url: url)
+    let controller = AVPlayerViewController()
+    controller.player = player
+    controller.entersFullScreenWhenPlaybackBegins = false
+    controller.exitsFullScreenWhenPlaybackEnds = true
+    controller.modalPresentationStyle = .fullScreen
+    presenter.present(controller, animated: true) {
+      player.play()
+    }
+    return true
   }
 
   func fetchChatMedia(accountId: String, rawPathOrUrl: String, kindHint: String? = nil) async throws -> [String: Any] {
@@ -2134,31 +2234,43 @@ extension HermesMuseModule {
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
     let normalizedKind = (kindHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let fallbackExt = normalizedKind == "audio" ? "mp3" : "png"
+    let fallbackExt = normalizedKind == "video" ? "mp4" : (normalizedKind == "audio" ? "mp3" : "png")
     let safeExt = resolved.ext.isEmpty ? fallbackExt : resolved.ext
     let cacheKey = SHA256.hash(data: Data("\(cleanId)::\(rawPathOrUrl)".utf8)).map { String(format: "%02x", $0) }.joined()
     let dest = dir.appendingPathComponent("\(cacheKey).\(safeExt)")
+    let posterDest = dir.appendingPathComponent("\(cacheKey).poster.jpg")
+    let resolvedCachedMime = Self.mimeTypeForExtension(safeExt, kindHint: normalizedKind)
     if FileManager.default.fileExists(atPath: dest.path),
        let attrs = try? dest.resourceValues(forKeys: [.fileSizeKey]),
        let size = attrs.fileSize,
        size > 0 {
-      return [
+      var out: [String: Any] = [
         "localUri": dest.absoluteString,
-        "mimeType": Self.mimeTypeForExtension(safeExt, kindHint: normalizedKind),
+        "mimeType": resolvedCachedMime,
         "sizeBytes": size,
         "cached": true,
       ]
+      if Self.isVideoMedia(mime: resolvedCachedMime, ext: safeExt, kindHint: normalizedKind) {
+        let meta = await Self.extractVideoMetadataAndPoster(videoUrl: dest, posterUrl: posterDest)
+        if let posterUri = meta.posterUri { out["posterUri"] = posterUri }
+        if let durationSec = meta.durationSec { out["durationSec"] = durationSec }
+        if let width = meta.width { out["width"] = width }
+        if let height = meta.height { out["height"] = height }
+      }
+      return out
     }
 
-    let maxBytes = 15 * 1024 * 1024
+    let isVideoRequest = Self.isVideoMedia(mime: "", ext: safeExt, kindHint: normalizedKind)
+    let maxBytes = isVideoRequest ? 60 * 1024 * 1024 : 15 * 1024 * 1024
+    let timeoutSec: TimeInterval = isVideoRequest ? 45 : 25
     var downloaded: Data?
     var responseMime = ""
 
     if let gatewayPath = resolved.gatewayPath {
-      var res = try await gatewayRaw(accountId: cleanId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: 25, maxBodyBytes: maxBytes)
+      var res = try await gatewayRaw(accountId: cleanId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: timeoutSec, maxBodyBytes: maxBytes)
       if res.status == 404, gatewayPath.hasPrefix("/fs/raw/") {
         let altPath = "/media/raw/" + String(gatewayPath.dropFirst("/fs/raw/".count))
-        if let altRes = try? await gatewayRaw(accountId: cleanId, path: altPath, method: "GET", body: nil, timeoutSeconds: 25, maxBodyBytes: maxBytes) {
+        if let altRes = try? await gatewayRaw(accountId: cleanId, path: altPath, method: "GET", body: nil, timeoutSeconds: timeoutSec, maxBodyBytes: maxBytes) {
           res = altRes
         }
       }
@@ -2169,12 +2281,13 @@ extension HermesMuseModule {
     } else if let remoteUrl = resolved.remoteUrl {
       var request = URLRequest(url: remoteUrl)
       request.httpMethod = "GET"
-      request.timeoutInterval = 25
+      request.timeoutInterval = timeoutSec
       let profile = clientProfile(for: cleanId)
       if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
       request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
       request.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
-      request.setValue(normalizedKind == "audio" ? "audio/*,*/*" : "image/*,*/*", forHTTPHeaderField: "Accept")
+      let acceptHeader = isVideoRequest ? "video/*,*/*" : (normalizedKind == "audio" ? "audio/*,*/*" : "image/*,*/*")
+      request.setValue(acceptHeader, forHTTPHeaderField: "Accept")
       if let host = remoteUrl.host?.lowercased(),
          (host == "muse.ai" || host.hasSuffix(".muse.ai") || host.hasSuffix(".metaaiusercontent.com") || host.hasSuffix(".metaaivm.com")),
          let cookieHeader = await accountCookieHeader(accountId: cleanId, host: host, path: remoteUrl.path.isEmpty ? "/" : remoteUrl.path),
@@ -2206,12 +2319,20 @@ extension HermesMuseModule {
     let resolvedMime = !responseMime.isEmpty && !responseMime.contains("octet-stream")
       ? responseMime
       : Self.mimeTypeForExtension(safeExt, kindHint: normalizedKind)
-    return [
+    var out: [String: Any] = [
       "localUri": dest.absoluteString,
       "mimeType": resolvedMime,
       "sizeBytes": bytes.count,
       "cached": false,
     ]
+    if Self.isVideoMedia(mime: resolvedMime, ext: safeExt, kindHint: normalizedKind) {
+      let meta = await Self.extractVideoMetadataAndPoster(videoUrl: dest, posterUrl: posterDest)
+      if let posterUri = meta.posterUri { out["posterUri"] = posterUri }
+      if let durationSec = meta.durationSec { out["durationSec"] = durationSec }
+      if let width = meta.width { out["width"] = width }
+      if let height = meta.height { out["height"] = height }
+    }
+    return out
   }
 
   func fetchCachedAvatarMedia(accountId: String, remotePath: String?, fallbackExt: String, maxBytes: Int, forceRefresh: Bool = false) async -> String? {

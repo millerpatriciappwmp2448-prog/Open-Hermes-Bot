@@ -2,6 +2,7 @@ import { localeTag, t, useTranslation } from '../i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -15,6 +16,7 @@ import {
   Share,
   StyleSheet,
   Text,
+  TextInput,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -27,7 +29,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BloubGroup } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
-import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
+import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, SearchIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { TaskDock } from '../components/TaskDock';
@@ -39,18 +41,21 @@ import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard,
 import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseChatMedia } from '../components/MuseChatMedia';
+import { MuseHtmlViewerModal, MuseHtmlWidgetCard, MuseRichCard } from '../components/MuseRichCards';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
-import { getMuseConnectorConnectInfo, museNative, parseMuseApiKeyLinkUrl, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { getMuseConnectorConnectInfo, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
 import { BotSheet } from './BotSheet';
 import { GroupDetailsSheet } from './GroupDetailsSheet';
 import { MessageSheet } from './MessageSheet';
 import { CHAT_EVENTS, type Attachment, type Bot, type Message, type MessageArtifact } from '../data';
+import { computeChatScrollBottomState } from '../chatScrollState';
+import { searchThreadMessages } from '../chatSearch';
 import { playReceiveFeedback, playSendFeedback } from '../soundEffects';
 import { useStore } from '../store';
 import type { RootStackParamList } from '../nav';
@@ -162,20 +167,32 @@ export function ChatScreen({ route, navigation }: Props) {
   const [selectedOptionByWidgetId, setSelectedOptionByWidgetId] = useState<Record<string, string>>({});
   const seenMusePromptIdsRef = useRef<Set<string>>(new Set());
   const lastApprovalRefreshAtRef = useRef<number>(0);
+  const prevTurnCountForApprovalsRef = useRef<number>(0);
   const [refreshing, setRefreshing] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
+  const [htmlPreview, setHtmlPreview] = useState<{ title: string; html: string } | null>(null);
   const knownMessageIdsRef = useRef<Set<string> | null>(null);
   const prevTypingRef = useRef(false);
   const [toolSteps, setToolSteps] = useState<{ name: string; status: 'running' | 'done' }[]>([]);
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCursor, setSearchCursor] = useState(0);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const messageOffsetsRef = useRef<Record<string, number>>({});
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [avatarReaction, setAvatarReaction] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const scroll = useRef<ScrollViewInstance>(null);
   const nearBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
+  const scrollMetricsRef = useRef({ offsetY: 0, contentHeight: 0, layoutHeight: 0 });
+  const userDraggingRef = useRef(false);
+  const programmaticScrollUntilRef = useRef(0);
+  const showScrollDownRef = useRef(false);
   const handlePreviewImage = useCallback((url: string, alt?: string) => {
     setPreviewImage({ url, title: alt || t('图片预览') });
   }, []);
@@ -188,6 +205,10 @@ export function ChatScreen({ route, navigation }: Props) {
     if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(scrollRafRef.current);
       scrollRafRef.current = null;
+    }
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
     }
   }, []);
 
@@ -214,10 +235,54 @@ export function ChatScreen({ route, navigation }: Props) {
   useEffect(() => {
     markRead(threadId);
     nearBottomRef.current = true;
+    userDraggingRef.current = false;
+    programmaticScrollUntilRef.current = 0;
+    scrollMetricsRef.current = { offsetY: 0, contentHeight: 0, layoutHeight: 0 };
+    showScrollDownRef.current = false;
     setShowScrollDown(false);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchCursor(0);
+    setHighlightedMessageId(null);
+    messageOffsetsRef.current = {};
     setReplyTarget(null);
     knownMessageIdsRef.current = null;
   }, [markRead, threadId]);
+
+  const searchHits = useMemo(
+    () => (searchOpen ? searchThreadMessages(messages[threadId] ?? [], searchQuery) : []),
+    [messages, searchOpen, searchQuery, threadId],
+  );
+  const searchHitIdSet = useMemo(() => new Set(searchHits.map(hit => hit.messageId)), [searchHits]);
+
+  const jumpToMessage = useCallback((messageId: string) => {
+    nearBottomRef.current = false;
+    programmaticScrollUntilRef.current = 0;
+    const y = messageOffsetsRef.current[messageId];
+    if (typeof y === 'number' && Number.isFinite(y)) {
+      const targetScrollY = Math.max(0, y - 56);
+      (scroll.current as { scrollTo?: (opts: { y: number; animated?: boolean }) => void } | null)?.scrollTo?.({
+        y: targetScrollY,
+        animated: true,
+      });
+    }
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedMessageId(curr => (curr === messageId ? null : curr));
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    if (!searchOpen || !searchQuery.trim() || searchHits.length === 0) {
+      setSearchCursor(0);
+      return;
+    }
+    const latestIdx = searchHits.length - 1;
+    setSearchCursor(latestIdx);
+    jumpToMessage(searchHits[latestIdx].messageId);
+  }, [jumpToMessage, searchHits, searchOpen, searchQuery]);
   useEffect(() => {
     if (focused && thread?.unread) markRead(threadId);
   }, [focused, markRead, thread?.unread, threadId]);
@@ -349,32 +414,43 @@ export function ChatScreen({ route, navigation }: Props) {
       : []),
     [groupMembers, isGroupThread, musePromptsForAccount, rawThread],
   );
-  const activeMusePrompts = useMemo(() => {
+  const { activeMusePrompts, otherSessionApprovals } = useMemo(() => {
     if (
       rawThread?.kind === 'bot' &&
       nativeHistoryProvider === 'muse' &&
       nativeHistoryAccountId &&
       typeof musePromptsForAccount === 'function'
     ) {
-      return musePromptsForAccount(nativeHistoryAccountId).filter(item => {
-        if ('sessionId' in item && item.sessionId && nativeHistorySessionId && nativeHistorySessionId !== 'muse:auto') {
-          return item.sessionId === nativeHistorySessionId;
-        }
-        return true;
-      });
+      const currentBot = rawThread.botId ? botById(rawThread.botId) : undefined;
+      const otherSessionIds = bots
+        .filter(b => b.nativeBinding?.provider === 'muse' && b.nativeBinding.accountId === nativeHistoryAccountId)
+        .map(b => b.nativeBinding?.sessionId || '')
+        .filter(sid => sid && sid !== 'muse:auto' && sid !== nativeHistorySessionId);
+      const isPrimaryMuseThread =
+        Boolean(currentBot?.primary) || !nativeHistorySessionId || nativeHistorySessionId === 'muse:auto';
+      const { matched, otherSessionApprovals: unmatched } = matchMusePromptsForThread(
+        musePromptsForAccount(nativeHistoryAccountId),
+        {
+          sessionId: nativeHistorySessionId,
+          isPrimaryThread: isPrimaryMuseThread,
+          otherSessionIds,
+        },
+      );
+      return { activeMusePrompts: matched, otherSessionApprovals: unmatched };
     }
     if (isGroupThread && groupMemberReceipts.length > 0) {
       const seen = new Set<string>();
-      return groupMemberReceipts
+      const groupPrompts = groupMemberReceipts
         .map(item => item.prompt)
         .filter((item): item is NonNullable<typeof item> => {
           if (!item || seen.has(item.id)) return false;
           seen.add(item.id);
           return true;
         });
+      return { activeMusePrompts: groupPrompts, otherSessionApprovals: [] as MuseApprovalPrompt[] };
     }
-    return [];
-  }, [groupMemberReceipts, isGroupThread, musePromptsForAccount, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, rawThread?.kind]);
+    return { activeMusePrompts: [] as MuseInteractivePrompt[], otherSessionApprovals: [] as MuseApprovalPrompt[] };
+  }, [botById, bots, groupMemberReceipts, isGroupThread, musePromptsForAccount, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, rawThread?.botId, rawThread?.kind]);
   const inlineWidgetIds = useMemo(() => {
     const ids = new Set<string>();
     for (const msg of activeTurns) {
@@ -467,13 +543,48 @@ export function ChatScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     if (!focused || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || typeof refreshMusePrompts !== 'function') return;
+    const triggerRefresh = (minGapMs: number) => {
+      const now = Date.now();
+      if (now - lastApprovalRefreshAtRef.current < minGapMs) return;
+      lastApprovalRefreshAtRef.current = now;
+      void refreshMusePrompts(nativeHistoryAccountId).catch(() => undefined);
+    };
+    triggerRefresh(0);
+    const sub = AppState.addEventListener?.('change', state => {
+      if (state === 'active') triggerRefresh(1000);
+    });
+    return () => sub?.remove?.();
+  }, [focused, nativeHistoryAccountId, nativeHistoryProvider, refreshMusePrompts, threadId]);
+
+  const hasPendingMuseApprovals = inlineApprovalPrompts.length > 0 || otherSessionApprovals.length > 0;
+  useEffect(() => {
+    if (!focused || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || typeof refreshMusePrompts !== 'function') return;
     const statusHint = String(thread?.tool || '');
-    if (!thread?.typing && !/审核|审批|approval|needs_approval/i.test(statusHint)) return;
-    const now = Date.now();
-    if (now - lastApprovalRefreshAtRef.current < 3500) return;
-    lastApprovalRefreshAtRef.current = now;
-    void refreshMusePrompts(nativeHistoryAccountId).catch(() => undefined);
-  }, [focused, nativeHistoryAccountId, nativeHistoryProvider, refreshMusePrompts, thread?.tool, thread?.typing]);
+    const activeWork = Boolean(thread?.typing) || hasPendingMuseApprovals || /审核|审批|approval|needs_approval/i.test(statusHint);
+    if (!activeWork) return;
+    const triggerRefresh = () => {
+      const now = Date.now();
+      if (now - lastApprovalRefreshAtRef.current < 2500) return;
+      lastApprovalRefreshAtRef.current = now;
+      void refreshMusePrompts(nativeHistoryAccountId).catch(() => undefined);
+    };
+    triggerRefresh();
+    const timer = setInterval(triggerRefresh, 3500);
+    return () => clearInterval(timer);
+  }, [focused, hasPendingMuseApprovals, nativeHistoryAccountId, nativeHistoryProvider, refreshMusePrompts, thread?.tool, thread?.typing]);
+
+  useEffect(() => {
+    const count = activeTurns.length;
+    const prev = prevTurnCountForApprovalsRef.current;
+    prevTurnCountForApprovalsRef.current = count;
+    if (!focused || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || typeof refreshMusePrompts !== 'function') return;
+    if (count > prev && count > 0) {
+      const now = Date.now();
+      if (now - lastApprovalRefreshAtRef.current < 1500) return;
+      lastApprovalRefreshAtRef.current = now;
+      void refreshMusePrompts(nativeHistoryAccountId).catch(() => undefined);
+    }
+  }, [activeTurns.length, focused, nativeHistoryAccountId, nativeHistoryProvider, refreshMusePrompts]);
 
   useEffect(() => {
     const typingNow = Boolean(thread?.typing);
@@ -571,9 +682,33 @@ export function ChatScreen({ route, navigation }: Props) {
     knownMessageIdsRef.current = new Set(turns.map(item => item.id));
   }
 
-  function delivery(payload: Outgoing) {
+  function pinToBottom(animated: boolean) {
     nearBottomRef.current = true;
-    setShowScrollDown(false);
+    if (showScrollDownRef.current) {
+      showScrollDownRef.current = false;
+      setShowScrollDown(false);
+    }
+    programmaticScrollUntilRef.current = Date.now() + (animated ? 480 : 180);
+    scroll.current?.scrollToEnd({ animated });
+  }
+
+  function schedulePinToBottom() {
+    if (!nearBottomRef.current || userDraggingRef.current) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (nearBottomRef.current && !userDraggingRef.current) {
+          pinToBottom(false);
+        }
+      });
+    } else {
+      pinToBottom(false);
+    }
+  }
+
+  function delivery(payload: Outgoing) {
+    pinToBottom(false);
     if (!activeCall) playSendFeedback();
     if (isMuseBot && nativeBinding?.accountId) {
       const optionIds = activeMusePrompts.filter(item => item.kind === 'options').map(item => item.id);
@@ -587,22 +722,32 @@ export function ChatScreen({ route, navigation }: Props) {
       }
     }
     send(threadId, payload);
-    setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 40);
+    setTimeout(() => pinToBottom(true), 40);
   }
 
   function handleScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const distanceFromBottom = contentSize.height - layoutMeasurement.height - contentOffset.y;
-    nearBottomRef.current = distanceFromBottom < 120;
-    const farUp = distanceFromBottom > 220;
-    if (farUp !== showScrollDown) setShowScrollDown(farUp);
+    scrollMetricsRef.current = {
+      offsetY: contentOffset.y,
+      contentHeight: contentSize.height,
+      layoutHeight: layoutMeasurement.height,
+    };
+    const isProgrammatic = Date.now() < programmaticScrollUntilRef.current;
+    const decision = computeChatScrollBottomState(scrollMetricsRef.current, {
+      prevShowScrollDown: showScrollDownRef.current,
+      isProgrammaticScroll: isProgrammatic,
+      isUserDragging: userDraggingRef.current,
+    });
+    nearBottomRef.current = decision.nearBottom;
+    if (decision.showScrollDown !== showScrollDownRef.current) {
+      showScrollDownRef.current = decision.showScrollDown;
+      setShowScrollDown(decision.showScrollDown);
+    }
   }
 
   function jumpToBottom() {
-    nearBottomRef.current = true;
-    setShowScrollDown(false);
     void Haptics.selectionAsync().catch(() => undefined);
-    scroll.current?.scrollToEnd({ animated: true });
+    pinToBottom(true);
   }
 
   async function onPullRefresh() {
@@ -626,6 +771,28 @@ export function ChatScreen({ route, navigation }: Props) {
 
   function openArtifactItem(art: MessageArtifact) {
     void Haptics.selectionAsync?.().catch(() => undefined);
+    if (art.kind === 'html' && art.htmlContent) {
+      setHtmlPreview({ title: art.name || t('交互页面'), html: art.htmlContent });
+      return;
+    }
+    if (isMuseBot && nativeBinding?.accountId && art.path && /\.html?$/i.test(art.path)) {
+      void readMuseWorkspaceFile(nativeBinding.accountId, art.path)
+        .then(res => {
+          if (res.text && res.text.trim()) {
+            setHtmlPreview({ title: art.name || res.name || t('交互页面'), html: res.text });
+          } else {
+            setMuseInitialFile(art);
+            setMuseSheetTab('artifacts');
+            setMuseSheetOpen(true);
+          }
+        })
+        .catch(() => {
+          setMuseInitialFile(art);
+          setMuseSheetTab('artifacts');
+          setMuseSheetOpen(true);
+        });
+      return;
+    }
     if (art.kind === 'image') {
       if (art.url && !art.url.startsWith('workspace')) {
         setPreviewImage({ url: art.url, title: art.name });
@@ -720,17 +887,27 @@ export function ChatScreen({ route, navigation }: Props) {
       handoffTargets.length === 0;
 
     const isFreshBubble = Boolean(knownMessageIdsRef.current && !knownMessageIdsRef.current.has(message.id));
-    const mediaArtifacts = (message.artifacts || []).filter(art => art.kind === 'image' || art.kind === 'audio');
+    const mediaArtifacts = (message.artifacts || []).filter(art => art.kind === 'image' || art.kind === 'audio' || art.kind === 'video');
+    const htmlArtifacts = (message.artifacts || []).filter(art => art.kind === 'html');
+    const richCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'rich_card');
     const actionCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'action_card');
     const optionGroupArtifacts = (message.artifacts || []).filter(art => art.kind === 'option_group' && art.options && art.options.length > 0);
-    const chipArtifacts = (message.artifacts || []).filter(art => art.kind !== 'image' && art.kind !== 'audio' && art.kind !== 'action_card' && art.kind !== 'option_group');
+    const chipArtifacts = (message.artifacts || []).filter(art => (
+      art.kind !== 'image' &&
+      art.kind !== 'audio' &&
+      art.kind !== 'video' &&
+      art.kind !== 'html' &&
+      art.kind !== 'rich_card' &&
+      art.kind !== 'action_card' &&
+      art.kind !== 'option_group'
+    ));
     const docCardArtifacts = chipArtifacts.filter(art => art.kind === 'artifact' || art.kind === 'file');
     const otherChipArtifacts = chipArtifacts.filter(art => art.kind !== 'artifact' && art.kind !== 'file');
     const showBubbleFrame = Boolean(
       failed
       || message.kind === 'attachment'
       || message.kind === 'voice'
-      || (mediaArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0 && docCardArtifacts.length === 0)
+      || (mediaArtifacts.length === 0 && htmlArtifacts.length === 0 && richCardArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0 && docCardArtifacts.length === 0)
       || message.text.trim().length > 0,
     );
 
@@ -958,14 +1135,22 @@ export function ChatScreen({ route, navigation }: Props) {
       </Pressable>
     ) : null;
 
+    const isSearchHit = searchOpen && searchQuery.trim().length > 0 && searchHitIdSet.has(message.id);
+    const isSearchActive = highlightedMessageId === message.id;
+
     return (
       <BubbleEntrance key={message.id} animate={isFreshBubble}>
         {dividerEl}
         <View
+          onLayout={e => {
+            messageOffsetsRef.current[message.id] = e.nativeEvent.layout.y;
+          }}
           style={[
             styles.msg,
             sameNext && styles.msgCompact,
             mine ? styles.msgUser : (isGroup || isMuseBot) ? styles.msgGroup : styles.msgBot,
+            isSearchHit && styles.msgSearchMatch,
+            isSearchActive && styles.msgSearchActive,
           ]}
         >
           {isGroup && !mine && author ? (
@@ -1036,6 +1221,36 @@ export function ChatScreen({ route, navigation }: Props) {
             ) : null}
 
             {bubble}
+
+            {htmlArtifacts.length > 0 ? htmlArtifacts.map(art => (
+              <MuseHtmlWidgetCard
+                key={art.id}
+                artifact={art}
+                onOpenHtml={(title, html) => setHtmlPreview({ title, html })}
+              />
+            )) : null}
+
+            {richCardArtifacts.length > 0 ? richCardArtifacts.map(art => (
+              <MuseRichCard
+                key={art.id}
+                artifact={art}
+                onOpenUrl={url => handleOpenMarkdownLink(url)}
+                onSendMessage={text => delivery({ text })}
+                onOpenHtml={(title, html) => setHtmlPreview({ title, html })}
+                onOpenWorkspaceTab={tab => {
+                  if (!isMuseBot) return;
+                  setMuseInitialFile(null);
+                  setMuseSheetTab(tab);
+                  setMuseSheetOpen(true);
+                }}
+                onOpenFile={(filePath, fileName) => openArtifactItem({
+                  id: `file:${filePath}`,
+                  name: fileName,
+                  path: filePath,
+                  kind: 'artifact',
+                })}
+              />
+            )) : null}
 
             {actionCardArtifacts.length > 0 ? (
               <View style={styles.actionCardList}>
@@ -1286,6 +1501,26 @@ export function ChatScreen({ route, navigation }: Props) {
                   </>
                 ) : null}
                 <Pressable
+                  testID="chat-search-toggle"
+                  style={({ pressed }) => [styles.navCapsuleBtn, searchOpen && styles.navCapsuleBtnActive, pressed && styles.navPressed]}
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setSearchOpen(prev => {
+                      const next = !prev;
+                      if (!next) {
+                        setSearchQuery('');
+                        setHighlightedMessageId(null);
+                      }
+                      return next;
+                    });
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('搜索消息')}
+                >
+                  <SearchIcon size={15} color={searchOpen ? C.blue : C.text} />
+                </Pressable>
+                <View style={styles.navCapsuleSep} />
+                <Pressable
                   testID="chat-computer-viewer"
                   style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
                   onPress={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
@@ -1306,6 +1541,26 @@ export function ChatScreen({ route, navigation }: Props) {
               </View>
             ) : (
               <View style={styles.navRightCapsule}>
+                <Pressable
+                  testID="chat-search-toggle"
+                  style={({ pressed }) => [styles.navCapsuleBtn, searchOpen && styles.navCapsuleBtnActive, pressed && styles.navPressed]}
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setSearchOpen(prev => {
+                      const next = !prev;
+                      if (!next) {
+                        setSearchQuery('');
+                        setHighlightedMessageId(null);
+                      }
+                      return next;
+                    });
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('搜索消息')}
+                >
+                  <SearchIcon size={15} color={searchOpen ? C.blue : C.text} />
+                </Pressable>
+                <View style={styles.navCapsuleSep} />
                 <Pressable
                   testID="group-memory-btn"
                   style={({ pressed }) => [styles.navCapsuleBtn, pressed && styles.navPressed]}
@@ -1334,6 +1589,72 @@ export function ChatScreen({ route, navigation }: Props) {
             )}
           </View>
         </View>
+
+        {searchOpen ? (
+          <View testID="chat-inline-search-bar" style={styles.inlineSearchBar}>
+            <SearchIcon size={14} color={C.text2} />
+            <TextInput
+              testID="chat-inline-search-input"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={t('搜索本会话消息、文件或卡片…')}
+              placeholderTextColor={C.text2}
+              style={styles.inlineSearchInput}
+              returnKeyType="search"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoFocus
+            />
+            {searchQuery.trim() ? (
+              <Text testID="chat-search-counter" style={styles.inlineSearchCount}>
+                {searchHits.length > 0 ? `${Math.min(searchCursor + 1, searchHits.length)} / ${searchHits.length}` : t('无匹配')}
+              </Text>
+            ) : null}
+            <Pressable
+              testID="chat-search-prev"
+              disabled={searchHits.length === 0}
+              onPress={() => {
+                if (!searchHits.length) return;
+                const nextIdx = (searchCursor - 1 + searchHits.length) % searchHits.length;
+                setSearchCursor(nextIdx);
+                jumpToMessage(searchHits[nextIdx].messageId);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t('上一条匹配')}
+              style={({ pressed }) => [styles.inlineSearchNavBtn, searchHits.length === 0 && { opacity: 0.35 }, pressed && styles.navPressed]}
+            >
+              <Text style={styles.inlineSearchNavText}>▲</Text>
+            </Pressable>
+            <Pressable
+              testID="chat-search-next"
+              disabled={searchHits.length === 0}
+              onPress={() => {
+                if (!searchHits.length) return;
+                const nextIdx = (searchCursor + 1) % searchHits.length;
+                setSearchCursor(nextIdx);
+                jumpToMessage(searchHits[nextIdx].messageId);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t('下一条匹配')}
+              style={({ pressed }) => [styles.inlineSearchNavBtn, searchHits.length === 0 && { opacity: 0.35 }, pressed && styles.navPressed]}
+            >
+              <Text style={styles.inlineSearchNavText}>▼</Text>
+            </Pressable>
+            <Pressable
+              testID="chat-search-close"
+              onPress={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+                setHighlightedMessageId(null);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t('关闭搜索')}
+              style={({ pressed }) => [styles.inlineSearchCloseBtn, pressed && styles.navPressed]}
+            >
+              <CloseIcon size={11} color={C.text2} />
+            </Pressable>
+          </View>
+        ) : null}
 
         {isCodexBot ? (
           <View style={styles.codexBarWrap}>
@@ -1434,7 +1755,7 @@ export function ChatScreen({ route, navigation }: Props) {
           contentContainerStyle={styles.bodyContent}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-          scrollEventThrottle={100}
+          scrollEventThrottle={16}
           refreshControl={
             RefreshControl ? (
               <RefreshControl
@@ -1444,18 +1765,40 @@ export function ChatScreen({ route, navigation }: Props) {
               />
             ) : undefined
           }
+          onScrollBeginDrag={() => {
+            userDraggingRef.current = true;
+            programmaticScrollUntilRef.current = 0;
+          }}
+          onScrollEndDrag={e => {
+            userDraggingRef.current = false;
+            handleScroll(e);
+          }}
+          onMomentumScrollEnd={e => {
+            userDraggingRef.current = false;
+            handleScroll(e);
+          }}
           onScroll={handleScroll}
-          onContentSizeChange={() => {
-            if (!nearBottomRef.current) return;
-            if (typeof requestAnimationFrame === 'function') {
-              if (scrollRafRef.current !== null) return;
-              scrollRafRef.current = requestAnimationFrame(() => {
-                scrollRafRef.current = null;
-                if (nearBottomRef.current) scroll.current?.scrollToEnd({ animated: !thread.typing });
-              });
-            } else {
-              scroll.current?.scrollToEnd({ animated: !thread.typing });
+          onLayout={e => {
+            const h = e.nativeEvent.layout.height;
+            scrollMetricsRef.current.layoutHeight = h;
+            const contentH = scrollMetricsRef.current.contentHeight;
+            if (contentH > 0 && contentH <= h + 40 && showScrollDownRef.current) {
+              nearBottomRef.current = true;
+              showScrollDownRef.current = false;
+              setShowScrollDown(false);
+            } else if (nearBottomRef.current && !userDraggingRef.current && contentH > h) {
+              schedulePinToBottom();
             }
+          }}
+          onContentSizeChange={(_w, h) => {
+            scrollMetricsRef.current.contentHeight = h;
+            const layoutH = scrollMetricsRef.current.layoutHeight;
+            if (layoutH > 0 && h <= layoutH + 40 && showScrollDownRef.current) {
+              nearBottomRef.current = true;
+              showScrollDownRef.current = false;
+              setShowScrollDown(false);
+            }
+            schedulePinToBottom();
           }}
         >
           {meta ? (
@@ -1720,24 +2063,77 @@ export function ChatScreen({ route, navigation }: Props) {
           />
         ) : null}
         {(isMuseBot || isGroup) && inlineApprovalPrompts.length > 0 ? (
-          <View testID="muse-inline-approvals-list">
-            {inlineApprovalPrompts.map(ap => (
-              <MuseInlineApprovalCard
-                key={ap.id}
-                prompt={ap}
-                onResolved={(promptId) => {
-                  const acc = ap.accountId || nativeBinding?.accountId;
-                  if (acc) dismissMusePrompt?.(acc, promptId);
-                  if (musePromptModalId === promptId) setMusePromptModalId(null);
-                  if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
-                }}
-                onOpenModal={(p) => {
-                  setAdHocMusePrompt(p);
-                  setMusePromptModalId(p.id);
-                }}
-              />
-            ))}
-          </View>
+          inlineApprovalPrompts.length > 1 ? (
+            <ScrollView
+              testID="muse-inline-approvals-list"
+              style={styles.museApprovalsScroll}
+              nestedScrollEnabled
+              showsVerticalScrollIndicator={false}
+            >
+              {inlineApprovalPrompts.map(ap => (
+                <MuseInlineApprovalCard
+                  key={ap.id}
+                  prompt={ap}
+                  onResolved={(promptId) => {
+                    const acc = ap.accountId || nativeBinding?.accountId;
+                    if (acc) dismissMusePrompt?.(acc, promptId);
+                    if (musePromptModalId === promptId) setMusePromptModalId(null);
+                    if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
+                  }}
+                  onOpenModal={(p) => {
+                    setAdHocMusePrompt(p);
+                    setMusePromptModalId(p.id);
+                  }}
+                />
+              ))}
+            </ScrollView>
+          ) : (
+            <View testID="muse-inline-approvals-list">
+              {inlineApprovalPrompts.map(ap => (
+                <MuseInlineApprovalCard
+                  key={ap.id}
+                  prompt={ap}
+                  onResolved={(promptId) => {
+                    const acc = ap.accountId || nativeBinding?.accountId;
+                    if (acc) dismissMusePrompt?.(acc, promptId);
+                    if (musePromptModalId === promptId) setMusePromptModalId(null);
+                    if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
+                  }}
+                  onOpenModal={(p) => {
+                    setAdHocMusePrompt(p);
+                    setMusePromptModalId(p.id);
+                  }}
+                />
+              ))}
+            </View>
+          )
+        ) : (isMuseBot || isGroup) && otherSessionApprovals.length > 0 ? (
+          <Pressable
+            testID="muse-other-session-approvals-banner"
+            accessibilityRole="button"
+            onPress={() => {
+              const target = otherSessionApprovals[0];
+              if (!target) return;
+              setAdHocMusePrompt(target);
+              setMusePromptModalId(target.id);
+            }}
+            style={({ pressed }) => [styles.musePromptBanner, pressed && styles.navPressed]}
+          >
+            <View style={styles.musePromptBannerMain}>
+              <ShieldIcon size={16} color={C.blue} />
+              <View style={styles.musePromptBannerTextWrap}>
+                <Text style={styles.musePromptBannerTitle} numberOfLines={1}>
+                  {t('其他会话有 {0} 项待审核', { '0': otherSessionApprovals.length })}
+                </Text>
+                <Text style={styles.musePromptBannerSub} numberOfLines={1}>
+                  {t('点击立即查看并处理，避免任务超时')}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.musePromptActionBtn}>
+              <Text style={styles.musePromptActionText}>{t('处理')}</Text>
+            </View>
+          </Pressable>
         ) : null}
         {(isMuseBot || isGroup) && activeMusePrompt ? (
           <View testID="muse-prompt-banner" style={styles.musePromptBanner}>
@@ -2010,6 +2406,13 @@ export function ChatScreen({ route, navigation }: Props) {
           </View>
         </View>
       </Modal>
+
+      <MuseHtmlViewerModal
+        visible={htmlPreview !== null}
+        title={htmlPreview?.title || t('交互页面')}
+        html={htmlPreview?.html || ''}
+        onClose={() => setHtmlPreview(null)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -2100,6 +2503,55 @@ const useStyles = themedStyles(({ C, INK }) => ({
   navCapsuleBtn: {
     width: 33,
     height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navCapsuleBtnActive: {
+    backgroundColor: '#2563eb16',
+  },
+  inlineSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginHorizontal: 14,
+    marginBottom: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  inlineSearchInput: {
+    flex: 1,
+    color: C.text,
+    fontSize: 13,
+    paddingVertical: 3,
+  },
+  inlineSearchCount: {
+    color: INK.quiet,
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  inlineSearchNavBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineSearchNavText: {
+    color: C.text,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  inlineSearchCloseBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: C.field,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2210,6 +2662,17 @@ const useStyles = themedStyles(({ C, INK }) => ({
   checkpointSecondaryText: { color: C.text, fontSize: 12, fontWeight: '600' },
 
   msg: { width: '100%', marginBottom: 12 },
+  msgSearchMatch: {
+    borderRadius: 14,
+    backgroundColor: '#2563eb0c',
+  },
+  msgSearchActive: {
+    borderRadius: 14,
+    backgroundColor: '#2563eb1e',
+    borderWidth: 1,
+    borderColor: '#2563eb55',
+    padding: 4,
+  },
   msgCompact: { marginBottom: 4 },
   msgUser: { alignItems: 'flex-end' },
   msgBot: { alignItems: 'flex-start' },
@@ -2545,6 +3008,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   actionCardBtnTextDone: {
     color: '#10b981',
+  },
+  museApprovalsScroll: {
+    maxHeight: 280,
   },
   musePromptBanner: {
     flexDirection: 'row',

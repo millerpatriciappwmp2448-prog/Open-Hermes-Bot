@@ -411,7 +411,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
         reconnectingTimer = setTimeout(function() {
           reconnectingTimer = null;
           if (!closed) post({ type: 'state', state: 'connecting', stage: 'reconnecting' });
-        }, 2000);
+        }, 3200);
       });
 
       room.on(RoomEvent.Reconnected || 'reconnected', function() {

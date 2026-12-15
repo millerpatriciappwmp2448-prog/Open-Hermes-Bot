@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Pressable, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path, Rect } from 'react-native-svg';
 import type { MessageArtifact } from '../data';
 import { t } from '../i18n';
 import {
   addMuseAudioPlaybackListener,
+  getCachedMuseChatMediaMeta,
   getCachedMuseChatMediaUri,
   museNative,
   resolveMuseChatMedia,
+  resolveMuseChatMediaMeta,
+  type MuseResolvedChatMedia,
 } from '../museNative';
 import { themedStyles } from '../theme';
 import { CheckIcon, RefreshIcon, VoiceWaveIcon } from './Icons';
@@ -333,6 +336,147 @@ function MuseChatAudioRow({
   );
 }
 
+export function MuseChatVideoTile({
+  accountId,
+  artifact,
+  mine = false,
+}: {
+  accountId: string;
+  artifact: MessageArtifact;
+  mine?: boolean;
+}) {
+  const { styles, C } = useStyles();
+  const source = artifact.path || artifact.url || '';
+  const initialMeta = source ? getCachedMuseChatMediaMeta?.(accountId, source) : null;
+  const [localUri, setLocalUri] = useState<string | null>(initialMeta?.localUri || null);
+  const [posterUri, setPosterUri] = useState<string | null>(
+    initialMeta?.posterUri || (artifact.posterUrl && /^https?:|^file:/i.test(artifact.posterUrl) ? artifact.posterUrl : null),
+  );
+  const [durationSec, setDurationSec] = useState<number>(initialMeta?.durationSec || artifact.durationSec || 0);
+  const [dimensions, setDimensions] = useState<{ w?: number; h?: number }>({
+    w: initialMeta?.width || artifact.width,
+    h: initialMeta?.height || artifact.height,
+  });
+  const [loading, setLoading] = useState(!initialMeta?.localUri && Boolean(source));
+  const [opening, setOpening] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const cached = source ? getCachedMuseChatMediaMeta?.(accountId, source) : null;
+    if (cached?.localUri) {
+      setLocalUri(cached.localUri);
+      if (cached.posterUri) setPosterUri(cached.posterUri);
+      if (cached.durationSec) setDurationSec(cached.durationSec);
+      if (cached.width && cached.height) setDimensions({ w: cached.width, h: cached.height });
+      setLoading(false);
+      setFailed(false);
+      return () => { active = false; };
+    }
+    if (!source) {
+      setLoading(false);
+      setFailed(true);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    setFailed(false);
+    void Promise.resolve(
+      typeof resolveMuseChatMediaMeta === 'function'
+        ? resolveMuseChatMediaMeta(accountId, source, 'video')
+        : (/^https?:\/\//i.test(source) ? ({ localUri: source } as MuseResolvedChatMedia) : null),
+    ).then(meta => {
+      if (!active) return;
+      if (meta?.localUri) {
+        setLocalUri(meta.localUri);
+        if (meta.posterUri) setPosterUri(meta.posterUri);
+        if (meta.durationSec) setDurationSec(meta.durationSec);
+        if (meta.width && meta.height) setDimensions({ w: meta.width, h: meta.height });
+        setFailed(false);
+      } else {
+        setFailed(true);
+      }
+    }).catch(() => {
+      if (active) setFailed(true);
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [accountId, retryToken, source]);
+
+  const handlePress = useCallback(async () => {
+    if (loading || opening) return;
+    if (failed || !localUri) {
+      setRetryToken(n => n + 1);
+      return;
+    }
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    setOpening(true);
+    try {
+      const target = localUri || source;
+      if (typeof museNative.presentVideoPlayer === 'function') {
+        const shown = await museNative.presentVideoPlayer(target);
+        if (shown) return;
+      }
+      if (/^https?:\/\//i.test(target)) {
+        await Linking?.openURL?.(target);
+      }
+    } catch {
+      setFailed(true);
+    } finally {
+      setOpening(false);
+    }
+  }, [failed, loading, localUri, opening, source]);
+
+  const ratio = dimensions.w && dimensions.h
+    ? Math.max(0.75, Math.min(1.85, dimensions.w / dimensions.h))
+    : 16 / 9;
+  const tileWidth = 264;
+  const tileHeight = Math.round(tileWidth / ratio);
+  const durationBadge = durationSec > 0 ? formatAudioMs(Math.round(durationSec * 1000)) : '';
+  const NativeImage = Image;
+
+  return (
+    <Pressable
+      testID={`muse-video-card-${artifact.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={artifact.name || t('播放视频')}
+      onPress={() => void handlePress()}
+      style={({ pressed }) => [
+        styles.videoCard,
+        { width: tileWidth, height: tileHeight },
+        mine && styles.videoCardMine,
+        pressed && styles.pressed,
+      ]}
+    >
+      {posterUri && NativeImage ? (
+        <NativeImage source={{ uri: posterUri }} style={styles.tileImage} resizeMode="cover" />
+      ) : (
+        <View style={styles.videoFallbackBg} />
+      )}
+      <View style={styles.videoCenterWrap}>
+        <View style={styles.videoPlayCircle}>
+          {loading || opening ? (
+            <ActivityIndicator size="small" color="#ffffff" />
+          ) : failed ? (
+            <RefreshIcon size={16} color="#ffffff" />
+          ) : (
+            <PlayTriangleIcon size={18} color="#ffffff" />
+          )}
+        </View>
+        {failed && !loading ? (
+          <Text style={styles.videoErrorText}>{t('视频加载失败，点击重试')}</Text>
+        ) : null}
+      </View>
+      {durationBadge ? (
+        <View testID={`muse-video-duration-${artifact.id}`} style={styles.videoDurationPill}>
+          <Text style={styles.videoDurationText}>{durationBadge}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
 export function MuseChatMedia({
   accountId,
   messageId,
@@ -350,8 +494,9 @@ export function MuseChatMedia({
 }) {
   const { styles } = useStyles();
   const images = artifacts.filter(art => art.kind === 'image');
+  const videos = artifacts.filter(art => art.kind === 'video');
   const audios = artifacts.filter(art => art.kind === 'audio');
-  if (!images.length && !audios.length) return null;
+  if (!images.length && !videos.length && !audios.length) return null;
 
   const isMulti = images.length > 1;
   return (
@@ -376,6 +521,14 @@ export function MuseChatMedia({
           </View>
         </View>
       ) : null}
+      {videos.map(art => (
+        <MuseChatVideoTile
+          key={art.id}
+          accountId={accountId}
+          artifact={art}
+          mine={mine}
+        />
+      ))}
       {audios.map(art => (
         <MuseChatAudioRow
           key={art.id}
@@ -555,6 +708,61 @@ const useStyles = themedStyles(({ C, INK }) => ({
   audioMetaMine: {
     color: C.bg,
     opacity: 0.8,
+  },
+  videoCard: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: '#111827',
+    borderWidth: 1,
+    borderColor: C.line,
+    position: 'relative',
+  },
+  videoCardMine: {
+    alignSelf: 'flex-end',
+  },
+  videoFallbackBg: {
+    ...({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as const),
+    backgroundColor: '#1e293b',
+  },
+  videoCenterWrap: {
+    ...({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as const),
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  videoPlayCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(15, 23, 42, 0.66)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.24)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoErrorText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '600',
+    backgroundColor: 'rgba(15, 23, 42, 0.68)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  videoDurationPill: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(0, 0, 0, 0.68)',
+  },
+  videoDurationText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   pressed: {
     opacity: 0.72,

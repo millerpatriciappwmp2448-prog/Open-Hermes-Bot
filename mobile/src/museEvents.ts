@@ -589,6 +589,48 @@ export function parseMuseApiKeyLinkUrl(rawUrl: string): MuseApiKeyLinkSpec | nul
   };
 }
 
+const MUSE_PRESENTATION_KINDS = new Set([
+  'internal_link_action_card',
+  'option',
+  'image_options',
+  'external_link',
+  'text_with_button',
+  'complimentary_subscription',
+  'file',
+  'slides',
+  'letter',
+  'audio',
+  'video',
+  'image',
+  'html',
+  'generic_list',
+  'local_map',
+  'maps_app_navigation_link',
+  'marketplace_map',
+  'shopping_results',
+  'shopping_results_v2',
+  'shopping_cart',
+  'hotel_results',
+  'hotel_results_v2',
+  'experience_options',
+  'idea',
+  'idea_group',
+  'navigation',
+  'voice_options',
+  'avatar_share',
+  'space_proposal',
+  'space_build_completed',
+  'shared_space',
+  'shared_game',
+  'pairing_launcher',
+  'meeting',
+  'phone_call',
+  'payment_handoff',
+  'professional_consent',
+  'peloton_classes',
+  'fallback',
+]);
+
 function collectMusePresentations(
   value: Record<string, any>,
   row: Record<string, any>,
@@ -618,18 +660,11 @@ function collectMusePresentations(
     value.widget,
   ];
   const rowKind = String(row.kind || row.type || '').trim().toLowerCase();
+  const rowData = row.data && typeof row.data === 'object' ? (row.data as Record<string, any>) : null;
   if (
-    rowKind === 'internal_link_action_card' ||
-    rowKind === 'option' ||
-    rowKind === 'image_options' ||
-    rowKind === 'external_link' ||
-    rowKind === 'text_with_button' ||
-    rowKind === 'file' ||
-    rowKind === 'slides' ||
-    rowKind === 'letter' ||
-    rowKind === 'audio' ||
-    rowKind === 'image' ||
-    (row.data && typeof row.data === 'object' && ((row.data as any).images || (row.data as any).action || (row.data as any).options || (row.data as any).file || (row.data as any).deck || (row.data as any).audio))
+    MUSE_PRESENTATION_KINDS.has(rowKind) ||
+    (rowKind === 'json' && String(rowData?.widget_type || '') === 'peloton_classes') ||
+    (rowData && (rowData.images || rowData.videos || rowData.video || rowData.action || rowData.options || rowData.file || rowData.deck || rowData.audio || rowData.html || rowData.items || rowData.products || rowData.ideas || rowData.typed_data || rowData.proposal || rowData.button))
   ) {
     candidates.push(row);
   }
@@ -641,7 +676,10 @@ function collectMusePresentations(
     const w = item as Record<string, any>;
     const kind = String(w.kind || w.type || '').trim();
     const data = nestedObject(w.data || w);
-    const hasPayload = Boolean(kind || data.action || data.options || data.images || data.file || data.deck || data.audio || data.url || data.title);
+    const hasPayload = Boolean(
+      kind || data.action || data.options || data.images || data.videos || data.video || data.file || data.deck || data.audio ||
+      data.html || data.items || data.products || data.ideas || data.typed_data || data.proposal || data.button || data.url || data.title,
+    );
     if (!hasPayload) continue;
     const rawId = String(w.widgetId || w.widget_id || w.presentationId || w.presentation_id || w.id || '').trim();
     const actionUrl = String(nestedObject(data.action).url || data.url || '').trim();
@@ -654,9 +692,10 @@ function collectMusePresentations(
 }
 
 const IMAGE_NAME_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp)$/i;
+const VIDEO_NAME_RE = /\.(mp4|mov|m4v|webm|mkv)$/i;
 const AUDIO_NAME_RE = /\.(mp3|m4a|wav|ogg|flac|aac|opus)$/i;
 const ARTIFACT_NAME_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|md|markdown|json|svg)$/i;
-const ARTIFACT_PART_TYPES = new Set(['image', 'audio', 'voice', 'voice_note', 'podcast', 'media', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
+const ARTIFACT_PART_TYPES = new Set(['image', 'video', 'audio', 'voice', 'voice_note', 'podcast', 'media', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
 const MUSE_LOCAL_MEDIA_RE = /^(?:sandbox:\/\/|\/?(?:workspace|home|tmp|Users)\/|\/(?:fs|media)\/raw\/|\/api\/session\/fileserver-read\?)/i;
 
 function normalizeMuseSandboxPath(raw: string): string {
@@ -666,6 +705,7 @@ function normalizeMuseSandboxPath(raw: string): string {
 function inferArtifactKind(rawType: string, name: string, mimeType?: string): MessageArtifact['kind'] {
   const cleanMime = String(mimeType || '').toLowerCase();
   if (rawType === 'image' || cleanMime.startsWith('image/') || IMAGE_NAME_RE.test(name)) return 'image';
+  if (rawType === 'video' || cleanMime.startsWith('video/') || VIDEO_NAME_RE.test(name)) return 'video';
   if (rawType === 'audio' || rawType === 'voice' || rawType === 'voice_note' || rawType === 'podcast' || cleanMime.startsWith('audio/') || AUDIO_NAME_RE.test(name)) {
     return 'audio';
   }
@@ -759,9 +799,11 @@ export function mergeMessageArtifacts(prev?: MessageArtifact[], incoming?: Messa
       ? `card:${item.widgetId || item.url || item.id}`
       : item.kind === 'option_group'
         ? `opt:${item.widgetId || item.id}`
-        : item.widgetId && item.optionIndex !== undefined
-          ? `widget:${item.widgetId}:${item.optionIndex}`
-          : (item.path || item.url || item.id || item.name)
+        : item.kind === 'rich_card' || item.kind === 'html'
+          ? `${item.kind}:${item.widgetId || item.id}`
+          : item.widgetId && item.optionIndex !== undefined
+            ? `widget:${item.widgetId}:${item.optionIndex}`
+            : (item.path || item.url || item.id || item.name)
     ).toLowerCase();
     const existing = dedup.get(key);
     if (!existing) {
@@ -773,6 +815,12 @@ export function mergeMessageArtifacts(prev?: MessageArtifact[], incoming?: Messa
         path: item.path || existing.path,
         url: item.url || existing.url,
         dataBase64: item.dataBase64 || existing.dataBase64,
+        posterUrl: item.posterUrl || existing.posterUrl,
+        width: item.width ?? existing.width,
+        height: item.height ?? existing.height,
+        htmlContent: item.htmlContent || existing.htmlContent,
+        cardType: item.cardType || existing.cardType,
+        cardData: item.cardData || existing.cardData,
         sizeBytes: item.sizeBytes ?? existing.sizeBytes,
         mimeType: item.mimeType || existing.mimeType,
         durationSec: item.durationSec ?? existing.durationSec,
@@ -795,6 +843,346 @@ export function mergeMessageArtifacts(prev?: MessageArtifact[], incoming?: Messa
     }
   }
   return Array.from(dedup.values());
+}
+
+function formatMinorPrice(amount: unknown, currency = ''): string {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  const code = String(currency || '').trim().toUpperCase();
+  const formatted = Number.isInteger(num) ? String(num) : num.toFixed(2);
+  return code ? `${code} ${formatted}` : formatted;
+}
+
+function normalizeGenericListItem(raw: any): Record<string, any> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const itemData = nestedObject(raw.data);
+  const itemType = String(raw.type || 'generic').trim().toLowerCase();
+  const title = String(raw.title || raw.name || '').trim();
+  const subtitleParts: string[] = [];
+  if (typeof raw.subtitle === 'string' && raw.subtitle.trim()) subtitleParts.push(raw.subtitle.trim());
+  if (typeof raw.tertiary_title === 'string' && raw.tertiary_title.trim()) subtitleParts.push(raw.tertiary_title.trim());
+
+  let actionUrl = String(itemData.url || raw.url || '').trim() || undefined;
+  let sendText = String(itemData.text || '').trim() || undefined;
+  let filePath = normalizeMuseSandboxPath(String(itemData.path || itemData.file_path || raw.path || '').trim()) || undefined;
+  let metaText = '';
+
+  const flight = nestedObject(itemData.flight_data);
+  if (Object.keys(flight).length) {
+    actionUrl = String(flight.flight_link || actionUrl || '').trim() || undefined;
+    sendText = String(flight.response_message || sendText || '').trim() || undefined;
+    metaText = [flight.airline, flight.duration, flight.price].filter(Boolean).join(' · ');
+  }
+  const car = nestedObject(itemData.car_rental_data);
+  if (Object.keys(car).length) {
+    metaText = [car.supplier, car.car, formatMinorPrice(car.total_amount, car.total_currency)].filter(Boolean).join(' · ');
+  }
+  const exp = nestedObject(itemData.experience_data);
+  if (Object.keys(exp).length) {
+    metaText = [exp.rating ? `★ ${exp.rating}` : '', exp.duration, exp.from_price].filter(Boolean).join(' · ');
+  }
+  const appt = nestedObject(itemData.appointment_data);
+  if (Object.keys(appt).length) {
+    metaText = [appt.category, appt.location, appt.rating ? `★ ${appt.rating}` : ''].filter(Boolean).join(' · ');
+  }
+  if (!title && !subtitleParts.length && !metaText) return null;
+  return {
+    title: title || '列表项',
+    type: itemType,
+    subtitle: [subtitleParts.join(' · '), metaText].filter(Boolean).join(' · ') || undefined,
+    imageUrl: String(raw.image_url || raw.imageUrl || exp.images?.[0] || appt.photo_url || '').trim() || undefined,
+    ...(actionUrl ? { url: actionUrl } : {}),
+    ...(sendText ? { sendText } : {}),
+    ...(filePath ? { path: filePath } : {}),
+  };
+}
+
+function parseMuseRichCardPresentation(
+  kind: string,
+  data: Record<string, any>,
+  w: Record<string, any>,
+  widgetId: string,
+  hostMsgId?: string,
+): MessageArtifact | null {
+  const base = (cardType: string, name: string, cardData: Record<string, any>, extra?: Partial<MessageArtifact>): MessageArtifact => ({
+    id: `${cardType}:${widgetId}`,
+    name: name || cardType,
+    kind: 'rich_card',
+    cardType,
+    cardData,
+    widgetId,
+    ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+    ...extra,
+  });
+
+  if (kind === 'generic_list') {
+    const rawItems = Array.isArray(data.items) ? data.items : [];
+    const rawMore = Array.isArray(data.more_items) ? data.more_items : [];
+    const items = [...rawItems, ...rawMore].map(normalizeGenericListItem).filter(Boolean);
+    if (!items.length && !data.title) return null;
+    const providerName = String(data.provider || data.attribution || '').trim() || undefined;
+    return base('generic_list', String(data.title || providerName || '推荐列表').trim(), {
+      items,
+      primaryCount: rawItems.length || items.length,
+      provider: providerName,
+    }, {
+      subtitle: String(data.subtitle || providerName || '').trim() || undefined,
+    });
+  }
+
+  if (kind === 'local_map' || kind === 'maps_app_navigation_link' || kind === 'marketplace_map') {
+    const typed = nestedObject(data.typed_data);
+    const isNav = kind === 'maps_app_navigation_link' || (Number(typed.schema_version) === 2 && typed.kind === 'maps');
+    const htmlStr = typeof data.html === 'string' && data.html.trim() ? data.html.trim() : undefined;
+    if (isNav) {
+      const trip = nestedObject(typed.trip);
+      const navLink = nestedObject(typed.maps_app_navigation_link);
+      const dest = nestedObject(trip.destination);
+      const src = nestedObject(trip.source);
+      const destLabel = String(dest.name || dest.address || dest.label || navLink.title || '目的地').trim();
+      const destCoord = nestedObject(dest.coordinate);
+      const srcCoord = nestedObject(src.coordinate);
+      const lat = Number(destCoord.latitude ?? dest.latitude);
+      const lng = Number(destCoord.longitude ?? dest.longitude);
+      const srcLat = Number(srcCoord.latitude ?? src.latitude);
+      const srcLng = Number(srcCoord.longitude ?? src.longitude);
+      const mapUrl = Number.isFinite(lat) && Number.isFinite(lng)
+        ? `https://maps.apple.com/?daddr=${lat},${lng}${Number.isFinite(srcLat) && Number.isFinite(srcLng) ? `&saddr=${srcLat},${srcLng}` : ''}`
+        : `https://maps.apple.com/?q=${encodeURIComponent(destLabel)}`;
+      return base('maps_navigation', String(navLink.title || destLabel || '路线导航').trim(), {
+        source: String(src.name || src.address || '').trim() || undefined,
+        destination: destLabel,
+        travelModes: Array.isArray(navLink.travel_modes) ? navLink.travel_modes : [],
+        mapUrl,
+      }, {
+        url: mapUrl,
+        ...(htmlStr ? { htmlContent: htmlStr } : {}),
+        subtitle: String(typed.motivation || '').trim() || undefined,
+      });
+    }
+    const elements = Array.isArray(typed.elements) ? typed.elements : [];
+    const places = elements
+      .filter((el: any) => el && typeof el === 'object')
+      .map((el: any) => {
+        const coord = nestedObject(el.coordinate);
+        const lat = Number(coord.latitude ?? el.latitude);
+        const lng = Number(coord.longitude ?? el.longitude);
+        const placeName = String(el.name || el.title || '地点').trim();
+        const mapUrl = Number.isFinite(lat) && Number.isFinite(lng)
+          ? `https://maps.apple.com/?ll=${lat},${lng}&q=${encodeURIComponent(placeName)}`
+          : String(el.url || '').trim() || `https://maps.apple.com/?q=${encodeURIComponent(placeName)}`;
+        return {
+          name: placeName,
+          subtitle: String(el.subtitle || el.description || el.category || '').trim() || undefined,
+          category: String(el.category || '').trim() || undefined,
+          imageUrl: String(el.background_image_url || el.image_url || '').trim() || undefined,
+          url: mapUrl,
+        };
+      });
+    const firstPlaceUrl = places[0]?.url;
+    return base('local_map', String(data.title || places[0]?.name || '地图位置').trim(), {
+      places,
+      motivation: String(typed.motivation || '').trim() || undefined,
+      hasHtml: Boolean(htmlStr),
+    }, {
+      ...(firstPlaceUrl ? { url: firstPlaceUrl } : {}),
+      ...(htmlStr ? { htmlContent: htmlStr } : {}),
+      subtitle: places.length > 0 ? `${places.length} 个地点` : (typeof typed.motivation === 'string' ? typed.motivation : undefined),
+    });
+  }
+
+  if (kind === 'shopping_results' || kind === 'shopping_results_v2' || kind === 'shopping_cart') {
+    const isCart = kind === 'shopping_cart';
+    const rawList = Array.isArray(data.products) ? data.products : Array.isArray(data.items) ? data.items : [];
+    const items = rawList.filter((p: any) => p && typeof p === 'object').map((p: any) => ({
+      title: String(p.name || p.title || '商品').trim(),
+      brand: String(p.brand || p.merchant || p.retailer_name || '').trim() || undefined,
+      price: String(p.line_price || p.unit_price || p.price || p.price_text || '').trim() || undefined,
+      quantity: typeof p.quantity === 'number' ? p.quantity : undefined,
+      selectionSummary: String(p.selection_summary || '').trim() || undefined,
+      imageUrl: String(p.image_url || p.imageUrl || p.thumbnail_url || '').trim() || undefined,
+      url: String(p.url || p.product_url || '').trim() || undefined,
+    }));
+    const retailer = String(data.retailer_name || nestedObject(data.attribution).name || '').trim() || undefined;
+    const title = isCart
+      ? String(retailer ? `${retailer} 购物车` : '购物车').trim()
+      : String(data.title || nestedObject(data.collection).title || '商品推荐').trim();
+    return base(isCart ? 'shopping_cart' : 'shopping_results', title, {
+      items,
+      subtotal: String(data.subtotal || '').trim() || undefined,
+      pickupLocation: String(data.pickup_location_name || '').trim() || undefined,
+      retailer,
+    }, {
+      subtitle: [retailer, data.subtotal ? `小计 ${data.subtotal}` : ''].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+
+  if (kind === 'hotel_results' || kind === 'hotel_results_v2' || kind === 'experience_options') {
+    const isExp = kind === 'experience_options';
+    const rawList = Array.isArray(data.options) ? data.options : Array.isArray(data.hotels) ? data.hotels : Array.isArray(data.results) ? data.results : Array.isArray(data.items) ? data.items : [];
+    const items = rawList.filter((r: any) => r && typeof r === 'object').map((r: any) => ({
+      title: String(r.name || r.title || '选项').trim(),
+      subtitle: [r.location || r.neighborhood || r.address, r.rating ? `★ ${r.rating}` : '', r.duration].filter(Boolean).join(' · ') || undefined,
+      price: String(r.price || r.total_price || r.from_price || r.nightly_rate || '').trim() || undefined,
+      imageUrl: String(r.image_url || r.photo_url || r.thumbnail_url || (Array.isArray(r.images) ? r.images[0] : '') || '').trim() || undefined,
+      url: String(r.url || r.booking_url || '').trim() || undefined,
+    }));
+    const expInfo = nestedObject(data.experience);
+    const title = String(data.title || expInfo.title || (isExp ? '体验项目选项' : '酒店推荐')).trim();
+    return base(isExp ? 'experience_options' : 'hotel_results', title, {
+      items,
+      date: String(data.date || '').trim() || undefined,
+    }, {
+      subtitle: [data.date, items.length ? `${items.length} 个方案` : ''].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+
+  if (kind === 'idea' || kind === 'idea_group') {
+    const rawIdeas = kind === 'idea_group' && Array.isArray(data.ideas) ? data.ideas : [data];
+    const ideas = rawIdeas.filter((row: any) => row && typeof row === 'object').map((row: any) => ({
+      title: String(row.title || '创意方案').trim(),
+      summary: String(row.summary || row.rationale || '').trim() || undefined,
+      categoryLabel: String(row.category_label || '').trim() || undefined,
+      tags: Array.isArray(row.tags) ? row.tags.slice(0, 4).map((x: unknown) => String(x)).filter(Boolean) : [],
+      imageUrl: String(row.preview_image_url || '').trim() || undefined,
+      showDoIt: Boolean(row.show_do_it_button),
+    }));
+    if (!ideas.length) return null;
+    const primary = ideas[0];
+    return base('idea', primary.title, { ideas }, {
+      subtitle: primary.categoryLabel || primary.summary,
+      ...(primary.imageUrl ? { imageUrl: primary.imageUrl } : {}),
+    });
+  }
+
+  if (kind === 'navigation') {
+    const uiControl = nestedObject(data.ui_control);
+    const cta = nestedObject(data.cta);
+    const target = String(uiControl.target || '').trim();
+    const action = String(uiControl.action || '').trim();
+    return base('navigation', String(data.title || '快捷导航').trim(), {
+      summary: String(data.summary || '').trim() || undefined,
+      ctaLabel: String(cta.label || '').trim() || undefined,
+      action,
+      target,
+      params: nestedObject(uiControl.params),
+    }, {
+      subtitle: String(data.summary || '').trim() || undefined,
+    });
+  }
+
+  if (kind === 'avatar_share') {
+    return base('avatar_share', String(data.title || '形象分享').trim(), {
+      buttonText: String(data.button_text || '').trim() || undefined,
+      subtitle: String(data.subtitle || data.fallback_text || '').trim() || undefined,
+      variant: String(data.video_variant || '').trim() || undefined,
+    }, {
+      subtitle: String(data.subtitle || data.fallback_text || '').trim() || undefined,
+    });
+  }
+
+  if (kind === 'space_proposal' || kind === 'space_build_completed' || kind === 'shared_space' || kind === 'shared_game') {
+    const proposal = nestedObject(data.proposal);
+    const previewImg = nestedObject(data.preview_image);
+    const title = String(
+      proposal.name || data.display_name || data.name || data.title || data.game || '共享空间',
+    ).trim();
+    const subtitle = String(
+      proposal.description || data.sender_name || proposal.constructionStatus || proposal.proposalState || '',
+    ).trim() || undefined;
+    const imgUrl = String(
+      proposal.imageUrl || data.image_url || previewImg.preview_card_url || previewImg.thumbnail_url || '',
+    ).trim() || undefined;
+    return base(kind, title, {
+      features: Array.isArray(proposal.features) ? proposal.features : [],
+      state: String(proposal.constructionStatus || proposal.proposalState || '').trim() || undefined,
+      players: Array.isArray(data.players) ? data.players.map((p: any) => String(p?.name || '')).filter(Boolean) : [],
+      senderName: String(data.sender_name || '').trim() || undefined,
+    }, {
+      subtitle,
+      ...(imgUrl ? { imageUrl: imgUrl } : {}),
+    });
+  }
+
+  if (kind === 'pairing_launcher') {
+    const title = String(data.title || data.person_name || data.space_request_name || '协作配对邀请').trim();
+    const url = String(data.invitation_url || '').trim() || undefined;
+    return base('pairing_launcher', title, {
+      body: String(data.body || '').trim() || undefined,
+      buttonLabel: String(data.button_label || '查看邀请').trim(),
+      level: String(data.level || '').trim() || undefined,
+      url,
+    }, {
+      ...(url ? { url } : {}),
+      subtitle: String(data.body || '').trim() || undefined,
+    });
+  }
+
+  if (kind === 'meeting' || kind === 'phone_call') {
+    const isMeeting = kind === 'meeting';
+    const notes = nestedObject(data.notes);
+    const summaryArr = Array.isArray(notes.summary) ? notes.summary.map((x: unknown) => String(x)).filter(Boolean) : [];
+    const insightsArr = Array.isArray(data.insights) ? data.insights.map((x: any) => String(x?.text || '')).filter(Boolean) : [];
+    const statusText = String(data.status || nestedObject(data.phoneCall).status || '').trim() || undefined;
+    return base(kind, isMeeting ? '会议助手记录' : '电话任务记录', {
+      status: statusText,
+      summary: summaryArr,
+      insights: insightsArr.slice(0, 5),
+    }, {
+      subtitle: statusText,
+    });
+  }
+
+  if (kind === 'payment_handoff') {
+    const merchant = nestedObject(data.merchant);
+    const amount = nestedObject(data.amount);
+    const upi = nestedObject(data.upi);
+    const priceLabel = formatMinorPrice(
+      typeof amount.minor === 'number' ? amount.minor / 100 : amount.minor,
+      String(amount.currency || ''),
+    );
+    return base('payment_handoff', String(merchant.display_name || '支付请求').trim(), {
+      amount: priceLabel || undefined,
+      qrLink: String(upi.qr_link || '').trim() || undefined,
+      payee: String(upi.payee_vpa || '').trim() || undefined,
+    }, {
+      ...(typeof upi.qr_link === 'string' && upi.qr_link ? { url: upi.qr_link } : {}),
+      subtitle: priceLabel || undefined,
+    });
+  }
+
+  if (kind === 'professional_consent') {
+    return base('professional_consent', '专业工具授权', {
+      toolFamily: String(data.tool_family || '').trim() || undefined,
+      consentScope: String(data.consent_scope || '').trim() || undefined,
+      status: String(data.status || '').trim() || undefined,
+    }, {
+      subtitle: String(data.consent_scope || data.status || '').trim() || undefined,
+    });
+  }
+
+  if (kind === 'peloton_classes' || (kind === 'json' && String(data.widget_type || '') === 'peloton_classes')) {
+    const classes = (Array.isArray(data.classes) ? data.classes : []).map((c: any) => ({
+      title: String(c?.title || '课程').trim(),
+      subtitle: [c?.instructor_name, c?.duration_minutes ? `${c.duration_minutes} 分钟` : ''].filter(Boolean).join(' · ') || undefined,
+      imageUrl: String(c?.thumbnail_url || '').trim() || undefined,
+    }));
+    return base('peloton_classes', String(data.title || '课程推荐').trim(), { classes }, {
+      subtitle: String(data.subtitle || '').trim() || undefined,
+    });
+  }
+
+  if (kind === 'fallback') {
+    const md = String(data.markdown || w.display_text || '').trim();
+    if (!md) return null;
+    return base('fallback', String(data.originWidgetKind || '富媒体卡片').trim(), {
+      markdown: md,
+    }, {
+      subtitle: md.slice(0, 120),
+    });
+  }
+
+  return null;
 }
 
 export function museEventArtifacts(value: Record<string, any>): MessageArtifact[] {
@@ -861,7 +1249,7 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     const stateObj = nestedObject(w.state);
     const stateData = nestedObject(stateObj.data);
 
-    if (kind === 'internal_link_action_card' || kind === 'external_link' || kind === 'text_with_button') {
+    if (kind === 'internal_link_action_card' || kind === 'external_link' || (kind === 'text_with_button' && data.action)) {
       const action = nestedObject(data.action);
       const rawActionType = String(action.type || (kind === 'external_link' ? 'external_link' : '')).trim();
       const rawUrl = String(action.url || action.page_url || action.pageUrl || data.url || data.href || '').trim();
@@ -901,6 +1289,71 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
           ...(provider ? { provider } : {}),
           ...(imageUrl ? { imageUrl } : {}),
           ...(completed ? { completed } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (kind === 'text_with_button' || kind === 'complimentary_subscription') {
+      const headerObj = nestedObject(data.header);
+      const btnObj = nestedObject(data.button);
+      const secBtns = Array.isArray(data.secondary_buttons) ? data.secondary_buttons : [];
+      const title = String(headerObj.title || data.title || (kind === 'complimentary_subscription' ? '会员权益提示' : '操作提示')).trim();
+      const bodyText = String(data.text || '').trim();
+      if ((bodyText || btnObj.label) && !seenWidgetIds.has(widgetId)) {
+        seenWidgetIds.add(widgetId);
+        found.push({
+          id: `${kind}:${widgetId}`,
+          name: title,
+          subtitle: String(headerObj.subtitle || '').trim() || undefined,
+          kind: 'rich_card',
+          cardType: 'text_with_button',
+          cardData: {
+            text: bodyText,
+            button: btnObj.label ? {
+              label: String(btnObj.label),
+              url: typeof btnObj.url === 'string' && kind !== 'complimentary_subscription' ? btnObj.url : undefined,
+              value: typeof btnObj.value === 'string' ? btnObj.value : undefined,
+              disabled: Boolean(btnObj.disabled),
+              style: String(btnObj.style || 'primary'),
+            } : undefined,
+            secondaryButtons: secBtns.filter((b: any) => b && b.label).map((b: any) => ({
+              label: String(b.label),
+              url: typeof b.url === 'string' ? b.url : undefined,
+              value: typeof b.value === 'string' ? b.value : undefined,
+              disabled: Boolean(b.disabled),
+            })),
+          },
+          widgetId,
+          ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (kind === 'voice_options') {
+      const rawVoices = Array.isArray(data.options) ? data.options : [];
+      const options = rawVoices
+        .filter((v: any) => v && typeof v === 'object' && (v.label || v.name || v.voice_id))
+        .map((v: any) => {
+          const nameLabel = String(v.label || v.name || v.voice_id).trim();
+          const voiceId = String(v.voice_id || v.voiceId || '').trim();
+          return {
+            label: nameLabel,
+            value: voiceId ? `我想切换语音音色为 ${nameLabel} (voice_id: ${voiceId})` : nameLabel,
+            ...(voiceId && voiceId !== nameLabel ? { description: voiceId } : {}),
+          };
+        });
+      if (options.length && !seenWidgetIds.has(widgetId)) {
+        seenWidgetIds.add(widgetId);
+        found.push({
+          id: `voice-options:${widgetId}`,
+          name: String(data.title || '选择语音音色').trim(),
+          kind: 'option_group',
+          widgetId,
+          ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+          options,
+          buttonStyle: 'dotted_lines',
         });
       }
       continue;
@@ -988,20 +1441,87 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
 
     if (kind === 'letter') {
       const title = String(data.title || data.label || w.display_text || '简报').trim();
-      const preview = String(data.body_preview || data.bodyPreview || data.subtitle || '').trim() || undefined;
+      const rawPreview = data.body_preview ?? data.bodyPreview;
+      const previewObj = nestedObject(rawPreview);
+      const previewObjData = nestedObject(previewObj.data);
+      const previewImgPath = normalizeMuseSandboxPath(String(previewObjData.path || previewObj.path || '').trim());
+      const preview = typeof rawPreview === 'string'
+        ? rawPreview.trim() || undefined
+        : (typeof data.subtitle === 'string' && data.subtitle.trim()) || (typeof data.byline === 'string' && data.byline.trim()) || undefined;
       const contentObj = nestedObject(data.content);
       const contentData = nestedObject(contentObj.data);
       const path = normalizeMuseSandboxPath(String(contentData.path || data.path || '').trim());
-      if ((title || path || preview) && !seenWidgetIds.has(widgetId)) {
+      if ((title || path || preview || previewImgPath) && !seenWidgetIds.has(widgetId)) {
         seenWidgetIds.add(widgetId);
         found.push({
           id: `letter:${widgetId}`,
-          name: title,
+          name: `${typeof data.emoji === 'string' && data.emoji.trim() ? `${data.emoji.trim()} ` : ''}${title}`,
           ...(path ? { path } : {}),
           ...(preview ? { subtitle: preview } : {}),
+          ...(previewImgPath ? { posterUrl: previewImgPath } : {}),
           kind: 'artifact',
           widgetId,
           ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (kind === 'html') {
+      const htmlStr = String(data.html || '').trim();
+      if (htmlStr && !seenWidgetIds.has(widgetId)) {
+        seenWidgetIds.add(widgetId);
+        found.push({
+          id: `html:${widgetId}`,
+          name: String(data.name || data.title || '交互页面').trim(),
+          subtitle: String(data.fallback_text || data.fallbackText || '').trim() || undefined,
+          kind: 'html',
+          mimeType: 'text/html',
+          htmlContent: htmlStr,
+          widgetId,
+          ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (kind === 'video') {
+      const vids = Array.isArray(data.videos) ? data.videos : (data.video ? [data.video] : [data]);
+      if (!seenWidgetIds.has(widgetId)) {
+        seenWidgetIds.add(widgetId);
+        vids.forEach((vid: any, vidIdx: number) => {
+          if (!vid || typeof vid !== 'object' || vid.missing) return;
+          const variants = nestedObject(vid.variants);
+          const rawVidPath = String(vid.path || vid.filePath || vid.file_path || '').trim();
+          const rawVidUrl = String(variants.original || vid.url || vid.video_url || vid.videoUrl || '').trim();
+          const path = normalizeMuseSandboxPath(rawVidPath) || (MUSE_LOCAL_MEDIA_RE.test(rawVidUrl) ? normalizeMuseSandboxPath(rawVidUrl) : '');
+          const url = rawVidUrl && !path ? rawVidUrl : '';
+          if (!path && !url) return;
+          const label = String(vid.label || vid.title || vid.name || (path || url).split('?')[0].split('/').pop() || `video-${vidIdx + 1}.mp4`).trim();
+          const durationMs = Number(vid.duration_ms ?? vid.durationMs);
+          const durationSec = Number.isFinite(durationMs) && durationMs > 0
+            ? durationMs / 1000
+            : parseDurationSeconds(vid, data);
+          const width = Number(vid.width);
+          const height = Number(vid.height);
+          const sizeBytes = Number(vid.byte_len ?? vid.byteLen ?? vid.size_bytes ?? vid.size);
+          const mimeType = String(vid.mime || vid.mime_type || vid.mimeType || '').trim() || 'video/mp4';
+          const posterRaw = String(vid.poster || vid.thumbnail || vid.thumbnail_url || vid.thumbnailUrl || '').trim();
+          found.push({
+            id: `video:${widgetId}:${vidIdx}`,
+            name: label,
+            ...(path ? { path } : {}),
+            ...(url ? { url } : {}),
+            kind: 'video',
+            mimeType,
+            ...(Number.isFinite(sizeBytes) && sizeBytes > 0 ? { sizeBytes } : {}),
+            ...(durationSec !== undefined ? { durationSec } : {}),
+            ...(Number.isFinite(width) && width > 0 ? { width } : {}),
+            ...(Number.isFinite(height) && height > 0 ? { height } : {}),
+            ...(posterRaw ? { posterUrl: posterRaw } : {}),
+            widgetId,
+            ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+          });
         });
       }
       continue;
@@ -1042,8 +1562,9 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         seenWidgetIds.add(widgetId);
         imgs.forEach((img: any, imgIdx: number) => {
           if (!img || typeof img !== 'object' || img.missing) return;
+          const variants = nestedObject(img.variants);
           const rawImgPath = String(img.path || img.filePath || img.file_path || '').trim();
-          const rawImgUrl = String(img.url || img.image_url || img.imageUrl || '').trim();
+          const rawImgUrl = String(variants.original || img.url || img.image_url || img.imageUrl || '').trim();
           const path = normalizeMuseSandboxPath(rawImgPath) || (MUSE_LOCAL_MEDIA_RE.test(rawImgUrl) ? normalizeMuseSandboxPath(rawImgUrl) : '');
           const url = rawImgUrl && !path ? rawImgUrl : '';
           if (!path && !url) return;
@@ -1058,6 +1579,15 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
             ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
           });
         });
+      }
+      continue;
+    }
+
+    const richCard = parseMuseRichCardPresentation(kind, data, w, widgetId, hostMsgId);
+    if (richCard) {
+      if (!seenWidgetIds.has(widgetId)) {
+        seenWidgetIds.add(widgetId);
+        found.push(richCard);
       }
       continue;
     }
@@ -1150,7 +1680,8 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         const src = mm[3].trim();
         const cleanSrc = src.split('?')[0];
         const isAudio = AUDIO_NAME_RE.test(cleanSrc);
-        if (!isBang && !isAudio) {
+        const isVideo = VIDEO_NAME_RE.test(cleanSrc);
+        if (!isBang && !isAudio && !isVideo) {
           const apiKeySpec = parseMuseApiKeyLinkUrl(src);
           if (apiKeySpec && !existingActionUrls.has(apiKeySpec.url)) {
             existingActionUrls.add(apiKeySpec.url);
@@ -1168,13 +1699,13 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
           continue;
         }
         const isMuseLocal = MUSE_LOCAL_MEDIA_RE.test(src);
-        if (!isAudio && !(isBang && isMuseLocal)) continue;
-        const name = label || cleanSrc.split('/').pop() || (isAudio ? '语音消息' : 'image.png');
+        if (!isAudio && !isVideo && !(isBang && isMuseLocal)) continue;
+        const name = label || cleanSrc.split('/').pop() || (isVideo ? 'video.mp4' : isAudio ? '语音消息' : 'image.png');
         found.push({
           id: `md:${src}:${found.length}`,
           name,
           ...(isMuseLocal || !/^https?:\/\//i.test(src) ? { path: src } : { url: src }),
-          kind: isAudio ? 'audio' : inferArtifactKind('image', name),
+          kind: isVideo ? 'video' : isAudio ? 'audio' : inferArtifactKind('image', name),
         });
       }
     }
@@ -1292,6 +1823,9 @@ export type MuseApprovalPrompt = {
   accountId: string;
   approvalId: string;
   sessionId?: string;
+  threadId?: string;
+  sessionScopeId?: string;
+  scopeType?: string;
   title: string;
   summary?: string;
   approvalType?: string;
@@ -1410,6 +1944,7 @@ function collectApprovalDetailRows(
   netPayload: Record<string, any>,
   connPayload: Record<string, any>,
   host?: string,
+  itemFallback?: Record<string, any>,
 ): Array<{ label: string; value: string }> {
   const rows: Array<{ label: string; value: string }> = [];
   const rawPresRows = Array.isArray(serverPres.detailRows || serverPres.detail_rows) ? (serverPres.detailRows || serverPres.detail_rows) : [];
@@ -1441,12 +1976,12 @@ function collectApprovalDetailRows(
   }
   if (!rows.length) {
     if (host) rows.push({ label: '目标域名', value: host });
-    const method = String(netPayload.method || '').trim().toUpperCase();
-    const path = String(netPayload.path || '').trim();
+    const method = String(netPayload.method || itemFallback?.method || '').trim().toUpperCase();
+    const path = String(netPayload.path || itemFallback?.path || '').trim();
     if (method || path) rows.push({ label: '请求路径', value: `${method} ${path}`.trim() });
-    const actionName = String(connPayload.action || display.action_label || '').trim();
+    const actionName = String(connPayload.action || display.action_label || itemFallback?.action_label || '').trim();
     if (actionName) rows.push({ label: '执行操作', value: actionName });
-    const preview = String(netPayload.payload_preview || connPayload.payload_preview || '').trim();
+    const preview = String(netPayload.payload_preview || connPayload.payload_preview || itemFallback?.payload_preview || '').trim();
     if (preview) rows.push({ label: '请求预览', value: preview.slice(0, 500) });
   }
   const seen = new Set<string>();
@@ -1478,8 +2013,11 @@ export function parseMuseApprovalObject(item: Record<string, any>, accountId: st
   const host = String(
     netPayload.host || connPayload.host || item.host || item.domain || permQ.subject || '',
   ).trim() || undefined;
+  const threadId = String(scopeObj.thread_id || item.thread_id || '').trim() || undefined;
+  const sessionScopeId = String(scopeObj.session_scope_id || item.session_scope_id || '').trim() || undefined;
+  const scopeType = String(scopeObj.scope_type || item.scope_type || '').trim() || undefined;
   const sessionId = String(
-    scopeObj.session_scope_id || scopeObj.thread_id || item.session_id || item.sessionId || '',
+    threadId || item.session_id || item.sessionId || sessionScopeId || '',
   ).trim() || undefined;
   const title = String(
     permQ.text
@@ -1505,12 +2043,16 @@ export function parseMuseApprovalObject(item: Record<string, any>, accountId: st
     || display.richExplanation
     || display.action_description
     || display.reason
+    || item.short_explanation
+    || item.purpose_summary
+    || item.rich_explanation
+    || item.action_description
     || item.reason
     || item.summary
     || item.description
     || '',
   ).trim() || undefined;
-  const detailRows = collectApprovalDetailRows(serverPres, display, netPayload, connPayload, host);
+  const detailRows = collectApprovalDetailRows(serverPres, display, netPayload, connPayload, host, item);
 
   const parsedItems = parseApprovalDecisionItems(item.decision_options);
   const decisionOptions = parsedItems.length
@@ -1555,6 +2097,9 @@ export function parseMuseApprovalObject(item: Record<string, any>, accountId: st
     accountId: cleanAccountId,
     approvalId,
     ...(sessionId ? { sessionId } : {}),
+    ...(threadId ? { threadId } : {}),
+    ...(sessionScopeId ? { sessionScopeId } : {}),
+    ...(scopeType ? { scopeType } : {}),
     title,
     ...(detailSummary ? { summary: detailSummary, reason: detailSummary, detailSummary } : {}),
     ...(approvalType ? { approvalType } : {}),
@@ -1758,6 +2303,57 @@ export function museEventInteractivePrompts(
   }
 
   return out;
+}
+
+export function matchMusePromptsForThread(
+  prompts: MuseInteractivePrompt[],
+  opts: {
+    sessionId?: string;
+    isPrimaryThread?: boolean;
+    otherSessionIds?: Iterable<string>;
+  },
+): { matched: MuseInteractivePrompt[]; otherSessionApprovals: MuseApprovalPrompt[] } {
+  const cleanSid = String(opts.sessionId || '').trim();
+  const otherSet = new Set(
+    Array.from(opts.otherSessionIds || [])
+      .map(s => String(s || '').trim())
+      .filter(s => s.length > 0 && s !== cleanSid && s !== 'muse:auto'),
+  );
+  const matched: MuseInteractivePrompt[] = [];
+  const otherSessionApprovals: MuseApprovalPrompt[] = [];
+
+  for (const item of prompts) {
+    if (!item) continue;
+    if (item.kind !== 'approval') {
+      if (!item.sessionId || !cleanSid || cleanSid === 'muse:auto' || item.sessionId === cleanSid) {
+        matched.push(item);
+      }
+      continue;
+    }
+
+    const tid = (item.threadId || '').trim();
+    const scopeSid = (item.sessionScopeId || '').trim();
+    const fallbackSid = (item.sessionId || '').trim();
+
+    const matchesCurrent =
+      !cleanSid ||
+      cleanSid === 'muse:auto' ||
+      (tid.length > 0 && tid === cleanSid) ||
+      (!tid && scopeSid.length > 0 && scopeSid === cleanSid) ||
+      (!tid && !scopeSid && (!fallbackSid || fallbackSid === cleanSid)) ||
+      (Boolean(opts.isPrimaryThread) &&
+        (!tid || !otherSet.has(tid)) &&
+        (!scopeSid || !otherSet.has(scopeSid)) &&
+        (!fallbackSid || !otherSet.has(fallbackSid)));
+
+    if (matchesCurrent) {
+      matched.push(item);
+    } else {
+      otherSessionApprovals.push(item);
+    }
+  }
+
+  return { matched, otherSessionApprovals };
 }
 
 export type MuseBrowserTaskSummary = {

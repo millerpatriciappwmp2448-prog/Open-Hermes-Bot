@@ -59,7 +59,7 @@ export type NativeAccountSnapshot = {
     avatarShape?: BloubShape;
     avatarStyle?: 'bloub' | 'brand' | 'muse-live';
   }>;
-  sessions?: Array<{ id: string; title?: string; displayName?: string; preview?: string; section?: string; isPrimary?: boolean; isThread?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' }>;
+  sessions?: Array<{ id: string; title?: string; displayName?: string; preview?: string; section?: string; isPrimary?: boolean; isThread?: boolean; pinned?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' }>;
   quota?: NativeQuota | Record<string, any>;
 };
 
@@ -157,6 +157,7 @@ export function preserveMuseSessionPresentation(
       section: saved.section,
       isPrimary: session.isPrimary ?? saved.isPrimary,
       isThread: session.isThread ?? saved.isThread,
+      pinned: session.pinned ?? saved.pinned,
       avatarColor: saved.avatarColor,
       avatarShape: saved.avatarShape,
       ...(saved.avatarStyle ? { avatarStyle: saved.avatarStyle } : {}),
@@ -496,7 +497,8 @@ async function cacheMuseSessions(accountId: string, discovered: NonNullable<Nati
     row.isPrimary === true || row.isThread === false;
   const sessions = [
     ...merged.filter(isMainSession),
-    ...merged.filter(row => !isMainSession(row)),
+    ...merged.filter(row => !isMainSession(row) && row.pinned === true),
+    ...merged.filter(row => !isMainSession(row) && row.pinned !== true),
   ];
   const next = { ...saved, sessions };
   await SecureStore.setItemAsync(MUSE_ACCOUNTS_KEY, JSON.stringify([...accounts.filter(row => row.accountId !== accountId), next]));
@@ -611,7 +613,7 @@ export async function attachMuseBindingSession(bindingId: string, sessionId: str
   });
 }
 
-export function nativeAccountTargets(provider: NativeProvider, account: NativeAccountSnapshot): Array<{ id: string; name: string; sessionId: string; description?: string; isPrimary?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' }> {
+export function nativeAccountTargets(provider: NativeProvider, account: NativeAccountSnapshot): Array<{ id: string; name: string; sessionId: string; description?: string; isPrimary?: boolean; pinned?: boolean; avatarColor?: string; avatarShape?: BloubShape; avatarStyle?: 'bloub' | 'brand' | 'muse-live' }> {
   if (provider === 'cue') {
     const raw = (account.agents || []).flatMap(row => row.id && row.sessionId ? [{
       id: row.id,
@@ -640,6 +642,7 @@ export function nativeAccountTargets(provider: NativeProvider, account: NativeAc
     sessionId: row.id,
     isPrimary: row.isPrimary,
     isThread: row.isThread,
+    pinned: row.pinned,
     avatarColor: row.avatarColor,
     avatarShape: row.avatarShape,
     avatarStyle: row.avatarStyle,
@@ -658,13 +661,15 @@ export function nativeAccountTargets(provider: NativeProvider, account: NativeAc
     name: item.name,
     sessionId: item.sessionId,
     isPrimary: item.isPrimary === true || idx === primaryIdx,
+    ...(item.pinned ? { pinned: true } : {}),
     avatarColor: item.avatarColor,
     avatarShape: item.avatarShape,
     avatarStyle: item.avatarStyle,
   }));
   return [
     ...normalized.filter(item => item.isPrimary),
-    ...normalized.filter(item => !item.isPrimary),
+    ...normalized.filter(item => !item.isPrimary && item.pinned),
+    ...normalized.filter(item => !item.isPrimary && !item.pinned),
   ];
 }
 

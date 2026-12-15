@@ -231,7 +231,17 @@ export async function loadMuseThreadHistory(
     if (!content && !artifacts.length) continue;
     const msgId = museEventMessageId(event);
     const createdAt = museEventTimestampMs(event);
-    const mediaOnly = !content && artifacts.length > 0 && artifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card' || a.kind === 'option_group' || a.kind === 'artifact' || a.kind === 'file');
+    const mediaOnly = !content && artifacts.length > 0 && artifacts.every(a => (
+      a.kind === 'image' ||
+      a.kind === 'video' ||
+      a.kind === 'audio' ||
+      a.kind === 'html' ||
+      a.kind === 'rich_card' ||
+      a.kind === 'action_card' ||
+      a.kind === 'option_group' ||
+      a.kind === 'artifact' ||
+      a.kind === 'file'
+    ));
     const textVal = content || (mediaOnly ? '' : artifacts.map(a => a.name).join(', '));
     const dedupKey = msgId ? `${isUser ? 'user' : 'assistant'}:${msgId}` : '';
     const existingIdx = dedupKey ? historyIdxByMsgId.get(dedupKey) : undefined;

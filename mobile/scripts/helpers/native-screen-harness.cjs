@@ -101,7 +101,7 @@ const native = {
   },
   Alert: { alert(...args) { alerts.push(args); } },
   Share: { share: async () => ({ action: 'dismissedAction' }) },
-  Linking: { openSettings: async () => { settingsOpened++; } },
+  Linking: { openSettings: async () => { settingsOpened++; }, openURL: async () => true, canOpenURL: async () => true },
   PanResponder: { create: () => ({ panHandlers: {} }) },
   Easing: { quad: (x) => x * x, in: (fn) => fn, out: (fn) => fn },
   Animated: {
@@ -210,6 +210,7 @@ const modules = {
   'expo-notifications': notificationNative,
   'expo-speech': speechNative,
   'expo-speech-recognition': { ExpoSpeechRecognitionModule: dictationNative },
+  'react-native-webview': { __esModule: true, default: 'WebView', WebView: 'WebView' },
 };
 let store;
 const originalLoad = Module._load;
@@ -237,6 +238,6 @@ module.exports = {
   },
   createNodeMock: () => ({
     measureInWindow: (callback) => callback(20, 300, 350, 44),
-    scrollToEnd() {}, blur() {}, focus() {},
+    scrollToEnd() {}, scrollTo() {}, blur() {}, focus() {},
   }),
 };

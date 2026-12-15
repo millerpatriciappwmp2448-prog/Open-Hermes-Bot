@@ -3,6 +3,7 @@ import { Image, Linking, Pressable, ScrollView, Text, TextInput, View } from 're
 import * as Haptics from 'expo-haptics';
 import { t, useTranslation } from '../i18n';
 import type { Message } from '../data';
+import { searchThreadMessages } from '../chatSearch';
 import { themedStyles } from '../theme';
 import { Sheet } from './Sheet';
 import { CloseIcon, ExportIcon, FileIcon, PhotoIcon, SearchIcon } from './Icons';
@@ -31,6 +32,7 @@ export function ChatMediaSearchSheet({
   messages,
   initialTab = 'search',
   onPreviewImage,
+  onSelectMessage,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -38,6 +40,7 @@ export function ChatMediaSearchSheet({
   messages: Message[];
   initialTab?: 'search' | 'media';
   onPreviewImage?: (url: string, title: string) => void;
+  onSelectMessage?: (messageId: string) => void;
 }) {
   useTranslation();
   const { styles, C, INK, scheme } = useStyles();
@@ -47,9 +50,22 @@ export function ChatMediaSearchSheet({
   const needle = query.trim().toLowerCase();
 
   const searchMatches = useMemo(() => {
-    const clean = messages.filter(m => !m.notice && m.text.trim());
-    if (!needle) return clean.slice(-20).reverse();
-    return clean.filter(m => m.text.toLowerCase().includes(needle)).reverse().slice(0, 60);
+    const clean = messages.filter(m => !m.notice && (m.text.trim() || m.attachment?.name || (m.artifacts && m.artifacts.length > 0)));
+    if (!needle) {
+      return clean.slice(-20).reverse().map(m => ({
+        message: m,
+        preview: m.text.trim() || m.attachment?.name || m.artifacts?.[0]?.name || '',
+      }));
+    }
+    const byId = new Map(clean.map(m => [m.id, m]));
+    return searchThreadMessages(messages, needle)
+      .reverse()
+      .slice(0, 60)
+      .map(hit => {
+        const message = byId.get(hit.messageId);
+        return message ? { message, preview: hit.preview } : null;
+      })
+      .filter((row): row is { message: Message; preview: string } => Boolean(row));
   }, [messages, needle]);
 
   const mediaSummary = useMemo(() => {
@@ -160,8 +176,17 @@ export function ChatMediaSearchSheet({
               {searchMatches.length === 0 ? (
                 <Text style={styles.empty}>{t('没有找到匹配的消息。')}</Text>
               ) : (
-                searchMatches.map(item => (
-                  <View key={item.id} style={styles.resultRow}>
+                searchMatches.map(({ message: item, preview }) => (
+                  <Pressable
+                    key={item.id}
+                    disabled={!onSelectMessage}
+                    onPress={() => {
+                      if (!onSelectMessage) return;
+                      onClose();
+                      onSelectMessage(item.id);
+                    }}
+                    style={({ pressed }) => [styles.resultRow, onSelectMessage && pressed && styles.pressed]}
+                  >
                     <View style={styles.resultTop}>
                       <Text style={styles.resultAuthor}>
                         {item.from === 'user' ? t('你') : threadName}
@@ -169,9 +194,9 @@ export function ChatMediaSearchSheet({
                       <Text style={styles.resultTime}>{formatDateBadge(item.createdAt)}</Text>
                     </View>
                     <Text style={styles.resultText} numberOfLines={3}>
-                      {item.text.trim()}
+                      {preview}
                     </Text>
-                  </View>
+                  </Pressable>
                 ))
               )}
             </ScrollView>

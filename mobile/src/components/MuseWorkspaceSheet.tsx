@@ -43,6 +43,7 @@ import {
   listMuseTaskRuns,
   listMuseWorkspaceFiles,
   pauseMuseSchedule,
+  pinMuseSession,
   readAttachmentBase64,
   readMuseWorkspaceFile,
   reconnectMuseConnector,
@@ -99,6 +100,7 @@ import {
   MoreIcon,
   PhoneIcon,
   PhotoIcon,
+  PinIcon,
   PlusIcon,
   RefreshIcon,
   SearchIcon,
@@ -106,6 +108,7 @@ import {
   SparklesIcon,
 } from './Icons';
 import { refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { MuseGoalsPanel } from './MuseGoalsPanel';
 import { MusePersonaPanel } from './MusePersonaPanel';
 import {
   getMuseApprovalPolicy,
@@ -122,7 +125,7 @@ import {
   WorkspaceStatusBadge,
 } from './workspace';
 
-export type MuseWorkspaceTab = 'artifacts' | 'files' | 'ideas' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more';
+export type MuseWorkspaceTab = 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more';
 
 export type MusePreviewFileInput = {
   path?: string;
@@ -179,6 +182,7 @@ const TAB_ACCENTS: Record<MuseWorkspaceTab, string> = {
   files: ACCENTS.blue,
   sessions: ACCENTS.emerald,
   ideas: '#d97706',
+  goals: '#16a34a',
   feed: ACCENTS.violet,
   tasks: ACCENTS.orange,
   permissions: ACCENTS.teal,
@@ -260,9 +264,10 @@ export function MuseWorkspaceSheet({
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState('');
 
-  const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; description?: string }>>([]);
+  const [targets, setTargets] = useState<Array<{ id: string; name: string; sessionId: string; isPrimary?: boolean; pinned?: boolean; description?: string }>>([]);
   const [targetsBusy, setTargetsBusy] = useState(false);
   const [sessionsError, setSessionsError] = useState('');
+  const [goalsRefreshNonce, setGoalsRefreshNonce] = useState(0);
 
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [taskRuns, setTaskRuns] = useState<BridgeSession[]>([]);
@@ -406,7 +411,8 @@ export function MuseWorkspaceSheet({
   const orderedTargets = useMemo(
     () => [
       ...targets.filter(item => item.isPrimary),
-      ...targets.filter(item => !item.isPrimary),
+      ...targets.filter(item => !item.isPrimary && item.pinned),
+      ...targets.filter(item => !item.isPrimary && !item.pinned),
     ],
     [targets],
   );
@@ -1153,6 +1159,7 @@ export function MuseWorkspaceSheet({
                 if (tab === 'artifacts') void loadArtifacts();
                 if (tab === 'files') void loadFilesDir(dirPath);
                 if (tab === 'ideas') void loadIdeas();
+                if (tab === 'goals') setGoalsRefreshNonce(n => n + 1);
                 if (tab === 'feed') void loadFeed();
                 if (tab === 'permissions') void loadPermissions();
                 if (tab === 'sessions') void loadSessions(true);
@@ -1236,6 +1243,7 @@ export function MuseWorkspaceSheet({
             { id: 'files', icon: FolderIcon, label: t('文件'), accent: TAB_ACCENTS.files },
             { id: 'sessions', icon: ChatBubbleIcon, label: t('分会话'), accent: TAB_ACCENTS.sessions, count: targets.length || undefined },
             { id: 'ideas', icon: LightbulbIcon, label: t('点子'), accent: TAB_ACCENTS.ideas, count: ideas.length || undefined },
+            { id: 'goals', icon: PinIcon, label: t('目标'), accent: TAB_ACCENTS.goals },
             { id: 'feed', icon: SparklesIcon, label: t('动态'), accent: TAB_ACCENTS.feed, count: feedItems.length || undefined },
             { id: 'tasks', icon: ClockIcon, label: t('定时'), accent: TAB_ACCENTS.tasks, count: schedules.length || undefined },
             {
@@ -2457,6 +2465,10 @@ export function MuseWorkspaceSheet({
                                 <View testID={`muse-session-primary-${target.id}`} style={styles.primarySessionBadge}>
                                   <Text style={styles.primarySessionBadgeText}>{t('主')}</Text>
                                 </View>
+                              ) : target.pinned ? (
+                                <View testID={`muse-session-pinned-${target.id}`} style={styles.pinnedSessionBadge}>
+                                  <Text style={styles.pinnedSessionBadgeText}>{t('已置顶')}</Text>
+                                </View>
                               ) : null}
                             </View>
                             {target.description ? (
@@ -2470,6 +2482,28 @@ export function MuseWorkspaceSheet({
                             </View>
                           ) : null}
                         </Pressable>
+                        {!target.isPrimary && resolvedSid && resolvedSid !== 'muse:auto' ? (
+                          <Pressable
+                            testID={`muse-session-pin-${target.id}`}
+                            disabled={targetsBusy}
+                            onPress={() => {
+                              const nextPinned = !target.pinned;
+                              setTargetsBusy(true);
+                              setSessionsError('');
+                              setTargets(curr => curr.map(item => (item.id === target.id ? { ...item, pinned: nextPinned } : item)));
+                              void pinMuseSession(accountId, resolvedSid, nextPinned)
+                                .then(() => loadSessions(true))
+                                .catch(err => {
+                                  setTargets(curr => curr.map(item => (item.id === target.id ? { ...item, pinned: !nextPinned } : item)));
+                                  setSessionsError(err instanceof Error ? err.message : t('置顶分会话失败。'));
+                                })
+                                .finally(() => setTargetsBusy(false));
+                            }}
+                            style={({ pressed }) => [styles.tinyBtn, target.pinned && styles.tinyBtnOn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{target.pinned ? t('取消置顶') : t('置顶')}</Text>
+                          </Pressable>
+                        ) : null}
                         {resolvedSid && resolvedSid !== 'muse:auto' ? (
                           <Pressable
                             disabled={targetsBusy}
@@ -2514,6 +2548,17 @@ export function MuseWorkspaceSheet({
                   })
                 )}
               </>
+            ) : null}
+
+            {tab === 'goals' ? (
+              <MuseGoalsPanel
+                accountId={accountId}
+                refreshNonce={goalsRefreshNonce}
+                onSendPrompt={promptText => {
+                  onSendPrompt(promptText);
+                  onClose();
+                }}
+              />
             ) : null}
 
             {tab === 'tasks' ? (
@@ -3750,6 +3795,13 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     backgroundColor: '#2563eb1e',
   },
   primarySessionBadgeText: { color: '#2563eb', fontSize: 10, fontWeight: '700' },
+  pinnedSessionBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 99,
+    backgroundColor: '#16a34a1a',
+  },
+  pinnedSessionBadgeText: { color: '#16a34a', fontSize: 10, fontWeight: '700' },
   searchBarRow: {
     flexDirection: 'row',
     alignItems: 'center',

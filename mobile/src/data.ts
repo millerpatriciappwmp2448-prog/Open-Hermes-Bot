@@ -50,11 +50,17 @@ export type MessageArtifact = {
   id: string;
   name: string;
   path?: string;
-  kind: 'image' | 'audio' | 'file' | 'artifact' | 'widget' | 'action_card' | 'option_group';
+  kind: 'image' | 'video' | 'audio' | 'file' | 'artifact' | 'html' | 'rich_card' | 'widget' | 'action_card' | 'option_group';
   mimeType?: string;
   sizeBytes?: number;
   url?: string;
   dataBase64?: string;
+  posterUrl?: string;
+  width?: number;
+  height?: number;
+  htmlContent?: string;
+  cardType?: string;
+  cardData?: Record<string, any>;
   durationSec?: number;
   isVoiceNote?: boolean;
   widgetId?: string;
