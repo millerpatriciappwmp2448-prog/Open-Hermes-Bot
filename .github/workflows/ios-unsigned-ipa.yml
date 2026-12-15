@@ -19,13 +19,11 @@ concurrency:
 jobs:
   build-ios:
     name: Build TrollStore IPA
-    # Expo SDK 58's native Swift package requires the Xcode 26.4 toolchain;
-    # this Intel pool previously completed the same ARM64 device build.
-    runs-on: macos-26-intel
-    timeout-minutes: 60
+    # Apple Silicon macos-26 compiles React Native from source much faster and avoids macos-26-intel OOM/lost-communication hangs.
+    runs-on: macos-26
+    timeout-minutes: 90
     env:
       CI: '1'
-      DEVELOPER_DIR: /Applications/Xcode_26.4.app/Contents/Developer
     defaults:
       run:
         working-directory: mobile
@@ -55,7 +53,19 @@ jobs:
           done
 
       - name: Check Xcode
-        run: xcodebuild -version
+        run: |
+          selected_dev_dir=""
+          for candidate in /Applications/Xcode_26.4*.app/Contents/Developer /Applications/Xcode_26*.app/Contents/Developer /Applications/Xcode.app/Contents/Developer; do
+            if [ -d "$candidate" ]; then
+              selected_dev_dir="$candidate"
+              break
+            fi
+          done
+          if [ -n "$selected_dev_dir" ]; then
+            echo "DEVELOPER_DIR=$selected_dev_dir" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="$selected_dev_dir"
+          fi
+          xcodebuild -version
 
       - name: Generate the iOS project
         run: npx expo prebuild --platform ios --clean --no-install

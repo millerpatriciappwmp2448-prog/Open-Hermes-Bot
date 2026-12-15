@@ -9,6 +9,7 @@ scheme="$(basename "$project" .xcodeproj)"
 workspace="ios/$scheme.xcworkspace"
 test -d "$workspace"
 
+set +e
 xcodebuild \
   -workspace "$workspace" \
   -scheme "$scheme" \
@@ -23,6 +24,14 @@ xcodebuild \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY='' \
   build 2>&1 | tee artifacts/xcodebuild.log
+xcode_status="${PIPESTATUS[0]}"
+set -e
+if [ "$xcode_status" -ne 0 ]; then
+  grep -E '(^| )error:|BUILD FAILED' artifacts/xcodebuild.log | head -n 25 | while IFS= read -r err_line; do
+    echo "::error::$err_line"
+  done
+  exit "$xcode_status"
+fi
 
 app="ios/build/Build/Products/Release-iphoneos/$scheme.app"
 test -d "$app"
