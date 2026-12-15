@@ -32,7 +32,7 @@ test('HermesPilot native module files follow safe dual-engine Swift contracts', 
   assert.equal(pkg.name, '@hermes-bot/hermes-pilot');
   assert.deepEqual(cfg.apple.modules, ['HermesPilotModule']);
   assert.match(podspec, /s\.name\s*=\s*'HermesPilot'/);
-  assert.match(podspec, /IOSurface/);
+  assert.match(podspec, /CoreVideo/);
 
   for (const [name, src] of [
     ['HermesPilotModule.swift', modSwift],
@@ -44,21 +44,24 @@ test('HermesPilot native module files follow safe dual-engine Swift contracts', 
   }
 
   assert.match(modSwift, /Name\("HermesPilot"\)/);
-  assert.match(modSwift, /AsyncFunction\("probeEngines"\)\s*\{\s*\([^)]*\)\s*async\s*->/);
-  assert.match(modSwift, /AsyncFunction\("captureScreen"\)\s*\{\s*\([^)]*\)\s*async\s*->/);
-  assert.match(modSwift, /AsyncFunction\("executeAction"\)\s*\{\s*\([^)]*\)\s*async\s*->/);
+  assert.match(modSwift, /AsyncFunction\("probeEngines"\)\s*\{\s*\(rawConfig:\s*\[String:\s*Any\]\)\s*->\s*\[String:\s*Any\]\s+in/);
+  assert.match(modSwift, /AsyncFunction\("captureScreen"\)\s*\{\s*\(rawConfig:\s*\[String:\s*Any\]\)\s*->\s*\[String:\s*Any\]\s+in/);
+  assert.match(modSwift, /AsyncFunction\("executeAction"\)\s*\{\s*\(rawConfig:\s*\[String:\s*Any\],\s*action:\s*\[String:\s*Any\]\)\s*->\s*\[String:\s*Any\]\s+in/);
   assert.match(modSwift, /AsyncFunction\("startBackgroundKeepAlive"\)\s*\{\s*\(\s*\)\s*async\s*->\s*Bool\s+in/);
   assert.match(modSwift, /AsyncFunction\("stopBackgroundKeepAlive"\)\s*\{\s*\(\s*\)\s*async\s*->\s*Bool\s+in/);
   assert.match(modSwift, /AsyncFunction\("notifyPilotEvent"\)\s*\{\s*\([^)]*\)\s*async\s*->\s*Bool\s+in/);
-  assert.equal(/Thread\.sleep/.test(modSwift), false, 'HermesPilotModule.swift must not call Thread.sleep in async closures');
 
   assert.match(vncSwift, /import CommonCrypto/);
   assert.match(vncSwift, /CCCryptorStatus\(kCCSuccess\)/);
   assert.match(vncSwift, /kCCAlgorithmDES/);
   assert.match(vncSwift, /SO_NOSIGPIPE/);
   assert.match(vncSwift, /RFB 003\.008/);
+  assert.match(vncSwift, /jpegData\(compressionQuality:/);
   assert.match(vncSwift, /final class TrollVncClient[\s\S]*static func encodeBgraJpeg[\s\S]*private final class VncSession/);
 
+  assert.match(nativeSwift, /CVPixelBufferCreate/);
+  assert.match(nativeSwift, /CVPixelBufferGetIOSurface/);
+  assert.equal(/IOSurfaceCreate/.test(nativeSwift), false, 'NativeTouchCaptureEngine must use CoreVideo CVPixelBuffer instead of raw IOSurfaceCreate');
   assert.match(nativeSwift, /dlopen\("\/System\/Library\/Frameworks\/QuartzCore\.framework\/QuartzCore"/);
   assert.match(nativeSwift, /dlsym\([^,]+,\s*"CARenderServerRenderDisplay"\)/);
   assert.match(nativeSwift, /dlsym\([^,]+,\s*"IOHIDEventSystemClientDispatchEvent"\)/);

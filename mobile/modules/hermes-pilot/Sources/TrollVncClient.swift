@@ -2,9 +2,7 @@ import CommonCrypto
 import CoreGraphics
 import Darwin
 import Foundation
-import ImageIO
 import UIKit
-import UniformTypeIdentifiers
 
 enum TrollVncError: LocalizedError {
   case invalidEndpoint(String)
@@ -152,17 +150,11 @@ final class TrollVncClient {
       outputImage = cgImage
     }
 
-    let outData = NSMutableData()
-    guard let dest = CGImageDestinationCreateWithData(outData, UTType.jpeg.identifier as CFString, 1, nil) else {
-      throw TrollVncError.frameFailed("Failed to create JPEG encoder.")
-    }
-    let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: clampedQuality]
-    CGImageDestinationAddImage(dest, outputImage, props as CFDictionary)
-    guard CGImageDestinationFinalize(dest) else {
+    guard let jpegData = UIImage(cgImage: outputImage).jpegData(compressionQuality: clampedQuality) else {
       throw TrollVncError.frameFailed("JPEG encoding failed.")
     }
 
-    return ((outData as Data).base64EncodedString(), outputImage.width, outputImage.height)
+    return (jpegData.base64EncodedString(), outputImage.width, outputImage.height)
   }
 }
 

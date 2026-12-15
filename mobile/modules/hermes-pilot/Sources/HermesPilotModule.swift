@@ -5,7 +5,7 @@ public final class HermesPilotModule: Module {
   public func definition() -> ModuleDefinition {
     Name("HermesPilot")
 
-    AsyncFunction("probeEngines") { (rawConfig: [String: Any]) async -> [String: Any] in
+    AsyncFunction("probeEngines") { (rawConfig: [String: Any]) -> [String: Any] in
       let config = VncServerConfig(from: rawConfig)
       let vncResult = TrollVncClient.shared.probe(config: config)
       let nativeResult = NativeTouchCaptureEngine.shared.probeCapabilities()
@@ -19,7 +19,7 @@ public final class HermesPilotModule: Module {
       ]
     }
 
-    AsyncFunction("captureScreen") { (rawConfig: [String: Any]) async -> [String: Any] in
+    AsyncFunction("captureScreen") { (rawConfig: [String: Any]) -> [String: Any] in
       let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       let maxLongEdge = (rawConfig["maxLongEdge"] as? NSNumber)?.intValue ?? 960
       let quality = (rawConfig["jpegQuality"] as? NSNumber)?.doubleValue ?? 0.72
@@ -57,7 +57,7 @@ public final class HermesPilotModule: Module {
       }
     }
 
-    AsyncFunction("executeAction") { (rawConfig: [String: Any], action: [String: Any]) async -> [String: Any] in
+    AsyncFunction("executeAction") { (rawConfig: [String: Any], action: [String: Any]) -> [String: Any] in
       let started = Date()
       let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       let type = (action["type"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -65,7 +65,7 @@ public final class HermesPilotModule: Module {
 
       if type == "wait" {
         let durMs = max(100, min(10000, (action["durationMs"] as? NSNumber)?.intValue ?? 1000))
-        try? await Task.sleep(nanoseconds: UInt64(durMs) * 1_000_000)
+        Thread.sleep(forTimeInterval: Double(durMs) / 1000.0)
         return [
           "ok": true,
           "engine": mode,

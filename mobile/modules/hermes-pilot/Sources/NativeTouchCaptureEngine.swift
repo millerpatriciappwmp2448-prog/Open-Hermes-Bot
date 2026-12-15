@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Darwin
 import Foundation
 import IOSurface
@@ -147,18 +148,21 @@ final class NativeTouchCaptureEngine {
     }
   }
 
-  private func createSurface(width: Int, height: Int) -> IOSurfaceRef? {
-    let bytesPerRow = ((width * 4) + 63) & ~63
-    let allocSize = bytesPerRow * height
-    let props: [String: Any] = [
-      "IOSurfaceWidth": width,
-      "IOSurfaceHeight": height,
-      "IOSurfaceBytesPerElement": 4,
-      "IOSurfaceBytesPerRow": bytesPerRow,
-      "IOSurfaceAllocSize": allocSize,
-      "IOSurfacePixelFormat": UInt32(0x42475241), // 'BGRA'
+  private func createPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+    var pb: CVPixelBuffer?
+    let attrs: [CFString: Any] = [
+      kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
     ]
-    return IOSurfaceCreate(props as CFDictionary)
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &pb
+    )
+    guard status == kCVReturnSuccess else { return nil }
+    return pb
   }
 
   func probeCapabilities() -> [String: Any] {
@@ -169,29 +173,35 @@ final class NativeTouchCaptureEngine {
       var captureReady = false
       var captureDetail = "CARenderServerRenderDisplay symbol unavailable."
       if let renderFn = renderDisplayFn {
-        if let surface = createSurface(width: 64, height: 64) {
-          _ = IOSurfaceLock(surface, [], nil)
-          let base = IOSurfaceGetBaseAddress(surface)
-          let totalBytes = IOSurfaceGetAllocSize(surface)
-          memset(base, 0, totalBytes)
-          _ = IOSurfaceUnlock(surface, [], nil)
+        if let pixelBuffer = createPixelBuffer(width: 64, height: 64),
+           let surfacePtr = CVPixelBufferGetIOSurface(pixelBuffer)?.toOpaque() {
+          _ = CVPixelBufferLockBaseAddress(pixelBuffer, [])
+          let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+          let height = CVPixelBufferGetHeight(pixelBuffer)
+          let totalBytes = bytesPerRow * height
+          if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            memset(base, 0, totalBytes)
+          }
+          _ = CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
 
           let lcd = "LCD" as CFString
-          renderFn(0, Unmanaged.passUnretained(lcd).toOpaque(), Unmanaged.passUnretained(surface).toOpaque(), 0, 0)
+          renderFn(0, Unmanaged.passUnretained(lcd).toOpaque(), surfacePtr, 0, 0)
 
-          _ = IOSurfaceLock(surface, .readOnly, nil)
-          let readBase = IOSurfaceGetBaseAddress(surface).assumingMemoryBound(to: UInt8.self)
+          _ = CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
           var nonZero = false
-          let sampleCount = min(totalBytes, 4096)
-          var idx = 0
-          while idx < sampleCount {
-            if readBase[idx] != 0 {
-              nonZero = true
-              break
+          if let readRaw = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            let readBase = readRaw.assumingMemoryBound(to: UInt8.self)
+            let sampleCount = min(totalBytes, 4096)
+            var idx = 0
+            while idx < sampleCount {
+              if readBase[idx] != 0 {
+                nonZero = true
+                break
+              }
+              idx += 4
             }
-            idx += 4
           }
-          _ = IOSurfaceUnlock(surface, .readOnly, nil)
+          _ = CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
 
           if nonZero {
             captureReady = true
@@ -201,7 +211,7 @@ final class NativeTouchCaptureEngine {
             captureDetail = "CARenderServerRenderDisplay returned blank pixels on iOS 17.0 without platform-application; use TrollVNC for capture."
           }
         } else {
-          captureDetail = "IOSurface allocation failed."
+          captureDetail = "CVPixelBuffer IOSurface allocation failed."
         }
       }
 
@@ -245,43 +255,49 @@ final class NativeTouchCaptureEngine {
         throw NativePilotError.unavailable("Native CARenderServerRenderDisplay symbol unavailable.")
       }
       let dims = screenPixelDimensions()
-      guard let surface = createSurface(width: dims.width, height: dims.height) else {
-        throw NativePilotError.unavailable("Failed to create IOSurface for screen capture.")
+      guard let pixelBuffer = createPixelBuffer(width: dims.width, height: dims.height),
+            let surfacePtr = CVPixelBufferGetIOSurface(pixelBuffer)?.toOpaque() else {
+        throw NativePilotError.unavailable("Failed to create CVPixelBuffer for screen capture.")
       }
 
-      let bytesPerRow = IOSurfaceGetBytesPerRow(surface)
-      let allocSize = IOSurfaceGetAllocSize(surface)
-      _ = IOSurfaceLock(surface, [], nil)
-      memset(IOSurfaceGetBaseAddress(surface), 0, allocSize)
-      _ = IOSurfaceUnlock(surface, [], nil)
+      _ = CVPixelBufferLockBaseAddress(pixelBuffer, [])
+      let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+      let bufferHeight = CVPixelBufferGetHeight(pixelBuffer)
+      let allocSize = bytesPerRow * bufferHeight
+      if let clearBase = CVPixelBufferGetBaseAddress(pixelBuffer) {
+        memset(clearBase, 0, allocSize)
+      }
+      _ = CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
 
       let lcd = "LCD" as CFString
-      renderFn(0, Unmanaged.passUnretained(lcd).toOpaque(), Unmanaged.passUnretained(surface).toOpaque(), 0, 0)
+      renderFn(0, Unmanaged.passUnretained(lcd).toOpaque(), surfacePtr, 0, 0)
 
-      _ = IOSurfaceLock(surface, .readOnly, nil)
-      let ptr = IOSurfaceGetBaseAddress(surface).assumingMemoryBound(to: UInt8.self)
+      _ = CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
       var hasPixels = false
       var packed = [UInt8](repeating: 0, count: dims.width * dims.height * 4)
-      packed.withUnsafeMutableBytes { dstRaw in
-        guard let dstBase = dstRaw.baseAddress else { return }
-        for row in 0..<dims.height {
-          let srcOffset = row * bytesPerRow
-          let dstOffset = row * dims.width * 4
-          if srcOffset + dims.width * 4 <= allocSize {
-            memcpy(dstBase.advanced(by: dstOffset), ptr.advanced(by: srcOffset), dims.width * 4)
+      if let readBase = CVPixelBufferGetBaseAddress(pixelBuffer) {
+        let ptr = readBase.assumingMemoryBound(to: UInt8.self)
+        packed.withUnsafeMutableBytes { dstRaw in
+          guard let dstBase = dstRaw.baseAddress else { return }
+          for row in 0..<min(dims.height, bufferHeight) {
+            let srcOffset = row * bytesPerRow
+            let dstOffset = row * dims.width * 4
+            if srcOffset + dims.width * 4 <= allocSize {
+              memcpy(dstBase.advanced(by: dstOffset), ptr.advanced(by: srcOffset), dims.width * 4)
+            }
           }
         }
       }
       var checkIdx = 0
       let strideCheck = max(16, (packed.count / 128) & ~3)
-      while checkIdx < packed.count {
+      while checkIdx + 3 < packed.count {
         if packed[checkIdx] != 0 || packed[checkIdx + 3] != 0 {
           hasPixels = true
           break
         }
         checkIdx += strideCheck
       }
-      _ = IOSurfaceUnlock(surface, .readOnly, nil)
+      _ = CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
 
       guard hasPixels else {
         throw NativePilotError.captureDenied("Native screen capture returned a blank frame; switch to TrollVNC engine on iOS 17.0.")
