@@ -5,6 +5,7 @@ export type MusePptxSlide = {
   title: string;
   body: string;
   notes?: string;
+  imageUri?: string;
 };
 
 export type MusePptxExtractResult = {
@@ -140,6 +141,7 @@ export async function extractMusePptxSlides(fileUri: string): Promise<MusePptxEx
             title: String(s.title || '').trim(),
             body: String(s.body || '').trim(),
             notes: typeof s.notes === 'string' && s.notes.trim() ? s.notes.trim() : undefined,
+            imageUri: typeof s.imageUri === 'string' && s.imageUri.trim() ? s.imageUri.trim() : undefined,
           }))
       : [];
     return {

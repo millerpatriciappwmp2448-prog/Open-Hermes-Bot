@@ -3109,7 +3109,9 @@ extension HermesMuseModule {
     let entries = Self.readZipXmlEntries(from: zipData)
     var slideFiles: [(index: Int, data: Data)] = []
     var notesByName: [String: Data] = [:]
+    var mediaByName: [String: Data] = [:]
     var relNotesTargetBySlideIdx: [Int: String] = [:]
+    var relImageTargetsBySlideIdx: [Int: [String]] = [:]
 
     for (name, data) in entries {
       if name.hasPrefix("ppt/slides/slide"), name.hasSuffix(".xml"), !name.contains("_rels") {
@@ -3119,15 +3121,39 @@ extension HermesMuseModule {
         }
       } else if name.hasPrefix("ppt/notesSlides/notesSlide"), name.hasSuffix(".xml") {
         notesByName[name] = data
+      } else if name.hasPrefix("ppt/media/") {
+        mediaByName[name] = data
       } else if name.hasPrefix("ppt/slides/_rels/slide"), name.hasSuffix(".xml.rels") {
         let numStr = name.replacingOccurrences(of: "ppt/slides/_rels/slide", with: "").replacingOccurrences(of: ".xml.rels", with: "")
         if let num = Int(numStr),
-           let relStr = String(data: data, encoding: .utf8),
-           let range = relStr.range(of: "notesSlides/notesSlide[0-9]+\\.xml", options: .regularExpression) {
-          relNotesTargetBySlideIdx[num] = "ppt/" + String(relStr[range])
+           let relStr = String(data: data, encoding: .utf8) {
+          if let range = relStr.range(of: "notesSlides/notesSlide[0-9]+\\.xml", options: .regularExpression) {
+            relNotesTargetBySlideIdx[num] = "ppt/" + String(relStr[range])
+          }
+          if let regex = try? NSRegularExpression(pattern: "media/[A-Za-z0-9_.-]+\\.(?:png|jpg|jpeg|webp|gif)", options: [.caseInsensitive]) {
+            let fullRange = NSRange(relStr.startIndex..<relStr.endIndex, in: relStr)
+            let matches = regex.matches(in: relStr, options: [], range: fullRange)
+            var targets: [String] = []
+            for m in matches {
+              if let r = Range(m.range, in: relStr) {
+                targets.append("ppt/" + String(relStr[r]))
+              }
+            }
+            if !targets.isEmpty {
+              relImageTargetsBySlideIdx[num] = targets
+            }
+          }
         }
       }
     }
+
+    let slideCacheDir: URL? = {
+      guard let baseDir = Self.chatMediaCacheDirectory() else { return nil }
+      let digest = SHA256.hash(data: Data(trimmed.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+      let dir = baseDir.appendingPathComponent("pptx_slides", isDirectory: true).appendingPathComponent(digest, isDirectory: true)
+      try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      return dir
+    }()
 
     slideFiles.sort { $0.index < $1.index }
     var renderedSlides: [[String: Any]] = []
@@ -3141,12 +3167,36 @@ extension HermesMuseModule {
         let noteLines = Self.extractOpenXmlParagraphs(from: noteData).filter { $0 != String(item.index) }
         notesText = noteLines.joined(separator: "\n")
       }
-      renderedSlides.append([
+      var imageUri = ""
+      if let slideDir = slideCacheDir,
+         let mediaCandidates = relImageTargetsBySlideIdx[item.index] {
+        let bestMedia = mediaCandidates
+          .compactMap { name -> (name: String, data: Data)? in
+            guard let bytes = mediaByName[name], Self.isValidImagePayload(bytes) else { return nil }
+            return (name, bytes)
+          }
+          .max { $0.data.count < $1.data.count }
+        if let best = bestMedia {
+          let ext = (best.name as NSString).pathExtension.lowercased()
+          let safeExt = ext.isEmpty ? "png" : ext
+          let outUrl = slideDir.appendingPathComponent("slide-\(item.index).\(safeExt)")
+          if FileManager.default.fileExists(atPath: outUrl.path) {
+            imageUri = outUrl.absoluteString
+          } else if (try? best.data.write(to: outUrl, options: .atomic)) != nil {
+            imageUri = outUrl.absoluteString
+          }
+        }
+      }
+      var slideDict: [String: Any] = [
         "index": item.index,
         "title": title,
         "body": body,
         "notes": notesText,
-      ])
+      ]
+      if !imageUri.isEmpty {
+        slideDict["imageUri"] = imageUri
+      }
+      renderedSlides.append(slideDict)
     }
     return [
       "slideCount": renderedSlides.count,
@@ -3205,6 +3255,7 @@ extension HermesMuseModule {
       let isRelevant = (name.hasPrefix("ppt/slides/slide") && name.hasSuffix(".xml"))
         || (name.hasPrefix("ppt/notesSlides/notesSlide") && name.hasSuffix(".xml"))
         || (name.hasPrefix("ppt/slides/_rels/slide") && name.hasSuffix(".xml.rels"))
+        || (name.hasPrefix("ppt/media/") && (name.lowercased().hasSuffix(".png") || name.lowercased().hasSuffix(".jpg") || name.lowercased().hasSuffix(".jpeg") || name.lowercased().hasSuffix(".webp") || name.lowercased().hasSuffix(".gif")))
       guard isRelevant, localOffset >= 0, localOffset + 30 <= count,
             data[localOffset] == 0x50 && data[localOffset + 1] == 0x4B && data[localOffset + 2] == 0x03 && data[localOffset + 3] == 0x04 else {
         continue

@@ -634,6 +634,9 @@ const MUSE_PRESENTATION_KINDS = new Set([
   'payment_handoff',
   'professional_consent',
   'peloton_classes',
+  'browser_task',
+  'browser_activity',
+  'node_card',
   'fallback',
 ]);
 
@@ -921,6 +924,65 @@ function normalizeGenericListItem(raw: any): Record<string, any> | null {
   };
 }
 
+function unpackInternalLinkActionCard(
+  data: Record<string, any>,
+  stateObj: Record<string, any>,
+  stateData: Record<string, any>,
+  kind: string,
+) {
+  const wireAction = nestedObject(data.action);
+  const wireInner = nestedObject(data.data);
+  const action = Object.keys(wireAction).length ? wireAction : wireInner;
+  const rawActionType = String(
+    wireAction.type || data.type || (kind === 'external_link' ? 'external_link' : ''),
+  ).trim().toLowerCase();
+  const rawUrl = String(
+    action.url || action.page_url || action.pageUrl || data.url || data.href || '',
+  ).trim();
+  const apiKeySpec = rawUrl ? parseMuseApiKeyLinkUrl(rawUrl) : null;
+  const actionType = apiKeySpec ? 'api_key' : rawActionType;
+  const connectorId = String(
+    action.connector_id || action.connectorId || data.connector_id || data.connectorId || '',
+  ).trim() || undefined;
+  const provider = String(
+    apiKeySpec?.serviceName || action.provider || connectorId || data.title || '',
+  ).trim() || undefined;
+  const title = String(
+    data.title || apiKeySpec?.serviceName || provider || action.label || action.actionLabel || action.action_label || '打开链接',
+  ).trim();
+  const subtitle = String(
+    data.subtitle || data.description || data.text || (rawActionType.startsWith('connector') ? 'Connector' : '') || '',
+  ).trim() || undefined;
+  const actionLabel = String(
+    action.actionLabel ||
+    action.action_label ||
+    action.label ||
+    data.button_label ||
+    data.buttonLabel ||
+    (actionType === 'credentials_vault' ? '立即填写' : actionType === 'api_key' ? '填写 API Key' : '连接'),
+  ).trim();
+  const imageUrl = String(data.imageUrl || data.image_url || action.image_url || action.imageUrl || '').trim() || undefined;
+  const completed = Boolean(
+    stateData.credential_capture_completed === true ||
+    stateData.completed === true ||
+    stateObj.completed === true,
+  );
+  return {
+    action,
+    rawActionType,
+    actionType,
+    rawUrl,
+    apiKeySpec,
+    connectorId,
+    provider,
+    title,
+    subtitle,
+    actionLabel,
+    imageUrl,
+    completed,
+  };
+}
+
 function parseMuseRichCardPresentation(
   kind: string,
   data: Record<string, any>,
@@ -1196,6 +1258,35 @@ function parseMuseRichCardPresentation(
     });
   }
 
+  if (kind === 'browser_task' || kind === 'browser_activity') {
+    const taskObj = nestedObject(data.browserTask || data.browser_task || data);
+    const title = String(taskObj.title || w.display_text || '浏览器操作记录').trim();
+    const summary = String(taskObj.summary || taskObj.description || taskObj.status || '').trim() || undefined;
+    const url = String(taskObj.url || data.url || '').trim() || undefined;
+    return base('browser_task', title, {
+      status: String(taskObj.status || '').trim() || undefined,
+      summary,
+      url,
+    }, {
+      ...(url ? { url } : {}),
+      subtitle: summary,
+    });
+  }
+
+  if (kind === 'node_card') {
+    const title = String(data.title || data.name || data.label || w.display_text || '节点卡片').trim();
+    const summary = String(data.summary || data.description || data.text || data.markdown || '').trim() || undefined;
+    const url = String(data.url || nestedObject(data.action).url || '').trim() || undefined;
+    return base('node_card', title, {
+      nodeType: String(data.type || '').trim() || undefined,
+      markdown: summary,
+      url,
+    }, {
+      ...(url ? { url } : {}),
+      subtitle: summary,
+    });
+  }
+
   if (kind === 'fallback') {
     const md = String(data.markdown || w.display_text || '').trim();
     if (!md) return null;
@@ -1273,46 +1364,24 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     const stateObj = nestedObject(w.state);
     const stateData = nestedObject(stateObj.data);
 
-    if (kind === 'internal_link_action_card' || kind === 'external_link' || (kind === 'text_with_button' && data.action)) {
-      const action = nestedObject(data.action);
-      const rawActionType = String(action.type || (kind === 'external_link' ? 'external_link' : '')).trim();
-      const rawUrl = String(action.url || action.page_url || action.pageUrl || data.url || data.href || '').trim();
-      const apiKeySpec = rawUrl ? parseMuseApiKeyLinkUrl(rawUrl) : null;
-      const actionType = apiKeySpec ? 'api_key' : rawActionType;
-      const connectorId = String(action.connector_id || action.connectorId || '').trim() || undefined;
-      const provider = String(apiKeySpec?.serviceName || action.provider || connectorId || data.title || '').trim() || undefined;
-      const title = String(data.title || apiKeySpec?.serviceName || provider || action.label || action.actionLabel || action.action_label || '打开链接').trim();
-      const subtitle = String(data.subtitle || data.description || data.text || '').trim() || undefined;
-      const actionLabel = String(
-        action.actionLabel ||
-        action.action_label ||
-        action.label ||
-        data.button_label ||
-        data.buttonLabel ||
-        (actionType === 'credentials_vault' ? '立即填写' : actionType === 'api_key' ? '填写 API Key' : '连接'),
-      ).trim();
-      const imageUrl = String(data.imageUrl || data.image_url || '').trim() || undefined;
-      const completed = Boolean(
-        stateData.credential_capture_completed === true ||
-        stateData.completed === true ||
-        stateObj.completed === true,
-      );
-      if (rawUrl || connectorId || rawActionType === 'api_key_auth' || rawActionType === 'credentials_vault') {
+    if (kind === 'internal_link_action_card' || kind === 'external_link' || (kind === 'text_with_button' && (data.action || (data.type && data.data)))) {
+      const unpacked = unpackInternalLinkActionCard(data, stateObj, stateData, kind);
+      if (unpacked.rawUrl || unpacked.connectorId || unpacked.rawActionType || data.title) {
         found.push({
           id: `action-card:${widgetId}`,
-          name: title,
+          name: unpacked.title,
           kind: 'action_card',
-          ...(rawUrl ? { url: rawUrl } : {}),
+          ...(unpacked.rawUrl ? { url: unpacked.rawUrl } : {}),
           widgetId,
           ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
           promptId: `widget:${widgetId}`,
-          ...(subtitle ? { subtitle } : {}),
-          ...(actionType ? { actionType } : {}),
-          ...(actionLabel ? { actionLabel } : {}),
-          ...(connectorId ? { connectorId } : {}),
-          ...(provider ? { provider } : {}),
-          ...(imageUrl ? { imageUrl } : {}),
-          ...(completed ? { completed } : {}),
+          ...(unpacked.subtitle ? { subtitle: unpacked.subtitle } : {}),
+          ...(unpacked.actionType ? { actionType: unpacked.actionType } : {}),
+          ...(unpacked.actionLabel ? { actionLabel: unpacked.actionLabel } : {}),
+          ...(unpacked.connectorId ? { connectorId: unpacked.connectorId } : {}),
+          ...(unpacked.provider ? { provider: unpacked.provider } : {}),
+          ...(unpacked.imageUrl ? { imageUrl: unpacked.imageUrl } : {}),
+          ...(unpacked.completed ? { completed: unpacked.completed } : {}),
         });
       }
       continue;
@@ -1320,11 +1389,13 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
 
     if (kind === 'text_with_button' || kind === 'complimentary_subscription') {
       const headerObj = nestedObject(data.header);
-      const btnObj = nestedObject(data.button);
-      const secBtns = Array.isArray(data.secondary_buttons) ? data.secondary_buttons : [];
+      const rawButtons = Array.isArray(data.buttons) ? data.buttons : [];
+      const btnObj = nestedObject(data.button || rawButtons[0]);
+      const secBtns = Array.isArray(data.secondary_buttons) ? data.secondary_buttons : rawButtons.slice(1);
       const title = String(headerObj.title || data.title || (kind === 'complimentary_subscription' ? '会员权益提示' : '操作提示')).trim();
       const bodyText = String(data.text || '').trim();
-      if ((bodyText || btnObj.label) && !seenWidgetIds.has(widgetId)) {
+      const btnLabel = String(btnObj.label || btnObj.buttonText || btnObj.title || '').trim();
+      if ((bodyText || btnLabel) && !seenWidgetIds.has(widgetId)) {
         seenWidgetIds.add(widgetId);
         found.push({
           id: `${kind}:${widgetId}`,
@@ -1334,17 +1405,21 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
           cardType: 'text_with_button',
           cardData: {
             text: bodyText,
-            button: btnObj.label ? {
-              label: String(btnObj.label),
-              url: typeof btnObj.url === 'string' && kind !== 'complimentary_subscription' ? btnObj.url : undefined,
-              value: typeof btnObj.value === 'string' ? btnObj.value : undefined,
+            button: btnLabel ? {
+              label: btnLabel,
+              url: typeof (btnObj.url || btnObj.buttonUrl) === 'string' && kind !== 'complimentary_subscription'
+                ? String(btnObj.url || btnObj.buttonUrl)
+                : undefined,
+              value: typeof (btnObj.value || btnObj.replyToText) === 'string'
+                ? String(btnObj.value || btnObj.replyToText)
+                : undefined,
               disabled: Boolean(btnObj.disabled),
               style: String(btnObj.style || 'primary'),
             } : undefined,
-            secondaryButtons: secBtns.filter((b: any) => b && b.label).map((b: any) => ({
-              label: String(b.label),
-              url: typeof b.url === 'string' ? b.url : undefined,
-              value: typeof b.value === 'string' ? b.value : undefined,
+            secondaryButtons: secBtns.filter((b: any) => b && (b.label || b.buttonText)).map((b: any) => ({
+              label: String(b.label || b.buttonText),
+              url: typeof (b.url || b.buttonUrl) === 'string' ? String(b.url || b.buttonUrl) : undefined,
+              value: typeof (b.value || b.replyToText) === 'string' ? String(b.value || b.replyToText) : undefined,
               disabled: Boolean(b.disabled),
             })),
           },
@@ -1618,7 +1693,32 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     }
 
     const images = Array.isArray(data.images) ? data.images : [];
-    if (kind !== 'image_options' && !images.length) continue;
+    if (kind !== 'image_options' && !images.length) {
+      if (kind && kind !== 'scheduled_task_created_activity') {
+        const fbTitle = String(data.title || data.name || data.label || w.display_text || kind).trim();
+        const fbMarkdown = String(data.markdown || data.summary || data.description || data.text || w.reply_to_text || w.display_text || '').trim();
+        const fbUrl = String(data.url || data.href || nestedObject(data.action).url || nestedObject(data.data).url || '').trim() || undefined;
+        if ((fbMarkdown || fbUrl || data.title || data.name) && !seenWidgetIds.has(widgetId)) {
+          seenWidgetIds.add(widgetId);
+          found.push({
+            id: `fallback:${widgetId}`,
+            name: fbTitle || '提示卡片',
+            kind: 'rich_card',
+            cardType: 'fallback',
+            cardData: {
+              markdown: fbMarkdown || fbTitle,
+              originWidgetKind: kind,
+              ...(fbUrl ? { url: fbUrl } : {}),
+            },
+            ...(fbUrl ? { url: fbUrl } : {}),
+            subtitle: (fbMarkdown || fbTitle).slice(0, 120),
+            widgetId,
+            ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+          });
+        }
+      }
+      continue;
+    }
     if (seenWidgetIds.has(widgetId)) continue;
     seenWidgetIds.add(widgetId);
     const rawSelected = Array.isArray(stateData.selectedIndices)
@@ -2236,10 +2336,8 @@ export function museEventInteractivePrompts(
     const stateData = nestedObject(state.data);
 
     if (kind === 'internal_link_action_card') {
-      const action = nestedObject(data.action);
-      const actionType = String(action.type || '').trim();
-      const rawActionUrl = String(action.url || action.page_url || action.pageUrl || '').trim();
-      const apiKeySpec = rawActionUrl ? parseMuseApiKeyLinkUrl(rawActionUrl) : null;
+      const unpacked = unpackInternalLinkActionCard(data, state, stateData, kind);
+      const { action, actionType, rawUrl: rawActionUrl, apiKeySpec, connectorId, provider, actionLabel } = unpacked;
       const isConnectorApiKey =
         (actionType === 'connector' || actionType === 'connector_add_account' || actionType === 'connector_reconnect' || actionType === 'connector_scope' || actionType === 'api_key') &&
         (Boolean(apiKeySpec) || actionType === 'api_key');
@@ -2289,9 +2387,7 @@ export function museEventInteractivePrompts(
         });
       } else if (actionType === 'api_key_auth' || isConnectorApiKey) {
         if (stateData.completed === true || state.completed === true) continue;
-        const connectorId = String(action.connector_id || action.connectorId || '').trim() || undefined;
-        const provider = String(apiKeySpec?.serviceName || action.provider || connectorId || data.title || 'api_key').trim();
-        const actionLabel = String(action.actionLabel || action.action_label || action.label || '').trim() || undefined;
+        const resolvedProvider = String(provider || 'api_key').trim();
         if (rawActionUrl) seenApiKeyUrls.add(rawActionUrl);
         out.push({
           kind: 'api_key',
@@ -2302,9 +2398,9 @@ export function museEventInteractivePrompts(
           ...(widgetHostMsgId ? { hostMessageId: widgetHostMsgId } : {}),
           ...(connectorId ? { connectorId } : {}),
           ...(actionLabel ? { actionLabel } : {}),
-          title: String(data.title || `输入 ${provider} API Key`).trim(),
+          title: String(data.title || `输入 ${resolvedProvider} API Key`).trim(),
           ...(typeof data.subtitle === 'string' && data.subtitle.trim() ? { subtitle: data.subtitle.trim() } : {}),
-          provider,
+          provider: resolvedProvider,
           ...(rawActionUrl ? { url: rawActionUrl } : {}),
           ...(apiKeySpec?.connectorSpec ? { connectorSpec: apiKeySpec.connectorSpec } : {}),
           ...(apiKeySpec?.dynamicCredentialSpec ? { dynamicCredentialSpec: apiKeySpec.dynamicCredentialSpec } : {}),

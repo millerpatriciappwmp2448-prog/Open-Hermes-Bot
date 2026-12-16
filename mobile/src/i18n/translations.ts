@@ -2360,5 +2360,10 @@ export const english: Readonly<Record<string, string>> = {
   "幻灯片大纲 ({0})": "Slide Outline ({0})",
   "第 {0} / {1} 页": "Slide {0} / {1}",
   "该页主要为图片或图表，可切换排版浏览查看。": "This slide is mostly images or charts. Switch to Formatted View to inspect.",
-  "正在解析幻灯片内容…": "Parsing presentation slides…"
+  "正在解析幻灯片内容…": "Parsing presentation slides…",
+  "浏览器任务": "Browser Task",
+  "信息卡片": "Info Card",
+  "浏览器操作记录": "Browser Activity",
+  "节点卡片": "Node Card",
+  "提示卡片": "Card Summary"
 };

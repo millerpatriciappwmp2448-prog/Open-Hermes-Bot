@@ -1011,7 +1011,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const text = pending.assistantTexts?.[id] || '';
                 const artifacts = pending.assistantArtifacts?.[id];
                 if (!text && (!artifacts || !artifacts.length)) return null;
-                const mediaOnly = !text && Boolean(artifacts?.length) && artifacts!.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card' || a.kind === 'artifact' || a.kind === 'file');
+                const mediaOnly = !text && Boolean(artifacts?.length) && artifacts!.every(a => (
+                  a.kind === 'image' ||
+                  a.kind === 'video' ||
+                  a.kind === 'audio' ||
+                  a.kind === 'html' ||
+                  a.kind === 'rich_card' ||
+                  a.kind === 'action_card' ||
+                  a.kind === 'option_group' ||
+                  a.kind === 'artifact' ||
+                  a.kind === 'file'
+                ));
                 return {
                   id,
                   from: pending.botId,

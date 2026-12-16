@@ -1114,16 +1114,6 @@ export function ChatScreen({ route, navigation }: Props) {
         setMusePromptModalId(prompt.id);
         return;
       }
-      if (art.url) {
-        if (/^https?:\/\//i.test(art.url)) {
-          void Linking.openURL(art.url).catch(() => undefined);
-          return;
-        }
-        if (art.url.startsWith('/')) {
-          void Linking.openURL(`https://muse.ai${art.url}`).catch(() => undefined);
-          return;
-        }
-      }
       if (cardAccountId && art.connectorId) {
         void getMuseConnectorConnectInfo(cardAccountId, art.connectorId, cardSessionId)
           .then(info => {
@@ -1141,8 +1131,10 @@ export function ChatScreen({ route, navigation }: Props) {
               };
               setAdHocMusePrompt(prompt);
               setMusePromptModalId(prompt.id);
-            } else if (info.url) {
-              void Linking.openURL(info.url).catch(() => undefined);
+            } else if (info.url || art.url) {
+              const targetUrl = String(info.url || art.url || '').trim();
+              const resolvedUrl = targetUrl.startsWith('/') ? `https://muse.ai${targetUrl}` : targetUrl;
+              void Linking.openURL(resolvedUrl).catch(() => undefined);
             } else if (isMuseBot) {
               setMuseInitialFile(null);
               setMuseSheetTab('permissions');
@@ -1150,6 +1142,11 @@ export function ChatScreen({ route, navigation }: Props) {
             }
           })
           .catch(() => {
+            if (art.url) {
+              const resolvedUrl = art.url.startsWith('/') ? `https://muse.ai${art.url}` : art.url;
+              void Linking.openURL(resolvedUrl).catch(() => undefined);
+              return;
+            }
             if (isMuseBot) {
               setMuseInitialFile(null);
               setMuseSheetTab('permissions');
@@ -1157,6 +1154,16 @@ export function ChatScreen({ route, navigation }: Props) {
             }
           });
         return;
+      }
+      if (art.url) {
+        if (/^https?:\/\//i.test(art.url)) {
+          void Linking.openURL(art.url).catch(() => undefined);
+          return;
+        }
+        if (art.url.startsWith('/')) {
+          void Linking.openURL(`https://muse.ai${art.url}`).catch(() => undefined);
+          return;
+        }
       }
       if (isMuseBot) {
         setMuseInitialFile(null);

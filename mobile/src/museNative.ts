@@ -121,7 +121,7 @@ type MuseModule = {
   fetchChatThumbnail?: (accountId: string, rawPathOrUrl: string) => Promise<string | null>;
   extractPptxSlides?: (fileUri: string) => Promise<{
     slideCount: number;
-    slides: Array<{ index: number; title: string; body: string; notes?: string }>;
+    slides: Array<{ index: number; title: string; body: string; notes?: string; imageUri?: string }>;
   }>;
   cacheChatDocument?: (accountId: string, fileName: string, dataBase64?: string | null, text?: string | null) => Promise<{
     localUri: string;

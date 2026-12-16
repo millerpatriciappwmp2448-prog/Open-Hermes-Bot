@@ -268,9 +268,12 @@ export function MuseDocumentViewerModal({
                     <Text style={styles.docSlideTitle}>{slide.title}</Text>
                   ) : null}
                 </View>
+                {slide.imageUri ? (
+                  <Image source={{ uri: slide.imageUri }} style={styles.docSlideImage} resizeMode="contain" />
+                ) : null}
                 {slide.body ? (
                   <Text selectable style={styles.docSlideBody}>{slide.body}</Text>
-                ) : !slide.title ? (
+                ) : (!slide.title && !slide.imageUri) ? (
                   <Text style={styles.docSlideEmpty}>{t('该页主要为图片或图表，可切换排版浏览查看。')}</Text>
                 ) : null}
                 {slide.notes ? (
@@ -436,6 +439,8 @@ function cardBadgeText(cardType: string): string {
     case 'payment_handoff': return t('支付确认');
     case 'professional_consent': return t('工具授权');
     case 'peloton_classes': return t('课程推荐');
+    case 'browser_task': return t('浏览器任务');
+    case 'node_card': return t('信息卡片');
     case 'generic_list': return t('列表');
     case 'fallback': return t('卡片摘要');
     default: return '';
@@ -1045,6 +1050,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
     color: C.text,
     fontSize: 13.5,
     lineHeight: 20,
+  },
+  docSlideImage: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    borderRadius: 10,
+    backgroundColor: '#121418',
   },
   docSlideEmpty: {
     color: INK.quiet,

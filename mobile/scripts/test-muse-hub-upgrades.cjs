@@ -552,5 +552,54 @@ test('In-chat document viewing: extracts txt/pdf/pptx markdown & widget files, r
     pptxWidgetArtifacts[1].mimeType,
     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   );
+  assert.match(opsSrc, /ppt\/media\//);
+
+  const wireCardArtifacts = museEventArtifacts({
+    widgets: [
+      {
+        widget_id: 'w-conn-axonhub',
+        kind: 'internal_link_action_card',
+        data: {
+          title: 'Axonhub',
+          subtitle: 'Connector',
+          type: 'connector',
+          data: {
+            url: 'https://muse.ai/settings/connectors?connector=axonhub',
+            connector_id: 'axonhub',
+          },
+        },
+      },
+      {
+        widget_id: 'w-conn-apikey',
+        kind: 'internal_link_action_card',
+        data: {
+          title: 'Axonhub API Key',
+          subtitle: 'Connector',
+          type: 'connector',
+          data: {
+            url: 'https://muse.ai/connect/api-key/axonhub',
+            connector_id: 'axonhub',
+          },
+        },
+      },
+      {
+        widget_id: 'w-unknown-card',
+        kind: 'custom_summary_card',
+        data: {
+          title: '待办提醒卡',
+          summary: '明天上午 10 点提交周报',
+        },
+      },
+    ],
+  });
+  assert.equal(wireCardArtifacts.length, 3);
+  assert.equal(wireCardArtifacts[0].kind, 'action_card');
+  assert.equal(wireCardArtifacts[0].name, 'Axonhub');
+  assert.equal(wireCardArtifacts[0].connectorId, 'axonhub');
+  assert.equal(wireCardArtifacts[0].actionType, 'connector');
+  assert.equal(wireCardArtifacts[1].kind, 'action_card');
+  assert.equal(wireCardArtifacts[1].actionType, 'api_key');
+  assert.equal(wireCardArtifacts[2].kind, 'rich_card');
+  assert.equal(wireCardArtifacts[2].name, '待办提醒卡');
 });
 

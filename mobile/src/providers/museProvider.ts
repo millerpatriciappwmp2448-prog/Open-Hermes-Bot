@@ -186,7 +186,7 @@ export async function loadMuseThreadHistory(
       if (prompt.kind === 'options' && (index < trailingStart || index <= lastUserIndex)) continue;
       extractedById.set(prompt.id, prompt);
     }
-    if (rawType === 'delta.presentation') {
+    if (rawType === 'delta.presentation' || rawType === 'presentation.created' || rawType === 'widget.created') {
       const presArtifacts = museEventArtifacts({ ...event, ...payload });
       if (!presArtifacts.length) continue;
       const presObj = (payload.presentation && typeof payload.presentation === 'object' ? payload.presentation : {}) as Record<string, any>;
