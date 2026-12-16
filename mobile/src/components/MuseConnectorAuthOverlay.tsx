@@ -158,7 +158,7 @@ export function MuseConnectorAuthOverlay({
     autoCheckRunningRef.current = true;
     setCheckingSync(true);
     try {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
         if (!mountedRef.current) return;
         const detail = await getMuseConnectorDetail(accountId, connector.id, sessionId).catch(() => null);
         if (!mountedRef.current) return;
@@ -167,8 +167,8 @@ export function MuseConnectorAuthOverlay({
           onConnected();
           return;
         }
-        if (attempt < 2) {
-          await new Promise(resolve => setTimeout(resolve, 900));
+        if (attempt < 4) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
         }
       }
     } finally {

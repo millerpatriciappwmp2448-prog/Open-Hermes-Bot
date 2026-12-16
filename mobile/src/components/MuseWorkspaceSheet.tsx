@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { ImeTextInput } from './ImeTextInput';
 import type { Bot, Message, MessageArtifact, Thread } from '../data';
 import { t, useTranslation } from '../i18n';
 import {
@@ -23,10 +24,12 @@ import {
   consolidateMuseMemory,
   createMuseWorkspaceFolder,
   decideMuseApproval,
+  deleteMuseCustomConnector,
   deleteMuseSchedule,
   deleteMuseWorkspaceEntry,
   disconnectMuseConnector,
   fetchMuseActiveVoice,
+  fetchMuseChatDocumentFile,
   fetchMuseWorkspaceOverview,
   getMuseConnectorConnectInfo,
   getMuseConnectorDetail,
@@ -48,9 +51,11 @@ import {
   listMuseWorkspaceFiles,
   pauseMuseSchedule,
   pinMuseSession,
+  presentMuseNativeFilePreview,
   readAttachmentBase64,
   readMuseWorkspaceFile,
   reconnectMuseConnector,
+  registerMuseCustomConnector,
   renameMuseSession,
   renameMuseWorkspaceEntry,
   resetMuseConnectorPermissions,
@@ -60,11 +65,13 @@ import {
   searchMuseWorkspace,
   setMuseActiveVoice,
   toggleMuseSkill,
+  unlinkMuseConnectorAccount,
   updateMuseConnectorPermission,
   uploadMuseWorkspaceFile,
   wakeMuseVm,
   writeMuseWorkspaceTextFile,
   type MuseApprovalItem,
+  type MuseConnectorAccount,
   type MuseConnectorFormField,
   type MuseConnectorItem,
   type MuseConnectorPermissionMode,
@@ -113,6 +120,7 @@ import {
   SparklesIcon,
 } from './Icons';
 import { refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { buildMuseConnectorDeepLink } from '../museConnectorHelpers';
 import { MuseConnectorAuthOverlay } from './MuseConnectorAuthOverlay';
 import { MuseConnectorIcon } from './MuseConnectorIcon';
 import { MuseGoalsPanel } from './MuseGoalsPanel';
@@ -148,6 +156,7 @@ type ReaderState = {
   mimeType: string;
   loading: boolean;
   text?: string;
+  localUri?: string;
   error?: string;
   sizeBytes?: number;
   isBinary?: boolean;
@@ -330,6 +339,11 @@ export function MuseWorkspaceSheet({
   const [expandedPermConnectorId, setExpandedPermConnectorId] = useState('');
   const [connectorPermsMap, setConnectorPermsMap] = useState<Record<string, MuseConnectorPermissions>>({});
   const [connectorPermBusyKey, setConnectorPermBusyKey] = useState('');
+  const [customConnOpen, setCustomConnOpen] = useState(false);
+  const [customConnName, setCustomConnName] = useState('');
+  const [customConnUrl, setCustomConnUrl] = useState('');
+  const [customConnDesc, setCustomConnDesc] = useState('');
+  const [customConnBusy, setCustomConnBusy] = useState(false);
 
   const [sharedAgents, setSharedAgents] = useState<MuseSharedAgentSummary[]>([]);
   const [podcasts, setPodcasts] = useState<MusePodcastEpisode[]>([]);
@@ -417,6 +431,10 @@ export function MuseWorkspaceSheet({
     setApiKeyDraft('');
     setCredentialFormPrompt(null);
     setConnectorPermsMap({});
+    setCustomConnOpen(false);
+    setCustomConnName('');
+    setCustomConnUrl('');
+    setCustomConnDesc('');
     setSharedAgents([]);
     setPodcasts([]);
     setActiveVoiceId('');
@@ -644,7 +662,7 @@ export function MuseWorkspaceSheet({
         if (action.url) {
           await openConnectorWebAuth(conn, action.url, 'oauth');
         } else {
-          await openConnectorWebAuth(conn, conn.consentUrl || conn.connectUrl || 'https://muse.ai/', 'web_setup');
+          await openConnectorWebAuth(conn, conn.consentUrl || conn.connectUrl || buildMuseConnectorDeepLink(conn.id, 'connect'), 'web_setup');
         }
         return;
       }
@@ -693,11 +711,11 @@ export function MuseWorkspaceSheet({
         await loadPermissions();
         return;
       }
-      if (action.url && action.url !== 'https://muse.ai/') {
+      if (action.url && !/^https:\/\/muse\.ai\/?$/i.test(action.url)) {
         await openConnectorWebAuth(conn, action.url, 'oauth');
         return;
       }
-      const fallbackUrl = conn.connectUrl || conn.consentUrl || action.url || 'https://muse.ai/';
+      const fallbackUrl = conn.connectUrl || conn.consentUrl || action.url || buildMuseConnectorDeepLink(conn.id, 'connect');
       const phoneHint = action.phoneNumber ? t('当前绑定手机号：{0}', { '0': action.phoneNumber }) : undefined;
       await openConnectorWebAuth(conn, fallbackUrl, 'web_setup', phoneHint);
     } catch (err) {
@@ -707,25 +725,20 @@ export function MuseWorkspaceSheet({
     }
   }, [accountId, connectorBusyId, loadPermissions, openConnectorWebAuth, sessionId]);
 
-  const handleReconnectConnector = useCallback(async (conn: MuseConnectorItem) => {
+  const handleReconnectConnector = useCallback(async (conn: MuseConnectorItem, connectorAccountId?: string) => {
     if (!accountId || connectorBusyId) return;
     setConnectorBusyId(conn.id);
     setPermissionsError('');
     try {
-      const { linkUrl } = await reconnectMuseConnector(accountId, conn.id, sessionId);
-      if (linkUrl) {
-        await openConnectorWebAuth(conn, linkUrl, 'oauth');
-      } else {
-        setConnectorBusyId('');
-        await handleConnectConnector(conn);
-        return;
-      }
+      const { linkUrl } = await reconnectMuseConnector(accountId, conn.id, sessionId, undefined, connectorAccountId);
+      const targetUrl = linkUrl || buildMuseConnectorDeepLink(conn.id, 'reconnect', connectorAccountId);
+      await openConnectorWebAuth(conn, targetUrl, 'oauth');
     } catch (err) {
       setPermissionsError(err instanceof Error ? err.message : t('重新授权连接器失败。'));
     } finally {
       setConnectorBusyId('');
     }
-  }, [accountId, connectorBusyId, handleConnectConnector, openConnectorWebAuth, sessionId]);
+  }, [accountId, connectorBusyId, openConnectorWebAuth, sessionId]);
 
   const handleAddConnectorAccount = useCallback(async (conn: MuseConnectorItem) => {
     if (!accountId || connectorBusyId) return;
@@ -733,18 +746,82 @@ export function MuseWorkspaceSheet({
     setPermissionsError('');
     try {
       const action = await linkMuseConnectorAccount(accountId, conn.id, sessionId).catch(() => null);
-      if (action?.url) {
-        await openConnectorWebAuth(conn, action.url, 'oauth');
-        return;
-      }
-      setConnectorBusyId('');
-      await handleConnectConnector(conn);
+      const targetUrl = action?.url || buildMuseConnectorDeepLink(conn.id, 'add_account');
+      await openConnectorWebAuth(conn, targetUrl, 'oauth');
     } catch (err) {
       setPermissionsError(err instanceof Error ? err.message : t('添加连接器账号失败。'));
     } finally {
       setConnectorBusyId('');
     }
-  }, [accountId, connectorBusyId, handleConnectConnector, openConnectorWebAuth, sessionId]);
+  }, [accountId, connectorBusyId, openConnectorWebAuth, sessionId]);
+
+  const handleUnlinkConnectorAccount = useCallback((conn: MuseConnectorItem, acc: MuseConnectorAccount) => {
+    if (!accountId || connectorBusyId) return;
+    Alert.alert(
+      t('解绑账号'),
+      t('确定要解绑「{0}」中的账号「{1}」吗？', { '0': conn.name, '1': acc.label }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('解绑'),
+          style: 'destructive',
+          onPress: () => {
+            setConnectorBusyId(conn.id);
+            setPermissionsError('');
+            void unlinkMuseConnectorAccount(accountId, conn.id, acc.id)
+              .then(() => loadPermissions())
+              .catch(err => setPermissionsError(err instanceof Error ? err.message : t('解绑账号失败。')))
+              .finally(() => setConnectorBusyId(''));
+          },
+        },
+      ],
+    );
+  }, [accountId, connectorBusyId, loadPermissions]);
+
+  const handleDeleteCustomConnector = useCallback((conn: MuseConnectorItem) => {
+    if (!accountId || connectorBusyId) return;
+    Alert.alert(
+      t('删除自定义连接器'),
+      t('确定要删除自定义连接器「{0}」吗？', { '0': conn.name }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('删除'),
+          style: 'destructive',
+          onPress: () => {
+            setConnectorBusyId(conn.id);
+            setPermissionsError('');
+            void deleteMuseCustomConnector(accountId, conn.id)
+              .then(() => loadPermissions())
+              .catch(err => setPermissionsError(err instanceof Error ? err.message : t('删除自定义连接器失败。')))
+              .finally(() => setConnectorBusyId(''));
+          },
+        },
+      ],
+    );
+  }, [accountId, connectorBusyId, loadPermissions]);
+
+  const handleRegisterCustomConnector = useCallback(async () => {
+    if (!accountId || customConnBusy) return;
+    setCustomConnBusy(true);
+    setPermissionsError('');
+    try {
+      await registerMuseCustomConnector(accountId, {
+        name: customConnName,
+        endpoint: customConnUrl,
+        description: customConnDesc,
+      });
+      setCustomConnOpen(false);
+      setCustomConnName('');
+      setCustomConnUrl('');
+      setCustomConnDesc('');
+      await loadPermissions();
+    } catch (err) {
+      setPermissionsError(err instanceof Error ? err.message : t('添加自定义连接器失败。'));
+    } finally {
+      setCustomConnBusy(false);
+    }
+  }, [accountId, customConnBusy, customConnDesc, customConnName, customConnUrl, loadPermissions]);
 
   const handleDisconnectConnector = useCallback((conn: MuseConnectorItem) => {
     if (!accountId || connectorBusyId) return;
@@ -983,14 +1060,20 @@ export function MuseWorkspaceSheet({
         return;
       }
       setEditDraft(loaded.text || '');
+      let resolvedLocalUri: string | undefined;
+      if (!loaded.text) {
+        const cached = await fetchMuseChatDocumentFile(accountId, filePath, loaded.name).catch(() => null);
+        resolvedLocalUri = cached?.localUri;
+      }
       setReader({
         path: loaded.path,
         name: loaded.name,
         mimeType: loaded.mimeType,
         loading: false,
         text: loaded.text,
+        ...(resolvedLocalUri ? { localUri: resolvedLocalUri } : {}),
         sizeBytes: loaded.sizeBytes,
-        ...(!loaded.text && loaded.sizeBytes ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。'), isBinary: true } : {}),
+        ...(!loaded.text && loaded.sizeBytes ? { isBinary: true, ...(!resolvedLocalUri ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。') } : {}) } : {}),
       });
     } catch (err) {
       if (scopeRef.current === token) {
@@ -1428,6 +1511,21 @@ export function MuseWorkspaceSheet({
                 textAlignVertical="top"
                 style={styles.editorInput}
               />
+            ) : reader.isBinary && reader.localUri ? (
+              <View style={styles.emptyCard}>
+                <Text style={styles.mutedText}>{t('点击下方按钮用系统预览查看完整排版与翻页。')}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    if (reader.localUri) {
+                      void presentMuseNativeFilePreview(reader.localUri, reader.name);
+                    }
+                  }}
+                  style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.primaryPillText}>{t('系统快速预览')}</Text>
+                </Pressable>
+              </View>
             ) : (
               <ScrollView style={styles.readerScroll} contentContainerStyle={styles.readerScrollBody}>
                 <Text selectable style={styles.readerCode}>{reader.text || ''}</Text>
@@ -1490,6 +1588,10 @@ export function MuseWorkspaceSheet({
               ) : null}
               <Pressable
                 onPress={() => {
+                  if (reader.localUri) {
+                    void Share?.share?.({ title: reader.name, url: reader.localUri })?.catch?.(() => undefined);
+                    return;
+                  }
                   const shareText = reader.text ? `${reader.name}\n\n${reader.text}` : reader.path;
                   void Share?.share?.({ title: reader.name, message: shareText })?.catch?.(() => undefined);
                 }}
@@ -1796,7 +1898,7 @@ export function MuseWorkspaceSheet({
                 </View>
                 {mkdirOpen ? (
                   <View style={styles.inlineFormRow}>
-                    <TextInput
+                    <ImeTextInput
                       value={mkdirName}
                       onChangeText={setMkdirName}
                       placeholder={t('输入新文件夹名称…')}
@@ -1816,7 +1918,7 @@ export function MuseWorkspaceSheet({
                 ) : null}
                 {renameEntryTarget ? (
                   <View style={styles.inlineFormRow}>
-                    <TextInput
+                    <ImeTextInput
                       value={renameEntryDraft}
                       onChangeText={setRenameEntryDraft}
                       placeholder={t('输入新名称…')}
@@ -2079,45 +2181,77 @@ export function MuseWorkspaceSheet({
                             <Text style={[styles.countPillText, { color: '#d97706' }]}>{approvals.length}</Text>
                           </View>
                         </View>
-                        {approvals.map(ap => (
-                          <View key={ap.id} style={styles.approvalCard}>
-                            <View style={styles.cardHeaderRow}>
-                              <View style={[styles.cardAccentIcon, { backgroundColor: '#f59e0b22' }]}>
-                                <ShieldIcon size={14} color="#d97706" />
+                        {approvals.map(ap => {
+                          const primaryAllow = ap.decisionOptionItems?.find(o => !o.kind.startsWith('deny'))
+                            || { kind: ap.decisionOptions?.find(k => !k.startsWith('deny')) || 'allow_once', scope: undefined, labelText: undefined };
+                          const allowAlwaysOpt = ap.decisionOptionItems?.find(o => o.kind === 'allow_always')
+                            || (ap.decisionOptions?.includes('allow_always') ? { kind: 'allow_always', scope: ap.alwaysScope, labelText: undefined } : undefined);
+                          const buildDecisionOpts = (decisionKind: string, explicitScope?: string) => {
+                            const isAlways = decisionKind === 'allow_always' || decisionKind === 'deny_always';
+                            const rawScope = isAlways ? (explicitScope || ap.alwaysScope || (ap.host ? 'destination_domain' : '')) : '';
+                            const resolvedScope = rawScope && rawScope !== 'entity' ? rawScope : undefined;
+                            return {
+                              ...(resolvedScope ? { alwaysScope: resolvedScope } : {}),
+                              ...(typeof ap.messageRevision === 'number' && Number.isInteger(ap.messageRevision) && ap.messageRevision >= 0
+                                ? { expectedMessageRevision: ap.messageRevision }
+                                : {}),
+                            };
+                          };
+                          return (
+                            <View key={ap.id} style={styles.approvalCard}>
+                              <View style={styles.cardHeaderRow}>
+                                <View style={[styles.cardAccentIcon, { backgroundColor: '#f59e0b22' }]}>
+                                  <ShieldIcon size={14} color="#d97706" />
+                                </View>
+                                <Text numberOfLines={1} style={[styles.itemTitle, { flex: 1 }]}>{ap.title}</Text>
                               </View>
-                              <Text numberOfLines={1} style={[styles.itemTitle, { flex: 1 }]}>{ap.title}</Text>
+                              {ap.summary ? <Text numberOfLines={2} style={styles.taskPrompt}>{ap.summary}</Text> : null}
+                              <View style={styles.taskBtns}>
+                                <Pressable
+                                  disabled={permBusyId === ap.id}
+                                  onPress={() => {
+                                    setPermBusyId(ap.id);
+                                    void decideMuseApproval(accountId, ap.id, primaryAllow.kind, buildDecisionOpts(primaryAllow.kind, primaryAllow.scope))
+                                      .then(() => loadPermissions())
+                                      .catch(err => setPermissionsError(err instanceof Error ? err.message : t('处理审批失败。')))
+                                      .finally(() => setPermBusyId(''));
+                                  }}
+                                  style={({ pressed }) => [styles.approvePillBtn, pressed && styles.pressed]}
+                                >
+                                  <Text style={styles.approvePillText}>{primaryAllow.labelText || t('允许一次')}</Text>
+                                </Pressable>
+                                {allowAlwaysOpt && primaryAllow.kind !== 'allow_always' ? (
+                                  <Pressable
+                                    disabled={permBusyId === ap.id}
+                                    onPress={() => {
+                                      setPermBusyId(ap.id);
+                                      void decideMuseApproval(accountId, ap.id, 'allow_always', buildDecisionOpts('allow_always', allowAlwaysOpt.scope))
+                                        .then(() => loadPermissions())
+                                        .catch(err => setPermissionsError(err instanceof Error ? err.message : t('处理审批失败。')))
+                                        .finally(() => setPermBusyId(''));
+                                    }}
+                                    style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                                  >
+                                    <Text style={styles.tinyBtnText}>{allowAlwaysOpt.labelText || t('始终允许')}</Text>
+                                  </Pressable>
+                                ) : null}
+                                <Pressable
+                                  disabled={permBusyId === ap.id}
+                                  onPress={() => {
+                                    setPermBusyId(ap.id);
+                                    void decideMuseApproval(accountId, ap.id, 'deny', buildDecisionOpts('deny'))
+                                      .then(() => loadPermissions())
+                                      .catch(err => setPermissionsError(err instanceof Error ? err.message : t('处理审批失败。')))
+                                      .finally(() => setPermBusyId(''));
+                                  }}
+                                  style={({ pressed }) => [styles.denyPillBtn, pressed && styles.pressed]}
+                                >
+                                  <Text style={styles.deletePillText}>{t('拒绝')}</Text>
+                                </Pressable>
+                              </View>
                             </View>
-                            {ap.summary ? <Text numberOfLines={2} style={styles.taskPrompt}>{ap.summary}</Text> : null}
-                            <View style={styles.taskBtns}>
-                              <Pressable
-                                disabled={permBusyId === ap.id}
-                                onPress={() => {
-                                  setPermBusyId(ap.id);
-                                  void decideMuseApproval(accountId, ap.id, 'approve')
-                                    .then(() => loadPermissions())
-                                    .catch(err => setPermissionsError(err instanceof Error ? err.message : t('处理审批失败。')))
-                                    .finally(() => setPermBusyId(''));
-                                }}
-                                style={({ pressed }) => [styles.approvePillBtn, pressed && styles.pressed]}
-                              >
-                                <Text style={styles.approvePillText}>{t('批准')}</Text>
-                              </Pressable>
-                              <Pressable
-                                disabled={permBusyId === ap.id}
-                                onPress={() => {
-                                  setPermBusyId(ap.id);
-                                  void decideMuseApproval(accountId, ap.id, 'deny')
-                                    .then(() => loadPermissions())
-                                    .catch(err => setPermissionsError(err instanceof Error ? err.message : t('处理审批失败。')))
-                                    .finally(() => setPermBusyId(''));
-                                }}
-                                style={({ pressed }) => [styles.denyPillBtn, pressed && styles.pressed]}
-                              >
-                                <Text style={styles.deletePillText}>{t('拒绝')}</Text>
-                              </Pressable>
-                            </View>
-                          </View>
-                        ))}
+                          );
+                        })}
                       </View>
                     ) : null}
 
@@ -2167,7 +2301,7 @@ export function MuseWorkspaceSheet({
                           <Text style={styles.sectionLabel}>{t('连接器')}</Text>
                           <View style={styles.countPill}><Text style={styles.countPillText}>{filteredConnectors.length}</Text></View>
                         </View>
-                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
                           <Pressable
                             onPress={() => setConnectorFilter('all')}
                             style={({ pressed }) => [styles.tinyBtn, connectorFilter === 'all' && styles.tinyBtnOn, pressed && styles.pressed]}
@@ -2179,6 +2313,13 @@ export function MuseWorkspaceSheet({
                             style={({ pressed }) => [styles.tinyBtn, connectorFilter === 'connected' && styles.tinyBtnOn, pressed && styles.pressed]}
                           >
                             <Text style={styles.tinyBtnText}>{t('已连接')}</Text>
+                          </Pressable>
+                          <Pressable
+                            testID="muse-custom-connector-toggle"
+                            onPress={() => setCustomConnOpen(v => !v)}
+                            style={({ pressed }) => [styles.tinyBtn, customConnOpen && styles.tinyBtnOn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>+ {t('自定义')}</Text>
                           </Pressable>
                         </View>
                       </View>
@@ -2214,6 +2355,54 @@ export function MuseWorkspaceSheet({
                           <Text style={styles.searchGoText}>{connectorSearching ? t('搜索中…') : t('搜索')}</Text>
                         </Pressable>
                       </View>
+
+                      {customConnOpen ? (
+                        <View testID="muse-custom-connector-form" style={styles.taskCard}>
+                          <Text style={styles.itemTitle}>{t('添加自定义连接器')}</Text>
+                          <TextInput
+                            testID="muse-custom-connector-name"
+                            value={customConnName}
+                            onChangeText={setCustomConnName}
+                            placeholder={t('连接器名称（如公司内部 MCP / API）')}
+                            placeholderTextColor={INK.meta}
+                            style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                          />
+                          <TextInput
+                            testID="muse-custom-connector-url"
+                            value={customConnUrl}
+                            onChangeText={setCustomConnUrl}
+                            placeholder={t('端点地址（https://...）')}
+                            placeholderTextColor={INK.meta}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            keyboardType="url"
+                            style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                          />
+                          <TextInput
+                            value={customConnDesc}
+                            onChangeText={setCustomConnDesc}
+                            placeholder={t('可选用途说明')}
+                            placeholderTextColor={INK.meta}
+                            style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                          />
+                          <View style={styles.taskBtns}>
+                            <Pressable
+                              onPress={() => setCustomConnOpen(false)}
+                              style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.tinyBtnText}>{t('取消')}</Text>
+                            </Pressable>
+                            <Pressable
+                              testID="muse-custom-connector-submit"
+                              disabled={customConnBusy}
+                              onPress={() => void handleRegisterCustomConnector()}
+                              style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.primaryPillText}>{customConnBusy ? t('保存中…') : t('保存连接')}</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      ) : null}
 
                       {pendingOAuthConnector ? (
                         <View testID="muse-connector-oauth-banner" style={styles.approvalCard}>
@@ -2465,7 +2654,7 @@ export function MuseWorkspaceSheet({
                                     >
                                       <Text style={styles.tinyBtnText}>{isPermsExpanded ? t('收起权限') : t('权限')}</Text>
                                     </Pressable>
-                                    {conn.managementKind !== 'policy_only' ? (
+                                    {conn.managementKind !== 'policy_only' && !conn.isCustom ? (
                                       <Pressable
                                         testID={`muse-connector-disconnect-${conn.id}`}
                                         disabled={isBusy}
@@ -2475,9 +2664,62 @@ export function MuseWorkspaceSheet({
                                         <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('断开')}</Text>
                                       </Pressable>
                                     ) : null}
+                                    {conn.isCustom ? (
+                                      <Pressable
+                                        testID={`muse-custom-connector-delete-${conn.id}`}
+                                        disabled={isBusy}
+                                        onPress={() => handleDeleteCustomConnector(conn)}
+                                        style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
+                                      >
+                                        <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('删除')}</Text>
+                                      </Pressable>
+                                    ) : null}
                                   </>
+                                ) : conn.isCustom ? (
+                                  <Pressable
+                                    testID={`muse-custom-connector-delete-${conn.id}`}
+                                    disabled={isBusy}
+                                    onPress={() => handleDeleteCustomConnector(conn)}
+                                    style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
+                                  >
+                                    <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('删除')}</Text>
+                                  </Pressable>
                                 ) : null}
                               </View>
+                              {conn.accounts && conn.accounts.length > 0 ? (
+                                <View style={{ gap: 5, marginTop: 4 }}>
+                                  {conn.accounts.map(acc => {
+                                    const accStatusLabel = acc.needsReauth
+                                      ? t('需重新授权')
+                                      : acc.connected
+                                        ? t('已连接')
+                                        : (acc.status || t('未连接'));
+                                    return (
+                                      <View key={acc.id} testID={`muse-connector-account-${conn.id}-${acc.id}`} style={styles.inlineFormRow}>
+                                        <Text numberOfLines={1} style={[styles.itemSub, { flex: 1, color: C.text }]}>
+                                          {acc.label} · {accStatusLabel}
+                                        </Text>
+                                        <Pressable
+                                          testID={`muse-connector-account-reconnect-${conn.id}-${acc.id}`}
+                                          disabled={isBusy}
+                                          onPress={() => void handleReconnectConnector(conn, acc.id)}
+                                          style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                                        >
+                                          <Text style={styles.tinyBtnText}>{t('重连')}</Text>
+                                        </Pressable>
+                                        <Pressable
+                                          testID={`muse-connector-account-unlink-${conn.id}-${acc.id}`}
+                                          disabled={isBusy}
+                                          onPress={() => handleUnlinkConnectorAccount(conn, acc)}
+                                          style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
+                                        >
+                                          <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('解绑')}</Text>
+                                        </Pressable>
+                                      </View>
+                                    );
+                                  })}
+                                </View>
+                              ) : null}
                               {isPermsExpanded ? (
                                 <View style={[styles.promptBox, { gap: 8 }]}>
                                   {!permsData ? (
@@ -2610,7 +2852,7 @@ export function MuseWorkspaceSheet({
                 {sessionsError ? renderErrorBanner(sessionsError, () => void loadSessions(true)) : null}
                 {renameSessionId ? (
                   <View style={styles.inlineFormRow}>
-                    <TextInput
+                    <ImeTextInput
                       value={renameSessionDraft}
                       onChangeText={setRenameSessionDraft}
                       placeholder={t('输入新的分会话标题…')}

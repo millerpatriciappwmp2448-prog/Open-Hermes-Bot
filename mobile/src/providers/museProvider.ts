@@ -21,6 +21,7 @@ import {
 } from '../museNative';
 import { attachMuseBindingSession, type NativeBinding } from '../nativeAgents';
 import { redactEphemeralSecretText } from '../ephemeralSecret';
+import { isPhonePilotInternalPromptText, isPhonePilotInternalReplyText, isPhonePilotSessionId, loadPhonePilotSessionId } from '../phonePilot';
 import type {
   AgentProviderDescriptor,
   NativeHistoryLoadResult,
@@ -104,8 +105,12 @@ export async function loadMuseThreadHistory(
   if (isMuseLazySessionId(museSessionId)) {
     const listSessionsFn = deps.listSessions ?? listMuseAccountSessions;
     const attachFn = deps.attachSession ?? attachMuseBindingSession;
+    await loadPhonePilotSessionId(binding.accountId).catch(() => '');
     const discovered = await listSessionsFn(binding.accountId)
-      .then(list => list.find(item => item.id && item.id !== binding.accountId))
+      .then(list => {
+        const eligible = list.filter(item => item.id && item.id !== binding.accountId && !isPhonePilotSessionId(binding.accountId, item.id));
+        return eligible.find(item => item.isPrimary) || eligible[0];
+      })
       .catch(() => undefined);
     if (!discovered?.id) return null;
     museSessionId = discovered.id;
@@ -138,7 +143,10 @@ export async function loadMuseThreadHistory(
     const payload = museEventPayload(event);
     const role = String(payload.role || payload.author_role || '').trim().toLowerCase();
     if (name === 'message.user' || role === 'user') {
-      lastUserIndex = index;
+      const userText = museEventText('message.user', { ...event, ...payload });
+      if (!isPhonePilotInternalPromptText(userText)) {
+        lastUserIndex = index;
+      }
     }
     if (name === 'widget.state_updated') {
       const wid = String(payload.widget_id || payload.widgetId || payload.id || '').trim();
@@ -226,6 +234,8 @@ export async function loadMuseThreadHistory(
     if (!isUser && !isAssistant) continue;
     const textMode = rawType === 'delta.message_done' ? 'delta.message_done' : isUser ? 'message.user' : 'message.assistant';
     const rawContent = museEventText(textMode, { ...event, ...payload });
+    if (isUser && isPhonePilotInternalPromptText(rawContent)) continue;
+    if (isAssistant && isPhonePilotInternalReplyText(rawContent)) continue;
     const content = isUser ? redactEphemeralSecretText(rawContent) : rawContent;
     const artifacts = museEventArtifacts({ ...event, ...payload });
     if (!content && !artifacts.length) continue;

@@ -3,11 +3,11 @@ import type { ReactNode } from 'react';
 import {
   Pressable,
   Text,
-  TextInput,
   View,
   type KeyboardTypeOptions,
 } from 'react-native';
 import { ChevronIcon, CloseIcon } from './Icons';
+import { ImeTextInput } from './ImeTextInput';
 import { RADIUS, SPACE, themedStyles } from '../theme';
 
 /** The head of a sheet: what it is, what it says, and the way out. */
@@ -227,7 +227,7 @@ export function Field({
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
-      <TextInput keyboardAppearance={scheme}
+      <ImeTextInput keyboardAppearance={scheme}
         accessibilityLabel={label}
         editable={editable}
         value={value}

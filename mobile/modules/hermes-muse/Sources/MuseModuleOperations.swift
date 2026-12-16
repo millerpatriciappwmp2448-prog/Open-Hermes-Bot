@@ -4,8 +4,50 @@ import CoreMedia
 import CryptoKit
 import Foundation
 import HermesCore
+import QuickLook
 import UIKit
 import WebKit
+
+private final class MuseQuickLookItem: NSObject, QLPreviewItem {
+  let itemUrl: URL
+  let itemTitle: String?
+
+  init(url: URL, title: String?) {
+    self.itemUrl = url
+    self.itemTitle = title
+    super.init()
+  }
+
+  var previewItemURL: URL? { itemUrl }
+  var previewItemTitle: String? { itemTitle }
+}
+
+private final class MuseQuickLookCoordinator: NSObject, QLPreviewControllerDataSource {
+  static let shared = MuseQuickLookCoordinator()
+  private var currentItem: MuseQuickLookItem?
+
+  @MainActor
+  func present(url: URL, title: String?) -> Bool {
+    guard let presenter = HermesWebKitUtils.topViewController() else {
+      return false
+    }
+    let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+    currentItem = MuseQuickLookItem(url: url, title: (cleanTitle?.isEmpty == false ? cleanTitle : url.lastPathComponent))
+    let controller = QLPreviewController()
+    controller.dataSource = self
+    controller.currentPreviewItemIndex = 0
+    presenter.present(controller, animated: true)
+    return true
+  }
+
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+    return currentItem == nil ? 0 : 1
+  }
+
+  func previewItem(at index: Int, controller: QLPreviewController) -> any QLPreviewItem {
+    return currentItem ?? MuseQuickLookItem(url: URL(fileURLWithPath: "/"), title: nil)
+  }
+}
 
 struct MuseClientProfile: Sendable {
   let userAgent: String
@@ -658,11 +700,20 @@ extension HermesMuseModule {
   }
   static func defaultServiceForPath(_ path: String) -> String {
     let clean = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if clean.hasPrefix("/v1/credentials") || clean.hasPrefix("/api_key_auth/") || clean.hasPrefix("/username_password_auth/") || clean.hasPrefix("/custom_connectors") {
+    if clean.hasPrefix("/v1/credentials")
+      || clean.hasPrefix("/api_key_auth/")
+      || clean.hasPrefix("/username_password_auth/")
+      || clean.hasPrefix("/oauth/callback")
+      || clean.hasPrefix("/api/foa_auth/callback")
+      || clean.hasPrefix("/v1/custom-connectors")
+      || clean.hasPrefix("/custom_connectors") {
       return "authd"
     }
-    if clean.hasPrefix("/approvals") || clean.hasPrefix("/permissions/") {
+    if clean.hasPrefix("/approvals") || clean == "/permissions" || clean.hasPrefix("/permissions/") {
       return "sentinel"
+    }
+    if clean.hasPrefix("/luks/") || clean.hasPrefix("/rv-migration/") {
+      return "vault"
     }
     return "daemon"
   }
@@ -2124,10 +2175,27 @@ extension HermesMuseModule {
     case "mov": return "video/quicktime"
     case "webm": return "video/webm"
     case "mkv": return "video/x-matroska"
+    case "pdf": return "application/pdf"
+    case "ppt": return "application/vnd.ms-powerpoint"
+    case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    case "doc": return "application/msword"
+    case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    case "xls": return "application/vnd.ms-excel"
+    case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    case "txt", "log", "yaml", "yml", "mdx": return "text/plain"
+    case "md", "markdown": return "text/markdown"
+    case "csv": return "text/csv"
+    case "tsv": return "text/tab-separated-values"
+    case "rtf": return "application/rtf"
+    case "json", "jsonl": return "application/json"
+    case "html", "htm": return "text/html"
+    case "xml": return "application/xml"
     default:
       let lowerHint = (kindHint ?? "").lowercased()
       if lowerHint == "video" { return "video/mp4" }
-      return lowerHint == "audio" ? "audio/mpeg" : "image/png"
+      if lowerHint == "audio" { return "audio/mpeg" }
+      if lowerHint == "document" || lowerHint == "file" || lowerHint == "artifact" { return "application/octet-stream" }
+      return "image/png"
     }
   }
 
@@ -2221,6 +2289,56 @@ extension HermesMuseModule {
     return true
   }
 
+  @MainActor
+  func presentFilePreview(fileUri: String, title: String? = nil) -> Bool {
+    let clean = fileUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return false }
+    let targetUrl: URL?
+    if let parsed = URL(string: clean), parsed.scheme != nil {
+      targetUrl = parsed
+    } else if clean.hasPrefix("/") {
+      targetUrl = URL(fileURLWithPath: clean)
+    } else {
+      targetUrl = nil
+    }
+    guard let url = targetUrl else { return false }
+    if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+      return false
+    }
+    guard url.isFileURL, QLPreviewController.canPreview(url as NSURL) else {
+      return false
+    }
+    return MuseQuickLookCoordinator.shared.present(url: url, title: title)
+  }
+
+  func cacheChatDocument(accountId: String, fileName: String, dataBase64: String? = nil, text: String? = nil) throws -> [String: Any] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { throw error("Missing Muse account id", 400) }
+    guard let dir = Self.accountChatMediaCacheDirectory(accountId: cleanId) else {
+      throw error("Chat media cache directory unavailable", 500)
+    }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let rawName = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let ext = ((rawName as NSString).pathExtension).lowercased()
+    let safeExt = ext.isEmpty ? "txt" : ext
+    let digest = SHA256.hash(data: Data("\(cleanId)::doc::\(rawName)".utf8)).map { String(format: "%02x", $0) }.joined()
+    let dest = dir.appendingPathComponent("doc-\(digest.prefix(24)).\(safeExt)")
+    let bytes: Data
+    if let b64 = dataBase64, !b64.isEmpty, let decoded = Data(base64Encoded: b64) {
+      bytes = decoded
+    } else if let txt = text {
+      bytes = Data(txt.utf8)
+    } else {
+      throw error("Missing document content to cache", 400)
+    }
+    try bytes.write(to: dest, options: .atomic)
+    return [
+      "localUri": dest.absoluteString,
+      "mimeType": Self.mimeTypeForExtension(safeExt, kindHint: "document"),
+      "sizeBytes": bytes.count,
+    ]
+  }
+
   func fetchChatMedia(accountId: String, rawPathOrUrl: String, kindHint: String? = nil) async throws -> [String: Any] {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty else { throw error("Missing Muse account id", 400) }
@@ -2234,7 +2352,8 @@ extension HermesMuseModule {
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
     let normalizedKind = (kindHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let fallbackExt = normalizedKind == "video" ? "mp4" : (normalizedKind == "audio" ? "mp3" : "png")
+    let isDocRequest = normalizedKind == "document" || normalizedKind == "file" || normalizedKind == "artifact"
+    let fallbackExt = normalizedKind == "video" ? "mp4" : (normalizedKind == "audio" ? "mp3" : (isDocRequest ? "bin" : "png"))
     let safeExt = resolved.ext.isEmpty ? fallbackExt : resolved.ext
     let cacheKey = SHA256.hash(data: Data("\(cleanId)::\(rawPathOrUrl)".utf8)).map { String(format: "%02x", $0) }.joined()
     let dest = dir.appendingPathComponent("\(cacheKey).\(safeExt)")
@@ -2261,8 +2380,8 @@ extension HermesMuseModule {
     }
 
     let isVideoRequest = Self.isVideoMedia(mime: "", ext: safeExt, kindHint: normalizedKind)
-    let maxBytes = isVideoRequest ? 60 * 1024 * 1024 : 15 * 1024 * 1024
-    let timeoutSec: TimeInterval = isVideoRequest ? 45 : 25
+    let maxBytes = isVideoRequest ? 60 * 1024 * 1024 : (isDocRequest ? 40 * 1024 * 1024 : 15 * 1024 * 1024)
+    let timeoutSec: TimeInterval = isVideoRequest ? 45 : (isDocRequest ? 35 : 25)
     var downloaded: Data?
     var responseMime = ""
 
@@ -2286,7 +2405,7 @@ extension HermesMuseModule {
       if #available(iOS 14.5, *) { request.assumesHTTP3Capable = false }
       request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
       request.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
-      let acceptHeader = isVideoRequest ? "video/*,*/*" : (normalizedKind == "audio" ? "audio/*,*/*" : "image/*,*/*")
+      let acceptHeader = isVideoRequest ? "video/*,*/*" : (normalizedKind == "audio" ? "audio/*,*/*" : (isDocRequest ? "*/*" : "image/*,*/*"))
       request.setValue(acceptHeader, forHTTPHeaderField: "Accept")
       if let host = remoteUrl.host?.lowercased(),
          (host == "muse.ai" || host.hasSuffix(".muse.ai") || host.hasSuffix(".metaaiusercontent.com") || host.hasSuffix(".metaaivm.com")),
@@ -2306,7 +2425,7 @@ extension HermesMuseModule {
     guard let bytes = downloaded, !bytes.isEmpty else {
       throw error("Muse chat media response was empty", 502)
     }
-    if responseMime.contains("text/html") {
+    if responseMime.contains("text/html") && safeExt != "html" && safeExt != "htm" {
       throw error("Muse chat media returned HTML instead of binary media", 502)
     }
     if normalizedKind == "image" && (safeExt == "png" || safeExt == "jpg" || safeExt == "jpeg" || safeExt == "webp" || safeExt == "gif") {

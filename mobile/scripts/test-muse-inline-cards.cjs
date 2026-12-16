@@ -358,3 +358,80 @@ test('Sentinel ApprovalLegacy parsing, thread_id scope matching, error-safe refr
   assert.match(chatSrc, /testID="muse-other-session-approvals-banner"/);
   assert.match(chatSrc, /setInterval\(triggerRefresh,\s*3500\)/);
 });
+
+test('Sentinel HTTP 500 regression: message_revision null stays undefined, object scope safe, decideMuseApproval minimal retry & stale self-heal', async () => {
+  const { parseMuseApprovalObject } = require('../src/museEvents.ts');
+  const { decideMuseApproval } = require('../src/museNative.ts');
+
+  // 1. message_revision: null must NOT become messageRevision: 0; object scope must NOT stringify as "[object Object]"
+  const parsedNullRev = parseMuseApprovalObject({
+    approval_id: 'apr_null_rev',
+    title: 'Allow action',
+    message_revision: null,
+    decision_options: [
+      { kind: 'allow_once', label: 'Allow once' },
+      { kind: 'allow_always', label: { kind: 'allow_always_scoped', scope: { type: 'destination_domain' } } },
+    ],
+  }, 'acc-sentinel-500');
+  assert.ok(parsedNullRev);
+  assert.equal(parsedNullRev.messageRevision, undefined, 'null message_revision must not coerce to 0');
+  assert.equal(parsedNullRev.alwaysScope, 'destination_domain');
+  assert.equal(String(parsedNullRev.alwaysScope).includes('[object Object]'), false);
+
+  // 2. HTTP 500 on extra optional fields retries with minimal clean payload and succeeds
+  const retryLog = [];
+  await decideMuseApproval(
+    'acc-sentinel-500',
+    'apr_retry_500',
+    'allow_once',
+    { expectedMessageRevision: 0, alwaysScope: 'destination_domain' },
+    async (_acc, reqPath, method, body) => {
+      const parsed = body ? JSON.parse(body) : null;
+      retryLog.push({ reqPath, method, body: parsed });
+      if (retryLog.length === 1) {
+        return { status: 500, body: '{"error":"invalid expected_message_revision"}' };
+      }
+      return { status: 200, body: '{"ok":true}' };
+    },
+  );
+  assert.equal(retryLog.length, 2);
+  assert.equal(retryLog[0].body.expected_message_revision, 0);
+  assert.deepEqual(retryLog[1].body, {
+    approval_id: 'apr_retry_500',
+    decision: 'allow_once',
+    notification_channel: 'ui',
+  });
+
+  // 3. Stale approval (404/500 on decide, absent in GET /approvals) self-heals instead of surfacing HTTP 500
+  const staleLog = [];
+  await decideMuseApproval(
+    'acc-sentinel-500',
+    'apr_already_gone',
+    'allow_once',
+    async (_acc, reqPath, method) => {
+      staleLog.push(`${method} ${reqPath}`);
+      if (reqPath.endsWith('/decide')) return { status: 500, body: '{"error":"approval not found"}' };
+      if (reqPath === '/approvals') return { status: 200, body: JSON.stringify({ pending_approvals: [] }) };
+      return { status: 404, body: '{}' };
+    },
+  );
+  assert.ok(staleLog.some(entry => entry.includes('/approvals/apr_already_gone/decide')));
+  assert.ok(staleLog.some(entry => entry === 'GET /approvals'));
+
+  // 4. Genuine 500 while approval is still pending surfaces server detail clearly
+  await assert.rejects(
+    () => decideMuseApproval(
+      'acc-sentinel-500',
+      'apr_still_pending',
+      'allow_once',
+      async (_acc, reqPath) => {
+        if (reqPath.endsWith('/decide')) return { status: 500, body: '{"error":"sentinel internal boom"}' };
+        if (reqPath === '/approvals') {
+          return { status: 200, body: JSON.stringify({ pending_approvals: [{ approval_id: 'apr_still_pending', status: 'pending' }] }) };
+        }
+        return { status: 500, body: '{}' };
+      },
+    ),
+    /HTTP 500.*sentinel internal boom/,
+  );
+});

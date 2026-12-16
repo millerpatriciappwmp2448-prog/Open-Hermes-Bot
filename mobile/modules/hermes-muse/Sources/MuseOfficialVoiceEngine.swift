@@ -175,6 +175,60 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       return Boolean(el && el.srcObject);
     }
 
+    function getPrimaryAudioTrackId(el) {
+      if (!el || !el.srcObject || typeof el.srcObject.getAudioTracks !== 'function') return '';
+      try {
+        var tracks = el.srcObject.getAudioTracks();
+        for (var i = 0; i < tracks.length; i++) {
+          if (tracks[i] && tracks[i].id && tracks[i].readyState !== 'ended') return tracks[i].id;
+        }
+        return tracks[0] && tracks[0].id ? tracks[0].id : '';
+      } catch (_) {
+        return '';
+      }
+    }
+
+    function hasUnmutedElForTrack(trackId, excludeEl) {
+      if (!trackId) return false;
+      var lists = [remoteAudioEls];
+      try { lists.push(document.querySelectorAll('audio')); } catch (_) {}
+      for (var i = 0; i < lists.length; i++) {
+        var col = lists[i];
+        if (!col) continue;
+        for (var j = 0; j < col.length; j++) {
+          var cand = col[j];
+          if (!cand || cand === excludeEl || cand.muted || Number(cand.volume || 0) <= 0) continue;
+          if (!cand.srcObject || typeof cand.srcObject.getAudioTracks !== 'function') continue;
+          var tracks = cand.srcObject.getAudioTracks();
+          for (var k = 0; k < tracks.length; k++) {
+            if (tracks[k] && tracks[k].id === trackId && tracks[k].readyState !== 'ended') return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function muteDuplicateWebAudioForTrack(trackId, winnerEl) {
+      if (!trackId) return false;
+      var mutedAny = false;
+      var lists = [remoteAudioEls];
+      try { lists.push(document.querySelectorAll('audio')); } catch (_) {}
+      for (var i = 0; i < lists.length; i++) {
+        var col = lists[i];
+        if (!col) continue;
+        for (var j = 0; j < col.length; j++) {
+          var cand = col[j];
+          if (!cand || cand === winnerEl || !cand.__hermesWebCreatedAudio) continue;
+          if (getPrimaryAudioTrackId(cand) === trackId) {
+            if (!cand.muted || Number(cand.volume || 0) > 0) mutedAny = true;
+            cand.muted = true;
+            cand.volume = 0;
+          }
+        }
+      }
+      return mutedAny;
+    }
+
     function syncSpeakerOnEl(el) {
       if (!el) return;
       try {
@@ -184,8 +238,6 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           if (!el.paused && typeof el.pause === 'function') el.pause();
           return;
         }
-        el.muted = false;
-        el.volume = 1.0;
         el.autoplay = true;
         el.playsInline = true;
         if (typeof el.setAttribute === 'function') {
@@ -193,6 +245,23 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           el.setAttribute('autoplay', '');
         }
         if (remoteAudioEls.indexOf(el) === -1) remoteAudioEls.push(el);
+        var tid = getPrimaryAudioTrackId(el);
+        if (tid && hasUnmutedElForTrack(tid, el)) {
+          if (el.__hermesWebCreatedAudio) {
+            el.muted = true;
+            el.volume = 0;
+            return;
+          }
+          // Prefer real DOM <audio> over Muse's keepalive new Audio() so the same stream never plays twice.
+          muteDuplicateWebAudioForTrack(tid, el);
+          if (hasUnmutedElForTrack(tid, el)) {
+            el.muted = true;
+            el.volume = 0;
+            return;
+          }
+        }
+        el.muted = false;
+        el.volume = 1.0;
         if (el.paused && (el.srcObject || el.currentSrc || el.src)) {
           var p = el.play();
           if (p && typeof p.catch === 'function') p.catch(function() {});
@@ -213,21 +282,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
 
     function hasActiveElForTrack(track) {
       if (!track || !track.id) return false;
-      var lists = [remoteAudioEls];
-      try { lists.push(document.querySelectorAll('audio')); } catch (_) {}
-      for (var i = 0; i < lists.length; i++) {
-        var col = lists[i];
-        if (!col) continue;
-        for (var j = 0; j < col.length; j++) {
-          var el = col[j];
-          if (!el || !el.srcObject || typeof el.srcObject.getAudioTracks !== 'function') continue;
-          var tracks = el.srcObject.getAudioTracks();
-          for (var k = 0; k < tracks.length; k++) {
-            if (tracks[k] && tracks[k].id === track.id) return true;
-          }
-        }
-      }
-      return false;
+      return hasUnmutedElForTrack(track.id, null);
     }
 
     function ensureFallbackElForTrack(track) {
@@ -284,7 +339,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         for (var i = 0; i < peerConnections.length; i++) {
           var p = peerConnections[i];
           if (p && !p.__hermesReplaced && (p.connectionState === 'connected' || p.iceConnectionState === 'connected' || p.iceConnectionState === 'completed')) {
-            runMicStatsCheck(p, true);
+            runMicStatsCheck(p, false);
             break;
           }
         }
@@ -436,6 +491,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         var OrigAudio = window.Audio;
         window.Audio = function() {
           var a = new (Function.prototype.bind.apply(OrigAudio, [null].concat([].slice.call(arguments))))();
+          a.__hermesWebCreatedAudio = true;
           a.muted = true;
           a.volume = 0;
           return a;
@@ -727,6 +783,16 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       return '';
     }
 
+    function isNonCaptionTimestampOrId(txt) {
+      var s = String(txt || '').trim();
+      if (!s) return true;
+      if (/^\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?$/.test(s)) return true;
+      if (/^\\d+(?:\\.\\d+)?$/.test(s)) return true;
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
+      if (/^(?:otid|resp|bot|msg)[_-]?[0-9a-zA-Z-]{6,}$/i.test(s)) return true;
+      return false;
+    }
+
     function handleStateMessage(raw) {
       var st = parseStateBytes(raw);
       if (!st) return;
@@ -745,9 +811,10 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       if (userBox && userBox[1]) {
         ut = bytesToUtf8(userBox[1]).trim();
       }
-      if (!ut && st[2]) {
-        ut = extractFirstUtf8String(st[2], 0);
+      if (!ut && userBox) {
+        ut = extractFirstUtf8String(userBox, 0);
       }
+      if (isNonCaptionTimestampOrId(ut)) ut = '';
       if (ut && ut !== lastUserText) {
         lastUserText = ut;
         lastBotText = '';
@@ -761,9 +828,10 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       if (botCaption && botCaption[1]) {
         bt = bytesToUtf8(botCaption[1]).trim();
       }
-      if (!bt && botStruct) {
-        bt = extractFirstUtf8String(botCaption || botStruct, 0);
+      if (!bt && botCaption) {
+        bt = extractFirstUtf8String(botCaption, 0);
       }
+      if (isNonCaptionTimestampOrId(bt)) bt = '';
       var isLast = Boolean(botStruct && botStruct[11]);
       if (bt && (bt !== lastBotText || isLast)) {
         lastBotText = bt;
@@ -1680,8 +1748,35 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     audioKeepAliveTimer = setInterval(function() {
-      applySpeakerToAudio();
-    }, 2500);
+      if (userHungUp || !isWebRtcConnected) return;
+      for (var i = 0; i < trackedAudioContexts.length; i++) {
+        if (trackedAudioContexts[i] && trackedAudioContexts[i].state === 'suspended') {
+          resumeAudioContexts();
+          break;
+        }
+      }
+      var needsAudioRepair = false;
+      for (var k = 0; k < remoteAudioTracks.length; k++) {
+        var t = remoteAudioTracks[k];
+        if (!t || t.readyState === 'ended') continue;
+        if (!hasActiveElForTrack(t)) {
+          needsAudioRepair = true;
+          break;
+        }
+      }
+      if (!needsAudioRepair) {
+        for (var m = 0; m < remoteAudioEls.length; m++) {
+          var rel = remoteAudioEls[m];
+          if (rel && !rel.muted && isStreamAudio(rel) && rel.paused) {
+            needsAudioRepair = true;
+            break;
+          }
+        }
+      }
+      if (needsAudioRepair) {
+        applySpeakerToAudio();
+      }
+    }, 3500);
 
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('online', function() {
@@ -1716,10 +1811,14 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           if (!node || !node.tagName) continue;
           var tag = String(node.tagName).toUpperCase();
           if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA') continue;
-          if (node.getAttribute('role') === 'alert') continue;
+          var nodeRole = node.getAttribute('role');
+          if (nodeRole === 'alert' || nodeRole === 'timer') continue;
+          if (typeof node.closest === 'function' && node.closest('[role="timer"]')) continue;
           var txt = (node.innerText || '').trim();
           if (!txt || txt.length > 400) continue;
           if (/^(connected|connecting|listening|thinking|speaking|正在|已接通|静音|mute|unmute)/i.test(txt)) continue;
+          if (isNonCaptionTimestampOrId(txt)) continue;
+          if (/^[\\w\\s()（）·.\\-]{1,28}\\s+\\d{1,2}:\\d{2}(?::\\d{2})?$/.test(txt)) continue;
           var hint = ((node.getAttribute('data-testid') || '') + ' ' + (node.className || '') + ' ' + (node.getAttribute('aria-label') || '')).toLowerCase();
           var isUser = /user|you|self|mine|outgoing|local/.test(hint);
           if (isUser) {
@@ -1739,7 +1838,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           }
         }
       } catch (_) {}
-    }, 450);
+    }, 750);
 
     window.__hermesMuseVoiceControl = {
       onBackground: function() {
@@ -1759,7 +1858,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         resumeAudioContexts();
         applySpeakerToAudio();
         applyMuteToTracks();
-        if (!desiredMuted) {
+        if (!desiredMuted && (!connectedAtMs || Date.now() - connectedAtMs > 4500)) {
           scheduleMicHealthCheck(350);
         }
       },

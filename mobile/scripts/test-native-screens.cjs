@@ -332,7 +332,7 @@ test('native bot chat surfaces inline auth recovery checkpoint and resends last 
       ['CueAgents', { accountId: 'u1' }],
       ['CueAgents', { accountId: 'u1', loginMethod: 'safari' }],
     ]);
-    assert.deepEqual(sent, [[cueThread.id, { text: 'Summarize my roadmap' }]]);
+    assert.deepEqual(sent, [[cueThread.id, { text: 'Summarize my roadmap', retryMessageId: 'm1', retryFailedMessageId: 'm2' }]]);
   } finally {
     harness.navigation.navigate = oldNavigate;
   }

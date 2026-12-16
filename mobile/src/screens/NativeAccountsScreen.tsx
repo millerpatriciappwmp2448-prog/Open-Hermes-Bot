@@ -7,6 +7,7 @@ import { Page } from '../components/Page';
 import { Card, Hint, PrimaryButton, SectionLabel } from '../components/UI';
 import { Bloub } from '../components/Bloub';
 import { BotAvatar, type BotAvatarStyle } from '../components/BotAvatar';
+import { ImeTextInput } from '../components/ImeTextInput';
 import { MuseLiveAvatar } from '../components/MuseLiveAvatar';
 import { BrandGlyph, PlatformIconTile, PlatformTagPill, type BrandKind } from '../components/PlatformIcons';
 import { PhoneIcon, PhoneOffIcon } from '../components/Icons';
@@ -893,7 +894,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             animated={currentDraft.provider === 'muse' && currentDraft.avatarStyle === 'muse-live'}
             ringColor={subtlePillBg}
           />
-          <TextInput
+          <ImeTextInput
+            key={`bot-name-${currentDraft.provider}-${currentDraft.accountId}-${currentDraft.agentId}`}
             accessibilityLabel={t('Bot 名称')}
             value={currentDraft.name}
             onChangeText={name => setDraft(current => current ? { ...current, name } : current)}
@@ -913,7 +915,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             }}
           />
         </View>
-        <TextInput
+        <ImeTextInput
+          key={`bot-section-${currentDraft.provider}-${currentDraft.accountId}-${currentDraft.agentId}`}
           accessibilityLabel={t('部门 / 分组')}
           value={currentDraft.section}
           onChangeText={section => setDraft(current => current ? { ...current, section } : current)}
@@ -1458,7 +1461,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                       testID={`native-account-note-editor-${provider}-${account.accountId}`}
                       style={{ flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, borderRadius: 12, backgroundColor: subtlePillBg }}
                     >
-                      <TextInput
+                      <ImeTextInput
                         testID={`native-account-note-input-${provider}-${account.accountId}`}
                         value={noteDraft}
                         onChangeText={setNoteDraft}

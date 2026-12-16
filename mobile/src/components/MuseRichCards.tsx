@@ -1,6 +1,7 @@
 import { useState, type ComponentType } from 'react';
-import { Image, Modal, Pressable, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, Image, Modal, Pressable, ScrollView, Share, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
@@ -37,12 +38,13 @@ export function MuseHtmlViewerModal({
   useTranslation();
   const { styles, C } = useStyles();
   const dark = /^#0|^#1/i.test(C.bg);
+  const insets = useSafeAreaInsets();
   const NativeWebView = getWebViewComponent();
   const documentHtml = injectResponsiveHtml(html || '', dark);
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <SafeAreaView style={styles.modalRoot} edges={['top', 'bottom']}>
+      <View style={[styles.modalRoot, { paddingTop: Math.max(8, insets.top), paddingBottom: Math.max(8, insets.bottom) }]}>
         <View style={styles.modalHeader}>
           <Text numberOfLines={1} style={styles.modalTitle}>{title || t('交互页面')}</Text>
           <Pressable
@@ -68,7 +70,162 @@ export function MuseHtmlViewerModal({
             <Text style={styles.modalFallbackText}>{t('交互页面预览仅在 iPhone 应用内可用。')}</Text>
           </View>
         )}
-      </SafeAreaView>
+      </View>
+    </Modal>
+  );
+}
+
+export function MuseDocumentViewerModal({
+  visible,
+  title,
+  extBadge,
+  loading,
+  text,
+  localUri,
+  error,
+  onOpenQuickLook,
+  onSummarize,
+  onClose,
+}: {
+  visible: boolean;
+  title: string;
+  extBadge?: string;
+  loading?: boolean;
+  text?: string;
+  localUri?: string;
+  error?: string;
+  onOpenQuickLook?: () => void;
+  onSummarize?: () => void;
+  onClose: () => void;
+}) {
+  useTranslation();
+  const { styles, C } = useStyles();
+  const insets = useSafeAreaInsets();
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    if (!text) return;
+    void Promise.resolve(Clipboard?.setStringAsync?.(text))
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => undefined);
+  };
+
+  const handleShare = () => {
+    if (localUri) {
+      void Share?.share?.({ title: title || undefined, url: localUri })?.catch?.(() => undefined);
+      return;
+    }
+    if (text) {
+      void Share?.share?.({ title: title || undefined, message: text })?.catch?.(() => undefined);
+    }
+  };
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View style={[styles.modalRoot, { paddingTop: Math.max(8, insets.top), paddingBottom: Math.max(8, insets.bottom) }]}>
+        <View style={styles.modalHeader}>
+          <Text numberOfLines={1} style={styles.modalTitle}>{title || t('文档预览')}</Text>
+          {extBadge ? (
+            <View style={styles.docModalBadge}>
+              <Text style={styles.docModalBadgeText}>{extBadge}</Text>
+            </View>
+          ) : null}
+          <Pressable
+            testID="muse-doc-modal-close"
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
+            onPress={onClose}
+            style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
+          >
+            <CloseIcon size={16} color={C.text} />
+          </Pressable>
+        </View>
+
+        {loading ? (
+          <View style={styles.modalFallback}>
+            <ActivityIndicator size="small" color={C.blue} />
+            <Text style={styles.modalFallbackText}>{t('正在加载文档预览…')}</Text>
+          </View>
+        ) : error && typeof text !== 'string' ? (
+          <View style={styles.modalFallback}>
+            <Text style={styles.modalFallbackText}>{error}</Text>
+            {onOpenQuickLook ? (
+              <Pressable
+                testID="muse-doc-modal-quicklook"
+                accessibilityRole="button"
+                onPress={onOpenQuickLook}
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryBtnText}>{t('系统快速预览')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : typeof text === 'string' ? (
+          <ScrollView style={styles.docModalScroll} contentContainerStyle={styles.docModalBody}>
+            <Text selectable style={styles.docModalText}>{text}</Text>
+          </ScrollView>
+        ) : (
+          <View style={styles.modalFallback}>
+            <Text style={styles.modalFallbackText}>{t('点击下方按钮用系统预览查看完整排版与翻页。')}</Text>
+            {onOpenQuickLook ? (
+              <Pressable
+                testID="muse-doc-modal-quicklook"
+                accessibilityRole="button"
+                onPress={onOpenQuickLook}
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryBtnText}>{t('系统快速预览')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+
+        <View style={styles.docModalFooter}>
+          {onOpenQuickLook ? (
+            <Pressable
+              testID="muse-doc-modal-quicklook-footer"
+              accessibilityRole="button"
+              onPress={onOpenQuickLook}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.secondaryBtnText}>{t('系统快速预览')}</Text>
+            </Pressable>
+          ) : null}
+          {text ? (
+            <Pressable
+              testID="muse-doc-modal-copy"
+              accessibilityRole="button"
+              onPress={handleCopy}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.secondaryBtnText}>{copied ? t('已复制') : t('复制内容')}</Text>
+            </Pressable>
+          ) : null}
+          {(localUri || text) ? (
+            <Pressable
+              testID="muse-doc-modal-share"
+              accessibilityRole="button"
+              onPress={handleShare}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.secondaryBtnText}>{t('系统分享')}</Text>
+            </Pressable>
+          ) : null}
+          {onSummarize ? (
+            <Pressable
+              testID="muse-doc-modal-summarize"
+              accessibilityRole="button"
+              onPress={onSummarize}
+              style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.primaryBtnText}>{t('总结要点')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -653,11 +810,49 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
+    gap: 12,
   },
   modalFallbackText: {
     color: INK.quiet,
     fontSize: 13,
     textAlign: 'center',
+  },
+  docModalBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  docModalBadgeText: {
+    color: C.text,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  docModalScroll: {
+    flex: 1,
+    backgroundColor: C.bg,
+  },
+  docModalBody: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  docModalText: {
+    color: C.text,
+    fontSize: 13.5,
+    lineHeight: 20.5,
+  },
+  docModalFooter: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: C.line,
+    backgroundColor: C.bg,
   },
   disabled: {
     opacity: 0.45,

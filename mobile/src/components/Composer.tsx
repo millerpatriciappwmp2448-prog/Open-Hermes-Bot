@@ -62,6 +62,8 @@ export type Outgoing = {
   duration?: string;
   wireText?: string;
   ephemeralSecret?: boolean;
+  retryMessageId?: string;
+  retryFailedMessageId?: string;
 };
 
 export type ReplyTarget = {

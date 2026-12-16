@@ -9,6 +9,9 @@ const {
   buildPhonePilotStepPrompt,
   classifySensitivePilotAction,
   formatPilotActionLabel,
+  isPhonePilotInternalPromptText,
+  isPhonePilotInternalReplyText,
+  isPhonePilotSessionId,
   parseMusePilotAction,
   resolveAppTarget,
   sanitizePhonePilotConfig,
@@ -17,6 +20,8 @@ const {
   clearPhonePilotSessionCache,
   runPhonePilotTask,
 } = require('../src/phonePilotRunner.ts');
+const { createMuseAccountSession } = require('../src/museNative.ts');
+const { loadMuseThreadHistory } = require('../src/providers/museProvider.ts');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -303,4 +308,120 @@ test('runPhonePilotTask honors emergency abort and cleans up keep-alive', async 
 
   assert.equal(res.status, 'stopped');
   assert.equal(keepAliveStops, 1);
+});
+
+test('createMuseAccountSession sends POST /session/start with method /api/session/start and persistent uuid', async () => {
+  const calls1 = [];
+  const sid1 = await createMuseAccountSession('acc-muse-1', async (_acc, pathArg, method, body) => {
+    calls1.push({ pathArg, method, body: JSON.parse(body || '{}') });
+    return { status: 200, body: JSON.stringify({ ok: true }) };
+  });
+  assert.equal(calls1.length, 1);
+  assert.equal(calls1[0].method, 'POST');
+  assert.equal(calls1[0].pathArg, '/session/start');
+  assert.equal(calls1[0].body.method, '/api/session/start');
+  assert.match(calls1[0].body.session_id, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(calls1[0].body.params, { origin: 'fresh', lifecycle: 'persistent' });
+  assert.equal(sid1, calls1[0].body.session_id);
+
+  const sid2 = await createMuseAccountSession('acc-muse-2', async () => ({
+    status: 200,
+    body: JSON.stringify({ ok: true, session_id: 'server-sid-789' }),
+  }));
+  assert.equal(sid2, 'server-sid-789');
+});
+
+test('runPhonePilotTask with isolateSession never falls back to muse:auto when session creation fails', async () => {
+  clearPhonePilotSessionCache();
+  let askCount = 0;
+  let createCount = 0;
+  const res = await runPhonePilotTask({
+    accountId: 'acc-pilot-strict',
+    task: 'Check screen',
+    config: sanitizePhonePilotConfig({ isolateSession: true, maxSteps: 5 }),
+    signal: new AbortController().signal,
+    deps: {
+      createSession: async () => {
+        createCount += 1;
+        throw new Error('session start failed');
+      },
+      sleep: async () => undefined,
+      captureScreen: async () => ({ ok: true, engine: 'trollvnc', jpegBase64: 'ZmFrZQ==' }),
+      executeAction: async () => ({ ok: true, engine: 'trollvnc', detail: 'ok' }),
+      askMuse: async () => {
+        askCount += 1;
+        return '{"action":{"type":"done","summary":"should not run"}}';
+      },
+    },
+  });
+  assert.equal(createCount, 2);
+  assert.equal(askCount, 0);
+  assert.equal(res.status, 'error');
+});
+
+test('loadMuseThreadHistory filters Phone Pilot internal turns and extracts inline workspace images cleanly', async () => {
+  const internalPrompt = buildPhonePilotStepPrompt({
+    task: '打開百度地圖看看周圍最近的可以給港澳通行證加簽注機器的地方',
+    step: 3,
+    maxSteps: 15,
+    screenWidth: 1172,
+    screenHeight: 2536,
+    history: [],
+  }) + '\n\n[image:image/jpeg workspace/user/media_library/image/phone-step-2-789ecfd0.jpg]';
+  const internalReply = '{"thought":"画面切回手机操控界面，重新打开百度地图查看搜索。","action":{"type":"open_app","app":"百度地图"}}';
+
+  assert.equal(isPhonePilotInternalPromptText(internalPrompt), true);
+  assert.equal(isPhonePilotInternalReplyText(internalReply), true);
+  assert.equal(isPhonePilotInternalReplyText('{"thought":"note"}'), false);
+  assert.equal(isPhonePilotInternalReplyText('普通中文回复'), false);
+
+  const loaded = await loadMuseThreadHistory(
+    {
+      museNative: {
+        gatewayRequest: async () => ({
+          status: 200,
+          body: JSON.stringify({
+            events: [
+              { event: 'message.user', message_id: 'm1', payload: { text: '幫我看看這張圖\n[image:image/jpeg workspace/user/media_library/image/photo.jpg]' } },
+              { event: 'message.assistant', message_id: 'm2', payload: { text: '好的，我看到了。' } },
+              { event: 'message.user', message_id: 'm3', payload: { text: internalPrompt } },
+              { event: 'message.assistant', message_id: 'm4', payload: { text: internalReply } },
+            ],
+          }),
+        }),
+      },
+      ensureSubscription: async () => 'sub-1',
+      reloadBindings: async () => undefined,
+    },
+    { id: 'bot-m1', provider: 'muse', accountId: 'acc-m1', sessionId: 'sess-main-1', name: 'Muse' },
+  );
+
+  assert.equal(loaded.messages.length, 2);
+  assert.equal(loaded.messages[0].text, '幫我看看這張圖');
+  assert.equal(loaded.messages[0].artifacts?.length, 1);
+  assert.equal(loaded.messages[0].artifacts?.[0].kind, 'image');
+  assert.equal(loaded.messages[0].artifacts?.[0].path, 'workspace/user/media_library/image/photo.jpg');
+  assert.equal(loaded.messages[1].text, '好的，我看到了。');
+});
+
+test('resolveAppTarget supports Traditional Chinese app names and store.tsx guards live pilot events', () => {
+  assert.equal(resolveAppTarget('百度地圖'), 'com.baidu.map');
+  assert.equal(resolveAppTarget('設置'), 'com.apple.Preferences');
+  assert.equal(resolveAppTarget('設定'), 'com.apple.Preferences');
+  assert.equal(isPhonePilotSessionId('acc-x', 'sess-x'), false);
+
+  const storeSrc = fs.readFileSync(path.join(ROOT, 'src/store.tsx'), 'utf8');
+  const storeLines = storeSrc.split(/\r?\n/).length;
+  assert.match(storeSrc, /pilot-/);
+  assert.match(storeSrc, /isPhonePilotSessionId/);
+  assert.match(storeSrc, /isPhonePilotInternalReplyText/);
+  assert.ok(storeLines < 4200, `store.tsx line count ${storeLines} must stay < 4200`);
+
+  const bgKeeperSwift = fs.readFileSync(path.join(ROOT, 'modules/hermes-pilot/Sources/PhonePilotBackgroundKeeper.swift'), 'utf8');
+  assert.match(bgKeeperSwift, /player\.volume\s*=\s*0\.01/);
+  const runnerSrc = fs.readFileSync(path.join(ROOT, 'src/phonePilotRunner.ts'), 'utf8');
+  assert.match(runnerSrc, /createLivenessWatchdog\(/);
+  assert.match(runnerSrc, /2400/);
+  const pilotSrc = fs.readFileSync(path.join(ROOT, 'src/phonePilot.ts'), 'utf8');
+  assert.match(pilotSrc, /do NOT repeat open_app again/);
 });

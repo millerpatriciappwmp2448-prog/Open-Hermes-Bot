@@ -18,13 +18,18 @@ import {
   museStreamAck,
   museStreamAckError,
 } from './museNative';
-import { MUSE_CHAT_CAPABILITIES } from './store/helpers';
+import { createLivenessWatchdog, MUSE_CHAT_CAPABILITIES } from './store/helpers';
 import {
   buildPhonePilotStepPrompt,
   classifySensitivePilotAction,
+  clearKnownPhonePilotSessions,
+  clearPhonePilotStoredSessionId,
   formatPilotActionLabel,
+  loadPhonePilotSessionId,
   parseMusePilotAction,
   pilotNative,
+  registerPhonePilotSessionId,
+  savePhonePilotSessionId,
   type PhonePilotAction,
   type PhonePilotCaptureResult,
   type PhonePilotConfig,
@@ -68,6 +73,8 @@ export type PhonePilotRunnerDeps = {
     onSessionResolved?: (sessionId: string) => void;
   }) => Promise<string>;
   createSession?: (accountId: string) => Promise<string>;
+  loadCachedSession?: (accountId: string) => Promise<string>;
+  saveCachedSession?: (accountId: string, sessionId: string) => Promise<void>;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -83,6 +90,7 @@ const pilotSessionByAccount = new Map<string, string>();
 
 export function clearPhonePilotSessionCache(): void {
   pilotSessionByAccount.clear();
+  clearKnownPhonePilotSessions();
 }
 
 export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -119,7 +127,8 @@ async function askMuseWithScreenshotDefault(opts: {
   let acknowledged = false;
   let settled = false;
   let backfillTimer: ReturnType<typeof setTimeout> | null = null;
-  let idleWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let stopWatchdog: () => void = () => undefined;
+  let lastActivityAt = Date.now();
   const earlyLines: Array<{ accountId?: string; requestId: string; line: string }> = [];
 
   await museNative.startChatSubscription(opts.accountId, subId);
@@ -132,10 +141,7 @@ async function askMuseWithScreenshotDefault(opts: {
         clearTimeout(backfillTimer);
         backfillTimer = null;
       }
-      if (idleWatchdog) {
-        clearTimeout(idleWatchdog);
-        idleWatchdog = null;
-      }
+      stopWatchdog();
       listenerSub.remove();
       opts.signal.removeEventListener('abort', onAbort);
       void museNative.stopChatSubscription(subId).catch(() => undefined);
@@ -156,15 +162,20 @@ async function askMuseWithScreenshotDefault(opts: {
     };
 
     const bumpWatchdog = () => {
-      if (idleWatchdog) clearTimeout(idleWatchdog);
-      idleWatchdog = setTimeout(() => {
+      lastActivityAt = Date.now();
+    };
+    stopWatchdog = createLivenessWatchdog(
+      () => lastActivityAt,
+      () => {
         if (accumulatedText.trim()) {
           finishResolve(accumulatedText.trim());
         } else {
           finishReject(new Error(t('Muse 看图决策超时，请重试。')));
         }
-      }, 65_000);
-    };
+      },
+      90_000,
+      300_000,
+    );
 
     const onAbort = () => {
       if (activeSessionId && !isMuseLazySessionId(activeSessionId)) {
@@ -197,8 +208,8 @@ async function askMuseWithScreenshotDefault(opts: {
       const name = museEventName(row);
       const payload = museEventPayload(row);
 
-      if (name === 'delta.text') {
-        const chunk = museEventText('delta.text', { ...row, ...payload });
+      if (name === 'delta.text_append' || name === 'delta.text') {
+        const chunk = museEventText('delta.text_append', { ...row, ...payload });
         if (chunk) {
           accumulatedText += chunk;
           bumpWatchdog();
@@ -325,17 +336,52 @@ export async function runPhonePilotTask(opts: {
   const createSessionFn = deps.createSession ?? (acc => createMuseAccountSession(acc, museNative.gatewayRequest));
   const sleepFn = deps.sleep ?? defaultSleep;
 
-  const history: PhonePilotStepRecord[] = [];
-  let sessionId = opts.config.isolateSession ? (pilotSessionByAccount.get(opts.accountId) || '') : '';
-  if (opts.config.isolateSession && !sessionId) {
-    callbacks.onPhase?.(t('正在准备独立 Muse 操控会话…'));
-    sessionId = await createSessionFn(opts.accountId).catch(() => '');
-    if (sessionId && sessionId !== opts.accountId && !isMuseLazySessionId(sessionId)) {
-      pilotSessionByAccount.set(opts.accountId, sessionId);
-    } else {
-      sessionId = MUSE_LAZY_SESSION_ID;
+  const loadCachedSessionFn = deps.loadCachedSession ?? (deps.createSession ? async () => '' : loadPhonePilotSessionId);
+  const saveCachedSessionFn = deps.saveCachedSession ?? (deps.createSession ? async () => undefined : savePhonePilotSessionId);
+  const createIsolatedSession = async (): Promise<string> => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) await sleepFn(600, opts.signal);
+      if (opts.signal.aborted) return '';
+      const created = await createSessionFn(opts.accountId).catch(() => '');
+      if (created && created !== opts.accountId && !isMuseLazySessionId(created)) {
+        return created;
+      }
     }
-  } else if (!sessionId) {
+    return '';
+  };
+
+  const history: PhonePilotStepRecord[] = [];
+  let sessionFromCache = false;
+  let sessionId = '';
+  if (opts.config.isolateSession) {
+    sessionId = pilotSessionByAccount.get(opts.accountId) || '';
+    if (sessionId) {
+      sessionFromCache = true;
+      registerPhonePilotSessionId(opts.accountId, sessionId);
+    } else {
+      const persisted = await loadCachedSessionFn(opts.accountId).catch(() => '');
+      if (persisted && persisted !== opts.accountId && !isMuseLazySessionId(persisted)) {
+        sessionId = persisted;
+        sessionFromCache = true;
+        pilotSessionByAccount.set(opts.accountId, sessionId);
+        registerPhonePilotSessionId(opts.accountId, sessionId);
+      }
+    }
+    if (!sessionId) {
+      callbacks.onPhase?.(t('正在准备独立 Muse 操控会话…'));
+      sessionId = await createIsolatedSession();
+      if (sessionId) {
+        pilotSessionByAccount.set(opts.accountId, sessionId);
+        registerPhonePilotSessionId(opts.accountId, sessionId);
+        await saveCachedSessionFn(opts.accountId, sessionId).catch(() => undefined);
+      } else {
+        const errMsg = t('无法创建独立 Muse 操控会话，为避免污染主对话已中止。请检查网络后重试。');
+        callbacks.onStatusChange?.('error', null);
+        callbacks.onFinish?.({ status: 'error', summary: errMsg, error: errMsg });
+        return { status: 'error', summary: errMsg, steps: history };
+      }
+    }
+  } else {
     sessionId = MUSE_LAZY_SESSION_ID;
   }
 
@@ -381,20 +427,42 @@ export async function runPhonePilotTask(opts: {
       });
 
       callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在等待 Muse 看图决策…', { '0': String(step), '1': String(opts.config.maxSteps) }));
-      const rawReply = await askMuseFn({
+      const runStepAsk = () => askMuseFn({
         accountId: opts.accountId,
         sessionId,
         prompt,
-        jpegBase64: frame.jpegBase64,
+        jpegBase64: frame.jpegBase64!,
         step,
         signal: opts.signal,
         onSessionResolved: nextSid => {
           if (opts.config.isolateSession && nextSid && !isMuseLazySessionId(nextSid)) {
             sessionId = nextSid;
             pilotSessionByAccount.set(opts.accountId, nextSid);
+            registerPhonePilotSessionId(opts.accountId, nextSid);
+            void saveCachedSessionFn(opts.accountId, nextSid).catch(() => undefined);
           }
         },
       });
+      let rawReply: string;
+      try {
+        rawReply = await runStepAsk();
+      } catch (askErr) {
+        const askMsg = askErr instanceof Error ? askErr.message : String(askErr);
+        if (opts.config.isolateSession && sessionFromCache && step === 1 && !opts.signal.aborted && /\b404\b|session.*not\s*found/i.test(askMsg)) {
+          pilotSessionByAccount.delete(opts.accountId);
+          await clearPhonePilotStoredSessionId(opts.accountId).catch(() => undefined);
+          const freshSid = await createIsolatedSession();
+          if (!freshSid) throw askErr;
+          sessionId = freshSid;
+          sessionFromCache = false;
+          pilotSessionByAccount.set(opts.accountId, freshSid);
+          registerPhonePilotSessionId(opts.accountId, freshSid);
+          await saveCachedSessionFn(opts.accountId, freshSid).catch(() => undefined);
+          rawReply = await runStepAsk();
+        } else {
+          throw askErr;
+        }
+      }
 
       if (opts.signal.aborted) {
         finalStatus = 'stopped';
@@ -546,7 +614,7 @@ export async function runPhonePilotTask(opts: {
 
       if (step < opts.config.maxSteps && !opts.signal.aborted) {
         const waitMs = action.type === 'open_app'
-          ? Math.max(opts.config.stepDelayMs, 1800)
+          ? Math.max(opts.config.stepDelayMs, 2400)
           : opts.config.stepDelayMs;
         await sleepFn(waitMs, opts.signal);
       }

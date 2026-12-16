@@ -12,6 +12,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
+import { ImeTextInput } from '../components/ImeTextInput';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, ChevronIcon, CloseIcon } from '../components/Icons';
 import { ModelList } from '../components/ModelList';
@@ -281,7 +282,7 @@ export function NewAgentSheet({
                 >
                   <Bloub shape={shape} color={color} size={74} animated reactionKey={previewReaction} />
                 </Pressable>
-                <TextInput keyboardAppearance={scheme}
+                <ImeTextInput keyboardAppearance={scheme}
                   value={name}
                   editable={!busy}
                   onChangeText={setName}
@@ -339,7 +340,7 @@ export function NewAgentSheet({
                 </Pressable>
                 <View style={styles.nameField}>
                   <Text style={styles.fieldLabel}>{t("群组名称")}</Text>
-                  <TextInput keyboardAppearance={scheme}
+                  <ImeTextInput keyboardAppearance={scheme}
                     value={name}
                     editable={!busy}
                     onChangeText={setName}
@@ -355,7 +356,7 @@ export function NewAgentSheet({
 
             {tab === 'bot' ? <View style={styles.section}>
               <Text style={styles.label}>{t('部门 / 分组')}</Text>
-              <TextInput keyboardAppearance={scheme}
+              <ImeTextInput keyboardAppearance={scheme}
                 value={section}
                 editable={!busy}
                 onChangeText={setSection}

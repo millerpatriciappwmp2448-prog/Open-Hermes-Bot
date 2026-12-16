@@ -297,3 +297,33 @@ export function isLikelyMuseOAuthCallbackUrl(url: string, hadExternalHost: boole
   }
   return false;
 }
+
+export function buildMuseConnectorDeepLink(
+  connectorId: string,
+  action: 'connect' | 'reconnect' | 'add_account' | 'detail' = 'connect',
+  connectorAccountId?: string,
+): string {
+  const cleanId = String(connectorId || '').trim();
+  if (!cleanId) return `${MUSE_ORIGIN}/`;
+  const encodedId = encodeURIComponent(cleanId);
+  const lower = cleanId.toLowerCase();
+  if (action === 'reconnect') {
+    const cleanAccountId = String(connectorAccountId || '').trim();
+    return cleanAccountId
+      ? `${MUSE_ORIGIN}/connectors/reconnect/${encodedId}/${encodeURIComponent(cleanAccountId)}`
+      : `${MUSE_ORIGIN}/connectors/reconnect/${encodedId}`;
+  }
+  if (action === 'add_account') {
+    return `${MUSE_ORIGIN}/connectors/${encodedId}/accounts/link`;
+  }
+  if (action === 'detail') {
+    return `${MUSE_ORIGIN}/c/${encodedId}`;
+  }
+  if (lower === 'meta_business') {
+    return `${MUSE_ORIGIN}/connect/consent?service=meta_business`;
+  }
+  if (['instagram', 'instagram_messages', 'facebook', 'messenger', 'threads', 'threads_messages', 'whatsapp'].includes(lower)) {
+    return `${MUSE_ORIGIN}/connect/ac?service=${encodedId}`;
+  }
+  return `${MUSE_ORIGIN}/connectors/connect/${encodedId}`;
+}

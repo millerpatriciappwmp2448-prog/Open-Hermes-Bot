@@ -62,7 +62,8 @@ final class PhonePilotBackgroundKeeper {
 
     if silentPlayer == nil, let player = try? AVAudioPlayer(data: Self.makeSilentWavData()) {
       player.numberOfLoops = -1
-      player.volume = 0.0
+      // Keep volume > 0 with zero-sample PCM so iOS 17 runningboardd does not drop background audio keepalive.
+      player.volume = 0.01
       player.prepareToPlay()
       silentPlayer = player
     }

@@ -33,6 +33,7 @@ const {
   redactEphemeralSecretText,
 } = require('../src/ephemeralSecret.ts');
 const { MuseDocumentPreviewCard, MuseYoloAuditCapsule } = require('../src/components/MuseInlineCards.tsx');
+const { MuseDocumentViewerModal } = require('../src/components/MuseRichCards.tsx');
 const { NativeAccountsScreen } = require('../src/screens/NativeAccountsScreen.tsx');
 
 test('cancelMuseChat calls /chat/cancel, falls back to /api/chat/cancel on 404, and skips lazy sessions', async () => {
@@ -444,5 +445,70 @@ test('Swift modules compile cleanly (no for-where await, qualified static defaul
     return ch;
   });
   assert.doesNotThrow(() => new Function(decodedJs), 'Decoded bridgeScript JS must parse cleanly');
+});
+
+test('In-chat document viewing: extracts txt/pdf/pptx markdown & widget files, renders MuseDocumentViewerModal, and exposes Swift QuickLook', async () => {
+  const mdArtifacts = museEventArtifacts({
+    text: [
+      '报告已生成：',
+      '- [会议纪要.txt](sandbox:///workspace/notes/summary.txt)',
+      '- [项目汇报.pptx](/workspace/slides/deck.pptx)',
+      '- [年度账单.pdf](/api/session/fileserver-read?path=workspace/docs/report.pdf)',
+    ].join('\n'),
+  });
+  assert.equal(mdArtifacts.length, 3);
+  assert.deepEqual(
+    mdArtifacts.map(item => item.name),
+    ['会议纪要.txt', '项目汇报.pptx', '年度账单.pdf'],
+  );
+  assert.equal(mdArtifacts[0].path, 'workspace/notes/summary.txt');
+  assert.equal(mdArtifacts[1].kind, 'artifact');
+  assert.equal(mdArtifacts[2].path, 'workspace/docs/report.pdf');
+
+  let quickLookTapped = false;
+  let summarized = false;
+  let closed = false;
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(MuseDocumentViewerModal, {
+        visible: true,
+        title: '会议纪要.txt',
+        extBadge: 'TXT',
+        text: '第一行内容\n第二行关键决策',
+        localUri: 'file:///tmp/summary.txt',
+        onOpenQuickLook: () => { quickLookTapped = true; },
+        onSummarize: () => { summarized = true; },
+        onClose: () => { closed = true; },
+      }),
+      { createNodeMock: harness.createNodeMock },
+    );
+  });
+  try {
+    const serialized = JSON.stringify(tree.toJSON());
+    assert.ok(serialized.includes('会议纪要.txt'));
+    assert.ok(serialized.includes('TXT'));
+    assert.ok(serialized.includes('第一行内容'));
+    await act(async () => tree.root.findByProps({ testID: 'muse-doc-modal-quicklook-footer' }).props.onPress());
+    await act(async () => tree.root.findByProps({ testID: 'muse-doc-modal-summarize' }).props.onPress());
+    await act(async () => tree.root.findByProps({ testID: 'muse-doc-modal-close' }).props.onPress());
+    assert.equal(quickLookTapped, true);
+    assert.equal(summarized, true);
+    assert.equal(closed, true);
+  } finally {
+    await act(async () => tree.unmount());
+  }
+
+  const opsSrc = readSwiftFile('hermes-muse', 'MuseModuleOperations.swift');
+  const modSrc = readSwiftFile('hermes-muse', 'HermesMuseModule.swift');
+  const podspecSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuse.podspec'), 'utf8');
+  assert.match(podspecSrc, /'QuickLook'/);
+  assert.match(opsSrc, /import QuickLook/);
+  assert.match(opsSrc, /QLPreviewController/);
+  assert.match(opsSrc, /case "pdf": return "application\/pdf"/);
+  assert.match(opsSrc, /case "pptx": return "application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation"/);
+  assert.match(modSrc, /AsyncFunction\("presentFilePreview"\)/);
+  assert.match(modSrc, /AsyncFunction\("cacheChatDocument"\)/);
+  assert.equal(opsSrc.includes('try!'), false);
 });
 

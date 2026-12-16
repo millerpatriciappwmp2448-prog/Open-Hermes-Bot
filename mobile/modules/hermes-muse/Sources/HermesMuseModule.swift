@@ -615,6 +615,16 @@ public final class HermesMuseModule: Module {
       }
     }
 
+    AsyncFunction("presentFilePreview") { (fileUri: String, title: String?) async -> Bool in
+      await MainActor.run {
+        self.presentFilePreview(fileUri: fileUri, title: title)
+      }
+    }
+
+    AsyncFunction("cacheChatDocument") { (accountId: String, fileName: String, dataBase64: String?, text: String?) async throws -> [String: Any] in
+      return try self.cacheChatDocument(accountId: accountId, fileName: fileName, dataBase64: dataBase64, text: text)
+    }
+
     AsyncFunction("togglePlayAudioFile") { (clipId: String, fileUri: String, loudspeaker: Bool) async -> [String: Any] in
       await MainActor.run {
         let speaker = MuseVoiceSpeaker.shared

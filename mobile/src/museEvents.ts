@@ -429,6 +429,8 @@ export function mergeNativeHistoryMessages<T extends { id: string; from: string;
   return [...history, ...preservedSyncedTrailing, ...remainingLive];
 }
 
+const INLINE_WORKSPACE_IMAGE_RE = /\[image:([a-z0-9.+-]+\/[a-z0-9.+-]+)\s+((?:\/?workspace\/)[^\]]+)\]/gi;
+
 export function museEventText(name: string, payload: Record<string, any>): string {
   payload = museEventPayload(payload);
   const message = payload.message && typeof payload.message === 'object' ? payload.message as Record<string, any> : {};
@@ -448,7 +450,11 @@ export function museEventText(name: string, payload: Record<string, any>): strin
   if (name === 'delta.text_append') return typeof payload.text === 'string' ? payload.text : '';
   if (name === 'delta.message_done' || name === 'message.assistant' || name === 'message.user') {
     const text = String(fromTranscript || payload.display_text || payload.markdown || fromContent || payload.text || message.text || '');
-    return text.replace(/\[\[hatch_widget:[^\]]+\]\]/g, '').replace(/\n{3,}/g, '\n\n').trim();
+    return text
+      .replace(/\[\[hatch_widget:[^\]]+\]\]/g, '')
+      .replace(INLINE_WORKSPACE_IMAGE_RE, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
   return '';
 }
@@ -694,12 +700,24 @@ function collectMusePresentations(
 const IMAGE_NAME_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp)$/i;
 const VIDEO_NAME_RE = /\.(mp4|mov|m4v|webm|mkv)$/i;
 const AUDIO_NAME_RE = /\.(mp3|m4a|wav|ogg|flac|aac|opus)$/i;
-const ARTIFACT_NAME_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|md|markdown|json|svg)$/i;
+const ARTIFACT_NAME_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|tsv|txt|rtf|md|markdown|mdx|json|jsonl|ya?ml|xml|log|svg)$/i;
+const DOCUMENT_NAME_RE = /\.(pdf|pptx?|docx?|xlsx?|csv|tsv|txt|rtf|md|markdown|mdx|json|jsonl|html?|ya?ml|xml|log)$/i;
+const DOWNLOADABLE_DOC_NAME_RE = /\.(pdf|pptx?|docx?|xlsx?|csv|tsv|txt|rtf|md|markdown|mdx|json|jsonl|log)$/i;
+const MUSE_HOST_URL_RE = /^https?:\/\/[^/]*(?:muse\.ai|metaaiusercontent\.com|metaaivm\.com)\//i;
 const ARTIFACT_PART_TYPES = new Set(['image', 'video', 'audio', 'voice', 'voice_note', 'podcast', 'media', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
 const MUSE_LOCAL_MEDIA_RE = /^(?:sandbox:\/\/|\/?(?:workspace|home|tmp|Users)\/|\/(?:fs|media)\/raw\/|\/api\/session\/fileserver-read\?)/i;
 
 function normalizeMuseSandboxPath(raw: string): string {
-  return String(raw || '').trim().replace(/^sandbox:\/\//i, '').replace(/^\/+/, '');
+  const trimmed = String(raw || '').trim();
+  const fsReadMatch = /^(?:https?:\/\/[^/]+)?\/api\/session\/fileserver-read\?[^#]*\bpath=([^&#]+)/i.exec(trimmed);
+  if (fsReadMatch?.[1]) {
+    try {
+      return decodeURIComponent(fsReadMatch[1]).trim().replace(/^sandbox:\/\//i, '').replace(/^\/+/, '');
+    } catch {
+      return fsReadMatch[1].trim().replace(/^sandbox:\/\//i, '').replace(/^\/+/, '');
+    }
+  }
+  return trimmed.replace(/^sandbox:\/\//i, '').replace(/^\/+/, '');
 }
 
 function inferArtifactKind(rawType: string, name: string, mimeType?: string): MessageArtifact['kind'] {
@@ -768,7 +786,13 @@ function artifactFromRecord(raw: unknown, indexHint: number, typeHint = ''): Mes
     (path ? path.split('?')[0].split('/').pop() : ''),
   ).trim();
   const name = rawName || (url ? url.split('?')[0].split('/').pop() || 'artifact' : '');
-  const looksLikeArtifact = ARTIFACT_PART_TYPES.has(rawType) || Boolean(path || dataBase64 || nested.artifact_id || nested.artifactId || row.imageId || row.image_id);
+  const isKnownDocName = Boolean(
+    name && (
+      DOWNLOADABLE_DOC_NAME_RE.test(name) ||
+      (DOCUMENT_NAME_RE.test(name) && (!url || MUSE_HOST_URL_RE.test(url)))
+    ),
+  );
+  const looksLikeArtifact = ARTIFACT_PART_TYPES.has(rawType) || Boolean(path || dataBase64 || nested.artifact_id || nested.artifactId || row.imageId || row.image_id || isKnownDocName);
   if (!looksLikeArtifact || (!name && !path && !url)) return null;
   const sizeVal = Number(nested.size_bytes ?? nested.sizeBytes ?? nested.size ?? row.size_bytes ?? row.size);
   const id = String(nested.id || nested.artifact_id || nested.artifactId || nested.imageId || row.id || row.imageId || path || url || `${name}:${indexHint}`);
@@ -1633,6 +1657,8 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     payload.markdown,
     payload.text,
     message.text,
+    typeof payload.content === 'string' ? payload.content : '',
+    typeof message.content === 'string' ? message.content : '',
     ...(Array.isArray(payload.content) ? payload.content.map((p: any) => p?.text || p?.markdown || '') : []),
     ...(Array.isArray(message.content) ? message.content.map((p: any) => p?.text || p?.markdown || '') : []),
   ];
@@ -1641,8 +1667,29 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
   const existingActionUrls = new Set(
     found.filter(item => item.kind === 'action_card' && item.url).map(item => String(item.url).trim()),
   );
+  const existingPaths = new Set(
+    found.map(item => normalizeMuseSandboxPath(String(item.path || ''))).filter(Boolean),
+  );
   for (const raw of rawTextCandidates) {
     if (typeof raw !== 'string') continue;
+    if (raw.includes('[image:')) {
+      let im: RegExpExecArray | null;
+      INLINE_WORKSPACE_IMAGE_RE.lastIndex = 0;
+      while ((im = INLINE_WORKSPACE_IMAGE_RE.exec(raw)) !== null) {
+        const mimeType = String(im[1] || '').trim() || undefined;
+        const normalizedPath = normalizeMuseSandboxPath(String(im[2] || '').trim());
+        if (!normalizedPath || existingPaths.has(normalizedPath)) continue;
+        existingPaths.add(normalizedPath);
+        const imgName = normalizedPath.split('?')[0].split('/').pop() || 'image.jpg';
+        found.push({
+          id: `inline-img:${normalizedPath}`,
+          name: imgName,
+          path: normalizedPath,
+          kind: 'image',
+          ...(mimeType ? { mimeType } : {}),
+        });
+      }
+    }
     if (raw.includes('[[hatch_widget:')) {
       let m: RegExpExecArray | null;
       while ((m = widgetRe.exec(raw)) !== null) {
@@ -1681,6 +1728,7 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         const cleanSrc = src.split('?')[0];
         const isAudio = AUDIO_NAME_RE.test(cleanSrc);
         const isVideo = VIDEO_NAME_RE.test(cleanSrc);
+        const isMuseLocal = MUSE_LOCAL_MEDIA_RE.test(src);
         if (!isBang && !isAudio && !isVideo) {
           const apiKeySpec = parseMuseApiKeyLinkUrl(src);
           if (apiKeySpec && !existingActionUrls.has(apiKeySpec.url)) {
@@ -1695,10 +1743,27 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
               actionLabel: label || '填写 API Key',
               provider: apiKeySpec.serviceName,
             });
+            continue;
+          }
+          const isDocLink =
+            isMuseLocal ||
+            DOWNLOADABLE_DOC_NAME_RE.test(cleanSrc) ||
+            (MUSE_HOST_URL_RE.test(src) && DOCUMENT_NAME_RE.test(cleanSrc));
+          if (isDocLink) {
+            const normPath = isMuseLocal ? normalizeMuseSandboxPath(src) : '';
+            if (normPath && existingPaths.has(normPath)) continue;
+            if (normPath) existingPaths.add(normPath);
+            const fallbackName = (normPath || cleanSrc).split('/').pop() || 'document';
+            const docName = label && /\.[A-Za-z0-9]{1,8}$/.test(label) ? label : (label && fallbackName.includes('.') ? label : fallbackName);
+            found.push({
+              id: `md-doc:${normPath || src}:${found.length}`,
+              name: docName,
+              ...(normPath ? { path: normPath } : !/^https?:\/\//i.test(src) ? { path: normalizeMuseSandboxPath(src) } : { url: src }),
+              kind: inferArtifactKind('artifact', normPath || cleanSrc),
+            });
           }
           continue;
         }
-        const isMuseLocal = MUSE_LOCAL_MEDIA_RE.test(src);
         if (!isAudio && !isVideo && !(isBang && isMuseLocal)) continue;
         const name = label || cleanSrc.split('/').pop() || (isVideo ? 'video.mp4' : isAudio ? '语音消息' : 'image.png');
         found.push({
@@ -1931,7 +1996,12 @@ function parseApprovalDecisionItems(rawList: unknown): MuseApprovalDecisionOptio
     const kind = String(row.kind || row.decision || labelObj.kind || '').trim();
     if (!kind) continue;
     const labelText = String(row.label_text || row.labelText || (typeof row.label === 'string' ? row.label : '') || '').trim() || undefined;
-    const scope = String(row.scope || labelObj.scope || '').trim() || undefined;
+    const rawScope = row.scope ?? labelObj.scope;
+    const scope = typeof rawScope === 'string'
+      ? rawScope.trim() || undefined
+      : rawScope && typeof rawScope === 'object'
+        ? String((rawScope as Record<string, any>).scope || (rawScope as Record<string, any>).type || (rawScope as Record<string, any>).value || '').trim() || undefined
+        : undefined;
     const opensUrl = String(row.opens_url || row.opensUrl || '').trim() || undefined;
     items.push({ kind, ...(labelText ? { labelText } : {}), ...(scope ? { scope } : {}), ...(opensUrl ? { opensUrl } : {}) });
   }
@@ -2059,7 +2129,14 @@ export function parseMuseApprovalObject(item: Record<string, any>, accountId: st
     ? parsedItems.map(x => x.kind)
     : (host ? ['allow_once', 'allow_always', 'deny'] : ['allow_once', 'allow_session', 'deny']);
   const allowAlwaysItem = parsedItems.find(x => x.kind === 'allow_always');
-  const alwaysScope = String(item.always_scope || allowAlwaysItem?.scope || (host ? 'destination_domain' : 'entity')).trim();
+  const rawAlwaysScope = item.always_scope ?? allowAlwaysItem?.scope;
+  const alwaysScope = (
+    typeof rawAlwaysScope === 'string'
+      ? rawAlwaysScope.trim()
+      : rawAlwaysScope && typeof rawAlwaysScope === 'object'
+        ? String((rawAlwaysScope as Record<string, any>).scope || (rawAlwaysScope as Record<string, any>).type || (rawAlwaysScope as Record<string, any>).value || '').trim()
+        : ''
+  ) || (host ? 'destination_domain' : '');
 
   const rawCaption = String(serverPres.permissionCaption || serverPres.permission_caption || '').trim();
   const permissionCaption = rawCaption
@@ -2084,7 +2161,8 @@ export function parseMuseApprovalObject(item: Record<string, any>, accountId: st
         ...(typeof editableRaw.body === 'string' ? { body: editableRaw.body } : {}),
       }
     : undefined;
-  const revNum = Number(item.message_revision);
+  const rawRev = item.message_revision;
+  const revNum = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev >= 0 ? rawRev : undefined;
   const credentialSelectionRequired = Boolean(
     item.browser_credential_selection_required === true
     || netPayload.browser_credential_selection_required === true
@@ -2113,7 +2191,7 @@ export function parseMuseApprovalObject(item: Record<string, any>, accountId: st
     ...(credentialSelectionRequired ? { credentialSelectionRequired: true } : {}),
     ...(origin ? { origin } : {}),
     ...(editableMessage ? { editableMessage } : {}),
-    ...(Number.isFinite(revNum) && revNum >= 0 ? { messageRevision: revNum } : {}),
+    ...(revNum !== undefined ? { messageRevision: revNum } : {}),
   };
 }
 

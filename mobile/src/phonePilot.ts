@@ -185,6 +185,131 @@ export const pilotNative: HermesPilotNativeModule = {
 };
 
 const PILOT_CONFIG_STORAGE_KEY = 'hermes.mobile.phone-pilot-config.v1';
+const PILOT_SESSION_STORAGE_PREFIX = 'hermes.phone.pilot.session.v1.';
+const knownPilotSessionsByAccount = new Map<string, Set<string>>();
+
+function pilotSessionStorageKey(accountId: string): string {
+  const clean = String(accountId || '').trim().replace(/[^A-Za-z0-9._-]/g, '_');
+  return `${PILOT_SESSION_STORAGE_PREFIX}${clean || 'default'}`;
+}
+
+export function registerPhonePilotSessionId(accountId: string, sessionId: string): void {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanSid = String(sessionId || '').trim();
+  if (!cleanAcc || !cleanSid) return;
+  let set = knownPilotSessionsByAccount.get(cleanAcc);
+  if (!set) {
+    set = new Set<string>();
+    knownPilotSessionsByAccount.set(cleanAcc, set);
+  }
+  set.add(cleanSid);
+}
+
+export function isPhonePilotSessionId(accountId: string, sessionId?: string | null): boolean {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanSid = String(sessionId || '').trim();
+  if (!cleanAcc || !cleanSid) return false;
+  return Boolean(knownPilotSessionsByAccount.get(cleanAcc)?.has(cleanSid));
+}
+
+export function clearKnownPhonePilotSessions(accountId?: string): void {
+  if (accountId) {
+    knownPilotSessionsByAccount.delete(String(accountId).trim());
+    return;
+  }
+  knownPilotSessionsByAccount.clear();
+}
+
+export async function loadPhonePilotSessionId(accountId: string): Promise<string> {
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc) return '';
+  try {
+    const stored = String((await SecureStore.getItemAsync?.(pilotSessionStorageKey(cleanAcc))) || '').trim();
+    if (stored) registerPhonePilotSessionId(cleanAcc, stored);
+    return stored;
+  } catch {
+    return '';
+  }
+}
+
+export async function savePhonePilotSessionId(accountId: string, sessionId: string): Promise<void> {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanSid = String(sessionId || '').trim();
+  if (!cleanAcc || !cleanSid) return;
+  registerPhonePilotSessionId(cleanAcc, cleanSid);
+  try {
+    await SecureStore.setItemAsync?.(pilotSessionStorageKey(cleanAcc), cleanSid);
+  } catch {
+    // Ignore storage unavailability in headless tests.
+  }
+}
+
+export async function clearPhonePilotStoredSessionId(accountId: string): Promise<void> {
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc) return;
+  clearKnownPhonePilotSessions(cleanAcc);
+  try {
+    await SecureStore.deleteItemAsync?.(pilotSessionStorageKey(cleanAcc));
+  } catch {
+    // Ignore storage unavailability in headless tests.
+  }
+}
+
+export function isPhonePilotInternalPromptText(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean.includes('You are controlling an iPhone screen step-by-step via an attached screenshot.')) {
+    return false;
+  }
+  return (
+    clean.includes('Allowed action objects:') ||
+    clean.includes('Progress: step ') ||
+    clean.includes('User goal:')
+  );
+}
+
+const PILOT_INTERNAL_ACTION_TYPES = new Set([
+  'tap', 'click', 'press',
+  'double_tap', 'doubletap', 'double_click',
+  'long_press', 'longpress', 'hold',
+  'swipe', 'scroll', 'drag',
+  'type_text', 'type', 'input', 'paste_text',
+  'press_key', 'key', 'home',
+  'open_app', 'launch_app', 'launch', 'open',
+  'wait', 'sleep',
+  'ask_user', 'confirm', 'need_user',
+  'done', 'complete', 'completed', 'finish',
+  'fail', 'failed', 'error',
+]);
+
+export function isPhonePilotInternalReplyText(text: string): boolean {
+  let clean = String(text || '').trim();
+  if (!clean) return false;
+  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(clean);
+  if (fenced) clean = fenced[1].trim();
+  if (!clean.startsWith('{') || !clean.endsWith('}')) return false;
+  try {
+    const parsed = JSON.parse(clean) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    const hasThought =
+      typeof obj.thought === 'string' ||
+      typeof obj.reasoning === 'string' ||
+      typeof obj.observation === 'string';
+    if (!hasThought) return false;
+    const action = obj.action;
+    if (!action || typeof action !== 'object' || Array.isArray(action)) return false;
+    const rawType = String((action as Record<string, unknown>).type || '').trim().toLowerCase();
+    return PILOT_INTERNAL_ACTION_TYPES.has(rawType);
+  } catch {
+    return false;
+  }
+}
+
+export function isPhonePilotInternalMessage(role: 'user' | 'assistant', text: string): boolean {
+  return role === 'user'
+    ? isPhonePilotInternalPromptText(text)
+    : isPhonePilotInternalReplyText(text);
+}
 
 export function sanitizePhonePilotConfig(raw?: Partial<PhonePilotConfig> | null): PhonePilotConfig {
   const mode = raw?.engineMode === 'trollvnc' || raw?.engineMode === 'native' || raw?.engineMode === 'auto'
@@ -237,27 +362,27 @@ export async function savePhonePilotConfig(config: PhonePilotConfig): Promise<Ph
 
 const APP_ALIAS_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/微信|wechat/i, 'com.tencent.xin'],
-  [/支付宝|alipay/i, 'com.alipay.iphoneclient'],
-  [/淘宝|taobao/i, 'com.taobao.taobao4iphone'],
-  [/小红书|xiaohongshu|rednote/i, 'com.xingin.discover'],
+  [/支付宝|支付寶|alipay/i, 'com.alipay.iphoneclient'],
+  [/淘宝|淘寶|taobao/i, 'com.taobao.taobao4iphone'],
+  [/小红书|小紅書|xiaohongshu|rednote/i, 'com.xingin.discover'],
   [/抖音|douyin/i, 'com.ss.iphone.ugc.Aweme'],
-  [/美团|meituan/i, 'com.meituan.imeituan'],
-  [/京东|\bjd\b/i, 'com.360buy.jdmobile'],
+  [/美团|美團|meituan/i, 'com.meituan.imeituan'],
+  [/京东|京東|\bjd\b/i, 'com.360buy.jdmobile'],
   [/拼多多|\bpdd\b/i, 'com.xunmeng.pinduoduo'],
-  [/哔哩哔哩|b站|bilibili/i, 'tv.danmaku.bilianime'],
-  [/高德地图|高德/i, 'com.autonavi.minimap'],
-  [/百度地图/i, 'com.baidu.map'],
+  [/哔哩哔哩|嗶哩嗶哩|b站|bilibili/i, 'tv.danmaku.bilianime'],
+  [/高德地图|高德地圖|高德/i, 'com.autonavi.minimap'],
+  [/百度地图|百度地圖/i, 'com.baidu.map'],
   [/知乎/i, 'com.zhihu.ios'],
   [/微博/i, 'com.sina.weibo'],
-  [/设置|settings/i, 'com.apple.Preferences'],
-  [/safari|浏览器/i, 'com.apple.mobilesafari'],
-  [/相册|photos/i, 'com.apple.mobileslideshow'],
-  [/备忘录|notes/i, 'com.apple.mobilenotes'],
-  [/日历/i, 'com.apple.mobilecal'],
-  [/地图|maps/i, 'com.apple.Maps'],
-  [/短信|信息/i, 'com.apple.MobileSMS'],
+  [/设置|設置|設定|settings/i, 'com.apple.Preferences'],
+  [/safari|浏览器|瀏覽器/i, 'com.apple.mobilesafari'],
+  [/相册|相冊|相簿|photos/i, 'com.apple.mobileslideshow'],
+  [/备忘录|備忘錄|notes/i, 'com.apple.mobilenotes'],
+  [/日历|日曆/i, 'com.apple.mobilecal'],
+  [/地图|地圖|maps/i, 'com.apple.Maps'],
+  [/短信|信息|簡訊|訊息/i, 'com.apple.MobileSMS'],
   [/快捷指令|shortcuts/i, 'com.apple.shortcuts'],
-  [/电话/i, 'com.apple.mobilephone'],
+  [/电话|電話/i, 'com.apple.mobilephone'],
   [/trollstore/i, 'com.opa334.TrollStore'],
   [/trollvnc/i, 'com.82flex.TrollVNC'],
 ];
@@ -325,6 +450,7 @@ export function buildPhonePilotStepPrompt(opts: {
     '2. To type into a text field, first tap the input field if not focused, then on the next step use type_text.',
     '3. If the screen shows the target goal is already achieved, immediately return {"type":"done","summary":"..."}.',
     '4. Avoid repeating the exact same tap twice if the screen did not change; try scrolling, open_app, or ask_user.',
+    '5. If open_app did not leave the current app, do NOT repeat open_app again — use press_key {"key":"home"} and tap the target app icon, or return {"type":"ask_user","reason":"..."}.',
   ].join('\n');
 }
 

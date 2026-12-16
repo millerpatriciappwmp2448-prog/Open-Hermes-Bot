@@ -95,13 +95,19 @@ export function MuseInlineApprovalCard({
     setBusy(true);
     setError('');
     try {
+      const isAlwaysDecision = decision === 'allow_always' || decision === 'deny_always';
+      const resolvedScope = isAlwaysDecision
+        ? (customScope || (prompt.alwaysScope && prompt.alwaysScope !== 'entity' ? prompt.alwaysScope : '') || (prompt.host ? 'destination_domain' : undefined))
+        : undefined;
       await decideMuseApproval(
         prompt.accountId,
         prompt.approvalId,
         decision,
         {
-          alwaysScope: customScope || prompt.alwaysScope || (prompt.host ? 'destination_domain' : 'entity'),
-          ...(typeof prompt.messageRevision === 'number' ? { expectedMessageRevision: prompt.messageRevision } : {}),
+          ...(resolvedScope ? { alwaysScope: resolvedScope } : {}),
+          ...(typeof prompt.messageRevision === 'number' && Number.isInteger(prompt.messageRevision) && prompt.messageRevision >= 0
+            ? { expectedMessageRevision: prompt.messageRevision }
+            : {}),
         },
         gatewayRequest,
       );
@@ -391,11 +397,18 @@ function docExtensionBadge(artifact: MessageArtifact): string {
     if (ext.length <= 5) return ext;
   }
   const mime = String(artifact.mimeType || '').toLowerCase();
+  if (mime.includes('presentationml')) return 'PPTX';
+  if (mime.includes('ms-powerpoint')) return 'PPT';
+  if (mime.includes('wordprocessingml')) return 'DOCX';
+  if (mime.includes('msword')) return 'DOC';
+  if (mime.includes('spreadsheetml')) return 'XLSX';
+  if (mime.includes('ms-excel')) return 'XLS';
   if (mime.includes('markdown')) return 'MD';
   if (mime.includes('pdf')) return 'PDF';
   if (mime.includes('html')) return 'HTML';
   if (mime.includes('csv')) return 'CSV';
   if (mime.includes('json')) return 'JSON';
+  if (mime.startsWith('text/plain')) return 'TXT';
   return 'FILE';
 }
 
@@ -409,11 +422,15 @@ function formatByteSize(bytes?: number): string {
 function DocumentTypeIcon({ ext }: { ext: string }) {
   const badgeColor = ext === 'PDF'
     ? '#dc2626'
-    : ext === 'CSV' || ext === 'XLSX' || ext === 'XLS'
-      ? '#059669'
-      : ext === 'HTML' || ext === 'JSON'
-        ? '#2563eb'
-        : '#374151';
+    : ext === 'PPT' || ext === 'PPTX'
+      ? '#ea580c'
+      : ext === 'CSV' || ext === 'XLSX' || ext === 'XLS'
+        ? '#059669'
+        : ext === 'HTML' || ext === 'JSON' || ext === 'DOC' || ext === 'DOCX'
+          ? '#2563eb'
+          : ext === 'TXT' || ext === 'MD' || ext === 'LOG'
+            ? '#475569'
+            : '#374151';
   return (
     <View style={{ width: 34, height: 42, alignItems: 'center', justifyContent: 'center' }}>
       <Svg width={34} height={42} viewBox="0 0 34 42" fill="none">
@@ -542,6 +559,7 @@ export function MuseDocumentPreviewCard({
           <Text numberOfLines={1} style={styles.docFooterTitle}>{artifact.name}</Text>
           <Text numberOfLines={1} style={styles.docFooterSub}>{subLabel}</Text>
         </View>
+        <Text style={styles.docFooterChevron}>›</Text>
       </View>
     </Pressable>
   );
@@ -1010,6 +1028,12 @@ const useStyles = themedStyles(({ C }) => {
       fontSize: 11.5,
       fontWeight: '600',
       letterSpacing: 0.3,
+    },
+    docFooterChevron: {
+      color: C.text2,
+      fontSize: 18,
+      fontWeight: '600',
+      opacity: 0.75,
     },
   };
 });

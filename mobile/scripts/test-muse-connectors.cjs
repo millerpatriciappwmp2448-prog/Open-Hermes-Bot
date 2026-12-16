@@ -34,6 +34,7 @@ const {
   decodeSvgDataUri,
   getMuseConnectorBrandStyle,
   isLikelyMuseOAuthCallbackUrl,
+  buildMuseConnectorDeepLink,
 } = require('../src/museConnectorHelpers.ts');
 
 const {
@@ -43,6 +44,12 @@ const {
   connectMuseConnectorUsernamePassword,
   linkMuseConnectorAccount,
   connectMuseConnectorDirect,
+  reconnectMuseConnector,
+  listMuseConnectorAccounts,
+  unlinkMuseConnectorAccount,
+  listMuseCustomConnectors,
+  registerMuseCustomConnector,
+  deleteMuseCustomConnector,
   museNative,
 } = require('../src/museNative.ts');
 
@@ -206,7 +213,76 @@ async function main() {
 
   const webAction = await getMuseConnectorConnectInfo('acc-1', 'custom_no_link', 'sess-1');
   assert.equal(webAction.type, 'web_setup');
-  assert.equal(webAction.url, 'https://muse.ai/');
+  assert.equal(webAction.url, 'https://muse.ai/connectors/connect/custom_no_link');
+
+  // 5b. Deep links, multi-account management, 409 deep-link fallback, custom connectors, and Swift routing
+  assert.equal(buildMuseConnectorDeepLink('notion', 'connect'), 'https://muse.ai/connectors/connect/notion');
+  assert.equal(buildMuseConnectorDeepLink('meta_business', 'connect'), 'https://muse.ai/connect/consent?service=meta_business');
+  assert.equal(buildMuseConnectorDeepLink('instagram', 'connect'), 'https://muse.ai/connect/ac?service=instagram');
+  assert.equal(buildMuseConnectorDeepLink('gmail', 'reconnect', 'ga-1'), 'https://muse.ai/connectors/reconnect/gmail/ga-1');
+  assert.equal(buildMuseConnectorDeepLink('gmail', 'add_account'), 'https://muse.ai/connectors/gmail/accounts/link');
+
+  const withAccounts = parseMuseConnectors({
+    connectors: [
+      {
+        id: 'gmail',
+        name: 'Gmail',
+        state: 'connected',
+        accounts: [{ id: 'ga-1', label: 'alice@gmail.com', status: 'connected' }],
+      },
+    ],
+  });
+  assert.equal(withAccounts[0].accounts?.length, 1);
+  assert.equal(withAccounts[0].accounts?.[0].label, 'alice@gmail.com');
+  assert.equal(withAccounts[0].accounts?.[0].connected, true);
+
+  const fullCalls = [];
+  const fullSvc = async (_acc, service, reqPath, method, body) => {
+    fullCalls.push({ service, reqPath, method, body });
+    if (reqPath === '/connectors/slack/reconnect') {
+      return { status: 409, body: JSON.stringify({ code: 'account_reconnect_required' }) };
+    }
+    if (reqPath === '/connectors/slack/accounts') {
+      return { status: 200, body: JSON.stringify({ accounts: [{ id: 'sl-1', label: 'Work', status: 'needs_reauth' }] }) };
+    }
+    if (reqPath === '/connectors/slack/accounts/sl-1/reconnect') {
+      return { status: 404, body: '{}' };
+    }
+    if (reqPath === '/connectors/slack' || reqPath.startsWith('/connectors/slack?')) {
+      return { status: 200, body: JSON.stringify({ connector: { id: 'slack', name: 'Slack' } }) };
+    }
+    if (reqPath === '/v1/custom-connectors/list') {
+      return { status: 200, body: JSON.stringify({ connectors: [{ id: 'cc-1', name: 'Internal MCP', endpoint: 'https://mcp.example.com', status: 'active' }] }) };
+    }
+    return { status: 200, body: '{}' };
+  };
+  museNative.gatewayServiceRequest = fullSvc;
+  museNative.gatewayRequest = async (acc, p, m, b) => fullSvc(acc, 'daemon', p, m, b);
+
+  const recFallback = await reconnectMuseConnector('acc-1', 'slack', 'sess-1');
+  assert.equal(recFallback.linkUrl, 'https://muse.ai/connectors/reconnect/slack/sl-1');
+
+  const listedAccounts = await listMuseConnectorAccounts('acc-1', 'slack');
+  assert.equal(listedAccounts[0].needsReauth, true);
+  await unlinkMuseConnectorAccount('acc-1', 'slack', 'sl-1');
+  assert.ok(fullCalls.some(c => c.reqPath === '/connectors/slack/accounts/sl-1/unlink'));
+
+  const customs = await listMuseCustomConnectors('acc-1');
+  assert.equal(customs[0].isCustom, true);
+  assert.equal(customs[0].name, 'Internal MCP');
+  await registerMuseCustomConnector('acc-1', { name: 'My Tool', endpoint: 'https://tool.example.com/sse' });
+  assert.ok(fullCalls.some(c => c.service === 'authd' && c.reqPath === '/v1/custom-connectors/register'));
+  await deleteMuseCustomConnector('acc-1', 'cc-1');
+  assert.ok(fullCalls.some(c => c.service === 'authd' && c.reqPath === '/v1/custom-connectors/delete'));
+
+  const swiftOps = fs.readFileSync(path.resolve(__dirname, '../modules/hermes-muse/Sources/MuseModuleOperations.swift'), 'utf8');
+  assert.match(swiftOps, /clean\.hasPrefix\("\/v1\/custom-connectors"\)/);
+  assert.match(swiftOps, /clean\.hasPrefix\("\/oauth\/callback"\)/);
+  assert.match(swiftOps, /clean\.hasPrefix\("\/api\/foa_auth\/callback"\)/);
+  assert.match(swiftOps, /clean == "\/permissions"/);
+
+  museNative.gatewayServiceRequest = mockSvc;
+  museNative.gatewayRequest = async (acc, p, m, b) => mockSvc(acc, 'daemon', p, m, b);
 
   // Username/password fallback to /v1/credentials/capture
   await connectMuseConnectorUsernamePassword('acc-1', 'opentable', { username: 'a@b.com', password: 'pw' }, 'sess-1');

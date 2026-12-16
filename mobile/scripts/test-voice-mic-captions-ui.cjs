@@ -75,6 +75,11 @@ test('Swift audio session & Muse voice engine implement continuous mic recovery,
   assert.match(voiceSrc, /onResumeFromInterruption:\s*function\(\)/);
   assert.match(voiceSrc, /micStallRecoveries < 4/);
   assert.match(voiceSrc, /0x7b \|\| b === 0x5b/);
+  assert.match(voiceSrc, /function hasUnmutedElForTrack\(trackId, excludeEl\)/);
+  assert.match(voiceSrc, /a\.__hermesWebCreatedAudio = true/);
+  assert.match(voiceSrc, /function scheduleMicHealthCheck\(delayMs\)[\s\S]*?runMicStatsCheck\(p, false\)/);
+  assert.match(voiceSrc, /function isNonCaptionTimestampOrId\(txt\)/);
+  assert.equal(voiceSrc.includes('extractFirstUtf8String(botCaption || botStruct'), false);
   assert.equal(voiceSrc.includes('restartIce('), false);
   assert.equal(voiceSrc.includes('try!'), false);
 });
@@ -138,6 +143,9 @@ test('VoiceCallModal handles mic_status/audio_level, mirrors chat-stream caption
     });
     const listener = getListener();
     assert.ok(listener, 'Official voice listener must be registered');
+
+    // Before the official call connects, omit placeholder waveform bars so the stage status pill sits higher near the orb
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-waveform' }).length, 0);
 
     // Connected + mic recovery telemetry
     await act(async () => {
@@ -203,6 +211,21 @@ test('VoiceCallModal handles mic_status/audio_level, mirrors chat-stream caption
     assert.equal(voiceSrc.includes('实时转写'), false);
     assert.equal(voiceSrc.includes('已识别'), false);
     assert.equal(voiceSrc.includes("t('我说')"), false);
+
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-minimized-bar' }).length, 0);
+    await act(async () => {
+      tree.root.findByProps({ testID: 'voice-minimize-btn' }).props.onPress();
+    });
+    const minimizedBar = tree.root.findByProps({ testID: 'voice-minimized-bar' });
+    const minimizedText = textOf(minimizedBar);
+    assert.ok(minimizedText.includes('今天晴朗微风，气温 24 度。'));
+    assert.equal(minimizedText.includes(thread.name), false, 'Minimized call bar must not repeat the bot name');
+    assert.doesNotMatch(minimizedText, /\b\d{2}:\d{2}\b/, 'Minimized call bar must not repeat the call timer');
+    assert.ok(minimizedBar.findByProps({ testID: 'voice-expand-btn' }));
+    await act(async () => {
+      minimizedBar.findByProps({ testID: 'voice-expand-btn' }).props.onPress();
+    });
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-minimized-bar' }).length, 0);
   } finally {
     if (tree) await act(async () => tree.unmount());
   }
@@ -276,6 +299,97 @@ test('Muse/Cue voice engines prevent false DTX stalls, sticky TCP lockout, and p
       listener({ type: 'error', code: 'auth_required', message: 'Muse 登录态已失效，请重新登录。' });
     });
     assert.ok(tree.root.findByProps({ testID: 'voice-retry-btn' }), 'Terminal auth_required should surface error card immediately without auto-reconnect loop');
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('VoiceCallModal UI polish: MicOffIcon, square orbital rings, compact assistant caption, and muted hint pill', async () => {
+  const iconsModule = require('../src/components/Icons.tsx');
+  assert.equal(typeof iconsModule.MicOffIcon, 'function', 'Icons.tsx must export MicOffIcon');
+
+  const voiceSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
+  const bgSvgMatch = /<Svg[\s\S]*?preserveAspectRatio="none"[\s\S]*?<\/Svg>/.exec(voiceSrc);
+  assert.ok(bgSvgMatch, 'Aurora background Svg should exist');
+  assert.equal(bgSvgMatch[0].includes('<Circle'), false, 'Stretched preserveAspectRatio="none" aurora Svg must not contain <Circle>');
+
+  const squareOrbSvgMatch = /<Svg[\s\S]*?viewBox="0 0 320 320"[\s\S]*?<\/Svg>/.exec(voiceSrc);
+  assert.ok(squareOrbSvgMatch, 'Square 320x320 orbital ring Svg should exist');
+  assert.match(squareOrbSvgMatch[0], /<Circle/, 'Orbital hairline <Circle> rings must live in the square Svg');
+
+  assert.match(
+    voiceSrc,
+    /testID="voice-assistant-caption"[\s\S]*?<ScrollView/,
+    'assistant caption must render without a repeated bot-name header',
+  );
+  assert.doesNotMatch(voiceSrc, /assistantCaptionHeader|captionSpeakerDotBlue|captionSpeakerTag/);
+
+  const { VoiceCallModal, getListener } = loadIsolatedVoiceModal();
+  const bot = {
+    id: 'muse-ui-polish-mute',
+    name: 'Muse Polish',
+    shape: 'cercle',
+    color: '#2563eb',
+    avatarStyle: 'muse-live',
+    role: 'Muse',
+    session: 'sess-polish-mute',
+    nativeBinding: { id: 'muse-ui-polish-mute', provider: 'muse', accountId: 'acc-polish', sessionId: 'sess-polish-mute', name: 'Muse Polish' },
+  };
+  const thread = {
+    id: 'bot:muse-ui-polish-mute',
+    kind: 'bot',
+    botId: bot.id,
+    name: 'Muse Polish',
+    preview: '',
+    time: '',
+    threadModel: '',
+    sessionId: 'sess-polish-mute',
+    typing: false,
+  };
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(VoiceCallModal, {
+      visible: true,
+      onClose: () => {},
+      onOpenChat: () => {},
+      thread,
+      bot,
+      messages: [],
+      onSend: () => {},
+      onStop: () => {},
+    }), { createNodeMock: harness.createNodeMock });
+  });
+  try {
+    await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+    const listener = getListener();
+    assert.ok(listener);
+    await act(async () => {
+      listener({ type: 'state', state: 'connected' });
+    });
+
+    const muteBtnBefore = tree.root.findByProps({ testID: 'voice-mute-btn' });
+    assert.equal(muteBtnBefore.findAllByType('MicIcon').length + muteBtnBefore.findAllByType('Rect').length > 0, true);
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-muted-hint' }).length, 0);
+
+    await act(async () => {
+      muteBtnBefore.props.onPress();
+    });
+
+    const muteBtnAfter = tree.root.findByProps({ testID: 'voice-mute-btn' });
+    assert.ok(muteBtnAfter.findAllByType('Path').length >= 6, 'Muted button should render MicOffIcon paths');
+    assert.ok(tree.root.findByProps({ testID: 'voice-muted-hint' }), 'Idle muted official call should display voice-muted-hint');
+
+    // Pure timer strings or "<Bot> <MM:SS>" chrome from WebRTC DOM/Thrift must never populate captions
+    await act(async () => {
+      listener({ type: 'transcript', role: 'assistant', text: '00:18' });
+      listener({ type: 'transcript', role: 'assistant', text: 'Muse Polish 00:18' });
+    });
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-assistant-caption' }).length, 0);
+
+    await act(async () => {
+      listener({ type: 'transcript', role: 'assistant', text: '你好，现在声音清晰吗？' });
+    });
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-assistant-caption' }).length, 1);
   } finally {
     if (tree) await act(async () => tree.unmount());
   }

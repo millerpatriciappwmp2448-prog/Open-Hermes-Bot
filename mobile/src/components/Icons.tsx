@@ -125,6 +125,21 @@ export function MicIcon({ size = 17, color: customColor }: IconProps) {
   );
 }
 
+export function MicOffIcon({ size = 17, color: customColor }: IconProps) {
+  const { INK } = useTheme();
+  const color = customColor ?? INK.onPaper;
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(color, 1.9)}>
+      <Path d="M15 9.3V5.8a3 3 0 0 0-5.12-2.12" />
+      <Path d="M9 9v1.8a3 3 0 0 0 5.12 2.12" />
+      <Path d="M18.6 10.6a6.6 6.6 0 0 1-.82 3.18" />
+      <Path d="M15.65 15.65A6.6 6.6 0 0 1 5.4 10.6" />
+      <Path d="M12 17.2v3.4" />
+      <Path d="M4.2 4.2 19.8 19.8" />
+    </Svg>
+  );
+}
+
 export function ArrowUpIcon({ size = 18, color: customColor }: IconProps) {
   const { INK } = useTheme();
   const color = customColor ?? INK.onPaper;

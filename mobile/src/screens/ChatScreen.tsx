@@ -1,6 +1,7 @@
 import { localeTag, t, useTranslation } from '../i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   AppState,
   Image,
@@ -41,13 +42,13 @@ import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard,
 import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseChatMedia } from '../components/MuseChatMedia';
-import { MuseHtmlViewerModal, MuseHtmlWidgetCard, MuseRichCard } from '../components/MuseRichCards';
+import { MuseHtmlViewerModal, MuseHtmlWidgetCard, MuseRichCard, MuseDocumentViewerModal } from '../components/MuseRichCards';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
-import { getMuseConnectorConnectInfo, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { fetchMuseChatDocumentFile, getMuseConnectorConnectInfo, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
 import { BotSheet } from './BotSheet';
@@ -173,6 +174,17 @@ export function ChatScreen({ route, navigation }: Props) {
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [htmlPreview, setHtmlPreview] = useState<{ title: string; html: string } | null>(null);
+  const [docLoadingTitle, setDocLoadingTitle] = useState<string | null>(null);
+  const [docPreview, setDocPreview] = useState<{
+    title: string;
+    path?: string;
+    url?: string;
+    extBadge?: string;
+    loading: boolean;
+    text?: string;
+    localUri?: string;
+    error?: string;
+  } | null>(null);
   const knownMessageIdsRef = useRef<Set<string> | null>(null);
   const prevTypingRef = useRef(false);
   const [toolSteps, setToolSteps] = useState<{ name: string; status: 'running' | 'done' }[]>([]);
@@ -515,6 +527,24 @@ export function ChatScreen({ route, navigation }: Props) {
       setMusePromptModalId(prompt.id);
       return;
     }
+    if (isMuseDocumentPreviewCandidate(cleanUrl)) {
+      const fsMatch = /^(?:https?:\/\/[^/]+)?\/api\/session\/fileserver-read\?[^#]*\bpath=([^&#]+)/i.exec(cleanUrl);
+      const unwrappedPath = fsMatch?.[1]
+        ? (() => { try { return decodeURIComponent(fsMatch[1]); } catch { return fsMatch[1]; } })().replace(/^sandbox:\/\//i, '').replace(/^\/+/, '')
+        : cleanUrl.replace(/^sandbox:\/\//i, '').replace(/^\/+/, '');
+      const cleanBare = unwrappedPath.split(/[?#]/)[0];
+      const fallbackName = cleanBare.split('/').pop() || 'document';
+      const resolvedName = label && /\.[A-Za-z0-9]{1,8}$/.test(label.trim()) ? label.trim() : fallbackName;
+      const isHttp = /^https?:\/\//i.test(cleanUrl);
+      const isMuseGatewayPath = Boolean(fsMatch) || /^(?:sandbox:\/\/|\/?(?:workspace|home|tmp|Users)\/|\/(?:fs|media)\/raw\/)/i.test(cleanUrl);
+      openArtifactItem({
+        id: `link-doc:${cleanUrl}`,
+        name: resolvedName,
+        ...(isMuseGatewayPath || !isHttp ? { path: unwrappedPath } : { url: cleanUrl }),
+        kind: /\.html?$/i.test(cleanBare) ? 'artifact' : 'file',
+      });
+      return;
+    }
     if (/^https?:\/\//i.test(cleanUrl)) {
       void Linking.openURL(cleanUrl).catch(() => undefined);
       return;
@@ -640,12 +670,25 @@ export function ChatScreen({ route, navigation }: Props) {
     lastTurn.failed &&
     isNativeAuthFailure(lastTurn.text),
   );
-  const lastUserPrompt = (() => {
+  const lastUserMessage = (() => {
     for (let i = turns.length - 1; i >= 0; i--) {
-      if (turns[i].from === 'user' && turns[i].text.trim()) return turns[i].text.trim();
+      if (turns[i].from === 'user' && turns[i].text.trim()) return turns[i];
     }
-    return '';
+    return undefined;
   })();
+  const lastUserPrompt = lastUserMessage?.text.trim() || '';
+  const retryPayloadFor = (userMsg: Message | undefined, failedMsg?: Message): Outgoing | null => {
+    const text = userMsg?.text.trim() || '';
+    if (!text) return null;
+    return {
+      text,
+      ...(userMsg?.kind && userMsg.kind !== 'text' ? { kind: userMsg.kind } : {}),
+      ...(userMsg?.attachment ? { attachment: userMsg.attachment } : {}),
+      ...(userMsg?.duration ? { duration: userMsg.duration } : {}),
+      retryMessageId: userMsg?.id,
+      ...(failedMsg?.failed ? { retryFailedMessageId: failedMsg.id } : {}),
+    };
+  };
   const sameAccountCueCount = nativeBinding?.provider === 'cue'
     ? bots.filter(item => item.nativeBinding?.provider === 'cue' && item.nativeBinding.accountId === nativeBinding.accountId).length
     : 0;
@@ -771,12 +814,13 @@ export function ChatScreen({ route, navigation }: Props) {
 
   function openArtifactItem(art: MessageArtifact) {
     void Haptics.selectionAsync?.().catch(() => undefined);
+    const docAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
     if (art.kind === 'html' && art.htmlContent) {
       setHtmlPreview({ title: art.name || t('交互页面'), html: art.htmlContent });
       return;
     }
-    if (isMuseBot && nativeBinding?.accountId && art.path && /\.html?$/i.test(art.path)) {
-      void readMuseWorkspaceFile(nativeBinding.accountId, art.path)
+    if (isMuseBot && docAccountId && art.path && /\.html?$/i.test(art.path)) {
+      void readMuseWorkspaceFile(docAccountId, art.path)
         .then(res => {
           if (res.text && res.text.trim()) {
             setHtmlPreview({ title: art.name || res.name || t('交互页面'), html: res.text });
@@ -802,8 +846,8 @@ export function ChatScreen({ route, navigation }: Props) {
         setPreviewImage({ url: `data:${art.mimeType || 'image/png'};base64,${art.dataBase64}`, title: art.name });
         return;
       }
-      if (isMuseBot && nativeBinding?.accountId && art.path) {
-        void readMuseWorkspaceFile(nativeBinding.accountId, art.path)
+      if (isMuseBot && docAccountId && art.path) {
+        void readMuseWorkspaceFile(docAccountId, art.path)
           .then(res => {
             if (res.dataBase64) {
               setPreviewImage({ url: `data:${res.mimeType || 'image/png'};base64,${res.dataBase64}`, title: res.name });
@@ -821,6 +865,101 @@ export function ChatScreen({ route, navigation }: Props) {
         return;
       }
     }
+
+    const sourceTarget = art.path || art.url || '';
+    const extTarget = (art.path || art.name || art.url || '').split(/[?#]/)[0];
+    const dotPos = extTarget.lastIndexOf('.');
+    const extBadge = dotPos > 0 ? extTarget.slice(dotPos + 1).toUpperCase().slice(0, 5) : undefined;
+    const isTextDoc = isMuseTextPreviewableFile(art.path || art.name, art.mimeType);
+
+    if (isTextDoc && sourceTarget) {
+      const inlineText = typeof art.subtitle === 'string' && art.subtitle.trim() ? art.subtitle : undefined;
+      setDocPreview({
+        title: art.name || t('文档预览'),
+        path: art.path,
+        url: art.url,
+        extBadge,
+        loading: true,
+        text: inlineText,
+      });
+      if (docAccountId && art.path) {
+        void readMuseWorkspaceFile(docAccountId, art.path)
+          .then(res => {
+            setDocPreview(curr => curr ? {
+              ...curr,
+              loading: false,
+              text: res.text !== undefined ? res.text : curr.text,
+              ...(!res.text && !curr.text ? { error: t('无法读取文件内容。') } : {}),
+            } : curr);
+          })
+          .catch(err => {
+            setDocPreview(curr => curr ? {
+              ...curr,
+              loading: false,
+              ...(curr.text ? {} : { error: err instanceof Error ? err.message : t('无法读取文件内容。') }),
+            } : curr);
+          });
+      } else if (art.url && /^https?:\/\//i.test(art.url)) {
+        void fetch(art.url)
+          .then(r => r.text())
+          .then(txt => {
+            setDocPreview(curr => curr ? { ...curr, loading: false, text: txt } : curr);
+          })
+          .catch(err => {
+            setDocPreview(curr => curr ? {
+              ...curr,
+              loading: false,
+              ...(curr.text ? {} : { error: err instanceof Error ? err.message : t('无法读取文件内容。') }),
+            } : curr);
+          });
+      } else {
+        setDocPreview(curr => curr ? { ...curr, loading: false } : curr);
+      }
+      return;
+    }
+
+    if (sourceTarget && (docAccountId || /^https?:\/\//i.test(sourceTarget))) {
+      const docTitle = art.name || t('文档预览');
+      setDocLoadingTitle(docTitle);
+      void fetchMuseChatDocumentFile(docAccountId, sourceTarget, art.name)
+        .then(async cached => {
+          setDocLoadingTitle(null);
+          if (cached?.localUri) {
+            const openedNative = await presentMuseNativeFilePreview(cached.localUri, docTitle);
+            if (openedNative) return;
+            setDocPreview({
+              title: docTitle,
+              path: art.path,
+              url: art.url,
+              extBadge,
+              loading: false,
+              localUri: cached.localUri,
+            });
+            return;
+          }
+          setDocPreview({
+            title: docTitle,
+            path: art.path,
+            url: art.url,
+            extBadge,
+            loading: false,
+            error: t('无法下载或打开该文件，请检查网络或代理后重试。'),
+          });
+        })
+        .catch(err => {
+          setDocLoadingTitle(null);
+          setDocPreview({
+            title: docTitle,
+            path: art.path,
+            url: art.url,
+            extBadge,
+            loading: false,
+            error: err instanceof Error ? err.message : t('无法读取文件内容。'),
+          });
+        });
+      return;
+    }
+
     if (isMuseBot) {
       setMuseInitialFile(art);
       setMuseSheetTab('artifacts');
@@ -1052,10 +1191,11 @@ export function ChatScreen({ route, navigation }: Props) {
           <View style={styles.failedHeader}>
             <Text style={styles.failedLabel}>{t("回复失败")}</Text>
             {!thread?.typing && index < turns.length - 1 && (() => {
-              const retryPrompt = [...turns.slice(0, index)]
+              const retryUserMsg = [...turns.slice(0, index)]
                 .reverse()
-                .find(item => item.from === 'user' && item.text.trim())?.text || lastUserPrompt;
-              if (!retryPrompt?.trim()) return null;
+                .find(item => item.from === 'user' && item.text.trim()) || lastUserMessage;
+              const retryPayload = retryPayloadFor(retryUserMsg, message);
+              if (!retryPayload) return null;
               return (
                 <Pressable
                   testID="chat-failed-retry-btn"
@@ -1063,7 +1203,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   accessibilityLabel={t('重试')}
                   onPress={() => {
                     void Haptics.selectionAsync?.().catch(() => undefined);
-                    delivery({ text: retryPrompt });
+                    delivery(retryPayload);
                   }}
                   style={({ pressed }) => [styles.failedRetryChip, pressed && styles.navPressed]}
                 >
@@ -1347,8 +1487,10 @@ export function ChatScreen({ route, navigation }: Props) {
                 accessibilityRole="button"
                 accessibilityLabel={t('重试发送')}
                 onPress={() => {
+                  const retryPayload = retryPayloadFor(lastUserMessage, message);
+                  if (!retryPayload) return;
                   void Haptics.selectionAsync?.().catch(() => undefined);
-                  delivery({ text: lastUserPrompt });
+                  delivery(retryPayload);
                 }}
                 style={({ pressed }) => [styles.inlineRetryPill, pressed && styles.navPressed]}
               >
@@ -1974,7 +2116,10 @@ export function ChatScreen({ route, navigation }: Props) {
                 {lastUserPrompt ? (
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => delivery({ text: lastUserPrompt })}
+                    onPress={() => {
+                      const retryPayload = retryPayloadFor(lastUserMessage, lastTurn);
+                      if (retryPayload) delivery(retryPayload);
+                    }}
                     style={styles.checkpointSecondary}
                   >
                     <Text style={styles.checkpointSecondaryText}>{t('重试发送')}</Text>
@@ -2353,15 +2498,16 @@ export function ChatScreen({ route, navigation }: Props) {
         onResend={msg => {
           if (thread.typing) return;
           if (msg.from === 'user' && msg.text.trim()) {
-            delivery({ text: msg.text });
+            const retryPayload = retryPayloadFor(msg);
+            if (retryPayload) delivery(retryPayload);
             return;
           }
           const idx = turns.findIndex(item => item.id === msg.id);
           const precedingUser = idx > 0
             ? [...turns.slice(0, idx)].reverse().find(item => item.from === 'user' && item.text.trim())
             : undefined;
-          const retryText = precedingUser?.text || lastUserPrompt;
-          if (retryText.trim()) delivery({ text: retryText });
+          const retryPayload = retryPayloadFor(precedingUser || lastUserMessage, msg);
+          if (retryPayload) delivery(retryPayload);
         }}
       />
 
@@ -2414,6 +2560,46 @@ export function ChatScreen({ route, navigation }: Props) {
         html={htmlPreview?.html || ''}
         onClose={() => setHtmlPreview(null)}
       />
+
+      <MuseDocumentViewerModal
+        visible={docPreview !== null}
+        title={docPreview?.title || t('文档预览')}
+        extBadge={docPreview?.extBadge}
+        loading={docPreview?.loading}
+        text={docPreview?.text}
+        localUri={docPreview?.localUri}
+        error={docPreview?.error}
+        onOpenQuickLook={docPreview ? () => {
+          const target = docPreview.localUri || docPreview.path || docPreview.url || '';
+          const docAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+          if (!target) return;
+          if (docPreview.localUri) {
+            void presentMuseNativeFilePreview(docPreview.localUri, docPreview.title);
+            return;
+          }
+          void fetchMuseChatDocumentFile(docAccountId, target, docPreview.title).then(cached => {
+            if (cached?.localUri) {
+              setDocPreview(curr => curr ? { ...curr, localUri: cached.localUri } : curr);
+              void presentMuseNativeFilePreview(cached.localUri, docPreview.title);
+            }
+          });
+        } : undefined}
+        onSummarize={docPreview ? () => {
+          const targetName = docPreview.path || docPreview.title;
+          setDocPreview(null);
+          delivery({ text: t('请帮我总结工作区文件 {0} 的核心要点：', { '0': targetName }) });
+        } : undefined}
+        onClose={() => setDocPreview(null)}
+      />
+
+      {docLoadingTitle ? (
+        <View pointerEvents="none" style={styles.docLoadingToast}>
+          <ActivityIndicator size="small" color={C.blue} />
+          <Text numberOfLines={1} style={styles.docLoadingToastText}>
+            {t('正在打开 {0}…', { '0': docLoadingTitle })}
+          </Text>
+        </View>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -3115,6 +3301,30 @@ const useStyles = themedStyles(({ C, INK }) => ({
   groupStatusLabel: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  docLoadingToast: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 96,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    shadowColor: '#000000',
+    shadowOpacity: 0.16,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  docLoadingToastText: {
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+    maxWidth: 240,
   },
 }), false);
 /** Friendly label for the tool or live status a bot is running, without raw MCP names. */

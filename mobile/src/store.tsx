@@ -58,7 +58,9 @@ import { normalizeEpochSec, relativeTime } from './time';
 export { relativeTime };
 import { clearHermesHostSnapshot, KEEP_RECENT_MESSAGES_ON_CLEAN, pruneLocalCacheKeepingRecent, readHermesSnapshot, writeHermesSnapshot } from './hermesCache';
 import { loadCueThreadHistory, loadMuseThreadHistory } from './providers';
+import { isPhonePilotInternalReplyText, isPhonePilotSessionId } from './phonePilot';
 import {
+  appendOutgoingMessage,
   canonicalNativeBindings,
   createLivenessWatchdog,
   cuePendingKey,
@@ -71,6 +73,8 @@ import {
   previewOf,
   readSaved,
   relayDeviceIdFor,
+  resumeNativePendingOnForeground,
+  setWatchdogForegroundState,
   slug,
   toBot,
   toMessages,
@@ -796,6 +800,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const payload = museEventPayload(row);
       const sessionId = museEventSessionId(row);
       const eventAcc = String(event.accountId || '').trim();
+      if (String(event.requestId || '').startsWith('pilot-') || (eventAcc && sessionId && isPhonePilotSessionId(eventAcc, sessionId))) return;
       if (eventAcc) {
         if (name === 'subscription.reconnected') {
           scheduleRefreshMusePrompts(eventAcc, 250);
@@ -868,7 +873,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return b?.provider === 'muse' && b.accountId === eventAcc && (!sessionId || isMuseLazySessionId(b.sessionId) || b.sessionId === sessionId);
           });
           for (const th of matchingThreads) {
-            if (isIdleReplyEvent && (idleText || idleArtifacts.length)) {
+            if (isIdleReplyEvent && (idleText || idleArtifacts.length) && !(idleText && isPhonePilotInternalReplyText(idleText))) {
               const allMediaOnly = !idleText && idleArtifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card');
               const displayIdleText = idleText || (allMediaOnly ? '' : idleArtifacts.map(a => a.name).join(', '));
               const previewText = displayIdleText || (idleArtifacts.some(a => a.kind === 'image') ? t('[图片]') : t('[语音]'));
@@ -2108,32 +2113,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       foregroundTimers = [];
     };
     const subscription = AppState.addEventListener('change', (state) => {
-      setAppActive(state === 'active');
-      if (state !== 'active') {
-        clearForegroundTimers();
-        replySpeaker.cancel();
-      }
-      Object.values(watchesRef.current).forEach(watch => state === 'active' ? watch.resume() : watch.pause());
-      if (state === 'active') {
+      const activeNow = state === 'active';
+      setAppActive(activeNow);
+      setWatchdogForegroundState(activeNow);
+      if (!activeNow) { clearForegroundTimers(); replySpeaker.cancel(); }
+      Object.values(watchesRef.current).forEach(watch => activeNow ? watch.resume() : watch.pause());
+      if (activeNow) {
         clearForegroundTimers();
         if (savedRef.current) void retry();
-        const activeSubIds = Array.from(museSubscriptionsRef.current);
-        const uniqueAccounts = Array.from(new Set(
-          activeSubIds
-            .map(subId => (subId.startsWith('muse-sub:') ? subId.slice('muse-sub:'.length) : ''))
-            .filter(Boolean)
-        ));
+        resumeNativePendingOnForeground({ musePending: musePendingRef.current, cuePending: nativePendingRef.current, ensureMuseSubscription, scheduleMuseHistoryBackfill, startCueSocket: cueNative.startSocket, cueRequest: cueNative.request, isLazySessionId: isMuseLazySessionId });
+        const uniqueAccounts = Array.from(new Set(Array.from(museSubscriptionsRef.current).map(s => s.startsWith('muse-sub:') ? s.slice(9) : '').filter(Boolean)));
         if (uniqueAccounts.length) {
-          const activeThread = viewingThreadRef.current
-            ? threadsRef.current.find(row => row.id === viewingThreadRef.current)
-            : undefined;
-          const activeBinding = activeThread?.kind === 'bot'
-            ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding
-            : undefined;
+          const activeThread = viewingThreadRef.current ? threadsRef.current.find(row => row.id === viewingThreadRef.current) : undefined;
+          const activeBinding = activeThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding : undefined;
           const priorityAccountId = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
-          const orderedAccounts = priorityAccountId && uniqueAccounts.includes(priorityAccountId)
-            ? [priorityAccountId, ...uniqueAccounts.filter(id => id !== priorityAccountId)]
-            : uniqueAccounts;
+          const orderedAccounts = priorityAccountId && uniqueAccounts.includes(priorityAccountId) ? [priorityAccountId, ...uniqueAccounts.filter(id => id !== priorityAccountId)] : uniqueAccounts;
           orderedAccounts.forEach((accId, index) => {
             const delayMs = index === 0 ? 250 : 250 + index * 650 + Math.floor(Math.random() * 500);
             const timer = setTimeout(() => {
@@ -2149,7 +2143,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       clearForegroundTimers();
       subscription.remove();
     };
-  }, [retry, replySpeaker, ensureMuseSubscription]);
+  }, [retry, replySpeaker, ensureMuseSubscription, scheduleMuseHistoryBackfill]);
 
   const executeRelayedNativeRequest = useCallback(async (request: NativeRelayRequest): Promise<string> => {
     const bot = botsRef.current.find(row => row.id === request.agentId);
@@ -3176,7 +3170,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       setMessages((current) => ({
         ...current,
-        [threadId]: [...(current[threadId] ?? []), userMessage],
+        [threadId]: appendOutgoingMessage(current[threadId] ?? [], userMessage, payload),
       }));
       const sentEpochSec = Math.floor(Date.now() / 1000);
       patchThread(threadId, { preview: body, unread: false, unreadCount: 0, lastActivityAt: sentEpochSec, time: relativeTime(sentEpochSec) });

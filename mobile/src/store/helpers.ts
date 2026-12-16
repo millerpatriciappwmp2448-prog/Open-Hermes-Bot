@@ -1,5 +1,6 @@
 import type { BridgeBot, BridgeGroup } from '../api';
 import type { BloubShape } from '../bloubFrames';
+import { parseCueHistory } from '../cueAdapter';
 import type { Bot, Message, Thread } from '../data';
 import { t } from '../i18n';
 import { canonicalizeNativeBindings, type NativeBinding } from '../nativeAgents';
@@ -65,6 +66,62 @@ export function withGroupMemberTimeout<T>(
   });
 }
 
+type BackgroundPauseWindow = { from: number; to: number };
+
+let watchdogForeground = true;
+let watchdogPausedAt = 0;
+let watchdogGraceUntil = 0;
+const watchdogPauseWindows: BackgroundPauseWindow[] = [];
+
+function recordBackgroundWindow(from: number, to: number): void {
+  if (to <= from) return;
+  const last = watchdogPauseWindows[watchdogPauseWindows.length - 1];
+  if (last && from <= last.to) {
+    last.to = Math.max(last.to, to);
+    return;
+  }
+  watchdogPauseWindows.push({ from, to });
+  if (watchdogPauseWindows.length > 24) {
+    watchdogPauseWindows.splice(0, watchdogPauseWindows.length - 24);
+  }
+}
+
+export function setWatchdogForegroundState(active: boolean): void {
+  const now = Date.now();
+  if (active === watchdogForeground) return;
+  watchdogForeground = active;
+  if (!active) {
+    watchdogPausedAt = now;
+    return;
+  }
+  if (watchdogPausedAt > 0) {
+    recordBackgroundWindow(watchdogPausedAt, now);
+    watchdogPausedAt = 0;
+  }
+  watchdogGraceUntil = Math.max(watchdogGraceUntil, now + 25_000);
+}
+
+export function resetWatchdogForegroundStateForTests(): void {
+  watchdogForeground = true;
+  watchdogPausedAt = 0;
+  watchdogGraceUntil = 0;
+  watchdogPauseWindows.length = 0;
+}
+
+function backgroundOverlapMs(sinceMs: number, untilMs: number): number {
+  let total = 0;
+  for (const win of watchdogPauseWindows) {
+    const start = Math.max(sinceMs, win.from);
+    const end = Math.min(untilMs, win.to);
+    if (end > start) total += end - start;
+  }
+  if (!watchdogForeground && watchdogPausedAt > 0) {
+    const start = Math.max(sinceMs, watchdogPausedAt);
+    if (untilMs > start) total += untilMs - start;
+  }
+  return total;
+}
+
 export function createLivenessWatchdog(
   getLastActivityAt: () => number,
   onTimeout: () => void,
@@ -72,12 +129,24 @@ export function createLivenessWatchdog(
   maxMs = 300_000,
 ): () => void {
   const startedAt = Date.now();
+  let prevTickAt = startedAt;
+  let localGraceUntil = 0;
   let stopped = false;
   const interval = setInterval(() => {
     if (stopped) return;
     const now = Date.now();
+    // Detect silent iOS JS thread suspension gaps even before AppState delivers a resume event.
+    if (now - prevTickAt > 25_000 && watchdogForeground) {
+      recordBackgroundWindow(prevTickAt + 10_000, now);
+      localGraceUntil = Math.max(localGraceUntil, now + 25_000);
+    }
+    prevTickAt = now;
+    if (!watchdogForeground) return;
+    if (now < Math.max(localGraceUntil, watchdogGraceUntil)) return;
     const last = Math.max(startedAt, getLastActivityAt() || startedAt);
-    if (now - last >= idleMs || now - startedAt >= maxMs) {
+    const activeIdle = (now - last) - backgroundOverlapMs(last, now);
+    const activeTotal = (now - startedAt) - backgroundOverlapMs(startedAt, now);
+    if (activeIdle >= idleMs || activeTotal >= maxMs) {
       stopped = true;
       clearInterval(interval);
       onTimeout();
@@ -90,6 +159,92 @@ export function createLivenessWatchdog(
     stopped = true;
     clearInterval(interval);
   };
+}
+
+export async function recoverCuePendingReply(opts: {
+  accountId: string;
+  sessionId: string;
+  prompt: string;
+  request: (accountId: string, path: string, method: 'GET' | 'POST', body?: string | null) => Promise<{ status: number; body: string }>;
+  parseHistory: (value: unknown) => Array<{ id: string; role: 'user' | 'bot'; text: string; createdAtMs?: number }>;
+}): Promise<string> {
+  if (!opts.accountId || !opts.sessionId) return '';
+  let res = await opts.request(
+    opts.accountId,
+    `/api/chat/getSessionView?${new URLSearchParams({ sessionId: opts.sessionId, type: 'private', layout: 'events' })}`,
+    'GET',
+  );
+  if (res.status === 404 || res.status >= 400) {
+    res = await opts.request(
+      opts.accountId,
+      `/api/chat/getSessionV2?${new URLSearchParams({ sessionId: opts.sessionId, type: 'private', historyLimit: '40' })}`,
+      'GET',
+    );
+  }
+  if (res.status < 200 || res.status >= 300) return '';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.body);
+  } catch {
+    return '';
+  }
+  const rows = opts.parseHistory(parsed);
+  if (!rows.length) return '';
+  const targetPrompt = opts.prompt.trim();
+  let matchUserIdx = -1;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (rows[i].role === 'user' && (!targetPrompt || rows[i].text.trim() === targetPrompt)) {
+      matchUserIdx = i;
+      break;
+    }
+  }
+  if (matchUserIdx < 0) return '';
+  for (let j = rows.length - 1; j > matchUserIdx; j -= 1) {
+    if (rows[j].role === 'bot' && rows[j].text.trim()) {
+      return rows[j].text.trim();
+    }
+  }
+  return '';
+}
+
+export function resumeNativePendingOnForeground(opts: {
+  musePending: Record<string, { accountId: string; sessionId: string; userMessageId?: string; lastDeltaAt?: number }>;
+  cuePending: Record<string, { assistantId: string; prompt: string; lastDeltaAt?: number; resolve?: (value: string) => void }>;
+  ensureMuseSubscription: (accountId: string) => Promise<string>;
+  scheduleMuseHistoryBackfill: (requestId: string, accountId: string, sessionId: string, userMessageId: string, delayMs?: number) => void;
+  startCueSocket: (accountId: string, sessionId: string) => Promise<void>;
+  cueRequest: (accountId: string, path: string, method: 'GET' | 'POST', body?: string | null) => Promise<{ status: number; body: string }>;
+  isLazySessionId: (sid?: string | null) => boolean;
+}): void {
+  const now = Date.now();
+  for (const [reqId, pending] of Object.entries(opts.musePending)) {
+    pending.lastDeltaAt = now;
+    if (pending.accountId) void opts.ensureMuseSubscription(pending.accountId).catch(() => undefined);
+    if (pending.accountId && pending.sessionId && !opts.isLazySessionId(pending.sessionId)) {
+      opts.scheduleMuseHistoryBackfill(reqId, pending.accountId, pending.sessionId, pending.userMessageId || '', 150);
+    }
+  }
+  for (const [key, pending] of Object.entries(opts.cuePending)) {
+    const sep = key.indexOf('::');
+    if (sep <= 0) continue;
+    const accId = key.slice(0, sep);
+    const sid = key.slice(sep + 2);
+    pending.lastDeltaAt = now;
+    if (!accId || !sid) continue;
+    void opts.startCueSocket(accId, sid).catch(() => undefined);
+    void recoverCuePendingReply({
+      accountId: accId,
+      sessionId: sid,
+      prompt: pending.prompt,
+      request: opts.cueRequest,
+      parseHistory: parseCueHistory,
+    }).then(reply => {
+      if (reply && opts.cuePending[key]?.assistantId === pending.assistantId) {
+        delete opts.cuePending[key];
+        pending.resolve?.(reply);
+      }
+    }).catch(() => undefined);
+  }
 }
 
 export function isTransientMuseGatewayError(error: unknown): boolean {
@@ -253,4 +408,131 @@ export function toMessages(threadId: string, botId: string, rows: { role: string
     });
   });
   return out;
+}
+
+function normalizeRetryText(text: string | undefined): string {
+  return (text || '').replace(/\s+/g, ' ').trim();
+}
+
+function sameOutgoingUserMessage(a: Message, b: Message): boolean {
+  if (a.from !== 'user' || b.from !== 'user') return false;
+  if ((a.kind ?? 'text') !== (b.kind ?? 'text')) return false;
+  if (normalizeRetryText(a.text) !== normalizeRetryText(b.text)) return false;
+  if ((a.kind ?? 'text') === 'attachment') {
+    const aAtt = a.attachment;
+    const bAtt = b.attachment;
+    if ((aAtt?.name || '') !== (bAtt?.name || '')) return false;
+    if (aAtt?.uri && bAtt?.uri && aAtt.uri !== bAtt.uri) return false;
+  }
+  return true;
+}
+
+/**
+ * Append an outgoing user message while collapsing any preceding failed attempt
+ * (either explicitly retried via retryMessageId/retryFailedMessageId or resent
+ * immediately after a trailing failure) so only one user bubble is shown.
+ */
+export function appendOutgoingMessage(
+  existing: Message[],
+  userMessage: Message,
+  options?: { retryMessageId?: string; retryFailedMessageId?: string },
+): Message[] {
+  const rows = existing.slice();
+  const retryMessageId = options?.retryMessageId?.trim() || '';
+  const retryFailedMessageId = options?.retryFailedMessageId?.trim() || '';
+
+  // 1. Explicit retry/resend targeting a specific failed error bubble or user message.
+  if (retryFailedMessageId || retryMessageId) {
+    const dropIds = new Set<string>();
+    const failedIdx = retryFailedMessageId
+      ? rows.findIndex(row => row.id === retryFailedMessageId && row.failed)
+      : -1;
+    let userIdx = retryMessageId
+      ? rows.findIndex(row => row.id === retryMessageId && row.from === 'user')
+      : -1;
+
+    if (failedIdx >= 0) {
+      dropIds.add(rows[failedIdx].id);
+      if (userIdx < 0) {
+        for (let i = failedIdx - 1; i >= 0; i -= 1) {
+          if (rows[i].failed) {
+            dropIds.add(rows[i].id);
+            continue;
+          }
+          if (rows[i].from === 'user') {
+            userIdx = i;
+            break;
+          }
+          break;
+        }
+      }
+    }
+
+    if (userIdx >= 0) {
+      let hasSuccessfulReply = false;
+      const adjacentFailedIds: string[] = [];
+      for (let i = userIdx + 1; i < rows.length; i += 1) {
+        const next = rows[i];
+        if (next.from === 'user') break;
+        if (next.failed) {
+          adjacentFailedIds.push(next.id);
+          continue;
+        }
+        if (next.notice) continue;
+        hasSuccessfulReply = true;
+        break;
+      }
+      const isTrailingUnanswered = userIdx === rows.length - 1;
+      if (!hasSuccessfulReply && (adjacentFailedIds.length > 0 || failedIdx >= 0 || isTrailingUnanswered)) {
+        dropIds.add(rows[userIdx].id);
+        for (const id of adjacentFailedIds) dropIds.add(id);
+        // Also collapse any immediately preceding stacked duplicate failed user attempts.
+        for (let i = userIdx - 1; i >= 0; i -= 1) {
+          const prev = rows[i];
+          if (prev.failed) {
+            dropIds.add(prev.id);
+            continue;
+          }
+          if (sameOutgoingUserMessage(prev, userMessage)) {
+            dropIds.add(prev.id);
+            continue;
+          }
+          break;
+        }
+      }
+    }
+
+    if (dropIds.size > 0) {
+      return [...rows.filter(row => !dropIds.has(row.id)), userMessage];
+    }
+  }
+
+  // 2. Implicit resend: manually re-sending the exact same text/attachment right after a failure.
+  let end = rows.length;
+  let sawTrailingFailure = false;
+  while (end > 0 && rows[end - 1].failed) {
+    sawTrailingFailure = true;
+    end -= 1;
+  }
+  if (sawTrailingFailure) {
+    let matchedUser = false;
+    while (end > 0) {
+      const candidate = rows[end - 1];
+      if (candidate.failed) {
+        end -= 1;
+        continue;
+      }
+      if (sameOutgoingUserMessage(candidate, userMessage)) {
+        matchedUser = true;
+        end -= 1;
+        continue;
+      }
+      break;
+    }
+    if (matchedUser) {
+      return [...rows.slice(0, end), userMessage];
+    }
+  }
+
+  return [...rows, userMessage];
 }

@@ -20,6 +20,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BotAvatar } from '../components/BotAvatar';
 import { DescriptionEditor, JobsPage } from '../components/BotAutomation';
+import { ImeTextInput } from '../components/ImeTextInput';
 import {
   BackIcon,
   BellIcon,
@@ -167,7 +168,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
 
   async function saveTag() {
     if (!thread || tagDraft === null || tagBusy) return;
-    const wanted = tagDraft.trim();
+    const wanted = tagDraft.trim().slice(0, 24);
     if (wanted === (bot?.tag ?? thread.tag ?? '')) { setTagDraft(null); return; }
     setTagBusy(true); setTagError('');
     try { await updateBot(thread.botId, { tag: wanted }); setTagDraft(null); }
@@ -845,9 +846,9 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
                 <Text style={styles.label}>{t('角色设定')}</Text>
                 <View style={styles.card}>
                   <View style={styles.row}>
-                    <TextInput
+                    <ImeTextInput
                       value={tagValue}
-                      onChangeText={value => setTagDraft(value.slice(0, 24))}
+                      onChangeText={setTagDraft}
                       onBlur={() => void saveTag()}
                       onSubmitEditing={() => void saveTag()}
                       returnKeyType="done"
