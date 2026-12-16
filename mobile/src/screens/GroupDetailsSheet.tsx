@@ -1,14 +1,15 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Sheet } from '../components/Sheet';
-import { BloubGroup } from '../components/Bloub';
-import { BotAvatar } from '../components/BotAvatar';
+import { BotAvatar, GroupAvatar } from '../components/BotAvatar';
+import { ImeTextInput } from '../components/ImeTextInput';
 import { ChevronIcon, CloseIcon } from '../components/Icons';
 import { ConfirmBlock, PrimaryButton, Segmented } from '../components/UI';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import { hasNativeSession, nativeQuotaLabel, readNativeGroupCandidates, type NativeBinding } from '../nativeAgents';
+import { resolveBotAvatarProps, resolveGroupAvatarMembers, resolveNativeBindingAvatar } from '../utils/groupAvatar';
 
 /**
  * What a group is: its members, each on its own session, and the two things
@@ -50,10 +51,7 @@ export function GroupDetailsSheet({
   const memberIds = [...(thread?.members ?? []), ...(thread?.nativeMembers ?? []).map(member => member.id)];
 
   const members = (thread?.members ?? []).map((id) => botById(id)).filter(bot => Boolean(bot) && !bot!.nativeBinding);
-  const faces = [
-    ...members.map(bot => ({ shape: bot!.shape, color: bot!.color })),
-    ...(thread?.nativeMembers || []).map(agent => ({ shape: agent.avatarShape || 'cercle' as const, color: agent.avatarColor || '#8b5cf6' })),
-  ];
+  const faces = resolveGroupAvatarMembers(thread, bots, botById);
   useEffect(() => {
     if (!visible) { setEditing(null); setEditingMode(false); setPending(null); setError(''); }
     if (!visible) return;
@@ -114,7 +112,7 @@ export function GroupDetailsSheet({
   }
 
   return (
-    <Sheet visible={visible} onClose={() => { if (!changing.current) onClose(); }} onDismiss={() => {
+    <Sheet visible={visible} avoidKeyboard onClose={() => { if (!changing.current) onClose(); }} onDismiss={() => {
       const action = afterClose.current;
       afterClose.current = null;
       setPending(null);
@@ -127,7 +125,7 @@ export function GroupDetailsSheet({
             <Pressable disabled={busy} style={styles.close} onPress={onClose} accessibilityLabel={t("关闭")}>
               <CloseIcon />
             </Pressable>
-            <BloubGroup members={faces} size={58} />
+            <GroupAvatar members={faces} size={58} ringColor={C.sheet} />
             <Text style={styles.name}>{thread?.name ?? t("群组")}</Text>
             <Text style={styles.sub}>{thread?.subtitle ?? ''}</Text>
           </View>
@@ -150,18 +148,24 @@ export function GroupDetailsSheet({
             />
           ) : editing ? <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
             <Text style={styles.label}>{editing === 'name' ? t('群组名称') : t('成员')}</Text>
-            {editing === 'name' ? <TextInput accessibilityLabel={t('群组名称')} value={name} onChangeText={setName}
-              maxLength={80} editable={!busy} keyboardAppearance={scheme} placeholderTextColor={C.text2} style={styles.input} />
+            {editing === 'name' ? <ImeTextInput autoFocus accessibilityLabel={t('群组名称')} value={name} onChangeText={setName}
+              maxLength={80} editable={!busy} keyboardAppearance={scheme} placeholder={t('群组名称')} placeholderTextColor={C.text2} style={styles.input} />
               : <View style={styles.card}>{[
-                ...bots.filter(bot => !bot.nativeBinding).map(bot => ({ id: bot.id, name: bot.name, shape: bot.shape, color: bot.color, provider: undefined as 'cue' | 'muse' | undefined, avatarStyle: undefined as 'bloub' | 'brand' | 'muse-live' | undefined, meta: bot.tag || bot.role })),
-                ...nativeAgents.filter(agent => hasNativeSession(agent) || memberIds.includes(agent.id)).map(agent => ({ id: agent.id, name: agent.name, shape: agent.avatarShape || 'cercle' as const, color: agent.avatarColor || '#8b5cf6', provider: agent.provider, avatarStyle: agent.avatarStyle, meta: `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}${!hasNativeSession(agent) ? ` · ${t('会话不可用，无法重新加入')}` : ''}` })),
+                ...bots.filter(bot => !bot.nativeBinding).map(bot => {
+                  const avatar = resolveBotAvatarProps(bot);
+                  return { id: bot.id, name: bot.name, shape: avatar.shape, color: avatar.color, provider: avatar.provider, accountId: avatar.accountId, avatarStyle: avatar.avatarStyle, meta: bot.tag || bot.role };
+                }),
+                ...nativeAgents.filter(agent => hasNativeSession(agent) || memberIds.includes(agent.id)).map(agent => {
+                  const avatar = resolveNativeBindingAvatar(agent, bots, botById);
+                  return { id: agent.id, name: agent.name, shape: avatar.shape, color: avatar.color, provider: avatar.provider, accountId: avatar.accountId, avatarStyle: avatar.avatarStyle, meta: `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}${!hasNativeSession(agent) ? ` · ${t('会话不可用，无法重新加入')}` : ''}` };
+                }),
               ].map((bot, index) => {
                 const checked = selected.includes(bot.id);
                 return <Pressable key={bot.id} accessibilityRole="checkbox" accessibilityLabel={bot.name}
                   accessibilityState={{ checked }} disabled={busy || (checked ? selected.length <= 2 : selected.length >= 20 || nativeAgents.some(agent => agent.id === bot.id && !hasNativeSession(agent)))}
                   onPress={() => setSelected(current => current.includes(bot.id) ? current.filter(id => id !== bot.id) : [...current, bot.id])}
                   style={[styles.row, index > 0 && styles.line]}>
-                  <BotAvatar shape={bot.shape} color={bot.color} provider={bot.provider} avatarStyle={bot.avatarStyle} size={26} ringColor={C.card} />
+                  <BotAvatar shape={bot.shape} color={bot.color} provider={bot.provider} accountId={bot.accountId} avatarStyle={bot.avatarStyle} size={26} ringColor={C.card} />
                   <View style={styles.copy}><Text style={styles.rowName}>{bot.name}</Text><Text style={styles.rowMeta}>{bot.meta}</Text></View>
                   <Text style={styles.value}>{checked ? '✓' : ''}</Text>
                 </Pressable>;
@@ -196,7 +200,16 @@ export function GroupDetailsSheet({
 
             <Text style={styles.label}>{t("成员")}</Text>
             <View style={styles.card}>
-                {[...members.map(bot => ({ id: bot!.id, name: bot!.name, shape: bot!.shape, color: bot!.color, provider: undefined as 'cue' | 'muse' | undefined, avatarStyle: undefined as 'bloub' | 'brand' | 'muse-live' | undefined, meta: bot!.tag || bot!.role })), ...(thread?.nativeMembers || []).map(agent => ({ id: agent.id, name: agent.name, shape: agent.avatarShape || 'cercle' as const, color: agent.avatarColor || '#8b5cf6', provider: agent.provider, avatarStyle: agent.avatarStyle, meta: `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}` }))].map((bot, index) => (
+                {[
+                  ...members.map(bot => {
+                    const avatar = resolveBotAvatarProps(bot!);
+                    return { id: bot!.id, name: bot!.name, shape: avatar.shape, color: avatar.color, provider: avatar.provider, accountId: avatar.accountId, avatarStyle: avatar.avatarStyle, meta: bot!.tag || bot!.role };
+                  }),
+                  ...(thread?.nativeMembers || []).map(agent => {
+                    const avatar = resolveNativeBindingAvatar(agent, bots, botById);
+                    return { id: agent.id, name: agent.name, shape: avatar.shape, color: avatar.color, provider: avatar.provider, accountId: avatar.accountId, avatarStyle: avatar.avatarStyle, meta: `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}` };
+                  }),
+                ].map((bot, index) => (
                 <Pressable
                   key={bot.id}
                   accessibilityRole="button"
@@ -206,7 +219,7 @@ export function GroupDetailsSheet({
                     setPending({ kind: 'remove', id: bot.id, name: bot.name })
                   }
                 >
-                  <BotAvatar shape={bot.shape} color={bot.color} provider={bot.provider} avatarStyle={bot.avatarStyle} size={26} ringColor={C.card} />
+                  <BotAvatar shape={bot.shape} color={bot.color} provider={bot.provider} accountId={bot.accountId} avatarStyle={bot.avatarStyle} size={26} ringColor={C.card} />
                   <View style={styles.copy}>
                     <Text style={styles.rowName}>{bot.name}</Text>
                     <Text style={styles.rowMeta}>
@@ -291,7 +304,17 @@ const useStyles = themedStyles(({ C, INK }) => ({
   modeControl: { padding: 8 },
   modeHint: { color: INK.quiet, fontSize: 10, lineHeight: 14, paddingHorizontal: 10 },
   modeAction: { padding: 8 },
-  input: { color: C.text, backgroundColor: C.card, borderRadius: 11, padding: 12, fontSize: 13, minHeight: 44 },
+  input: {
+    color: C.text,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.strongBorder,
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+    minHeight: 46,
+  },
   actions: { marginTop: 12, gap: 8 },
   error: { color: C.red, fontSize: 11, lineHeight: 16, marginTop: 8 },
   danger: {

@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import { useSafeIsFocused } from '../nav';
-import { Animated, Easing, Platform, View } from 'react-native';
+import { Animated, Easing, Platform, Text, View } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { Bloub } from './Bloub';
 import { useAvatarMotion } from './AvatarMotion';
@@ -8,6 +8,7 @@ import { PlatformIconTile, type CueMood } from './PlatformIcons';
 import { MuseLiveAvatar } from './MuseLiveAvatar';
 import type { BloubShape } from '../bloubFrames';
 import type { NativeProvider } from '../nativeAgents';
+import type { GroupAvatarMember } from '../utils/groupAvatar';
 
 export type BotAvatarStyle = 'bloub' | 'brand' | 'muse-live';
 
@@ -443,5 +444,103 @@ export function BotAvatar({
       active={active}
       reactionKey={reactionKey}
     />
+  );
+}
+
+const GROUP_AVATAR_LAYOUT = [
+  { top: 0, left: 9, scale: 0.62 },
+  { bottom: 0, left: 0, scale: 0.56 },
+  { bottom: 2, right: 0, scale: 0.52 },
+] as const;
+
+export function GroupAvatar({
+  members,
+  size = 40,
+  active = false,
+  ringColor,
+}: {
+  members: GroupAvatarMember[];
+  size?: number;
+  active?: boolean;
+  ringColor?: string;
+}) {
+  const visible = members.slice(0, 3);
+  const extra = members.length - visible.length;
+  const px = size;
+
+  if (visible.length === 1) {
+    const only = visible[0];
+    return (
+      <BotAvatar
+        shape={only.shape}
+        color={only.color}
+        provider={only.provider}
+        accountId={only.accountId}
+        avatarStyle={only.avatarStyle}
+        size={px}
+        animated={false}
+        active={active}
+        ringColor={ringColor}
+      />
+    );
+  }
+
+  return (
+    <View style={{ width: px, height: px, position: 'relative' }}>
+      {visible.map((member, index) => {
+        const place = GROUP_AVATAR_LAYOUT[index];
+        const childSize = Math.max(12, Math.round(px * place.scale));
+        return (
+          <View
+            key={index}
+            style={{
+              position: 'absolute',
+              width: `${place.scale * 100}%`,
+              height: `${place.scale * 100}%`,
+              top: 'top' in place ? `${place.top}%` : undefined,
+              bottom: 'bottom' in place ? `${place.bottom}%` : undefined,
+              left: 'left' in place ? `${place.left}%` : undefined,
+              right: 'right' in place ? `${place.right}%` : undefined,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <BotAvatar
+              shape={member.shape}
+              color={member.color}
+              provider={member.provider}
+              accountId={member.accountId}
+              avatarStyle={member.avatarStyle}
+              size={childSize}
+              animated={false}
+              active={active}
+              ringColor={ringColor}
+            />
+          </View>
+        );
+      })}
+      {extra > 0 && px >= 32 ? (
+        <View
+          style={{
+            position: 'absolute',
+            right: -2,
+            bottom: -2,
+            minWidth: Math.round(px * 0.32),
+            height: Math.round(px * 0.32),
+            borderRadius: px,
+            paddingHorizontal: 3,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: '#1E293B',
+            borderWidth: 1,
+            borderColor: ringColor || '#FFFFFF',
+          }}
+        >
+          <Text style={{ fontSize: Math.max(9, Math.round(px * 0.2)), fontWeight: '700', color: '#FFFFFF' }}>
+            +{extra}
+          </Text>
+        </View>
+      ) : null}
+    </View>
   );
 }

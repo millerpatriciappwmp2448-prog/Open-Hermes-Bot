@@ -3,11 +3,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Animated,
   Easing,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   PanResponder,
   Platform,
   Pressable,
+  useWindowDimensions,
   View,
   type DimensionValue,
 } from 'react-native';
@@ -39,6 +41,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
   const { styles } = useStyles();
   useTranslation();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions?.() ?? { height: 844 };
   const fade = useRef(new Animated.Value(0)).current;
   const dim = useRef(new Animated.Value(0)).current;
   const translateY = useRef(new Animated.Value(SLIDE_OFFSET)).current;
@@ -46,10 +49,31 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
   // does what it holds: the caller lets go of its content at once.
   const [mounted, setMounted] = useState(visible);
   const [content, setContent] = useState<ReactNode>(children);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const wasShown = useRef(visible);
   const latest = useRef({ visible, onDismiss, onClose });
   const Root = avoidKeyboard ? KeyboardAvoidingView : View;
   latest.current = { visible, onDismiss, onClose };
+
+  useEffect(() => {
+    if (!avoidKeyboard || !visible || !Keyboard?.addListener) {
+      setKeyboardHeight(0);
+      return;
+    }
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const onShow = (e: { endCoordinates?: { height?: number } }) => {
+      const h = Number(e?.endCoordinates?.height || 0);
+      if (Number.isFinite(h) && h > 0) setKeyboardHeight(h);
+    };
+    const onHide = () => setKeyboardHeight(0);
+    const subShow = Keyboard.addListener(showEvent, onShow);
+    const subHide = Keyboard.addListener(hideEvent, onHide);
+    return () => {
+      subShow?.remove?.();
+      subHide?.remove?.();
+    };
+  }, [avoidKeyboard, visible]);
 
   const panResponder = useRef(
     PanResponder?.create
@@ -169,7 +193,10 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
       onDismiss={dismissed}
       statusBarTranslucent
     >
-      <Root style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <Root
+        style={[styles.root, avoidKeyboard && { paddingTop: Math.max(insets.top + 8, 24) }]}
+        behavior={avoidKeyboard ? (Platform.OS === 'ios' ? 'padding' : 'height') : undefined}
+      >
         <Pressable style={styles.scrimPress} onPress={onClose} accessibilityLabel={t("关闭")}>
           <Animated.View style={[styles.scrim, { opacity: dim }]} />
         </Pressable>
@@ -179,8 +206,10 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
             {
               opacity: fade,
               transform: [{ translateY }],
-              maxHeight: height,
-              paddingBottom: Math.max(insets.bottom, 12),
+              maxHeight: avoidKeyboard && keyboardHeight > 0
+                ? Math.max(200, Math.round(windowHeight - keyboardHeight - insets.top - 18))
+                : height,
+              paddingBottom: avoidKeyboard && keyboardHeight > 0 ? 10 : Math.max(insets.bottom, 12),
             },
           ]}
         >

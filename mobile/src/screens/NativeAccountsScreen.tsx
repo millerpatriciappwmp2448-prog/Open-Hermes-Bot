@@ -2098,7 +2098,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
 
   return (
     <Page title={t('账号管理')}>
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }}>
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 2 }}>
           {filterTabs.map(tab => {
             const active = filter === tab.id;

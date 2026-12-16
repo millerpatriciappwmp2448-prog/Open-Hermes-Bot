@@ -330,14 +330,14 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   field: { marginTop: T.space.lg },
   fieldLabel: { color: INK.quiet, fontSize: T.type.badge, fontWeight: '600', marginBottom: T.space.xs },
   fieldValue: {
-    height: 42,
+    minHeight: 44,
     paddingHorizontal: T.space.xl,
-    paddingVertical: 0,
+    paddingVertical: 8,
     borderWidth: 1,
     borderColor: C.line,
     borderRadius: T.radius.lg,
     backgroundColor: C.field,
     color: C.text,
-    fontSize: 13.5,
+    fontSize: 14,
   },
 }));

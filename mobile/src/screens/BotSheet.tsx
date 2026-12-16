@@ -182,7 +182,7 @@ export function BotSheet({
   }
 
   return (
-    <Sheet visible={visible} onClose={() => { if (!busy) onClose(); }}>
+    <Sheet visible={visible} onClose={() => { if (!busy) onClose(); }} avoidKeyboard>
       <SheetHeader
         title={bot.name}
         sub={t("{0} · 会话 {1}", {"0": bot.role, "1": bot.session})}
@@ -205,7 +205,7 @@ export function BotSheet({
           }}
         />
       ) : (
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         <View style={styles.face}>
           <Pressable
             onPress={() => setPreviewReaction((n) => n + 1)}

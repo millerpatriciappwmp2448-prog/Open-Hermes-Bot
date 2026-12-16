@@ -603,3 +603,82 @@ test('In-chat document viewing: extracts txt/pdf/pptx markdown & widget files, r
   assert.equal(wireCardArtifacts[2].name, '待办提醒卡');
 });
 
+test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent and rename cards above keyboard', async () => {
+  const { resolveGroupAvatarMembers } = require('../src/utils/groupAvatar.ts');
+  const { GroupAvatar } = require('../src/components/BotAvatar.tsx');
+  const liveBots = [
+    {
+      id: 'hermes-1',
+      name: 'Research',
+      shape: 'hexagone',
+      color: '#3f6fd1',
+      role: 'Research',
+    },
+    {
+      id: 'native:muse:acc-m1',
+      name: 'Muse Moon',
+      shape: 'cercle',
+      color: '#111315',
+      avatarStyle: 'muse-live',
+      role: 'Muse',
+      nativeBinding: {
+        id: 'native:muse:acc-m1',
+        provider: 'muse',
+        accountId: 'acc-m1',
+        agentId: 'sess-1',
+        sessionId: 'sess-1',
+        name: 'Muse Moon',
+        avatarStyle: 'muse-live',
+      },
+    },
+  ];
+  const botById = id => liveBots.find(b => b.id === id);
+  const resolved = resolveGroupAvatarMembers(
+    {
+      members: ['hermes-1'],
+      nativeMembers: [
+        {
+          id: 'native:muse:acc-m1',
+          provider: 'muse',
+          accountId: 'acc-m1',
+          agentId: 'sess-1',
+          sessionId: 'sess-1',
+          name: 'Stale Name',
+          avatarShape: 'galet',
+          avatarColor: '#ef4444',
+        },
+      ],
+    },
+    liveBots,
+    botById,
+  );
+  assert.equal(resolved.length, 2);
+  assert.equal(resolved[0].shape, 'hexagone');
+  assert.equal(resolved[1].provider, 'muse');
+  assert.equal(resolved[1].accountId, 'acc-m1');
+  assert.equal(resolved[1].avatarStyle, 'muse-live');
+  assert.equal(resolved[1].color, '#111315');
+
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(GroupAvatar, { members: resolved, size: 42, ringColor: '#ffffff' }),
+      { createNodeMock: harness.createNodeMock },
+    );
+  });
+  try {
+    assert.ok(tree.toJSON());
+  } finally {
+    await act(async () => tree.unmount());
+  }
+
+  for (const rel of ['GroupDetailsSheet.tsx', 'BotSheet.tsx', 'NewAgentSheet.tsx']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', rel), 'utf8');
+    assert.match(src, /<Sheet[\s\S]*?avoidKeyboard/);
+  }
+  const groupSheetSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'GroupDetailsSheet.tsx'), 'utf8');
+  assert.match(groupSheetSrc, /<ImeTextInput[\s\S]*?t\('群组名称'\)/);
+  assert.match(groupSheetSrc, /accountId=\{bot\.accountId\}/);
+  assert.match(groupSheetSrc, /<GroupAvatar/);
+});
+

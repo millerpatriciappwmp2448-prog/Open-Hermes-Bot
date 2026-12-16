@@ -27,8 +27,8 @@ import * as Haptics from 'expo-haptics';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BloubGroup } from '../components/Bloub';
-import { BotAvatar } from '../components/BotAvatar';
+import { BotAvatar, GroupAvatar } from '../components/BotAvatar';
+import { resolveGroupAvatarMembers, resolveLiveNativeMemberBot, resolveNativeBindingAvatar } from '../utils/groupAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, SearchIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
@@ -397,16 +397,20 @@ export function ChatScreen({ route, navigation }: Props) {
   );
   const groupMembers = useMemo<Bot[]>(() => [
     ...members,
-    ...(rawThreadNativeMembers || []).map(member => ({
-      id: member.id,
-      name: member.name,
-      shape: member.avatarShape || 'cercle' as const,
-      color: member.avatarColor || '#8b5cf6',
-      avatarStyle: member.avatarStyle,
-      role: member.provider === 'cue' ? 'Cue' : 'Muse',
-      nativeBinding: member,
-    } as Bot)),
-  ], [members, rawThreadNativeMembers]);
+    ...(rawThreadNativeMembers || []).map(member => {
+      const liveBot = resolveLiveNativeMemberBot(member, bots, botById);
+      const avatar = resolveNativeBindingAvatar(member, bots, botById);
+      return {
+        id: member.id,
+        name: liveBot?.name || member.name,
+        shape: avatar.shape || 'cercle',
+        color: avatar.color || '#8b5cf6',
+        avatarStyle: avatar.avatarStyle,
+        role: (avatar.provider || member.provider) === 'cue' ? 'Cue' : 'Muse',
+        nativeBinding: liveBot?.nativeBinding || member,
+      } as Bot;
+    }),
+  ], [botById, bots, members, rawThreadNativeMembers]);
   const groupMemberMap = useMemo(
     () => new Map(groupMembers.map(member => [member.id, member])),
     [groupMembers],
@@ -652,11 +656,7 @@ export function ChatScreen({ route, navigation }: Props) {
 
   const bot = botById(thread.botId);
   const tapbacks = chatPreferences[thread.botId]?.tapbacks !== false;
-  const faces =
-    thread.kind === 'group' ? [
-      ...members.map((entry) => ({ shape: entry.shape, color: entry.color })),
-      ...(thread.nativeMembers || []).map(member => ({ shape: member.avatarShape || 'cercle' as const, color: member.avatarColor || '#8b5cf6' })),
-    ] : [];
+  const faces = thread.kind === 'group' ? resolveGroupAvatarMembers(thread, bots, botById) : [];
   const turns = messages[thread.id] ?? [];
   const meta = CHAT_EVENTS[thread.id];
   const isGroup = thread.kind === 'group';
@@ -1599,7 +1599,7 @@ export function ChatScreen({ route, navigation }: Props) {
               testID="chat-identity"
             >
               {isGroup ? (
-                <BloubGroup members={faces} size={23} active={thread.typing} />
+                <GroupAvatar members={faces} size={23} active={thread.typing} ringColor={C.bg} />
               ) : (
                 <BotAvatar
                   shape={bot?.shape}
@@ -2001,7 +2001,7 @@ export function ChatScreen({ route, navigation }: Props) {
           {turns.length === 0 ? (
             <View testID="chat-starter-prompts" style={styles.emptyHero}>
               {isGroup ? (
-                <BloubGroup members={faces} size={64} active={false} />
+                <GroupAvatar members={faces} size={64} active={false} ringColor={C.bg} />
               ) : (
                 <Pressable
                   onPress={() => setAvatarReaction((n) => n + 1)}

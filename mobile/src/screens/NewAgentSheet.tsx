@@ -12,8 +12,10 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Sheet } from '../components/Sheet';
 import { Bloub } from '../components/Bloub';
+import { BotAvatar, GroupAvatar } from '../components/BotAvatar';
 import { ImeTextInput } from '../components/ImeTextInput';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
+import { resolveBotAvatarProps, resolveNativeBindingAvatar } from '../utils/groupAvatar';
 import { BackIcon, ChevronIcon, CloseIcon } from '../components/Icons';
 import { ModelList } from '../components/ModelList';
 import { ServerModelPicker } from '../components/ServerModelPicker';
@@ -171,6 +173,7 @@ export function NewAgentSheet({
   return (
     <Sheet
       visible={visible}
+      avoidKeyboard
       onClose={() => { if (!creating.current) onClose(); }}
       onDismiss={finishPendingNativeRoute}
     >
@@ -216,7 +219,7 @@ export function NewAgentSheet({
         </View>
       ) : (
         <>
-          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
+          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
             <View style={styles.segmented}>
               {(['bot', 'native', 'group'] as const).map((entry) => (
                 <Pressable
@@ -336,7 +339,23 @@ export function NewAgentSheet({
                   accessibilityLabel={name.trim() || t("智能体")}
                   hitSlop={8}
                 >
-                  <Bloub shape={shape} color={color} size={56} reactionKey={previewReaction} />
+                  <GroupAvatar
+                    members={
+                      members.length > 0
+                        ? members
+                            .map(memberId => {
+                              const hb = hermesBots.find(item => item.id === memberId);
+                              if (hb) return resolveBotAvatarProps(hb);
+                              const nb = nativeGroupBots.find(item => item.id === memberId);
+                              if (nb) return resolveNativeBindingAvatar(nb, bots);
+                              return null;
+                            })
+                            .filter((item): item is NonNullable<typeof item> => Boolean(item))
+                        : [{ shape, color }]
+                    }
+                    size={56}
+                    ringColor={C.sheet}
+                  />
                 </Pressable>
                 <View style={styles.nameField}>
                   <Text style={styles.fieldLabel}>{t("群组名称")}</Text>
@@ -465,11 +484,32 @@ export function NewAgentSheet({
                           )
                         }
                       >
-                        {agent ? (
-                          <PlatformIconTile kind={agent.provider} size={30} status="online" ringColor={C.cardRaised} />
-                        ) : (
-                          <Bloub shape={bot?.shape || 'cercle'} color={bot?.color || '#8b5cf6'} size={26} />
-                        )}
+                        {agent ? (() => {
+                          const avatar = resolveNativeBindingAvatar(agent, bots);
+                          return (
+                            <BotAvatar
+                              shape={avatar.shape}
+                              color={avatar.color}
+                              provider={avatar.provider}
+                              accountId={avatar.accountId}
+                              avatarStyle={avatar.avatarStyle}
+                              size={28}
+                              animated={false}
+                              ringColor={C.cardRaised}
+                            />
+                          );
+                        })() : (() => {
+                          const avatar = bot ? resolveBotAvatarProps(bot) : { shape, color };
+                          return (
+                            <BotAvatar
+                              shape={avatar.shape}
+                              color={avatar.color}
+                              size={26}
+                              animated={false}
+                              ringColor={C.cardRaised}
+                            />
+                          );
+                        })()}
                         <View style={styles.rowCopy}>
                           <Text style={styles.rowName}>{bot?.name || agent?.name}</Text>
                           <Text style={styles.rowMeta} numberOfLines={1}>{agent ? `${agent.provider === 'cue' ? 'Cue' : 'Muse'} · ${agent.accountName || agent.accountId}${nativeQuotaLabel(agent.quota) ? ` · ${nativeQuotaLabel(agent.quota)}` : ''}` : modelPicks?.[id]?.model || modelOptions[id]?.current || t('跟随服务器')}</Text>
@@ -543,16 +583,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
   nameField: { flex: 1 },
   fieldLabel: { color: INK.quiet, fontSize: 9, fontWeight: '500' },
   fieldValue: {
-    height: 34,
-    marginTop: 3,
-    paddingHorizontal: 10,
-    paddingVertical: 0,
+    minHeight: 42,
+    marginTop: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderWidth: 1,
     borderColor: C.border,
-    borderRadius: 9,
+    borderRadius: 10,
     backgroundColor: C.card,
     color: C.text,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '500',
   },
   hint: { marginTop: 7, color: INK.quiet, fontSize: 10, lineHeight: 14 },

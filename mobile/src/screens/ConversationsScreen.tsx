@@ -4,8 +4,9 @@ import { Alert, Animated, LayoutAnimation, Modal, PanResponder, Platform, Pressa
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
-import { Bloub, BloubGroup } from '../components/Bloub';
-import { BotAvatar } from '../components/BotAvatar';
+import { Bloub } from '../components/Bloub';
+import { BotAvatar, GroupAvatar } from '../components/BotAvatar';
+import { resolveGroupAvatarMembers } from '../utils/groupAvatar';
 import {
   BackIcon,
   ChatsIcon,
@@ -407,12 +408,8 @@ export function ConversationsScreen() {
 
   function faceOf(thread: Thread, size = 42) {
     if (thread.kind === 'group') {
-      const members = (thread.members ?? [])
-        .map((id) => botById(id))
-        .filter(Boolean)
-        .map((bot) => ({ shape: bot!.shape, color: bot!.color }));
-      members.push(...(thread.nativeMembers || []).map(member => ({ shape: member.avatarShape || 'cercle' as const, color: member.avatarColor || '#8b5cf6' })));
-      return <BloubGroup members={members} size={size} active={thread.typing} />;
+      const members = resolveGroupAvatarMembers(thread, bots, botById);
+      return <GroupAvatar members={members} size={size} active={thread.typing} ringColor={C.bg} />;
     }
     const bot = botById(thread.botId);
     const effectiveAvatarStyle = bot?.avatarStyle
