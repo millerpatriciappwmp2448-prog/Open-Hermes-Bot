@@ -44,7 +44,7 @@ private final class MuseQuickLookCoordinator: NSObject, QLPreviewControllerDataS
     return currentItem == nil ? 0 : 1
   }
 
-  func previewItem(at index: Int, controller: QLPreviewController) -> any QLPreviewItem {
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
     return currentItem ?? MuseQuickLookItem(url: URL(fileURLWithPath: "/"), title: nil)
   }
 }

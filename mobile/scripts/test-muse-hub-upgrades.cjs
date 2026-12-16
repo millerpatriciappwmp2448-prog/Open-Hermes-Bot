@@ -504,7 +504,7 @@ test('In-chat document viewing: extracts txt/pdf/pptx markdown & widget files, r
   const podspecSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuse.podspec'), 'utf8');
   assert.match(podspecSrc, /'QuickLook'/);
   assert.match(opsSrc, /import QuickLook/);
-  assert.match(opsSrc, /QLPreviewController/);
+  assert.match(opsSrc, /func previewController\(_ controller: QLPreviewController, previewItemAt index: Int\) -> any QLPreviewItem/);
   assert.match(opsSrc, /case "pdf": return "application\/pdf"/);
   assert.match(opsSrc, /case "pptx": return "application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation"/);
   assert.match(modSrc, /AsyncFunction\("presentFilePreview"\)/);
