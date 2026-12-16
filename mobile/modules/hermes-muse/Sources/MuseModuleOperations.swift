@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Compression
 import CoreMedia
 import CryptoKit
 import Foundation
@@ -2339,7 +2340,13 @@ extension HermesMuseModule {
     ]
   }
 
-  func fetchChatMedia(accountId: String, rawPathOrUrl: String, kindHint: String? = nil) async throws -> [String: Any] {
+  func fetchChatMedia(
+    accountId: String,
+    rawPathOrUrl: String,
+    kindHint: String? = nil,
+    fileNameHint: String? = nil,
+    mimeTypeHint: String? = nil
+  ) async throws -> [String: Any] {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty else { throw error("Missing Muse account id", 400) }
     let resolved = Self.normalizeMuseChatMediaSource(rawPathOrUrl)
@@ -2353,23 +2360,46 @@ extension HermesMuseModule {
 
     let normalizedKind = (kindHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let isDocRequest = normalizedKind == "document" || normalizedKind == "file" || normalizedKind == "artifact"
-    let fallbackExt = normalizedKind == "video" ? "mp4" : (normalizedKind == "audio" ? "mp3" : (isDocRequest ? "bin" : "png"))
-    let safeExt = resolved.ext.isEmpty ? fallbackExt : resolved.ext
+    let hintedFileExt = ((fileNameHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
+      .pathExtension
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let hintedMimeExt = Self.extensionForMimeType(mimeTypeHint)
+    let fallbackExt = normalizedKind == "video"
+      ? "mp4"
+      : (normalizedKind == "audio" ? "mp3" : (isDocRequest ? (hintedMimeExt.isEmpty ? "bin" : hintedMimeExt) : "png"))
+    let initialExt = !resolved.ext.isEmpty
+      ? resolved.ext
+      : (!hintedFileExt.isEmpty ? hintedFileExt : fallbackExt)
     let cacheKey = SHA256.hash(data: Data("\(cleanId)::\(rawPathOrUrl)".utf8)).map { String(format: "%02x", $0) }.joined()
-    let dest = dir.appendingPathComponent("\(cacheKey).\(safeExt)")
+    let knownDocExts = ["pptx", "ppt", "pdf", "docx", "doc", "xlsx", "xls", "md", "csv", "txt", "html", "json", "rtf", "odp", "ods", "odt", "key"]
+    let cachedUrl: URL? = {
+      if initialExt != "bin" {
+        let candidate = dir.appendingPathComponent("\(cacheKey).\(initialExt)")
+        if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+      }
+      if isDocRequest {
+        for candExt in knownDocExts {
+          let candidate = dir.appendingPathComponent("\(cacheKey).\(candExt)")
+          if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        }
+      }
+      return nil
+    }()
     let posterDest = dir.appendingPathComponent("\(cacheKey).poster.jpg")
-    let resolvedCachedMime = Self.mimeTypeForExtension(safeExt, kindHint: normalizedKind)
-    if FileManager.default.fileExists(atPath: dest.path),
+    if let dest = cachedUrl,
        let attrs = try? dest.resourceValues(forKeys: [.fileSizeKey]),
        let size = attrs.fileSize,
        size > 0 {
+      let cachedExt = dest.pathExtension.lowercased()
+      let resolvedCachedMime = Self.mimeTypeForExtension(cachedExt, kindHint: normalizedKind)
       var out: [String: Any] = [
         "localUri": dest.absoluteString,
         "mimeType": resolvedCachedMime,
         "sizeBytes": size,
         "cached": true,
       ]
-      if Self.isVideoMedia(mime: resolvedCachedMime, ext: safeExt, kindHint: normalizedKind) {
+      if Self.isVideoMedia(mime: resolvedCachedMime, ext: cachedExt, kindHint: normalizedKind) {
         let meta = await Self.extractVideoMetadataAndPoster(videoUrl: dest, posterUrl: posterDest)
         if let posterUri = meta.posterUri { out["posterUri"] = posterUri }
         if let durationSec = meta.durationSec { out["durationSec"] = durationSec }
@@ -2379,7 +2409,7 @@ extension HermesMuseModule {
       return out
     }
 
-    let isVideoRequest = Self.isVideoMedia(mime: "", ext: safeExt, kindHint: normalizedKind)
+    let isVideoRequest = Self.isVideoMedia(mime: "", ext: initialExt, kindHint: normalizedKind)
     let maxBytes = isVideoRequest ? 60 * 1024 * 1024 : (isDocRequest ? 40 * 1024 * 1024 : 15 * 1024 * 1024)
     let timeoutSec: TimeInterval = isVideoRequest ? 45 : (isDocRequest ? 35 : 25)
     var downloaded: Data?
@@ -2425,11 +2455,19 @@ extension HermesMuseModule {
     guard let bytes = downloaded, !bytes.isEmpty else {
       throw error("Muse chat media response was empty", 502)
     }
-    if responseMime.contains("text/html") && safeExt != "html" && safeExt != "htm" {
+    let finalExt: String = {
+      if initialExt != "bin" { return initialExt }
+      if let sniffed = Self.sniffDocumentExtension(bytes, mimeHint: responseMime.isEmpty ? mimeTypeHint : responseMime), !sniffed.isEmpty {
+        return sniffed
+      }
+      return initialExt
+    }()
+    let dest = dir.appendingPathComponent("\(cacheKey).\(finalExt)")
+    if responseMime.contains("text/html") && finalExt != "html" && finalExt != "htm" {
       throw error("Muse chat media returned HTML instead of binary media", 502)
     }
-    if normalizedKind == "image" && (safeExt == "png" || safeExt == "jpg" || safeExt == "jpeg" || safeExt == "webp" || safeExt == "gif") {
-      guard Self.isValidAvatarMedia(bytes, ext: safeExt) else {
+    if normalizedKind == "image" && (finalExt == "png" || finalExt == "jpg" || finalExt == "jpeg" || finalExt == "webp" || finalExt == "gif") {
+      guard Self.isValidAvatarMedia(bytes, ext: finalExt) else {
         throw error("Downloaded Muse chat image data is invalid", 502)
       }
     }
@@ -2437,14 +2475,14 @@ extension HermesMuseModule {
     try bytes.write(to: dest, options: .atomic)
     let resolvedMime = !responseMime.isEmpty && !responseMime.contains("octet-stream")
       ? responseMime
-      : Self.mimeTypeForExtension(safeExt, kindHint: normalizedKind)
+      : Self.mimeTypeForExtension(finalExt, kindHint: normalizedKind)
     var out: [String: Any] = [
       "localUri": dest.absoluteString,
       "mimeType": resolvedMime,
       "sizeBytes": bytes.count,
       "cached": false,
     ]
-    if Self.isVideoMedia(mime: resolvedMime, ext: safeExt, kindHint: normalizedKind) {
+    if Self.isVideoMedia(mime: resolvedMime, ext: finalExt, kindHint: normalizedKind) {
       let meta = await Self.extractVideoMetadataAndPoster(videoUrl: dest, posterUrl: posterDest)
       if let posterUri = meta.posterUri { out["posterUri"] = posterUri }
       if let durationSec = meta.durationSec { out["durationSec"] = durationSec }
@@ -2982,5 +3020,276 @@ extension HermesMuseModule {
   @MainActor
   func removeWebsiteDataStore(_ identifier: UUID) async {
     await HermesWebsiteDataStoreRegistry.remove(for: identifier)
+  }
+
+  static func extensionForMimeType(_ rawMime: String?) -> String {
+    let mime = (rawMime ?? "").split(separator: ";").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+    guard !mime.isEmpty else { return "" }
+    if mime.contains("presentationml") || mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation" { return "pptx" }
+    if mime == "application/vnd.ms-powerpoint" || mime.contains("powerpoint") { return "ppt" }
+    if mime == "application/vnd.oasis.opendocument.presentation" { return "odp" }
+    if mime == "application/pdf" { return "pdf" }
+    if mime.contains("wordprocessingml") { return "docx" }
+    if mime == "application/msword" { return "doc" }
+    if mime.contains("spreadsheetml") { return "xlsx" }
+    if mime == "application/vnd.ms-excel" { return "xls" }
+    if mime == "text/markdown" || mime == "text/x-markdown" { return "md" }
+    if mime == "text/csv" { return "csv" }
+    if mime == "text/html" { return "html" }
+    if mime == "application/json" { return "json" }
+    if mime == "text/plain" { return "txt" }
+    return ""
+  }
+
+  static func sniffDocumentExtension(_ data: Data, mimeHint: String?) -> String? {
+    let bytes = [UInt8](data.prefix(8))
+    if bytes.count >= 5 && bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46 && bytes[4] == 0x2D {
+      return "pdf"
+    }
+    if bytes.count >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04 {
+      let sample = String(data: data.prefix(min(data.count, 8192)), encoding: .isoLatin1) ?? ""
+      if sample.contains("ppt/") { return "pptx" }
+      if sample.contains("word/") { return "docx" }
+      if sample.contains("xl/") { return "xlsx" }
+    }
+    let fromMime = Self.extensionForMimeType(mimeHint)
+    return fromMime.isEmpty ? nil : fromMime
+  }
+
+  func fetchChatMediaThumbnail(accountId: String, rawPathOrUrl: String) async -> String? {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = rawPathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty, !trimmed.isEmpty,
+          let dir = Self.chatMediaCacheDirectory() else { return nil }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let cacheKey = SHA256.hash(data: Data("\(cleanId)::thumb::\(trimmed)".utf8)).map { String(format: "%02x", $0) }.joined()
+    let thumbUrl = dir.appendingPathComponent("\(cacheKey).thumb.png")
+    if FileManager.default.fileExists(atPath: thumbUrl.path),
+       let attrs = try? thumbUrl.resourceValues(forKeys: [.fileSizeKey]),
+       (attrs.fileSize ?? 0) > 64 {
+      return thumbUrl.absoluteString
+    }
+    let resolved = Self.resolveChatMediaRequest(rawPathOrUrl: trimmed)
+    guard let gatewayPath = resolved.gatewayPath, gatewayPath.hasPrefix("/fs/raw/") else {
+      return nil
+    }
+    let thumbPath = "/fs/thumbnail/" + String(gatewayPath.dropFirst("/fs/raw/".count)) + "?p=sm"
+    guard let res = try? await gatewayRaw(accountId: cleanId, path: thumbPath, method: "GET", body: nil, timeoutSeconds: 12, maxBodyBytes: 2 * 1024 * 1024),
+          res.status == 200,
+          !res.data.isEmpty,
+          Self.isValidImagePayload(res.data) else {
+      return nil
+    }
+    do {
+      try res.data.write(to: thumbUrl, options: .atomic)
+      return thumbUrl.absoluteString
+    } catch {
+      return nil
+    }
+  }
+
+  private static func isValidImagePayload(_ data: Data) -> Bool {
+    guard data.count >= 12 else { return false }
+    let head = [UInt8](data.prefix(12))
+    let isPng = head[0] == 0x89 && head[1] == 0x50 && head[2] == 0x4E && head[3] == 0x47
+    let isJpg = head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF
+    let isWebp = head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
+      && head[8] == 0x57 && head[9] == 0x45 && head[10] == 0x42 && head[11] == 0x50
+    let isGif = head[0] == 0x47 && head[1] == 0x49 && head[2] == 0x46
+    return isPng || isJpg || isWebp || isGif
+  }
+
+  func extractPptxSlides(fileUri: String) -> [String: Any] {
+    let trimmed = fileUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed), url.isFileURL,
+          let zipData = try? Data(contentsOf: url),
+          zipData.count > 22 else {
+      return ["slideCount": 0, "slides": []]
+    }
+    let entries = Self.readZipXmlEntries(from: zipData)
+    var slideFiles: [(index: Int, data: Data)] = []
+    var notesByName: [String: Data] = [:]
+    var relNotesTargetBySlideIdx: [Int: String] = [:]
+
+    for (name, data) in entries {
+      if name.hasPrefix("ppt/slides/slide"), name.hasSuffix(".xml"), !name.contains("_rels") {
+        let numStr = name.replacingOccurrences(of: "ppt/slides/slide", with: "").replacingOccurrences(of: ".xml", with: "")
+        if let num = Int(numStr) {
+          slideFiles.append((num, data))
+        }
+      } else if name.hasPrefix("ppt/notesSlides/notesSlide"), name.hasSuffix(".xml") {
+        notesByName[name] = data
+      } else if name.hasPrefix("ppt/slides/_rels/slide"), name.hasSuffix(".xml.rels") {
+        let numStr = name.replacingOccurrences(of: "ppt/slides/_rels/slide", with: "").replacingOccurrences(of: ".xml.rels", with: "")
+        if let num = Int(numStr),
+           let relStr = String(data: data, encoding: .utf8),
+           let range = relStr.range(of: "notesSlides/notesSlide[0-9]+\\.xml", options: .regularExpression) {
+          relNotesTargetBySlideIdx[num] = "ppt/" + String(relStr[range])
+        }
+      }
+    }
+
+    slideFiles.sort { $0.index < $1.index }
+    var renderedSlides: [[String: Any]] = []
+    for item in slideFiles {
+      let paragraphs = Self.extractOpenXmlParagraphs(from: item.data)
+      let title = paragraphs.first ?? ""
+      let body = paragraphs.dropFirst().joined(separator: "\n")
+      var notesText = ""
+      let noteKey = relNotesTargetBySlideIdx[item.index] ?? "ppt/notesSlides/notesSlide\(item.index).xml"
+      if let noteData = notesByName[noteKey] {
+        let noteLines = Self.extractOpenXmlParagraphs(from: noteData).filter { $0 != String(item.index) }
+        notesText = noteLines.joined(separator: "\n")
+      }
+      renderedSlides.append([
+        "index": item.index,
+        "title": title,
+        "body": body,
+        "notes": notesText,
+      ])
+    }
+    return [
+      "slideCount": renderedSlides.count,
+      "slides": renderedSlides,
+    ]
+  }
+
+  private static func readUInt16LE(_ data: Data, at offset: Int) -> Int {
+    guard offset >= 0, offset + 2 <= data.count else { return 0 }
+    return Int(data[offset]) | (Int(data[offset + 1]) << 8)
+  }
+
+  private static func readUInt32LE(_ data: Data, at offset: Int) -> Int {
+    guard offset >= 0, offset + 4 <= data.count else { return 0 }
+    return Int(data[offset])
+      | (Int(data[offset + 1]) << 8)
+      | (Int(data[offset + 2]) << 16)
+      | (Int(data[offset + 3]) << 24)
+  }
+
+  private static func readZipXmlEntries(from data: Data) -> [String: Data] {
+    var result: [String: Data] = [:]
+    let count = data.count
+    let minSearch = max(0, count - 65557)
+    var eocdOffset = -1
+    var cursor = count - 22
+    while cursor >= minSearch {
+      if data[cursor] == 0x50 && data[cursor + 1] == 0x4B && data[cursor + 2] == 0x05 && data[cursor + 3] == 0x06 {
+        eocdOffset = cursor
+        break
+      }
+      cursor -= 1
+    }
+    guard eocdOffset >= 0 else { return result }
+    let cdSize = readUInt32LE(data, at: eocdOffset + 12)
+    let cdOffset = readUInt32LE(data, at: eocdOffset + 16)
+    guard cdOffset >= 0, cdSize > 0, cdOffset + cdSize <= count else { return result }
+
+    var pos = cdOffset
+    let cdEnd = cdOffset + cdSize
+    while pos + 46 <= cdEnd {
+      guard data[pos] == 0x50 && data[pos + 1] == 0x4B && data[pos + 2] == 0x01 && data[pos + 3] == 0x02 else { break }
+      let method = readUInt16LE(data, at: pos + 10)
+      let compSize = readUInt32LE(data, at: pos + 20)
+      let uncompSize = readUInt32LE(data, at: pos + 24)
+      let nameLen = readUInt16LE(data, at: pos + 28)
+      let extraLen = readUInt16LE(data, at: pos + 30)
+      let commentLen = readUInt16LE(data, at: pos + 32)
+      let localOffset = readUInt32LE(data, at: pos + 42)
+      let nameStart = pos + 46
+      let nextPos = nameStart + nameLen + extraLen + commentLen
+      guard nameStart + nameLen <= cdEnd, nextPos > pos else { break }
+      let name = String(data: data[nameStart..<(nameStart + nameLen)], encoding: .utf8) ?? ""
+      pos = nextPos
+
+      let isRelevant = (name.hasPrefix("ppt/slides/slide") && name.hasSuffix(".xml"))
+        || (name.hasPrefix("ppt/notesSlides/notesSlide") && name.hasSuffix(".xml"))
+        || (name.hasPrefix("ppt/slides/_rels/slide") && name.hasSuffix(".xml.rels"))
+      guard isRelevant, localOffset >= 0, localOffset + 30 <= count,
+            data[localOffset] == 0x50 && data[localOffset + 1] == 0x4B && data[localOffset + 2] == 0x03 && data[localOffset + 3] == 0x04 else {
+        continue
+      }
+      let localNameLen = readUInt16LE(data, at: localOffset + 26)
+      let localExtraLen = readUInt16LE(data, at: localOffset + 28)
+      let payloadStart = localOffset + 30 + localNameLen + localExtraLen
+      guard compSize >= 0, compSize <= 12 * 1024 * 1024, payloadStart + compSize <= count else { continue }
+      let payload = Data(data[payloadStart..<(payloadStart + compSize)])
+      if method == 0 {
+        result[name] = payload
+      } else if method == 8, let inflated = inflateDeflate(payload, expectedSize: uncompSize) {
+        result[name] = inflated
+      }
+    }
+    return result
+  }
+
+  private static func inflateDeflate(_ compressed: Data, expectedSize: Int) -> Data? {
+    guard !compressed.isEmpty else { return Data() }
+    let maxCap = 8 * 1024 * 1024
+    var cap = min(maxCap, max(expectedSize > 0 ? expectedSize + 512 : 16384, compressed.count * 6))
+    for _ in 0..<3 {
+      var dst = Data(count: cap)
+      let written = compressed.withUnsafeBytes { srcRaw -> Int in
+        guard let src = srcRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+        return dst.withUnsafeMutableBytes { dstRaw -> Int in
+          guard let out = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+          return compression_decode_buffer(out, cap, src, compressed.count, nil, COMPRESSION_ZLIB)
+        }
+      }
+      if written > 0 && written < cap {
+        dst.count = written
+        return dst
+      }
+      if written == 0 { return nil }
+      if cap >= maxCap {
+        dst.count = written
+        return dst
+      }
+      cap = min(maxCap, cap * 2)
+    }
+    return nil
+  }
+
+  private static func extractOpenXmlParagraphs(from xmlData: Data) -> [String] {
+    final class SlideXmlDelegate: NSObject, XMLParserDelegate {
+      var paragraphs: [String] = []
+      var currentParagraph = ""
+      var inTextRun = false
+
+      func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        if local == "p" {
+          currentParagraph = ""
+        } else if local == "t" {
+          inTextRun = true
+        } else if local == "br" && !currentParagraph.isEmpty && !currentParagraph.hasSuffix(" ") {
+          currentParagraph += " "
+        }
+      }
+
+      func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if inTextRun {
+          currentParagraph += string
+        }
+      }
+
+      func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        if local == "t" {
+          inTextRun = false
+        } else if local == "p" {
+          let cleaned = currentParagraph.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !cleaned.isEmpty {
+            paragraphs.append(cleaned)
+          }
+          currentParagraph = ""
+        }
+      }
+    }
+    let delegate = SlideXmlDelegate()
+    let parser = XMLParser(data: xmlData)
+    parser.delegate = delegate
+    guard parser.parse() else { return [] }
+    return delegate.paragraphs
   }
 }

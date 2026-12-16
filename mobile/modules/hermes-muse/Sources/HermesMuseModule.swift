@@ -609,6 +609,24 @@ public final class HermesMuseModule: Module {
       return try await self.fetchChatMedia(accountId: accountId, rawPathOrUrl: rawPathOrUrl, kindHint: kindHint)
     }
 
+    AsyncFunction("fetchChatDocument") { (accountId: String, rawPathOrUrl: String, fileNameHint: String?, mimeTypeHint: String?) async throws -> [String: Any] in
+      return try await self.fetchChatMedia(
+        accountId: accountId,
+        rawPathOrUrl: rawPathOrUrl,
+        kindHint: "document",
+        fileNameHint: fileNameHint,
+        mimeTypeHint: mimeTypeHint
+      )
+    }
+
+    AsyncFunction("fetchChatThumbnail") { (accountId: String, rawPathOrUrl: String) async -> String? in
+      return await self.fetchChatMediaThumbnail(accountId: accountId, rawPathOrUrl: rawPathOrUrl)
+    }
+
+    AsyncFunction("extractPptxSlides") { (fileUri: String) async -> [String: Any] in
+      return self.extractPptxSlides(fileUri: fileUri)
+    }
+
     AsyncFunction("presentVideoPlayer") { (fileUri: String) async -> Bool in
       await MainActor.run {
         self.presentVideoPlayer(fileUri: fileUri)

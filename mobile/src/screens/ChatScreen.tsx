@@ -48,7 +48,8 @@ import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } 
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
-import { fetchMuseChatDocumentFile, getMuseConnectorConnectInfo, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { getMuseConnectorConnectInfo, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { fetchMuseDocWithHints, inferDocumentExtBadge } from '../utils/museDocPreview';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
 import { BotSheet } from './BotSheet';
@@ -920,18 +921,30 @@ export function ChatScreen({ route, navigation }: Props) {
 
     if (sourceTarget && (docAccountId || /^https?:\/\//i.test(sourceTarget))) {
       const docTitle = art.name || t('文档预览');
-      setDocLoadingTitle(docTitle);
-      void fetchMuseChatDocumentFile(docAccountId, sourceTarget, art.name)
-        .then(async cached => {
-          setDocLoadingTitle(null);
+      const resolvedBadge = (!extBadge || extBadge === 'FILE' || extBadge === 'DOC')
+        ? inferDocumentExtBadge(art)
+        : extBadge;
+      setDocLoadingTitle(null);
+      setDocPreview({
+        title: docTitle,
+        path: art.path,
+        url: art.url,
+        extBadge: resolvedBadge,
+        loading: true,
+      });
+      void fetchMuseDocWithHints(docAccountId, sourceTarget, art.name, art.mimeType)
+        .then(cached => {
           if (cached?.localUri) {
-            const openedNative = await presentMuseNativeFilePreview(cached.localUri, docTitle);
-            if (openedNative) return;
-            setDocPreview({
+            setDocPreview(curr => curr ? {
+              ...curr,
+              loading: false,
+              localUri: cached.localUri,
+              extBadge: curr.extBadge === 'FILE' ? inferDocumentExtBadge({ ...art, mimeType: cached.mimeType || art.mimeType }) : curr.extBadge,
+            } : {
               title: docTitle,
               path: art.path,
               url: art.url,
-              extBadge,
+              extBadge: resolvedBadge,
               loading: false,
               localUri: cached.localUri,
             });
@@ -941,18 +954,17 @@ export function ChatScreen({ route, navigation }: Props) {
             title: docTitle,
             path: art.path,
             url: art.url,
-            extBadge,
+            extBadge: resolvedBadge,
             loading: false,
             error: t('无法下载或打开该文件，请检查网络或代理后重试。'),
           });
         })
         .catch(err => {
-          setDocLoadingTitle(null);
           setDocPreview({
             title: docTitle,
             path: art.path,
             url: art.url,
-            extBadge,
+            extBadge: resolvedBadge,
             loading: false,
             error: err instanceof Error ? err.message : t('无法读取文件内容。'),
           });
@@ -2577,7 +2589,7 @@ export function ChatScreen({ route, navigation }: Props) {
             void presentMuseNativeFilePreview(docPreview.localUri, docPreview.title);
             return;
           }
-          void fetchMuseChatDocumentFile(docAccountId, target, docPreview.title).then(cached => {
+          void fetchMuseDocWithHints(docAccountId, target, docPreview.title).then(cached => {
             if (cached?.localUri) {
               setDocPreview(curr => curr ? { ...curr, localUri: cached.localUri } : curr);
               void presentMuseNativeFilePreview(cached.localUri, docPreview.title);

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
 import type { MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { decideMuseApproval, fetchMuseDocumentPreview, isMuseTextPreviewableFile, type MuseApprovalDecisionOption, type MuseApprovalPrompt } from '../museNative';
+import { fetchMuseDocThumbnail, inferDocumentExtBadge, isVisualOfficeOrPdfDocument } from '../utils/museDocPreview';
 import { themedStyles } from '../theme';
 import { CheckIcon, ChevronDownIcon, ShieldIcon } from './Icons';
 
@@ -467,6 +468,49 @@ function DocumentTypeIcon({ ext }: { ext: string }) {
  * Native rich inline document preview card matching Muse web's `kind: "file"` / `"letter"`
  * card: formatted text/markdown snippet above a white file badge + bold title footer.
  */
+function MuseDocThumbnailBanner({
+  accountId,
+  artifact,
+  ext,
+}: {
+  accountId: string;
+  artifact: MessageArtifact;
+  ext: string;
+}) {
+  const { styles } = useStyles();
+  const [thumbUri, setThumbUri] = useState<string | null>(() => {
+    const poster = String(artifact.posterUrl || '').trim();
+    return /^(https?:|file:|data:)/i.test(poster) ? poster : null;
+  });
+
+  useEffect(() => {
+    const target = artifact.posterUrl || artifact.path || artifact.url;
+    if (!accountId || !target) return;
+    if (!isVisualOfficeOrPdfDocument({ name: artifact.name, path: artifact.path, url: artifact.url, mimeType: artifact.mimeType })) {
+      return;
+    }
+    let cancelled = false;
+    void fetchMuseDocThumbnail(accountId, target).then(uri => {
+      if (!cancelled && uri) setThumbUri(uri);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, artifact.mimeType, artifact.name, artifact.path, artifact.posterUrl, artifact.url]);
+
+  if (!thumbUri) return null;
+  const badge = ext && ext !== 'FILE' ? ext : inferDocumentExtBadge(artifact);
+
+  return (
+    <View style={styles.docThumbWrap}>
+      <Image source={{ uri: thumbUri }} style={styles.docThumbImage} resizeMode="cover" />
+      <View style={styles.docThumbBadge}>
+        <Text style={styles.docThumbBadgeText}>{badge}</Text>
+      </View>
+    </View>
+  );
+}
+
 export function MuseDocumentPreviewCard({
   accountId,
   artifact,
@@ -553,6 +597,7 @@ export function MuseDocumentPreviewCard({
         </View>
       ) : null}
 
+      <MuseDocThumbnailBanner accountId={accountId} artifact={artifact} ext={ext} />
       <View style={styles.docFooter}>
         <DocumentTypeIcon ext={ext} />
         <View style={styles.docFooterMeta}>
@@ -1016,6 +1061,34 @@ const useStyles = themedStyles(({ C }) => {
       flex: 1,
       minWidth: 0,
       gap: 2,
+    },
+    docThumbWrap: {
+      position: 'relative',
+      width: '100%',
+      aspectRatio: 16 / 9,
+      backgroundColor: '#17191D',
+      borderBottomWidth: 1,
+      borderBottomColor: C.line,
+      overflow: 'hidden',
+    },
+    docThumbImage: {
+      width: '100%',
+      height: '100%',
+    },
+    docThumbBadge: {
+      position: 'absolute',
+      right: 8,
+      bottom: 8,
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: 6,
+      backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    },
+    docThumbBadgeText: {
+      color: '#FFFFFF',
+      fontSize: 10,
+      fontWeight: '700',
+      letterSpacing: 0.4,
     },
     docFooterTitle: {
       color: C.text,

@@ -107,6 +107,22 @@ type MuseModule = {
   }>;
   presentVideoPlayer?: (fileUri: string) => Promise<boolean>;
   presentFilePreview?: (fileUri: string, title?: string | null) => Promise<boolean>;
+  fetchChatDocument?: (
+    accountId: string,
+    rawPathOrUrl: string,
+    fileNameHint?: string | null,
+    mimeTypeHint?: string | null,
+  ) => Promise<{
+    localUri: string;
+    mimeType: string;
+    sizeBytes?: number;
+    cached?: boolean;
+  }>;
+  fetchChatThumbnail?: (accountId: string, rawPathOrUrl: string) => Promise<string | null>;
+  extractPptxSlides?: (fileUri: string) => Promise<{
+    slideCount: number;
+    slides: Array<{ index: number; title: string; body: string; notes?: string }>;
+  }>;
   cacheChatDocument?: (accountId: string, fileName: string, dataBase64?: string | null, text?: string | null) => Promise<{
     localUri: string;
     mimeType?: string;
@@ -163,6 +179,9 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   fetchChatMedia: unavailable as NonNullable<MuseModule['fetchChatMedia']>,
   presentVideoPlayer: async () => false,
   presentFilePreview: async () => false,
+  fetchChatDocument: unavailable as NonNullable<MuseModule['fetchChatDocument']>,
+  fetchChatThumbnail: async () => null,
+  extractPptxSlides: async () => ({ slideCount: 0, slides: [] }),
   cacheChatDocument: unavailable as NonNullable<MuseModule['cacheChatDocument']>,
   togglePlayAudioFile: async () => ({ ok: false, status: 'error', error: 'Audio playback unavailable' }),
   pauseAudioFile: async () => false,

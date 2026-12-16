@@ -2353,5 +2353,12 @@ export const english: Readonly<Record<string, string>> = {
   "系统快速预览": "Quick Look Preview",
   "点击下方按钮用系统预览查看完整排版与翻页。": "Tap below to open full layout and page navigation in Quick Look.",
   "无法下载或打开该文件，请检查网络或代理后重试。": "Failed to download or open this file. Check your network or proxy and try again.",
-  "正在打开 {0}…": "Opening {0}…"
+  "正在打开 {0}…": "Opening {0}…",
+  "第 {0} 页": "Slide {0}",
+  "演讲者备注": "Speaker Notes",
+  "排版浏览": "Formatted View",
+  "幻灯片大纲 ({0})": "Slide Outline ({0})",
+  "第 {0} / {1} 页": "Slide {0} / {1}",
+  "该页主要为图片或图表，可切换排版浏览查看。": "This slide is mostly images or charts. Switch to Formatted View to inspect.",
+  "正在解析幻灯片内容…": "Parsing presentation slides…"
 };

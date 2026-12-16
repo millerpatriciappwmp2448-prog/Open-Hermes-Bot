@@ -1437,7 +1437,8 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         const path = normalizeMuseSandboxPath(rawPath) || (MUSE_LOCAL_MEDIA_RE.test(rawUrl) ? normalizeMuseSandboxPath(rawUrl) : '');
         const url = rawUrl && !path ? rawUrl : '';
         if (path || url) {
-          const mimeType = String(fileObj.mime || fileObj.mime_type || fileObj.mimeType || '').trim() || undefined;
+          const mimeType = String(fileObj.mime || fileObj.mime_type || fileObj.mimeType || '').trim()
+            || (kind === 'slides' ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation' : undefined);
           const sizeBytes = Number(fileObj.byte_len ?? fileObj.byteLen ?? fileObj.size_bytes ?? fileObj.size);
           const label = String(
             fileObj.label || fileObj.title || fileObj.filename || fileObj.name ||

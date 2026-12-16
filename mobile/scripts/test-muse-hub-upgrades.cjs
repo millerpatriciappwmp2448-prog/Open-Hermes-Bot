@@ -504,11 +504,53 @@ test('In-chat document viewing: extracts txt/pdf/pptx markdown & widget files, r
   const podspecSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuse.podspec'), 'utf8');
   assert.match(podspecSrc, /'QuickLook'/);
   assert.match(opsSrc, /import QuickLook/);
+  assert.match(opsSrc, /import Compression/);
   assert.match(opsSrc, /func previewController\(_ controller: QLPreviewController, previewItemAt index: Int\) -> any QLPreviewItem/);
   assert.match(opsSrc, /case "pdf": return "application\/pdf"/);
   assert.match(opsSrc, /case "pptx": return "application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation"/);
+  assert.match(opsSrc, /func fetchChatMediaThumbnail\(/);
+  assert.match(opsSrc, /func extractPptxSlides\(/);
   assert.match(modSrc, /AsyncFunction\("presentFilePreview"\)/);
+  assert.match(modSrc, /AsyncFunction\("fetchChatDocument"\)/);
+  assert.match(modSrc, /AsyncFunction\("fetchChatThumbnail"\)/);
+  assert.match(modSrc, /AsyncFunction\("extractPptxSlides"\)/);
   assert.match(modSrc, /AsyncFunction\("cacheChatDocument"\)/);
   assert.equal(opsSrc.includes('try!'), false);
+
+  const pptxWidgetArtifacts = museEventArtifacts({
+    widgets: [
+      {
+        widget_id: 'w-ppt-1',
+        kind: 'file',
+        data: {
+          file: {
+            path: 'sandbox://workspace/artifacts/built-in.pptx',
+            label: '内置版 PPT',
+            mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          },
+        },
+      },
+      {
+        widget_id: 'w-ppt-2',
+        kind: 'slides',
+        data: {
+          deck: {
+            path: 'sandbox://workspace/artifacts/skill.pptx',
+            label: '技能版 PPT',
+          },
+          slug: 'skill-deck',
+        },
+      },
+    ],
+  });
+  assert.equal(pptxWidgetArtifacts.length, 2);
+  assert.deepEqual(
+    pptxWidgetArtifacts.map(item => item.name),
+    ['内置版 PPT', '技能版 PPT'],
+  );
+  assert.equal(
+    pptxWidgetArtifacts[1].mimeType,
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  );
 });
 

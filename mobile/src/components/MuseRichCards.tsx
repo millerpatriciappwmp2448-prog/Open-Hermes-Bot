@@ -1,10 +1,11 @@
-import { useState, type ComponentType } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
+import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { themedStyles } from '../theme';
 import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, ShieldIcon } from './Icons';
 
@@ -102,10 +103,65 @@ export function MuseDocumentViewerModal({
   const { styles, C } = useStyles();
   const insets = useSafeAreaInsets();
   const [copied, setCopied] = useState(false);
+  const [pptxSlides, setPptxSlides] = useState<MusePptxSlide[]>([]);
+  const [slidesLoading, setSlidesLoading] = useState(false);
+  const [viewMode, setViewMode] = useState<'visual' | 'slides'>('visual');
+  const [webViewFailed, setWebViewFailed] = useState(false);
+
+  const NativeWebView = getWebViewComponent();
+  const isPptDoc = Boolean(
+    extBadge === 'PPTX' || extBadge === 'PPT' || /\.(pptx?|odp)(\?|#|$)/i.test(localUri || title || ''),
+  );
+  const isWebViewRenderable = Boolean(
+    localUri && /^file:\/\//i.test(localUri) && typeof text !== 'string' && NativeWebView,
+  );
+  const readAccessDir = localUri && /^file:\/\//i.test(localUri)
+    ? localUri.slice(0, Math.max(7, localUri.lastIndexOf('/') + 1))
+    : undefined;
+
+  useEffect(() => {
+    setWebViewFailed(false);
+    setViewMode('visual');
+    setPptxSlides([]);
+    if (!visible || !localUri || !isPptDoc) {
+      setSlidesLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSlidesLoading(true);
+    void extractMusePptxSlides(localUri)
+      .then(res => {
+        if (cancelled) return;
+        setPptxSlides(res.slides);
+        if (!NativeWebView && res.slides.length > 0) {
+          setViewMode('slides');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSlidesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [NativeWebView, isPptDoc, localUri, visible]);
+
+  const slidesPlainText = pptxSlides.length > 0
+    ? pptxSlides
+        .map(slide => {
+          const header = t('第 {0} 页', { '0': String(slide.index) });
+          const parts = [header];
+          if (slide.title) parts.push(slide.title);
+          if (slide.body) parts.push(slide.body);
+          if (slide.notes) parts.push(`${t('演讲者备注')}：${slide.notes}`);
+          return parts.join('\n');
+        })
+        .join('\n\n---\n\n')
+    : '';
+  const copyPayload = text || slidesPlainText;
 
   const handleCopy = () => {
-    if (!text) return;
-    void Promise.resolve(Clipboard?.setStringAsync?.(text))
+    if (!copyPayload) return;
+    void Promise.resolve(Clipboard?.setStringAsync?.(copyPayload))
       .then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1600);
@@ -118,10 +174,16 @@ export function MuseDocumentViewerModal({
       void Share?.share?.({ title: title || undefined, url: localUri })?.catch?.(() => undefined);
       return;
     }
-    if (text) {
-      void Share?.share?.({ title: title || undefined, message: text })?.catch?.(() => undefined);
+    if (copyPayload) {
+      void Share?.share?.({ title: title || undefined, message: copyPayload })?.catch?.(() => undefined);
     }
   };
+
+  const showModeTabs = Boolean(localUri && isPptDoc && pptxSlides.length > 0 && isWebViewRenderable && !webViewFailed);
+  const showSlidesBody = Boolean(
+    localUri && isPptDoc && pptxSlides.length > 0 && (viewMode === 'slides' || !isWebViewRenderable || webViewFailed),
+  );
+  const showWebViewBody = Boolean(isWebViewRenderable && !webViewFailed && !showSlidesBody && typeof text !== 'string');
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
@@ -144,12 +206,37 @@ export function MuseDocumentViewerModal({
           </Pressable>
         </View>
 
+        {showModeTabs ? (
+          <View style={styles.docTabBar}>
+            <Pressable
+              testID="muse-doc-tab-visual"
+              accessibilityRole="button"
+              onPress={() => setViewMode('visual')}
+              style={({ pressed }) => [styles.docTabBtn, viewMode === 'visual' && styles.docTabBtnActive, pressed && styles.pressed]}
+            >
+              <Text style={[styles.docTabText, viewMode === 'visual' && styles.docTabTextActive]}>
+                {t('排版浏览')}
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="muse-doc-tab-slides"
+              accessibilityRole="button"
+              onPress={() => setViewMode('slides')}
+              style={({ pressed }) => [styles.docTabBtn, viewMode === 'slides' && styles.docTabBtnActive, pressed && styles.pressed]}
+            >
+              <Text style={[styles.docTabText, viewMode === 'slides' && styles.docTabTextActive]}>
+                {t('幻灯片大纲 ({0})', { '0': String(pptxSlides.length) })}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {loading ? (
           <View style={styles.modalFallback}>
             <ActivityIndicator size="small" color={C.blue} />
             <Text style={styles.modalFallbackText}>{t('正在加载文档预览…')}</Text>
           </View>
-        ) : error && typeof text !== 'string' ? (
+        ) : error && typeof text !== 'string' && !localUri ? (
           <View style={styles.modalFallback}>
             <Text style={styles.modalFallbackText}>{error}</Text>
             {onOpenQuickLook ? (
@@ -167,6 +254,52 @@ export function MuseDocumentViewerModal({
           <ScrollView style={styles.docModalScroll} contentContainerStyle={styles.docModalBody}>
             <Text selectable style={styles.docModalText}>{text}</Text>
           </ScrollView>
+        ) : showSlidesBody ? (
+          <ScrollView style={styles.docModalScroll} contentContainerStyle={styles.docSlidesList}>
+            {pptxSlides.map(slide => (
+              <View key={`slide-${slide.index}`} style={styles.docSlideCard}>
+                <View style={styles.docSlideHeader}>
+                  <View style={styles.docSlideIndexPill}>
+                    <Text style={styles.docSlideIndexText}>
+                      {t('第 {0} / {1} 页', { '0': String(slide.index), '1': String(pptxSlides.length) })}
+                    </Text>
+                  </View>
+                  {slide.title ? (
+                    <Text style={styles.docSlideTitle}>{slide.title}</Text>
+                  ) : null}
+                </View>
+                {slide.body ? (
+                  <Text selectable style={styles.docSlideBody}>{slide.body}</Text>
+                ) : !slide.title ? (
+                  <Text style={styles.docSlideEmpty}>{t('该页主要为图片或图表，可切换排版浏览查看。')}</Text>
+                ) : null}
+                {slide.notes ? (
+                  <View style={styles.docSlideNotesBox}>
+                    <Text style={styles.docSlideNotesLabel}>{t('演讲者备注')}</Text>
+                    <Text selectable style={styles.docSlideNotesText}>{slide.notes}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ))}
+          </ScrollView>
+        ) : showWebViewBody && NativeWebView ? (
+          <NativeWebView
+            source={{ uri: localUri }}
+            allowingReadAccessToURL={readAccessDir}
+            originWhitelist={['file://*', '*']}
+            scalesPageToFit
+            startInLoadingState
+            onError={() => {
+              setWebViewFailed(true);
+              if (pptxSlides.length > 0) setViewMode('slides');
+            }}
+            style={styles.modalWebView}
+          />
+        ) : slidesLoading ? (
+          <View style={styles.modalFallback}>
+            <ActivityIndicator size="small" color={C.blue} />
+            <Text style={styles.modalFallbackText}>{t('正在解析幻灯片内容…')}</Text>
+          </View>
         ) : (
           <View style={styles.modalFallback}>
             <Text style={styles.modalFallbackText}>{t('点击下方按钮用系统预览查看完整排版与翻页。')}</Text>
@@ -194,7 +327,7 @@ export function MuseDocumentViewerModal({
               <Text style={styles.secondaryBtnText}>{t('系统快速预览')}</Text>
             </Pressable>
           ) : null}
-          {text ? (
+          {copyPayload ? (
             <Pressable
               testID="muse-doc-modal-copy"
               accessibilityRole="button"
@@ -204,7 +337,7 @@ export function MuseDocumentViewerModal({
               <Text style={styles.secondaryBtnText}>{copied ? t('已复制') : t('复制内容')}</Text>
             </Pressable>
           ) : null}
-          {(localUri || text) ? (
+          {(localUri || copyPayload) ? (
             <Pressable
               testID="muse-doc-modal-share"
               accessibilityRole="button"
@@ -842,6 +975,98 @@ const useStyles = themedStyles(({ C, INK }) => ({
     color: C.text,
     fontSize: 13.5,
     lineHeight: 20.5,
+  },
+  docTabBar: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: C.line,
+    backgroundColor: C.bg,
+  },
+  docTabBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  docTabBtnActive: {
+    backgroundColor: C.text,
+    borderColor: C.text,
+  },
+  docTabText: {
+    color: C.text2,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  docTabTextActive: {
+    color: C.bg,
+  },
+  docSlidesList: {
+    padding: 14,
+    gap: 12,
+  },
+  docSlideCard: {
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.line,
+    gap: 8,
+  },
+  docSlideHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  docSlideIndexPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: C.field,
+  },
+  docSlideIndexText: {
+    color: C.text2,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  docSlideTitle: {
+    flex: 1,
+    color: C.text,
+    fontSize: 15,
+    fontWeight: '700',
+    lineHeight: 20,
+  },
+  docSlideBody: {
+    color: C.text,
+    fontSize: 13.5,
+    lineHeight: 20,
+  },
+  docSlideEmpty: {
+    color: INK.quiet,
+    fontSize: 12.5,
+    fontStyle: 'italic',
+  },
+  docSlideNotesBox: {
+    marginTop: 4,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: C.field,
+    gap: 4,
+  },
+  docSlideNotesLabel: {
+    color: C.text2,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  docSlideNotesText: {
+    color: C.text2,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   docModalFooter: {
     flexDirection: 'row',
