@@ -595,6 +595,49 @@ export function parseMuseApiKeyLinkUrl(rawUrl: string): MuseApiKeyLinkSpec | nul
   };
 }
 
+export type MuseCredentialLinkSpec = {
+  pageUrl: string;
+  capture: 'sign_in' | 'verification_code';
+  authMethod: 'login' | 'email' | 'otp';
+  credentialId?: string;
+  usernameLabel?: string;
+  passwordLabel?: string;
+  verificationCodeLabel?: string;
+  captureAuthorization?: string;
+};
+
+export function parseMuseCredentialLinkUrl(rawUrl: string): MuseCredentialLinkSpec | null {
+  const cleanUrl = String(rawUrl || '').trim();
+  if (!cleanUrl) return null;
+  const hashIdx = cleanUrl.indexOf('#');
+  if (hashIdx < 0) return null;
+  const base = cleanUrl.slice(0, hashIdx);
+  if (!/\/connect\/browser-credentials\b/i.test(base)) return null;
+  const params = new URLSearchParams(cleanUrl.slice(hashIdx + 1));
+  const pageUrl = String(params.get('page_url') || params.get('pageUrl') || '').trim();
+  if (!pageUrl) return null;
+  const captureRaw = String(params.get('capture') || 'sign_in').trim().toLowerCase();
+  const capture: 'sign_in' | 'verification_code' = captureRaw === 'verification_code' ? 'verification_code' : 'sign_in';
+  const authMethodRaw = String(params.get('auth_method') || params.get('authMethod') || (capture === 'verification_code' ? 'otp' : 'login')).trim().toLowerCase();
+  const authMethod: 'login' | 'email' | 'otp' =
+    authMethodRaw === 'email' ? 'email' : authMethodRaw === 'otp' ? 'otp' : 'login';
+  const credentialId = String(params.get('credential_id') || params.get('credentialId') || '').trim() || undefined;
+  const usernameLabel = String(params.get('username_label') || params.get('usernameLabel') || '').trim() || undefined;
+  const passwordLabel = String(params.get('password_label') || params.get('passwordLabel') || '').trim() || undefined;
+  const verificationCodeLabel = String(params.get('verification_code_label') || params.get('verificationCodeLabel') || '').trim() || undefined;
+  const captureAuthorization = String(params.get('capture_authorization') || params.get('captureAuthorization') || '').trim() || undefined;
+  return {
+    pageUrl,
+    capture,
+    authMethod,
+    ...(credentialId ? { credentialId } : {}),
+    ...(usernameLabel ? { usernameLabel } : {}),
+    ...(passwordLabel ? { passwordLabel } : {}),
+    ...(verificationCodeLabel ? { verificationCodeLabel } : {}),
+    ...(captureAuthorization ? { captureAuthorization } : {}),
+  };
+}
+
 const MUSE_PRESENTATION_KINDS = new Set([
   'internal_link_action_card',
   'option',
@@ -940,7 +983,8 @@ function unpackInternalLinkActionCard(
     action.url || action.page_url || action.pageUrl || data.url || data.href || '',
   ).trim();
   const apiKeySpec = rawUrl ? parseMuseApiKeyLinkUrl(rawUrl) : null;
-  const actionType = apiKeySpec ? 'api_key' : rawActionType;
+  const credentialSpec = rawUrl ? parseMuseCredentialLinkUrl(rawUrl) : null;
+  const actionType = apiKeySpec ? 'api_key' : credentialSpec ? 'credentials_vault' : rawActionType;
   const connectorId = String(
     action.connector_id || action.connectorId || data.connector_id || data.connectorId || '',
   ).trim() || undefined;

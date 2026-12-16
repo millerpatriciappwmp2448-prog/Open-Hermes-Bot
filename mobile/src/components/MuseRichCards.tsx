@@ -21,8 +21,15 @@ function getWebViewComponent(): ComponentType<any> | null {
 function injectResponsiveHtml(rawHtml: string, dark: boolean): string {
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
-  if (/<!doctype|<html/i.test(rawHtml)) return rawHtml;
-  return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" /><style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}</body></html>`;
+  const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" />';
+  if (/<!doctype|<html/i.test(rawHtml)) {
+    if (/name=["']viewport["']/i.test(rawHtml)) return rawHtml;
+    if (/<head[^>]*>/i.test(rawHtml)) {
+      return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}`);
+    }
+    return `${viewportMeta}${rawHtml}`;
+  }
+  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}</body></html>`;
 }
 
 export function MuseHtmlViewerModal({
@@ -375,6 +382,8 @@ export function MuseHtmlWidgetCard({
 }) {
   useTranslation();
   const { styles, C } = useStyles();
+  const dark = /^#0|^#1/i.test(C.bg);
+  const NativeWebView = getWebViewComponent();
   const html = artifact.htmlContent || '';
   if (!html) return null;
 
@@ -395,14 +404,28 @@ export function MuseHtmlWidgetCard({
         </View>
         <View style={styles.headerMeta}>
           <Text numberOfLines={1} style={styles.cardTitle}>{artifact.name || t('交互页面')}</Text>
-          <Text numberOfLines={2} style={styles.cardSubtitle}>
-            {artifact.subtitle || t('包含可交互网页内容 · 点击全屏浏览')}
-          </Text>
+          {!NativeWebView ? (
+            <Text numberOfLines={2} style={styles.cardSubtitle}>
+              {artifact.subtitle || t('包含可交互网页内容 · 点击全屏浏览')}
+            </Text>
+          ) : null}
         </View>
         <View style={styles.pillBtn}>
-          <Text style={styles.pillBtnText}>{t('查看')}</Text>
+          <Text style={styles.pillBtnText}>{NativeWebView ? t('全屏') : t('查看')}</Text>
         </View>
       </View>
+      {NativeWebView ? (
+        <View style={styles.inlineHtmlFrame}>
+          <NativeWebView
+            source={{ html: injectResponsiveHtml(html, dark) }}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            nestedScrollEnabled
+            style={styles.inlineHtmlWebView}
+          />
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -942,6 +965,19 @@ const useStyles = themedStyles(({ C, INK }) => ({
   modalWebView: {
     flex: 1,
     backgroundColor: C.bg,
+  },
+  inlineHtmlFrame: {
+    width: '100%',
+    height: 210,
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.bg,
+  },
+  inlineHtmlWebView: {
+    flex: 1,
+    backgroundColor: 'transparent',
   },
   modalFallback: {
     flex: 1,

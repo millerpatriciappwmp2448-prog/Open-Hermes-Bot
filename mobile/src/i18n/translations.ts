@@ -2365,5 +2365,6 @@ export const english: Readonly<Record<string, string>> = {
   "信息卡片": "Info Card",
   "浏览器操作记录": "Browser Activity",
   "节点卡片": "Node Card",
-  "提示卡片": "Card Summary"
+  "提示卡片": "Card Summary",
+  "全屏": "Fullscreen"
 };

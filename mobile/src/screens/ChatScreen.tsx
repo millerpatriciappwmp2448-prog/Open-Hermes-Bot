@@ -48,7 +48,7 @@ import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } 
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
-import { getMuseConnectorConnectInfo, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { getMuseConnectorConnectInfo, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
 import { fetchMuseDocWithHints, inferDocumentExtBadge } from '../utils/museDocPreview';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
@@ -1097,6 +1097,7 @@ export function ChatScreen({ route, navigation }: Props) {
         return;
       }
       if (cardAccountId && art.actionType === 'credentials_vault') {
+        const credSpec = art.url ? parseMuseCredentialLinkUrl(art.url) : null;
         const prompt: MuseInteractivePrompt = {
           kind: 'credentials',
           id: art.promptId || art.id,
@@ -1106,9 +1107,14 @@ export function ChatScreen({ route, navigation }: Props) {
           ...(art.hostMessageId ? { hostMessageId: art.hostMessageId } : {}),
           title: art.name || t('输入账号或密码'),
           ...(art.subtitle ? { subtitle: art.subtitle } : {}),
-          pageUrl: art.url || '',
-          capture: 'sign_in',
-          authMethod: 'login',
+          pageUrl: credSpec?.pageUrl || art.url || '',
+          capture: credSpec?.capture || 'sign_in',
+          authMethod: credSpec?.authMethod || 'login',
+          ...(credSpec?.credentialId ? { credentialId: credSpec.credentialId } : {}),
+          ...(credSpec?.usernameLabel ? { usernameLabel: credSpec.usernameLabel } : {}),
+          ...(credSpec?.passwordLabel ? { passwordLabel: credSpec.passwordLabel } : {}),
+          ...(credSpec?.verificationCodeLabel ? { verificationCodeLabel: credSpec.verificationCodeLabel } : {}),
+          ...(credSpec?.captureAuthorization ? { captureAuthorization: credSpec.captureAuthorization } : {}),
         };
         setAdHocMusePrompt(prompt);
         setMusePromptModalId(prompt.id);

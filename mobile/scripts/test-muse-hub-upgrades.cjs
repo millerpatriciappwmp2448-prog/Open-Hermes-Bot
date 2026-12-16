@@ -680,5 +680,14 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   assert.match(groupSheetSrc, /<ImeTextInput[\s\S]*?t\('群组名称'\)/);
   assert.match(groupSheetSrc, /accountId=\{bot\.accountId\}/);
   assert.match(groupSheetSrc, /<GroupAvatar/);
+
+  const { parseMuseCredentialLinkUrl } = require('../src/museEvents.ts');
+  const credSpec = parseMuseCredentialLinkUrl(
+    'https://agent.meta.ai/connect/browser-credentials#page_url=https%3A%2F%2Fexample.com%2Flogin&username_label=Username&password_label=Password&capture_authorization=auth-123',
+  );
+  assert.equal(credSpec?.pageUrl, 'https://example.com/login');
+  assert.equal(credSpec?.usernameLabel, 'Username');
+  assert.equal(credSpec?.passwordLabel, 'Password');
+  assert.equal(credSpec?.captureAuthorization, 'auth-123');
 });
 
