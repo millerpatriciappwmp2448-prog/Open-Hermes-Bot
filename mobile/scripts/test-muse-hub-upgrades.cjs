@@ -553,6 +553,8 @@ test('In-chat document viewing: extracts txt/pdf/pptx markdown & widget files, r
     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   );
   assert.match(opsSrc, /ppt\/media\//);
+  assert.doesNotMatch(opsSrc, /resolveChatMediaRequest/);
+  assert.match(opsSrc, /Self\.normalizeMuseChatMediaSource\(trimmed\)/);
 
   const wireCardArtifacts = museEventArtifacts({
     widgets: [

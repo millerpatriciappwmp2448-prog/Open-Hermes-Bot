@@ -3069,7 +3069,7 @@ extension HermesMuseModule {
        (attrs.fileSize ?? 0) > 64 {
       return thumbUrl.absoluteString
     }
-    let resolved = Self.resolveChatMediaRequest(rawPathOrUrl: trimmed)
+    let resolved = Self.normalizeMuseChatMediaSource(trimmed)
     guard let gatewayPath = resolved.gatewayPath, gatewayPath.hasPrefix("/fs/raw/") else {
       return nil
     }
@@ -3081,7 +3081,7 @@ extension HermesMuseModule {
       return nil
     }
     do {
-      try res.data.write(to: thumbUrl, options: .atomic)
+      try res.data.write(to: thumbUrl, options: Data.WritingOptions.atomic)
       return thumbUrl.absoluteString
     } catch {
       return nil
