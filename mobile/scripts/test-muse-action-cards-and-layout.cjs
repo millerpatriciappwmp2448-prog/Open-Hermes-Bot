@@ -270,4 +270,15 @@ test('MarkdownMessage handles api-key links via onOpenLink and layout styles pre
   assert.match(chatSrc, /bubbleWrap:\s*\{[^}]*minWidth:\s*0/);
   assert.match(chatSrc, /muse-action-card-/);
   assert.match(chatSrc, /onOpenLink=\{handleOpenMarkdownLink\}/);
+  assert.match(chatSrc, /musePromptDismissAliases/);
+  assert.match(chatSrc, /lastMatchIdx >= 0 && lastMatchIdx < latestUserIdx/);
+
+  const promptsHookSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'useMusePrompts.ts'), 'utf8');
+  assert.match(promptsHookSrc, /HERMES_MUSE_DISMISSED_PROMPTS_V1/);
+  assert.match(promptsHookSrc, /SecureStore\.getItemAsync/);
+  assert.match(promptsHookSrc, /SecureStore\.setItemAsync/);
+
+  const modalSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MusePromptModal.tsx'), 'utf8');
+  assert.match(modalSrc, /setMuseWidgetState/);
+  assert.match(modalSrc, /credential_capture_completed:\s*true/);
 });

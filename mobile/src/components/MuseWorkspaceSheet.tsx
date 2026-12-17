@@ -309,6 +309,7 @@ export function MuseWorkspaceSheet({
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksBusyId, setTasksBusyId] = useState('');
   const [tasksError, setTasksError] = useState('');
+  const [tasksUnsupported, setTasksUnsupported] = useState(false);
 
   const [ideas, setIdeas] = useState<MuseIdeaCard[]>([]);
   const [ideasLoading, setIdeasLoading] = useState(false);
@@ -416,6 +417,7 @@ export function MuseWorkspaceSheet({
   const [showAllSkills, setShowAllSkills] = useState(false);
   const [memoryConsolidating, setMemoryConsolidating] = useState(false);
   const [memoryNotice, setMemoryNotice] = useState('');
+  const [memoryUnsupported, setMemoryUnsupported] = useState(false);
   const [avatarSyncing, setAvatarSyncing] = useState(false);
   const [avatarSyncNote, setAvatarSyncNote] = useState('');
   const [personaExpanded, setPersonaExpanded] = useState(false);
@@ -461,6 +463,8 @@ export function MuseWorkspaceSheet({
     setSchedules([]);
     setTaskRuns([]);
     setTasksError('');
+    setTasksUnsupported(false);
+    setMemoryUnsupported(false);
     setIdeas([]);
     setIdeasError('');
     setFeedItems([]);
@@ -1110,12 +1114,21 @@ export function MuseWorkspaceSheet({
         listMuseTaskRuns(accountId).catch(() => []),
       ]);
       if (scopeRef.current === token) {
+        setTasksUnsupported(false);
         setSchedules(jobs);
         setTaskRuns(runs);
       }
     } catch (err) {
       if (scopeRef.current === token) {
-        setTasksError(err instanceof Error ? err.message : t('无法读取 Muse 定时任务。'));
+        const msg = err instanceof Error ? err.message : '';
+        if (/404|405|501|not found|unsupported/i.test(msg)) {
+          setTasksUnsupported(true);
+          setSchedules([]);
+          setTaskRuns([]);
+          setTasksError('');
+        } else {
+          setTasksError(msg || t('无法读取 Muse 定时任务。'));
+        }
       }
     } finally {
       if (scopeRef.current === token) setTasksLoading(false);
@@ -3617,6 +3630,22 @@ export function MuseWorkspaceSheet({
                   </View>
                 ) : tasksError ? (
                   renderErrorBanner(tasksError, () => void loadTasks())
+                ) : tasksUnsupported ? (
+                  <View style={styles.emptyCard}>
+                    <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.tasks}18` }]}>
+                      <ClockIcon size={20} color={TAB_ACCENTS.tasks} />
+                    </View>
+                    <Text style={styles.mutedText}>{t('当前 Muse 服务端暂未开放定时任务管理接口，可直接在对话中让 Muse 安排周期提醒或任务。')}</Text>
+                    <Pressable
+                      onPress={() => {
+                        onClose();
+                        onSendPrompt(t('请帮我设置一个每天上午 9 点的工作提醒任务。'));
+                      }}
+                      style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{t('在对话中安排任务')}</Text>
+                    </Pressable>
+                  </View>
                 ) : (
                   <>
                     <View style={styles.sectionBar}>
@@ -4208,6 +4237,25 @@ export function MuseWorkspaceSheet({
                         </Text>
                       </View>
                     ) : null}
+                    {overview?.emailMailbox?.address ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>{t('Muse 邮箱')}</Text>
+                        <Text numberOfLines={1} style={styles.kvMono}>
+                          {overview.emailMailbox.address}
+                          {typeof overview.emailMailbox.unreadCount === 'number' && overview.emailMailbox.unreadCount > 0
+                            ? ` (${overview.emailMailbox.unreadCount})`
+                            : ''}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {overview?.recoveryStorage?.status ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>{t('恢复存储')}</Text>
+                        <Text numberOfLines={1} style={styles.kvVal}>
+                          {[overview.recoveryStorage.status, overview.recoveryStorage.detail].filter(Boolean).join(' · ')}
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
                   {(quota as Record<string, any> | undefined)?.statusSubtitle ? (
                     <Text style={styles.itemSub}>{String((quota as Record<string, any>).statusSubtitle)}</Text>
@@ -4335,20 +4383,30 @@ export function MuseWorkspaceSheet({
                 <View style={styles.detailCard} testID="muse-brain-files-card">
                   <View style={styles.summaryTop}>
                     <Text style={styles.sectionLabel}>{t('记忆与人格设定')}</Text>
-                    <Pressable
-                      disabled={memoryConsolidating}
-                      onPress={() => {
-                        setMemoryConsolidating(true);
-                        setMemoryNotice('');
-                        void consolidateMuseMemory(accountId)
-                          .then(() => setMemoryNotice(t('已触发记忆整理。')))
-                          .catch(err => setMemoryNotice(err instanceof Error ? err.message : t('整理失败。')))
-                          .finally(() => setMemoryConsolidating(false));
-                      }}
-                      style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
-                    >
-                      <Text style={styles.smallPillText}>{memoryConsolidating ? t('整理中…') : t('整理记忆')}</Text>
-                    </Pressable>
+                    {!memoryUnsupported ? (
+                      <Pressable
+                        disabled={memoryConsolidating}
+                        onPress={() => {
+                          setMemoryConsolidating(true);
+                          setMemoryNotice('');
+                          void consolidateMuseMemory(accountId)
+                            .then(() => setMemoryNotice(t('已触发记忆整理。')))
+                            .catch(err => {
+                              const msg = err instanceof Error ? err.message : '';
+                              if (/404|405|501|not found|unsupported/i.test(msg)) {
+                                setMemoryUnsupported(true);
+                                setMemoryNotice('');
+                              } else {
+                                setMemoryNotice(msg || t('整理失败。'));
+                              }
+                            })
+                            .finally(() => setMemoryConsolidating(false));
+                        }}
+                        style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.smallPillText}>{memoryConsolidating ? t('整理中…') : t('整理记忆')}</Text>
+                      </Pressable>
+                    ) : null}
                   </View>
                   <View style={{ gap: 2 }}>
                     {([

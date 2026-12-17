@@ -718,8 +718,16 @@ extension HermesMuseModule {
       || clean.hasPrefix("/custom_connectors") {
       return "authd"
     }
-    if clean.hasPrefix("/approvals") || clean == "/permissions" || clean.hasPrefix("/permissions/") {
+    if clean.hasPrefix("/approvals")
+      || clean.hasPrefix("/api/approvals")
+      || clean == "/permissions"
+      || clean.hasPrefix("/permissions/")
+      || clean == "/api/permissions"
+      || clean.hasPrefix("/api/permissions/") {
       return "sentinel"
+    }
+    if clean.hasPrefix("/v1/ssh/") || clean.hasPrefix("/ssh/") {
+      return "ssh_access"
     }
     if clean.hasPrefix("/luks/") || clean.hasPrefix("/rv-migration/") {
       return "vault"
@@ -2738,20 +2746,25 @@ extension HermesMuseModule {
       throw error("Muse gateway URL is invalid", 500)
     }
     let encodedTask = cleanTask.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanTask
-    let streamPath = "/api/browser-task/\(encodedTask)/websockify?mode=attach"
+    let streamCandidates: [(path: String, method: String)] = [
+      ("/api/browser-task/\(encodedTask)/websockify?mode=attach", "POST"),
+      ("/api/browser-task/\(encodedTask)/websockify?mode=attach", "GET"),
+      ("/browser-task/\(encodedTask)/websockify?mode=attach", "GET"),
+    ]
     let gw = await gatewayPool.gateway(for: cleanId)
     let profile = clientProfile(for: cleanId)
 
     var lastError: Error?
-    for attempt in 0..<2 {
+    for attempt in 0..<streamCandidates.count {
       if Task.isCancelled { throw MuseError(message: "Muse 请求已取消。") }
+      let candidate = streamCandidates[attempt]
       do {
         let streamId = try await gw.openBidirectionalStream(
           socketUrl: gatewaySocketUrl,
           userAgent: profile.userAgent,
           acceptLanguage: profile.acceptLanguage,
-          path: streamPath,
-          method: "POST",
+          path: candidate.path,
+          method: candidate.method,
           serviceType: 0,
           timeoutSeconds: 30,
           forceRefresh: attempt > 0,
@@ -2798,9 +2811,11 @@ extension HermesMuseModule {
         let knownVmId = cachedGatewayTicket(for: cleanId)?.vmId ?? cachedKnownVm(for: cleanId)?.vmId
         clearGatewayTicket(for: cleanId)
         await gw.disconnect(reason: "retry")
-        if attempt == 0 {
-          await wakeVm(accountId: cleanId, vmId: knownVmId, retryCount: 1)
-          try? await Task.sleep(nanoseconds: 600_000_000)
+        if attempt + 1 < streamCandidates.count {
+          if attempt == 0 {
+            await wakeVm(accountId: cleanId, vmId: knownVmId, retryCount: 1)
+          }
+          try? await Task.sleep(nanoseconds: 500_000_000)
           continue
         }
         throw error

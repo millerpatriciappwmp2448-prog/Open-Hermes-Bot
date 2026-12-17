@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import * as SecureStore from 'expo-secure-store';
 import {
   hydrateMuseApprovalPolicies,
   recordMuseYoloAudit,
@@ -6,7 +7,23 @@ import {
 } from '../museApprovalPolicy';
 import { decideMuseApproval, type listMuseApprovals, type MuseInteractivePrompt } from '../museNative';
 
-const MAX_DISMISSED_PROMPT_IDS = 200;
+const MAX_DISMISSED_PROMPT_IDS = 300;
+const DISMISSED_PROMPTS_KEY = 'HERMES_MUSE_DISMISSED_PROMPTS_V1';
+
+export function musePromptDismissAliases(item: MuseInteractivePrompt): string[] {
+  const aliases = [item.id];
+  if ('widgetId' in item && item.widgetId) {
+    aliases.push(`widget:${item.widgetId}`);
+  }
+  if (item.kind === 'api_key') {
+    if (item.url) aliases.push(`link:${item.url}`);
+    if (item.hostMessageId) aliases.push(`hostmsg:${item.hostMessageId}:api_key:${item.provider || ''}`);
+  } else if (item.kind === 'credentials') {
+    if (item.hostMessageId) aliases.push(`hostmsg:${item.hostMessageId}:creds`);
+    if (item.pageUrl) aliases.push(`creds:${item.pageUrl}`);
+  }
+  return Array.from(new Set(aliases.map(v => String(v || '').trim()).filter(Boolean)));
+}
 
 export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
   const [musePromptsByAccount, setMusePromptsByAccount] = useState<Record<string, MuseInteractivePrompt[]>>({});
@@ -17,7 +34,39 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
 
   useEffect(() => {
     void hydrateMuseApprovalPolicies();
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = await SecureStore.getItemAsync?.(DISMISSED_PROMPTS_KEY);
+        if (!raw || cancelled) return;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        const set = dismissedIdsRef.current;
+        for (const entry of parsed) {
+          const clean = String(entry || '').trim();
+          if (!clean || set.has(clean)) continue;
+          if (set.size >= MAX_DISMISSED_PROMPT_IDS) {
+            const oldest = set.values().next().value;
+            if (oldest) set.delete(oldest);
+          }
+          set.add(clean);
+        }
+        setMusePromptsByAccount(curr => {
+          let changed = false;
+          const next: Record<string, MuseInteractivePrompt[]> = {};
+          for (const [acc, items] of Object.entries(curr)) {
+            const kept = items.filter(item => !musePromptDismissAliases(item).some(alias => set.has(`${acc}::${alias}`)));
+            if (kept.length !== items.length) changed = true;
+            if (kept.length) next[acc] = kept;
+          }
+          return changed ? next : curr;
+        });
+      } catch {
+        // Ignore unavailable or malformed SecureStore data in headless tests.
+      }
+    })();
     return () => {
+      cancelled = true;
       for (const timer of Object.values(refreshTimersRef.current)) {
         clearTimeout(timer);
       }
@@ -25,17 +74,39 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
     };
   }, []);
 
-  const recordDismissed = useCallback((cleanAcc: string, promptId: string) => {
-    const cleanPrompt = String(promptId || '').trim();
-    if (!cleanAcc || !cleanPrompt) return;
-    const key = `${cleanAcc}::${cleanPrompt}`;
-    const set = dismissedIdsRef.current;
-    if (set.has(key)) return;
-    if (set.size >= MAX_DISMISSED_PROMPT_IDS) {
-      const oldest = set.values().next().value;
-      if (oldest) set.delete(oldest);
+  const persistDismissedSet = useCallback(() => {
+    try {
+      void SecureStore.setItemAsync?.(
+        DISMISSED_PROMPTS_KEY,
+        JSON.stringify(Array.from(dismissedIdsRef.current)),
+      )?.catch?.(() => undefined);
+    } catch {
+      // Ignore unavailable SecureStore in headless test environments.
     }
-    set.add(key);
+  }, []);
+
+  const recordDismissed = useCallback((cleanAcc: string, promptIds: string | string[]) => {
+    const list = Array.isArray(promptIds) ? promptIds : [promptIds];
+    const set = dismissedIdsRef.current;
+    let added = false;
+    for (const promptId of list) {
+      const cleanPrompt = String(promptId || '').trim();
+      if (!cleanAcc || !cleanPrompt) continue;
+      const key = `${cleanAcc}::${cleanPrompt}`;
+      if (set.has(key)) continue;
+      if (set.size >= MAX_DISMISSED_PROMPT_IDS) {
+        const oldest = set.values().next().value;
+        if (oldest) set.delete(oldest);
+      }
+      set.add(key);
+      added = true;
+    }
+    if (added) persistDismissedSet();
+  }, [persistDismissedSet]);
+
+  const isPromptDismissed = useCallback((cleanAcc: string, item: MuseInteractivePrompt) => {
+    const set = dismissedIdsRef.current;
+    return musePromptDismissAliases(item).some(alias => set.has(`${cleanAcc}::${alias}`));
   }, []);
 
   const upsertMusePrompts = useCallback(
@@ -43,7 +114,7 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
       const cleanAcc = String(accountId || '').trim();
       if (!cleanAcc) return;
       const filteredIncoming = incoming.filter(
-        item => item?.id && !dismissedIdsRef.current.has(`${cleanAcc}::${item.id}`),
+        item => item?.id && !isPromptDismissed(cleanAcc, item),
       );
       const autoEligible: typeof filteredIncoming = [];
       const retainedIncoming = filteredIncoming.filter(item => {
@@ -97,7 +168,7 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
         return { ...current, [cleanAcc]: nextList };
       });
     },
-    [],
+    [isPromptDismissed, recordDismissed],
   );
 
   const musePromptsForAccount = useCallback(
@@ -107,14 +178,19 @@ export function useMusePrompts(listApprovals: typeof listMuseApprovals) {
     [musePromptsByAccount],
   );
 
-  const dismissMusePrompt = useCallback((accountId: string, promptId: string) => {
+  const dismissMusePrompt = useCallback((accountId: string, promptId: string, extraAliases?: string[]) => {
     const cleanAcc = String(accountId || '').trim();
     if (!cleanAcc) return;
-    recordDismissed(cleanAcc, promptId);
+    const targets = [promptId, ...(extraAliases || [])]
+      .map(v => String(v || '').trim())
+      .filter(Boolean);
+    if (!targets.length) return;
+    recordDismissed(cleanAcc, targets);
+    const targetSet = new Set(targets);
     setMusePromptsByAccount(current => {
       const existing = current[cleanAcc];
       if (!existing?.length) return current;
-      const next = existing.filter(item => item.id !== promptId);
+      const next = existing.filter(item => !musePromptDismissAliases(item).some(alias => targetSet.has(alias)));
       if (next.length === existing.length) return current;
       return { ...current, [cleanAcc]: next };
     });

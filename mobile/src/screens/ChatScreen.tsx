@@ -64,6 +64,7 @@ import { computeChatScrollBottomState } from '../chatScrollState';
 import { searchThreadMessages } from '../chatSearch';
 import { playReceiveFeedback, playSendFeedback } from '../soundEffects';
 import { useStore } from '../store';
+import { musePromptDismissAliases } from '../store/useMusePrompts';
 import type { RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
 
@@ -497,12 +498,44 @@ export function ChatScreen({ route, navigation }: Props) {
     [activeMusePrompts],
   );
   const bannerMusePrompt = useMemo(
-    () => activeMusePrompts.find(item => {
-      if (item.kind === 'approval') return false;
-      if (item.kind === 'options' && item.widgetId && inlineWidgetIds.has(item.widgetId)) return false;
-      return true;
-    }) || null,
-    [activeMusePrompts, inlineWidgetIds],
+    () => {
+      let latestUserIdx = -1;
+      for (let i = activeTurns.length - 1; i >= 0; i -= 1) {
+        if (activeTurns[i]?.from === 'user') {
+          latestUserIdx = i;
+          break;
+        }
+      }
+      return activeMusePrompts.find(item => {
+        if (item.kind === 'approval') return false;
+        if (item.kind === 'options' && item.widgetId && inlineWidgetIds.has(item.widgetId)) return false;
+        if ((item.kind === 'api_key' || item.kind === 'credentials') && latestUserIdx >= 0) {
+          let lastMatchIdx = -1;
+          const targetUrl = item.kind === 'api_key' ? item.url : item.pageUrl;
+          for (let i = activeTurns.length - 1; i >= 0; i -= 1) {
+            const msg = activeTurns[i];
+            if (!msg) continue;
+            const hostMatch = Boolean(item.hostMessageId && msg.id === item.hostMessageId);
+            const artMatch = (msg.artifacts || []).some(art =>
+              (Boolean(item.widgetId) && art.widgetId === item.widgetId)
+              || art.promptId === item.id
+              || (Boolean(item.hostMessageId) && art.hostMessageId === item.hostMessageId)
+              || (Boolean(targetUrl) && art.url === targetUrl),
+            );
+            const urlInText = Boolean(targetUrl && typeof msg.text === 'string' && msg.text.includes(targetUrl));
+            if (hostMatch || artMatch || urlInText) {
+              lastMatchIdx = i;
+              break;
+            }
+          }
+          if (lastMatchIdx >= 0 && lastMatchIdx < latestUserIdx) {
+            return false;
+          }
+        }
+        return true;
+      }) || null;
+    },
+    [activeMusePrompts, activeTurns, inlineWidgetIds],
   );
   const activeMusePrompt = bannerMusePrompt;
   const openMusePrompt = adHocMusePrompt && (!musePromptModalId || adHocMusePrompt.id === musePromptModalId)
@@ -2500,7 +2533,9 @@ export function ChatScreen({ route, navigation }: Props) {
             <Pressable
               onPress={() => {
                 const promptAccountId = activeMusePrompt.accountId || nativeBinding?.accountId;
-                if (promptAccountId) dismissMusePrompt?.(promptAccountId, activeMusePrompt.id);
+                if (promptAccountId) {
+                  dismissMusePrompt?.(promptAccountId, activeMusePrompt.id, musePromptDismissAliases(activeMusePrompt));
+                }
                 if (musePromptModalId === activeMusePrompt.id) setMusePromptModalId(null);
               }}
               accessibilityLabel={t('关闭')}
@@ -2587,10 +2622,17 @@ export function ChatScreen({ route, navigation }: Props) {
           }}
           onCompleted={promptId => {
             const isOptionsPrompt = openMusePrompt?.id === promptId && openMusePrompt.kind === 'options';
-            const modalAccountId = openMusePrompt?.accountId || nativeBinding?.accountId || '';
+            const completedPrompt = openMusePrompt?.id === promptId ? openMusePrompt : null;
+            const modalAccountId = completedPrompt?.accountId || nativeBinding?.accountId || '';
             setMusePromptModalId(null);
             setAdHocMusePrompt(null);
-            if (modalAccountId) dismissMusePrompt?.(modalAccountId, promptId);
+            if (modalAccountId) {
+              dismissMusePrompt?.(
+                modalAccountId,
+                promptId,
+                completedPrompt ? musePromptDismissAliases(completedPrompt) : undefined,
+              );
+            }
             if (!isOptionsPrompt) {
               if (isMuseBot && modalAccountId) {
                 void loadNativeHistory(threadId).catch(() => undefined);

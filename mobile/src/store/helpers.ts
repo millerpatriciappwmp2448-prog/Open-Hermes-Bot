@@ -587,3 +587,73 @@ export function appendOutgoingMessage(
 
   return [...rows, userMessage];
 }
+
+export function reconcileGroupGoalCleared(thread: Thread, rows: Message[], clearedGoal: string): Thread {
+  const target = clipPreviewText(clearedGoal);
+  if (!target || thread.kind !== 'group') return thread;
+  const nonGoalRows = rows.filter(row => clipPreviewText(row.text) !== target);
+  if (clipPreviewText(thread.preview) !== target && nonGoalRows.length === rows.length) return thread;
+  const latest = latestActivityFromMessages(nonGoalRows);
+  return { ...thread, preview: previewOf(nonGoalRows, t('暂无会话')), lastActivityAt: latest.lastActivityAt, time: latest.time };
+}
+
+export function mergeRefreshedBotMessages(existingRows: Message[], serverRows: Message[]): Message[] {
+  const serverIds = new Set(serverRows.map(message => message.id));
+  const localTurnMessages = existingRows.filter(message =>
+    ((message.from === 'user' && message.id.startsWith('m-')) || message.id.startsWith('run:')) &&
+    !serverIds.has(message.id) &&
+    !serverRows.some(serverMessage => serverMessage.from === message.from && serverMessage.text === message.text));
+  return [...serverRows, ...localTurnMessages];
+}
+
+export function pruneCachedMessagesByThread(
+  current: Record<string, Message[]>,
+  threads: Thread[],
+  keptSet: Set<string>,
+  keepRecent: number,
+): Record<string, Message[]> {
+  const next: Record<string, Message[]> = {};
+  for (const [tid, rows] of Object.entries(current)) {
+    if (threads.some(row => row.id === tid && row.typing)) {
+      next[tid] = rows;
+    } else if (keptSet.has(tid) && Array.isArray(rows) && rows.length) {
+      next[tid] = rows.slice(-keepRecent);
+    }
+  }
+  return next;
+}
+
+export function resetClearedBotThread(entry: Thread): Thread {
+  return {
+    ...entry,
+    sessionId: undefined,
+    typing: false,
+    tool: undefined,
+    todos: undefined,
+    preview: t('暂无会话'),
+    lastActivityAt: undefined,
+    time: '',
+    unread: false,
+    unreadCount: 0,
+  };
+}
+
+export function isPersistableNativeGroup(thread: Thread, bots: Bot[]): boolean {
+  return thread.kind === 'group' && Boolean(
+    thread.localGroup ||
+    thread.nativeMembers?.length ||
+    thread.members?.some(memberId => bots.find(bot => bot.id === memberId)?.nativeBinding),
+  );
+}
+
+export function buildNativeGroupSnapshotPayload(
+  threads: Thread[],
+  messagesByThread: Record<string, Message[]>,
+  bots: Bot[],
+): { threads: Thread[]; messages: Record<string, Message[]> } {
+  const groups = threads.filter(row => isPersistableNativeGroup(row, bots));
+  return {
+    threads: groups,
+    messages: Object.fromEntries(groups.map(group => [group.id, messagesByThread[group.id] || []])),
+  };
+}

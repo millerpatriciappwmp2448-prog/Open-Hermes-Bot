@@ -62,22 +62,25 @@ import { isPhonePilotInternalReplyText, isPhonePilotSessionId } from './phonePil
 import { clearDraft } from './drafts';
 import {
   appendOutgoingMessage,
+  buildNativeGroupSnapshotPayload,
   canonicalNativeBindings,
-  clipPreviewText,
   createLivenessWatchdog,
   cuePendingKey,
   groupThread,
   hostOf,
   isTransientMuseGatewayError,
-  latestActivityFromMessages,
+  mergeRefreshedBotMessages,
   MUSE_CHAT_CAPABILITIES,
   museReplyText,
   nativeBindingToBot,
   previewOf,
+  pruneCachedMessagesByThread,
   readSaved,
+  reconcileGroupGoalCleared,
   reconcileGroupThreadPreview,
   reconcileThreadAfterMessageRemoval,
   relayDeviceIdFor,
+  resetClearedBotThread,
   resumeNativePendingOnForeground,
   setWatchdogForegroundState,
   slug,
@@ -446,8 +449,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [messages]);
   useEffect(() => {
     if (!nativeGroupsRestored.current || !nativeGroupsHydrated) return;
-    const groups = threads.filter(thread => thread.kind === 'group' && (thread.localGroup || thread.nativeMembers?.length || thread.members?.some(id => botsRef.current.find(bot => bot.id === id)?.nativeBinding)));
-    void writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messages[group.id] || []])) }).catch(() => undefined);
+    void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threads, messages, botsRef.current)).catch(() => undefined);
   }, [threads, messages, nativeGroupsHydrated]);
   useEffect(() => {
     connectionRef.current = connection;
@@ -2835,8 +2837,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setThreads(threadsRef.current);
         setMessages(current => ({ ...current, [id]: [] }));
         if (nativeGroupsRestored.current) {
-          const groups = threadsRef.current.filter(row => row.kind === 'group' && (row.localGroup || row.nativeMembers?.length || row.members?.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)));
-          void writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messages[group.id] || []])) }).catch(() => undefined);
+          void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messages, botsRef.current)).catch(() => undefined);
         }
         return id;
       }
@@ -2926,8 +2927,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       threadsRef.current = threadsRef.current.map(row => row.id === id ? updated : row);
       setThreads(threadsRef.current);
       if (thread.localGroup && nativeGroupsRestored.current) {
-        const groups = threadsRef.current.filter(row => row.kind === 'group' && (row.localGroup || row.nativeMembers?.length || row.members?.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)));
-        void writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messagesRef.current[group.id] || []])) }).catch(() => undefined);
+        void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messagesRef.current, botsRef.current)).catch(() => undefined);
       }
       return id;
     }
@@ -2955,15 +2955,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const repaired = new Map(groups.map(group => [group.id, clearInterruptedGroupTurns(group)]));
     threadsRef.current = threadsRef.current.map(thread => repaired.get(thread.id) || thread);
     setThreads(threadsRef.current);
-    const persistedGroups = threadsRef.current.filter(thread => thread.kind === 'group' && (
-      thread.localGroup ||
-      thread.nativeMembers?.length ||
-      thread.members?.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)
-    ));
-    void writeNativeGroupSnapshot({
-      threads: persistedGroups,
-      messages: Object.fromEntries(persistedGroups.map(group => [group.id, messagesRef.current[group.id] || []])),
-    }).catch(() => undefined);
+    void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messagesRef.current, botsRef.current)).catch(() => undefined);
   }, [threads, nativeGroupsHydrated]);
 
   const leaveGroup = useCallback<Store['leaveGroup']>(async (id) => {
@@ -3056,20 +3048,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const clearLocalCache = useCallback(async () => {
     const result = await pruneLocalCacheKeepingRecent(threadsRef.current, pinnedOrderRef.current, localPinnedRef.current);
     const keptSet = new Set(result.keptThreadIds);
-    setMessages(current => {
-      const next: Record<string, Message[]> = {};
-      for (const [tid, rows] of Object.entries(current)) {
-        const isTyping = threadsRef.current.some(row => row.id === tid && row.typing);
-        if (isTyping) {
-          next[tid] = rows;
-          continue;
-        }
-        if (keptSet.has(tid) && Array.isArray(rows) && rows.length) {
-          next[tid] = rows.slice(-KEEP_RECENT_MESSAGES_ON_CLEAN);
-        }
-      }
-      return next;
-    });
+    setMessages(current => pruneCachedMessagesByThread(current, threadsRef.current, keptSet, KEEP_RECENT_MESSAGES_ON_CLEAN));
     return {
       freedBytes: result.freedBytes,
       remainingBytes: result.remainingBytes,
@@ -3097,14 +3076,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!raw || client.current !== active) return;
       if (threadsRef.current.find(row => row.id === threadId)?.sessionId !== thread.sessionId) return;
       const rows = toMessages(threadId, thread.botId, raw);
-      setMessages(current => {
-        const serverIds = new Set(rows.map(message => message.id));
-        const localTurnMessages = (current[threadId] || []).filter(message =>
-          ((message.from === 'user' && message.id.startsWith('m-')) || message.id.startsWith('run:')) &&
-          !serverIds.has(message.id) &&
-          !rows.some(serverMessage => serverMessage.from === message.from && serverMessage.text === message.text));
-        return { ...current, [threadId]: [...rows, ...localTurnMessages] };
-      });
+      setMessages(current => ({ ...current, [threadId]: mergeRefreshedBotMessages(current[threadId] || [], rows) }));
       setThreads(current => current.map(row => row.id === threadId
         ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
     }
@@ -3129,22 +3101,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (thread.kind === 'bot') {
       // A bot's row is the bot itself: deleting the conversation keeps the bot and
       // drops only its server session.
-      threadsRef.current = threadsRef.current.map((entry) =>
-          entry.id === threadId
-            ? {
-                ...entry,
-                sessionId: undefined,
-                typing: false,
-                tool: undefined,
-                todos: undefined,
-                preview: t("暂无会话"),
-                lastActivityAt: undefined,
-                time: '',
-                unread: false,
-                unreadCount: 0,
-              }
-            : entry,
-        );
+      threadsRef.current = threadsRef.current.map(entry => entry.id === threadId ? resetClearedBotThread(entry) : entry);
       setThreads(threadsRef.current);
       setMessages((current) => ({ ...current, [threadId]: [] }));
     } else {
@@ -3172,21 +3129,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearGroupGoalPreview = useCallback<NonNullable<Store['clearGroupGoalPreview']>>((threadId, clearedGoal) => {
-    const target = clipPreviewText(clearedGoal);
-    if (!target) return;
     const thread = threadsRef.current.find(row => row.id === threadId);
     if (!thread || thread.kind !== 'group') return;
-    const rows = messagesRef.current[threadId] ?? [];
-    const nonGoalRows = rows.filter(row => clipPreviewText(row.text) !== target);
-    if (clipPreviewText(thread.preview) !== target && nonGoalRows.length === rows.length) return;
-    const latest = latestActivityFromMessages(nonGoalRows);
-    const emptyLabel = t('暂无会话');
-    threadsRef.current = threadsRef.current.map(row => row.id === threadId ? {
-      ...row,
-      preview: previewOf(nonGoalRows, emptyLabel),
-      lastActivityAt: latest.lastActivityAt,
-      time: latest.time,
-    } : row);
+    const next = reconcileGroupGoalCleared(thread, messagesRef.current[threadId] ?? [], clearedGoal);
+    if (next === thread) return;
+    threadsRef.current = threadsRef.current.map(row => (row.id === threadId ? next : row));
     setThreads(threadsRef.current);
   }, []);
 
@@ -3625,8 +3572,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const updated = { ...current, ...threadPatch };
             threadsRef.current = threadsRef.current.map(row => row.id === threadId ? updated : row);
             setThreads(threadsRef.current);
-            const groups = threadsRef.current.filter(row => row.kind === 'group' && (row.localGroup || row.nativeMembers?.length || row.members?.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)));
-            return writeNativeGroupSnapshot({ threads: groups, messages: Object.fromEntries(groups.map(group => [group.id, messagesRef.current[group.id] || []])) }).catch(() => undefined);
+            return writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messagesRef.current, botsRef.current)).catch(() => undefined);
           };
           const sharedMemory = formatGroupSharedMemoryForPrompt(getCachedGroupSharedMemory(threadId) ?? await readGroupSharedMemory(threadId).catch(() => null));
           let roundStatuses: Record<string, import('./data').GroupMemberReceipt> = {};

@@ -929,6 +929,11 @@ final class MuseCloudBrowserView: ExpoView {
   private var fbWidth = 0
   private var fbHeight = 0
   private var registeredTaskId = ""
+  private var zoomScale: CGFloat = 1.0
+  private var zoomOffset: CGPoint = .zero
+  private var pinchStartScale: CGFloat = 1.0
+  private var pinchStartOffset: CGPoint = .zero
+  private var pinchAnchorInView: CGPoint = .zero
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -936,24 +941,37 @@ final class MuseCloudBrowserView: ExpoView {
     backgroundColor = UIColor(red: 0.043, green: 0.059, blue: 0.090, alpha: 1.0)
 
     imageView.frame = bounds
-    imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     imageView.contentMode = .scaleAspectFit
-    imageView.isUserInteractionEnabled = true
+    imageView.isUserInteractionEnabled = false
     imageView.backgroundColor = .clear
     addSubview(imageView)
 
     let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-    imageView.addGestureRecognizer(tap)
+    addGestureRecognizer(tap)
+
+    let resetTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
+    resetTap.numberOfTouchesRequired = 2
+    addGestureRecognizer(resetTap)
+
+    let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+    addGestureRecognizer(pinch)
 
     let drag = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
     drag.minimumNumberOfTouches = 1
     drag.maximumNumberOfTouches = 1
-    imageView.addGestureRecognizer(drag)
+    addGestureRecognizer(drag)
 
     let scroll = UIPanGestureRecognizer(target: self, action: #selector(handleScrollPan(_:)))
     scroll.minimumNumberOfTouches = 2
     scroll.maximumNumberOfTouches = 2
-    imageView.addGestureRecognizer(scroll)
+    addGestureRecognizer(scroll)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    imageView.bounds = CGRect(origin: .zero, size: bounds.size)
+    imageView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    applyZoomTransform()
   }
 
   deinit {
@@ -1133,10 +1151,35 @@ final class MuseCloudBrowserView: ExpoView {
     }
   }
 
+  private func applyZoomTransform() {
+    let clampedScale = max(1.0, min(4.0, zoomScale))
+    zoomScale = clampedScale
+    if clampedScale <= 1.01 {
+      zoomScale = 1.0
+      zoomOffset = .zero
+      imageView.transform = .identity
+      return
+    }
+    let maxOffsetX = max(0, bounds.width * (clampedScale - 1.0) * 0.5)
+    let maxOffsetY = max(0, bounds.height * (clampedScale - 1.0) * 0.5)
+    zoomOffset = CGPoint(
+      x: max(-maxOffsetX, min(maxOffsetX, zoomOffset.x)),
+      y: max(-maxOffsetY, min(maxOffsetY, zoomOffset.y))
+    )
+    imageView.transform = CGAffineTransform(translationX: zoomOffset.x, y: zoomOffset.y)
+      .scaledBy(x: clampedScale, y: clampedScale)
+  }
+
   private func framebufferPoint(for viewPoint: CGPoint) -> (x: Int, y: Int)? {
-    guard fbWidth > 0, fbHeight > 0, imageView.bounds.width > 0, imageView.bounds.height > 0 else { return nil }
-    let viewW = imageView.bounds.width
-    let viewH = imageView.bounds.height
+    guard fbWidth > 0, fbHeight > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+    let viewW = bounds.width
+    let viewH = bounds.height
+    let centerX = viewW * 0.5
+    let centerY = viewH * 0.5
+    let localPoint = CGPoint(
+      x: centerX + (viewPoint.x - centerX - zoomOffset.x) / max(1.0, zoomScale),
+      y: centerY + (viewPoint.y - centerY - zoomOffset.y) / max(1.0, zoomScale)
+    )
     let fbW = CGFloat(fbWidth)
     let fbH = CGFloat(fbHeight)
     let scale = min(viewW / fbW, viewH / fbH)
@@ -1144,25 +1187,70 @@ final class MuseCloudBrowserView: ExpoView {
     let drawH = fbH * scale
     let originX = (viewW - drawW) * 0.5
     let originY = (viewH - drawH) * 0.5
-    let relX = (viewPoint.x - originX) / max(1, drawW)
-    let relY = (viewPoint.y - originY) / max(1, drawH)
+    let relX = (localPoint.x - originX) / max(1, drawW)
+    let relY = (localPoint.y - originY) / max(1, drawH)
     guard relX >= 0, relX <= 1, relY >= 0, relY <= 1 else { return nil }
     let fx = max(0, min(fbWidth - 1, Int(round(relX * CGFloat(fbWidth - 1)))))
     let fy = max(0, min(fbHeight - 1, Int(round(relY * CGFloat(fbHeight - 1)))))
     return (fx, fy)
   }
 
+  @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+    switch recognizer.state {
+    case .began:
+      pinchStartScale = zoomScale
+      pinchStartOffset = zoomOffset
+      pinchAnchorInView = recognizer.location(in: self)
+    case .changed:
+      let targetScale = max(1.0, min(4.0, pinchStartScale * recognizer.scale))
+      let scaleRatio = targetScale / max(1.0, pinchStartScale)
+      let center = CGPoint(x: bounds.midX, y: bounds.midY)
+      let anchorDx = pinchAnchorInView.x - center.x
+      let anchorDy = pinchAnchorInView.y - center.y
+      zoomScale = targetScale
+      zoomOffset = CGPoint(
+        x: anchorDx * (1.0 - scaleRatio) + pinchStartOffset.x * scaleRatio,
+        y: anchorDy * (1.0 - scaleRatio) + pinchStartOffset.y * scaleRatio
+      )
+      applyZoomTransform()
+    case .ended, .cancelled, .failed:
+      if zoomScale < 1.05 {
+        zoomScale = 1.0
+        zoomOffset = .zero
+      }
+      applyZoomTransform()
+    default:
+      break
+    }
+  }
+
+  @objc private func handleTwoFingerTap(_ recognizer: UITapGestureRecognizer) {
+    guard recognizer.state == .ended else { return }
+    zoomScale = 1.0
+    zoomOffset = .zero
+    UIView.animate(withDuration: 0.18) {
+      self.applyZoomTransform()
+    }
+  }
+
   @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
     guard !viewOnly, recognizer.state == .ended else { return }
-    let pt = recognizer.location(in: imageView)
+    let pt = recognizer.location(in: self)
     guard let mapped = framebufferPoint(for: pt) else { return }
     rfbClient?.sendPointer(mask: 1, x: mapped.x, y: mapped.y)
     rfbClient?.sendPointer(mask: 0, x: mapped.x, y: mapped.y)
   }
 
   @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
-    guard !viewOnly else { return }
-    let pt = recognizer.location(in: imageView)
+    if viewOnly {
+      guard zoomScale > 1.01, recognizer.state == .changed else { return }
+      let delta = recognizer.translation(in: self)
+      recognizer.setTranslation(.zero, in: self)
+      zoomOffset = CGPoint(x: zoomOffset.x + delta.x, y: zoomOffset.y + delta.y)
+      applyZoomTransform()
+      return
+    }
+    let pt = recognizer.location(in: self)
     guard let mapped = framebufferPoint(for: pt) else { return }
     switch recognizer.state {
     case .began, .changed:
@@ -1176,10 +1264,10 @@ final class MuseCloudBrowserView: ExpoView {
 
   @objc private func handleScrollPan(_ recognizer: UIPanGestureRecognizer) {
     guard !viewOnly, recognizer.state == .changed else { return }
-    let delta = recognizer.translation(in: imageView)
-    recognizer.setTranslation(.zero, in: imageView)
+    let delta = recognizer.translation(in: self)
+    recognizer.setTranslation(.zero, in: self)
     guard abs(delta.y) >= 4 else { return }
-    let pt = recognizer.location(in: imageView)
+    let pt = recognizer.location(in: self)
     guard let mapped = framebufferPoint(for: pt) else { return }
     let wheelMask: UInt8 = delta.y > 0 ? 8 : 16
     rfbClient?.sendPointer(mask: wheelMask, x: mapped.x, y: mapped.y)

@@ -211,7 +211,7 @@ export type Store = {
   react: (threadId: string, messageId: string, emoji: string) => void;
   removeMessage: (threadId: string, messageId: string) => void;
   musePromptsForAccount: (accountId: string) => MuseInteractivePrompt[];
-  dismissMusePrompt: (accountId: string, promptId: string) => void;
+  dismissMusePrompt: (accountId: string, promptId: string, extraAliases?: string[]) => void;
   refreshMusePrompts: (accountId: string) => Promise<void>;
   clearLocalCache?: () => Promise<{ freedBytes: number; remainingBytes: number; keptCount: number }>;
   activeCall?: ActiveVoiceCall | null;

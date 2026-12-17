@@ -41,6 +41,7 @@ import {
   listMusePermissionsAndConnectors,
   listMuseWorkspaceFiles,
   museNative,
+  pasteMuseBrowserClipboard,
   presentMuseBrowserTask,
   readAttachmentBase64,
   readMuseWorkspaceFile,
@@ -475,7 +476,33 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
     const clean = museBrowserTextDraft.trim();
     if (!clean || !activeBrowserTaskId || !museTakeoverId) return;
     setMuseBrowserTextDraft('');
-    await museNative.sendCloudBrowserText?.(activeBrowserTaskId, clean).catch(() => undefined);
+    const pasted = museAccountId
+      ? await pasteMuseBrowserClipboard(museAccountId, activeBrowserTaskId, clean, museTakeoverId).catch(() => false)
+      : false;
+    if (!pasted) {
+      await museNative.sendCloudBrowserText?.(activeBrowserTaskId, clean).catch(() => undefined);
+    }
+  }
+
+  async function handlePasteClipboardToCloudBrowser() {
+    if (!activeBrowserTaskId || !museTakeoverId) return;
+    let clipText = '';
+    try {
+      const mod = require('expo-clipboard') as { getStringAsync?: () => Promise<string> };
+      if (typeof mod?.getStringAsync === 'function') {
+        clipText = (await mod.getStringAsync()).trim();
+      }
+    } catch { /* ignore */ }
+    if (!clipText) {
+      setError(t('剪贴板为空'));
+      return;
+    }
+    const pasted = museAccountId
+      ? await pasteMuseBrowserClipboard(museAccountId, activeBrowserTaskId, clipText, museTakeoverId).catch(() => false)
+      : false;
+    if (!pasted) {
+      await museNative.sendCloudBrowserText?.(activeBrowserTaskId, clipText).catch(() => undefined);
+    }
   }
 
   const activeExternalUrl =
@@ -1161,6 +1188,25 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                     <Text style={styles.subPillText}>{t('发送')}</Text>
                   </Pressable>
                   <Pressable
+                    testID="muse-browser-paste-btn"
+                    onPress={() => void handlePasteClipboardToCloudBrowser()}
+                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.subPillText}>{t('粘贴剪贴板')}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff09).catch(() => undefined)}
+                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.subPillText}>Tab</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff1b).catch(() => undefined)}
+                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.subPillText}>Esc</Text>
+                  </Pressable>
+                  <Pressable
                     onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff08).catch(() => undefined)}
                     style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
                   >
@@ -1695,6 +1741,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   primaryPillText: { color: INK.onPaper, fontSize: 12.5, fontWeight: '600' },
   browserInputBar: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 10,
@@ -1706,7 +1753,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   browserTextInput: {
     flex: 1,
-    minWidth: 0,
+    minWidth: 140,
     color: C.text,
     fontSize: 12.5,
     paddingVertical: 4,

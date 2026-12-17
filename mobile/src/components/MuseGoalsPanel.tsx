@@ -61,6 +61,7 @@ export function MuseGoalsPanel({
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
+  const [unsupported, setUnsupported] = useState(false);
   const [draftPrompt, setDraftPrompt] = useState('');
   const [creating, setCreating] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -73,9 +74,17 @@ export function MuseGoalsPanel({
     setError('');
     try {
       const list = await listMuseGoals(accountId);
+      setUnsupported(false);
       setGoals(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('读取 Muse 目标失败。'));
+      const msg = err instanceof Error ? err.message : '';
+      if (/404|405|501|not found|unsupported|暂不支持/i.test(msg)) {
+        setUnsupported(true);
+        setGoals([]);
+        setError('');
+      } else {
+        setError(msg || t('读取 Muse 目标失败。'));
+      }
     } finally {
       setLoading(false);
     }
@@ -215,53 +224,57 @@ export function MuseGoalsPanel({
         </Pressable>
       </View>
 
-      <View style={styles.createRow}>
-        <TextInput
-          testID="muse-goal-create-input"
-          value={draftPrompt}
-          onChangeText={setDraftPrompt}
-          placeholder={t('输入想长期推进的目标，例如：每周练 3 次英语口语')}
-          placeholderTextColor={INK.meta}
-          style={styles.createInput}
-          returnKeyType="done"
-          onSubmitEditing={() => void handleCreateGoal()}
-        />
-        <Pressable
-          testID="muse-goal-create-submit"
-          disabled={!draftPrompt.trim() || creating}
-          onPress={() => void handleCreateGoal()}
-          style={({ pressed }) => [
-            styles.createBtn,
-            (!draftPrompt.trim() || creating) && { opacity: 0.45 },
-            pressed && styles.pressed,
-          ]}
-        >
-          {creating ? (
-            <ActivityIndicator size="small" color={INK.onPaper} />
-          ) : (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <PlusIcon size={12} color={INK.onPaper} />
-              <Text style={styles.createBtnText}>{t('新建')}</Text>
-            </View>
-          )}
-        </Pressable>
-      </View>
-
-      <View style={styles.filterRow}>
-        {filters.map(item => {
-          const active = filter === item.id;
-          return (
+      {!unsupported ? (
+        <>
+          <View style={styles.createRow}>
+            <TextInput
+              testID="muse-goal-create-input"
+              value={draftPrompt}
+              onChangeText={setDraftPrompt}
+              placeholder={t('输入想长期推进的目标，例如：每周练 3 次英语口语')}
+              placeholderTextColor={INK.meta}
+              style={styles.createInput}
+              returnKeyType="done"
+              onSubmitEditing={() => void handleCreateGoal()}
+            />
             <Pressable
-              key={item.id}
-              testID={`muse-goal-filter-${item.id}`}
-              onPress={() => setFilter(item.id)}
-              style={[styles.filterPill, active && styles.filterPillActive]}
+              testID="muse-goal-create-submit"
+              disabled={!draftPrompt.trim() || creating}
+              onPress={() => void handleCreateGoal()}
+              style={({ pressed }) => [
+                styles.createBtn,
+                (!draftPrompt.trim() || creating) && { opacity: 0.45 },
+                pressed && styles.pressed,
+              ]}
             >
-              <Text style={[styles.filterText, active && styles.filterTextActive]}>{item.label}</Text>
+              {creating ? (
+                <ActivityIndicator size="small" color={INK.onPaper} />
+              ) : (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <PlusIcon size={12} color={INK.onPaper} />
+                  <Text style={styles.createBtnText}>{t('新建')}</Text>
+                </View>
+              )}
             </Pressable>
-          );
-        })}
-      </View>
+          </View>
+
+          <View style={styles.filterRow}>
+            {filters.map(item => {
+              const active = filter === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  testID={`muse-goal-filter-${item.id}`}
+                  onPress={() => setFilter(item.id)}
+                  style={[styles.filterPill, active && styles.filterPillActive]}
+                >
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>{item.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </>
+      ) : null}
 
       {error ? (
         <View style={styles.errorBanner}>
@@ -276,6 +289,17 @@ export function MuseGoalsPanel({
         <View style={styles.emptyCard}>
           <ActivityIndicator size="small" color={C.text} />
           <Text style={styles.mutedText}>{t('正在读取 Muse 目标…')}</Text>
+        </View>
+      ) : unsupported ? (
+        <View style={styles.emptyCard}>
+          <ClockIcon size={20} color={INK.quiet} />
+          <Text style={styles.mutedText}>{t('当前 Muse 服务端暂未开放目标管理接口，可直接在对话中让 Muse 协助制定和追踪长期目标。')}</Text>
+          <Pressable
+            onPress={() => onSendPrompt(t('请帮我规划一个近期长期目标并定期跟进进度。'))}
+            style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.retryText}>{t('在对话中规划目标')}</Text>
+          </Pressable>
         </View>
       ) : visibleGoals.length === 0 ? (
         <View style={styles.emptyCard}>

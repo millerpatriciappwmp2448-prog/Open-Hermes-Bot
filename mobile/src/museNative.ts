@@ -1284,6 +1284,8 @@ export type MuseOverviewSnapshot = {
   connectors?: MuseConnectorItem[];
   sharedAgents?: MuseSharedAgentSummary[];
   podcasts?: MusePodcastEpisode[];
+  emailMailbox?: { address?: string; unreadCount?: number } | null;
+  recoveryStorage?: { status?: string; detail?: string } | null;
 };
 
 const WORKSPACE_IMAGE_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp)$/i;
@@ -1697,14 +1699,23 @@ export function parseMuseIdeas(raw: unknown): MuseIdeaCard[] {
   });
 }
 
-/** Parse Muse `/feed` payload into timeline entries. */
+/** Parse Muse `/feed` / podcast / peer / email activity payload into timeline entries. */
 export function parseMuseFeed(raw: unknown): MuseFeedItem[] {
-  return unwrapMuseCollection(raw, ['feed', 'entries', 'items', 'editions', 'units', 'results']).map((row, idx) => ({
-    id: String(row.id || row.edition_id || row.unit_id || idx),
-    title: String(row.title || row.headline || row.name || t('Muse 动态')).trim(),
-    ...(row.summary || row.subtitle || row.preview || row.body ? { summary: String(row.summary || row.subtitle || row.preview || row.body).trim() } : {}),
-    ...(museEpochMs(row.created_at_ms ?? row.published_at_ms ?? row.created_at ?? row.updated_at) ? { createdAtMs: museEpochMs(row.created_at_ms ?? row.published_at_ms ?? row.created_at ?? row.updated_at) } : {}),
-  }));
+  return unwrapMuseCollection(raw, ['feed', 'entries', 'items', 'editions', 'units', 'episodes', 'threads', 'activity', 'results']).map((row, idx) => {
+    const title = String(
+      row.title || row.subject || row.headline || row.episode_title || row.name || row.actor_name || t('Muse 动态'),
+    ).trim();
+    const rawSummary = row.summary || row.snippet || row.subtitle || row.preview || row.description || row.body || row.action || '';
+    const sender = typeof row.from === 'string' && row.from.trim() ? `${row.from.trim()} · ` : '';
+    const summary = String(rawSummary).trim() ? `${sender}${String(rawSummary).trim()}` : (sender ? sender.replace(/\s*·\s*$/, '') : undefined);
+    const createdAtMs = museEpochMs(row.created_at_ms ?? row.published_at_ms ?? row.timestamp_ms ?? row.created_at ?? row.updated_at);
+    return {
+      id: String(row.id || row.edition_id || row.unit_id || row.episode_id || row.thread_id || `${title}-${idx}`),
+      title,
+      ...(summary ? { summary } : {}),
+      ...(createdAtMs ? { createdAtMs } : {}),
+    };
+  });
 }
 
 /** Parse Muse `/permissions/inventory` payload into permission & approval entries. */
@@ -1947,6 +1958,7 @@ export async function listMuseIdeas(
   const raw = await queryMuseFirstOk(
     accountId,
     [
+      { path: '/api/idea-cards', method: 'GET', body: null },
       { path: '/api/idea-cards/list', method: 'GET', body: null },
       { path: '/api/idea-cards/list', method: 'POST', body: '{}' },
       { path: '/idea-cards/list', method: 'GET', body: null },
@@ -1962,16 +1974,38 @@ export async function listMuseFeed(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<MuseFeedItem[]> {
-  const raw = await queryMuseFirstOk(
-    accountId,
-    [
-      { path: '/feed', method: 'GET', body: null },
-      { path: '/feed/list', method: 'POST', body: '{}' },
-      { path: '/api/feed', method: 'GET', body: null },
-    ],
-    gatewayRequest,
-  );
-  return raw ? parseMuseFeed(raw) : [];
+  const sources = await Promise.allSettled([
+    queryMuseFirstOk(
+      accountId,
+      [
+        { path: '/feed', method: 'GET', body: null },
+        { path: '/feed/list', method: 'POST', body: '{}' },
+        { path: '/api/feed', method: 'GET', body: null },
+      ],
+      gatewayRequest,
+    ),
+    queryMuseFirstOk(
+      accountId,
+      [
+        { path: '/api/podcasts/feed', method: 'GET', body: null },
+        { path: '/api/podcasts/episodes', method: 'GET', body: null },
+      ],
+      gatewayRequest,
+    ),
+    queryMuseFirstOk(accountId, [{ path: '/api/peers/activity', method: 'GET', body: null }], gatewayRequest),
+    queryMuseFirstOk(accountId, [{ path: '/api/email/threads', method: 'GET', body: null }], gatewayRequest),
+  ]);
+  const merged: MuseFeedItem[] = [];
+  const seenIds = new Set<string>();
+  for (const res of sources) {
+    if (res.status !== 'fulfilled' || !res.value) continue;
+    for (const item of parseMuseFeed(res.value)) {
+      if (!item.id || seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 }
 
 export async function listMusePermissionsAndConnectors(
@@ -2090,15 +2124,17 @@ export async function fetchMuseWorkspaceOverview(
   const gwReq = deps?.gatewayRequest ?? museNative.gatewayRequest;
   const quotaFn = deps?.quotaAction ?? museNative.quotaAction;
 
-  const [sessionRes, quotaRes, identityRes, skillsRaw, feedRaw, spacesRaw, sharedRes, podcastsRes] = await Promise.allSettled([
+  const [sessionRes, quotaRes, identityRes, skillsRaw, feedList, spacesRaw, sharedRes, podcastsRes, mailboxRaw, recoveryRaw] = await Promise.allSettled([
     req(accountId, '/api/session?vm_state=live', 'GET', null),
     quotaFn(accountId),
     fetchMuseIdentity(accountId, gwReq),
     queryMuseFirstOk(accountId, [{ path: '/skills', method: 'GET', body: null }, { path: '/skills/list', method: 'POST', body: '{}' }], gwReq),
-    queryMuseFirstOk(accountId, [{ path: '/feed', method: 'GET', body: null }, { path: '/feed/list', method: 'POST', body: '{}' }], gwReq),
-    queryMuseFirstOk(accountId, [{ path: '/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
+    listMuseFeed(accountId, gwReq),
+    queryMuseFirstOk(accountId, [{ path: '/api/peer-spaces', method: 'GET', body: null }, { path: '/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
     listMuseSharedAgents(accountId, gwReq),
     listMusePodcasts(accountId, gwReq),
+    queryMuseFirstOk(accountId, [{ path: '/api/email/mailbox', method: 'GET', body: null }], gwReq),
+    queryMuseFirstOk(accountId, [{ path: '/api/recovery/storage/status', method: 'GET', body: null }], gwReq),
   ]);
 
   let vmId: string | undefined;
@@ -2140,12 +2176,12 @@ export async function fetchMuseWorkspaceOverview(
       }).filter(item => item.name)
     : [];
 
-  const feed: MuseFeedItem[] = feedRaw.status === 'fulfilled' && feedRaw.value
-    ? parseMuseFeed(feedRaw.value)
+  const feed: MuseFeedItem[] = feedList.status === 'fulfilled' && Array.isArray(feedList.value)
+    ? feedList.value
     : [];
 
   const spaces: MuseSpaceSummary[] = spacesRaw.status === 'fulfilled' && spacesRaw.value
-    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'items', 'results']).map((row, idx) => ({
+    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => ({
         id: String(row.id || row.space_id || row.slug || idx),
         name: String(row.name || row.title || row.slug || 'Space').trim(),
         ...(row.slug ? { slug: String(row.slug).trim() } : {}),
@@ -2154,8 +2190,32 @@ export async function fetchMuseWorkspaceOverview(
 
   const sharedAgents = sharedRes.status === 'fulfilled' ? sharedRes.value : [];
   const podcasts = podcastsRes.status === 'fulfilled' ? podcastsRes.value : [];
+  const mailboxObj = mailboxRaw.status === 'fulfilled' && mailboxRaw.value && typeof mailboxRaw.value === 'object'
+    ? ((mailboxRaw.value as any).mailbox || mailboxRaw.value) as Record<string, any>
+    : null;
+  const emailMailbox = mailboxObj && (mailboxObj.address || mailboxObj.email || typeof mailboxObj.unread_count === 'number')
+    ? {
+        ...(mailboxObj.address || mailboxObj.email ? { address: String(mailboxObj.address || mailboxObj.email).trim() } : {}),
+        ...(typeof (mailboxObj.unread_count ?? mailboxObj.unreadCount) === 'number'
+          ? { unreadCount: Number(mailboxObj.unread_count ?? mailboxObj.unreadCount) }
+          : {}),
+      }
+    : null;
+  const recoveryObj = recoveryRaw.status === 'fulfilled' && recoveryRaw.value && typeof recoveryRaw.value === 'object'
+    ? ((recoveryRaw.value as any).status && typeof (recoveryRaw.value as any).status === 'object'
+        ? (recoveryRaw.value as any).status
+        : recoveryRaw.value) as Record<string, any>
+    : null;
+  const recoveryStorage = recoveryObj && (recoveryObj.state || recoveryObj.status || recoveryObj.provider || recoveryObj.configured !== undefined)
+    ? {
+        status: String(recoveryObj.state || recoveryObj.status || (recoveryObj.configured ? 'configured' : 'unconfigured')).trim(),
+        ...(recoveryObj.provider || recoveryObj.bucket
+          ? { detail: [recoveryObj.provider, recoveryObj.bucket].filter(Boolean).join(' · ') }
+          : {}),
+      }
+    : null;
 
-  return { vmId, vmType, vmState, status, endpointHost, quota, identity, skills, feed, spaces, sharedAgents, podcasts };
+  return { vmId, vmType, vmState, status, endpointHost, quota, identity, skills, feed, spaces, sharedAgents, podcasts, emailMailbox, recoveryStorage };
 }
 
 export type MuseVoiceOption = {
@@ -4545,7 +4605,7 @@ export async function archiveMuseAccountSession(
   }
 }
 
-/** Ping Muse VM gateway health via /connection/ping (fallback /api/ping). */
+/** Ping Muse VM gateway health via /connection/ping (fallback /api/ping, /identity, /chat/unread-count). */
 export async function pingMuseConnection(
   accountId: string,
   presence: 'visible' | 'background' = 'visible',
@@ -4559,6 +4619,8 @@ export async function pingMuseConnection(
       [
         { path: '/connection/ping', method: 'POST', body: JSON.stringify({ presence }) },
         { path: '/api/ping', method: 'POST', body: JSON.stringify({ presence }) },
+        { path: '/identity', method: 'GET', body: null },
+        { path: '/chat/unread-count', method: 'GET', body: null },
       ],
       gatewayRequest,
     );
@@ -4812,7 +4874,7 @@ export async function setMuseVoicePipelineProfile(
   }
 }
 
-/** Rename a Muse Space (/spaces/rename). */
+/** Rename a Muse Space (/api/spaces/rename fallback /spaces/rename). */
 export async function renameMuseSpace(
   accountId: string,
   spaceId: string,
@@ -4826,8 +4888,8 @@ export async function renameMuseSpace(
   const res = await museRequestWithFallback(
     accountId,
     [
-      { path: '/spaces/rename', method: 'POST', body },
       { path: '/api/spaces/rename', method: 'POST', body },
+      { path: '/spaces/rename', method: 'POST', body },
     ],
     gatewayRequest,
   );

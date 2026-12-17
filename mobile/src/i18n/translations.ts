@@ -2449,5 +2449,13 @@ export const english: Readonly<Record<string, string>> = {
   "清空群聊天记录？": "Clear group chat messages?",
   "将清空该群内的聊天记录并重置主页消息预览，各成员独立会话和群共享记忆仍会保留。": "This clears the group's chat messages and resets its home preview. Member chats and shared group memory will stay intact.",
   "无法下载或预览图片产物，请检查网络或刷新后重试。": "Failed to download or preview image artifact. Check your network or refresh and try again.",
-  "无法下载视频产物，请检查网络后重试。": "Failed to download video artifact. Check your network and try again."
+  "无法下载视频产物，请检查网络后重试。": "Failed to download video artifact. Check your network and try again.",
+  "当前 Muse 服务端暂未开放目标管理接口，可直接在对话中让 Muse 协助制定和追踪长期目标。": "This Muse server does not expose a goals endpoint yet. You can ask Muse directly in chat to plan and track long-term goals.",
+  "在对话中规划目标": "Plan goal in chat",
+  "请帮我规划一个近期长期目标并定期跟进进度。": "Please help me plan a long-term goal and check in on its progress regularly.",
+  "当前 Muse 服务端暂未开放定时任务管理接口，可直接在对话中让 Muse 安排周期提醒或任务。": "This Muse server does not expose scheduled tasks yet. Ask Muse directly in chat to set up recurring reminders or jobs.",
+  "请帮我设置一个每天上午 9 点的工作提醒任务。": "Please set up a daily 9:00 AM work reminder task for me.",
+  "在对话中安排任务": "Schedule in chat",
+  "Muse 邮箱": "Muse Mailbox",
+  "恢复存储": "Recovery Storage"
 };

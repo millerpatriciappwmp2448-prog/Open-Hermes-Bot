@@ -1009,3 +1009,68 @@ test('Workspace artifact preview unwraps paths, decodes base64/plain text, and f
   assert.match(swiftOps, /working\.hasPrefix\("\/api\/"\)/);
 });
 
+test('HatchApp parity: real feed/ideas/ping routes, graceful 404 gating, and iOS 17 cloud browser zoom + CJK paste', async () => {
+  const museNativeMod = require('../src/museNative.ts');
+
+  const ideaCalls = [];
+  const ideas = await museNativeMod.listMuseIdeas('acc-1', async (_acc, reqPath) => {
+    ideaCalls.push(reqPath);
+    if (reqPath === '/api/idea-cards') {
+      return { status: 200, body: JSON.stringify({ items: [{ id: 'idea-1', title: '旅行计划' }] }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(ideaCalls[0], '/api/idea-cards');
+  assert.equal(ideas.length, 1);
+
+  const feedItems = await museNativeMod.listMuseFeed('acc-1', async (_acc, reqPath) => {
+    if (reqPath === '/api/podcasts/feed') {
+      return { status: 200, body: JSON.stringify({ items: [{ id: 'pod-1', title: '晨间播客' }] }) };
+    }
+    if (reqPath === '/api/peers/activity') {
+      return { status: 200, body: JSON.stringify({ activity: [{ id: 'peer-1', actor_name: 'Muse', action: 'Updated doc' }] }) };
+    }
+    if (reqPath === '/api/email/threads') {
+      return { status: 200, body: JSON.stringify({ threads: [{ id: 'mail-1', subject: 'Weekly Summary', from: 'muse@muse.ai' }] }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(feedItems.length, 3);
+  assert.ok(feedItems.some(f => f.id === 'pod-1') && feedItems.some(f => f.id === 'mail-1'));
+
+  assert.equal(
+    await museNativeMod.pingMuseConnection('acc-1', 'visible', async (_acc, reqPath) => ({
+      status: reqPath === '/identity' ? 200 : 404,
+      body: '{}',
+    })),
+    true,
+  );
+
+  const swiftOps = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'),
+    'utf8',
+  );
+  assert.match(swiftOps, /clean\.hasPrefix\("\/api\/approvals"\)/);
+  assert.match(swiftOps, /clean\.hasPrefix\("\/v1\/ssh\/"\)/);
+  assert.match(swiftOps, /return "ssh_access"/);
+
+  const vncSwift = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseCloudBrowserView.swift'),
+    'utf8',
+  );
+  assert.equal(/\btry!/.test(vncSwift), false, 'MuseCloudBrowserView.swift must not contain try!');
+  assert.match(vncSwift, /UIPinchGestureRecognizer/);
+  assert.match(vncSwift, /handleTwoFingerTap/);
+  assert.match(vncSwift, /zoomOffset/);
+
+  const cvSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
+  assert.match(cvSrc, /pasteMuseBrowserClipboard/);
+  assert.match(cvSrc, /testID="muse-browser-paste-btn"/);
+
+  const goalsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseGoalsPanel.tsx'), 'utf8');
+  assert.match(goalsSrc, /unsupported/);
+  const wsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
+  assert.match(wsSrc, /tasksUnsupported/);
+  assert.match(wsSrc, /memoryUnsupported/);
+});
+

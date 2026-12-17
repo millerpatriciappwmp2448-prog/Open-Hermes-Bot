@@ -17,6 +17,7 @@ import { t, useTranslation } from '../i18n';
 import {
   decideMuseApproval,
   notifyMuseCredentialCaptureCompleted,
+  setMuseWidgetState,
   submitMuseApiKeyAuth,
   submitMuseCredentialCapture,
   type MuseInteractivePrompt,
@@ -126,6 +127,15 @@ export function MusePromptModal({
           ...(credentialId ? { credentialId } : {}),
         }, gatewayRequest);
       }
+      if (prompt.widgetId) {
+        await setMuseWidgetState(
+          prompt.accountId,
+          prompt.widgetId,
+          { version: 1, data: { credential_capture_completed: true, completed: true } },
+          0,
+          gatewayRequest,
+        ).catch(() => undefined);
+      }
       if (typeof Haptics.notificationAsync === 'function' && Haptics.NotificationFeedbackType?.Success) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       } else {
@@ -193,6 +203,15 @@ export function MusePromptModal({
         connectorSpec: prompt.connectorSpec,
         dynamicCredentialSpec: prompt.dynamicCredentialSpec,
       }, gatewayRequest);
+      if (prompt.widgetId) {
+        await setMuseWidgetState(
+          prompt.accountId,
+          prompt.widgetId,
+          { version: 1, data: { completed: true } },
+          0,
+          gatewayRequest,
+        ).catch(() => undefined);
+      }
       if (typeof Haptics.notificationAsync === 'function' && Haptics.NotificationFeedbackType?.Success) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       } else {
