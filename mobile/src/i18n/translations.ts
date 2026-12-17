@@ -2444,5 +2444,8 @@ export const english: Readonly<Record<string, string>> = {
   "浏览器操作记录": "Browser Activity",
   "节点卡片": "Node Card",
   "提示卡片": "Card Summary",
-  "全屏": "Fullscreen"
+  "全屏": "Fullscreen",
+  "清空聊天记录": "Clear chat messages",
+  "清空群聊天记录？": "Clear group chat messages?",
+  "将清空该群内的聊天记录并重置主页消息预览，各成员独立会话和群共享记忆仍会保留。": "This clears the group's chat messages and resets its home preview. Member chats and shared group memory will stay intact."
 };

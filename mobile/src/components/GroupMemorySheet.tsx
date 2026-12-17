@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -28,11 +28,13 @@ export function GroupMemorySheet({
   onClose,
   groupKey,
   groupName,
+  onGoalCleared,
 }: {
   visible: boolean;
   onClose: () => void;
   groupKey: string;
   groupName: string;
+  onGoalCleared?: (clearedGoal: string) => void;
 }) {
   useTranslation();
   const { styles, C, INK } = useStyles();
@@ -41,6 +43,7 @@ export function GroupMemorySheet({
   const bodyMaxHeight = Math.min(540, Math.max(280, Math.round(winHeight * 0.56)));
 
   const [draft, setDraft] = useState<GroupSharedMemory>(EMPTY_GROUP_SHARED_MEMORY);
+  const initialGoalRef = useRef('');
   const [decisionInput, setDecisionInput] = useState('');
   const [taskInput, setTaskInput] = useState('');
   const [savedFlag, setSavedFlag] = useState(false);
@@ -52,10 +55,13 @@ export function GroupMemorySheet({
     setDecisionInput('');
     setTaskInput('');
     void readGroupSharedMemory(groupKey).then(mem => {
-      if (active) setDraft(mem);
+      if (!active) return;
+      initialGoalRef.current = mem.goal || '';
+      setDraft(mem);
     });
     const unsub = subscribeGroupSharedMemory(groupKey, next => {
-      if (active) setDraft(next);
+      if (!active) return;
+      setDraft(next);
     });
     return () => {
       active = false;
@@ -93,13 +99,19 @@ export function GroupMemorySheet({
 
   const handleSave = async () => {
     void Haptics.selectionAsync?.().catch(() => undefined);
+    const prevGoal = initialGoalRef.current.trim();
     const saved = await writeGroupSharedMemory(groupKey, draft);
     setDraft(saved);
+    initialGoalRef.current = saved.goal || '';
+    if (prevGoal && !saved.goal.trim()) {
+      onGoalCleared?.(prevGoal);
+    }
     setSavedFlag(true);
     setTimeout(() => setSavedFlag(false), 1800);
   };
 
   const handleClear = () => {
+    const prevGoal = draft.goal.trim() || initialGoalRef.current.trim();
     Alert.alert(
       t('清空群共享记忆'),
       t('确定要清空该群的目标、结论与分工记忆吗？群内聊天消息不会被删除。'),
@@ -110,7 +122,9 @@ export function GroupMemorySheet({
           style: 'destructive',
           onPress: () => {
             void clearGroupSharedMemory(groupKey).then(() => {
+              initialGoalRef.current = '';
               setDraft({ ...EMPTY_GROUP_SHARED_MEMORY });
+              if (prevGoal) onGoalCleared?.(prevGoal);
             });
           },
         },

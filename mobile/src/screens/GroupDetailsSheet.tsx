@@ -32,7 +32,7 @@ export function GroupDetailsSheet({
 }) {
   const { styles, C, scheme } = useStyles();
   useTranslation();
-  const { bots, threadById, botById, updateGroup, leaveGroup, reloadNativeBindings } = useStore();
+  const { bots, threadById, botById, updateGroup, leaveGroup, clearGroupMessages, reloadNativeBindings } = useStore();
   const afterClose = useRef<'model' | 'leave' | null>(null);
   const changing = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -44,7 +44,7 @@ export function GroupDetailsSheet({
   const [selected, setSelected] = useState<string[]>([]);
   const [nativeAgents, setNativeAgents] = useState<NativeBinding[]>([]);
   const [pending, setPending] = useState<
-    { kind: 'leave' } | { kind: 'remove'; id: string; name: string } | null
+    { kind: 'leave' } | { kind: 'remove'; id: string; name: string } | { kind: 'clear' } | null
   >(null);
   const thread = threadById(threadId);
   // Read once: the callbacks below run later, when the narrowing is gone.
@@ -98,6 +98,9 @@ export function GroupDetailsSheet({
       if (pending.kind === 'leave') {
         await leaveGroup(threadId);
         afterClose.current = 'leave'; onClose();
+      } else if (pending.kind === 'clear') {
+        await clearGroupMessages?.(threadId);
+        setPending(null);
       } else {
         const id = await updateGroup(threadId, {
           members: (thread?.members || []).filter(id => id !== pending.id),
@@ -142,14 +145,20 @@ export function GroupDetailsSheet({
           {pending ? (
             <ConfirmBlock
               title={
-                pending.kind === 'leave' ? t("退出此群组？") : t("移除 {0}？", {"0": pending.name})
+                pending.kind === 'leave'
+                  ? t("退出此群组？")
+                  : pending.kind === 'clear'
+                    ? t("清空群聊天记录？")
+                    : t("移除 {0}？", {"0": pending.name})
               }
               message={
                 pending.kind === 'leave'
                   ? t("群组会话将被移除，每个智能体的独立会话仍会保留。")
-                  : t("该智能体将退出群组，其独立会话和记忆仍会保留。")
+                  : pending.kind === 'clear'
+                    ? t("将清空该群内的聊天记录并重置主页消息预览，各成员独立会话和群共享记忆仍会保留。")
+                    : t("该智能体将退出群组，其独立会话和记忆仍会保留。")
               }
-              confirmLabel={pending.kind === 'leave' ? t("退出") : t("移除")}
+              confirmLabel={pending.kind === 'leave' ? t("退出") : pending.kind === 'clear' ? t("清空") : t("移除")}
               busy={busy}
               error={error}
               onCancel={() => { if (!changing.current) { setPending(null); setError(''); } }}
@@ -266,6 +275,20 @@ export function GroupDetailsSheet({
                 </View>
                 <Text style={styles.value}>{members.length + (thread?.nativeMembers?.length || 0)} {t("个独立会话")}</Text>
               </View>
+              {clearGroupMessages ? (
+                <Pressable
+                  testID="group-clear-messages-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel={t('清空聊天记录')}
+                  style={[styles.row, styles.line]}
+                  onPress={() => setPending({ kind: 'clear' })}
+                >
+                  <View style={styles.copy}>
+                    <Text style={[styles.rowName, { color: C.red }]}>{t("清空聊天记录")}</Text>
+                  </View>
+                  <ChevronIcon />
+                </Pressable>
+              ) : null}
             </View>
 
             <Pressable style={styles.danger} onPress={() => setPending({ kind: 'leave' })}>

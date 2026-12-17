@@ -306,10 +306,61 @@ export function uniqueId(base: string, taken: string[]): string {
   return `${base}-${index}`;
 }
 
+export function clipPreviewText(text: string): string {
+  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
 export function previewOf(rows: Message[], fallback: string): string {
   const last = [...rows].reverse().find(message => message.text.trim());
   if (!last) return fallback;
-  return last.text.replace(/\s+/g, ' ').trim().slice(0, 90);
+  return clipPreviewText(last.text);
+}
+
+export function latestActivityFromMessages(rows: Message[]): { lastActivityAt?: number; time: string } {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const epoch = normalizeEpochSec(rows[i]?.createdAt);
+    if (epoch) return { lastActivityAt: epoch, time: relativeTime(epoch) };
+  }
+  return { lastActivityAt: undefined, time: '' };
+}
+
+export function reconcileThreadAfterMessageRemoval(
+  thread: Thread,
+  remaining: Message[],
+  fallbackPreview: string,
+): Thread {
+  const preview = previewOf(remaining, fallbackPreview);
+  if (remaining.length === 0) {
+    return {
+      ...thread,
+      preview,
+      lastActivityAt: undefined,
+      time: '',
+      unread: false,
+      unreadCount: 0,
+    };
+  }
+  const latest = latestActivityFromMessages(remaining);
+  return {
+    ...thread,
+    preview,
+    ...(latest.lastActivityAt ? { lastActivityAt: latest.lastActivityAt, time: latest.time } : {}),
+  };
+}
+
+export function reconcileGroupThreadPreview(thread: Thread, rows: Message[]): Thread {
+  if (thread.kind !== 'group') return thread;
+  const emptyLabel = t('暂无会话');
+  if (rows.length === 0) {
+    const initialLocal = t('已创建原生账号群组。');
+    if (thread.preview === initialLocal || thread.preview === emptyLabel) return thread;
+    return { ...thread, preview: emptyLabel, lastActivityAt: undefined, time: '' };
+  }
+  if (thread.preview === emptyLabel) return thread;
+  const cur = clipPreviewText(thread.preview);
+  const stillPresent = cur && rows.some(row => clipPreviewText(row.text) === cur);
+  if (stillPresent) return thread;
+  return { ...thread, preview: previewOf(rows, emptyLabel) };
 }
 
 export function groupThread(group: BridgeGroup, rows: Message[], existingPinned = false): Thread {

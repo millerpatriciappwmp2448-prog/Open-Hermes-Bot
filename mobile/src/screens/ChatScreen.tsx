@@ -135,6 +135,7 @@ export function ChatScreen({ route, navigation }: Props) {
     loadNativeHistory,
     refreshThreadMessages,
     refresh,
+    clearGroupGoalPreview,
     connection,
     setViewingThread,
     musePromptsForAccount,
@@ -2689,6 +2690,7 @@ export function ChatScreen({ route, navigation }: Props) {
           onClose={() => setMemorySheetOpen(false)}
           groupKey={groupMemoryKey || thread.id}
           groupName={thread.name}
+          onGoalCleared={clearedGoal => clearGroupGoalPreview?.(thread.id, clearedGoal)}
         />
       ) : null}
       <MessageSheet

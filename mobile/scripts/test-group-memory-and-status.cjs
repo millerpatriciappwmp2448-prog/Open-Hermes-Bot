@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const React = require('react');
 const { act, create } = require('react-test-renderer');
-require('./helpers/native-screen-harness.cjs');
+const harness = require('./helpers/native-screen-harness.cjs');
 
 const {
   EMPTY_GROUP_SHARED_MEMORY,
@@ -21,6 +21,11 @@ const {
   runNativeGroupRound,
 } = require('../src/nativeGroup.ts');
 const { GroupMemorySheet } = require('../src/components/GroupMemorySheet.tsx');
+const {
+  reconcileGroupThreadPreview,
+  reconcileThreadAfterMessageRemoval,
+} = require('../src/store/helpers.ts');
+const { GroupDetailsSheet } = require('../src/screens/GroupDetailsSheet.tsx');
 const { t } = require('../src/i18n/index.ts');
 
 test('mergeReplyIntoGroupMemory extracts goal, decisions, tasks, deduplicates, and enforces cap', () => {
@@ -236,5 +241,113 @@ test('GroupMemorySheet loads, edits, adds decisions/tasks, and persists HIVE mem
     assert.equal(saved.openTasks[0].text, '验证状态胶囊点击弹窗');
   } finally {
     if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('Group preview reconciliation clears stale goal/message previews and GroupMemorySheet notifies onGoalCleared', async () => {
+  const emptyGroup = {
+    id: 'g-stale',
+    kind: 'group',
+    botId: 'b1',
+    name: '协作群',
+    preview: '总结最近的工作进展',
+    time: '刚刚',
+    lastActivityAt: 1700000000,
+    threadModel: '',
+    localGroup: true,
+  };
+  const reconciledEmpty = reconcileGroupThreadPreview(emptyGroup, []);
+  assert.equal(reconciledEmpty.preview, t('暂无会话'));
+  assert.equal(reconciledEmpty.lastActivityAt, undefined);
+  assert.equal(reconciledEmpty.time, '');
+
+  const freshCreated = { ...emptyGroup, preview: t('已创建原生账号群组。') };
+  assert.equal(reconcileGroupThreadPreview(freshCreated, []).preview, t('已创建原生账号群组。'));
+
+  const deletedTrailing = reconcileGroupThreadPreview(
+    { ...emptyGroup, preview: '总结最近的工作进展' },
+    [{ id: 'm1', from: 'b1', text: '上一条有效消息', createdAt: 1700000100000 }],
+  );
+  assert.equal(deletedTrailing.preview, '上一条有效消息');
+
+  const afterRemoveAll = reconcileThreadAfterMessageRemoval(emptyGroup, [], t('暂无会话'));
+  assert.equal(afterRemoveAll.preview, t('暂无会话'));
+  assert.equal(afterRemoveAll.lastActivityAt, undefined);
+
+  const key = 'g-clear-goal-callback';
+  await clearGroupSharedMemory(key);
+  await writeGroupSharedMemory(key, {
+    enabled: true,
+    goal: '总结最近的工作进展',
+    decisions: [],
+    openTasks: [],
+    notes: '',
+    updatedAt: 20,
+  });
+
+  const clearedGoals = [];
+  let tree;
+  await act(async () => {
+    tree = create(React.createElement(GroupMemorySheet, {
+      visible: true,
+      onClose: () => {},
+      groupKey: key,
+      groupName: '协作群',
+      onGoalCleared: goal => clearedGoals.push(goal),
+    }));
+  });
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  });
+
+  try {
+    const goalInput = tree.root.findByProps({ testID: 'group-memory-goal-input' });
+    await act(async () => {
+      goalInput.props.onChangeText('');
+    });
+    await act(async () => {
+      await tree.root.findByProps({ testID: 'group-memory-save-btn' }).props.onPress();
+    });
+    assert.deepEqual(clearedGoals, ['总结最近的工作进展']);
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+  }
+
+  // GroupDetailsSheet exposes clear-messages button when store provides clearGroupMessages
+  const clearedGroupIds = [];
+  harness.setStore({
+    bots: [],
+    threads: [{ id: 'g-1', kind: 'group', botId: 'b1', name: '协作群', preview: '总结最近的工作进展', time: '', threadModel: '', localGroup: true, nativeMembers: [] }],
+    threadById: id => (id === 'g-1' ? { id: 'g-1', kind: 'group', botId: 'b1', name: '协作群', preview: '总结最近的工作进展', time: '', threadModel: '', localGroup: true, nativeMembers: [] } : undefined),
+    botById: () => undefined,
+    updateGroup: async id => id,
+    leaveGroup: async () => {},
+    clearGroupMessages: async id => { clearedGroupIds.push(id); },
+    reloadNativeBindings: async () => {},
+  });
+  let detailsTree;
+  await act(async () => {
+    detailsTree = create(React.createElement(GroupDetailsSheet, {
+      visible: true,
+      onClose: () => {},
+      threadId: 'g-1',
+      onLeave: () => {},
+      onModel: () => {},
+    }));
+  });
+  try {
+    const clearBtn = detailsTree.root.findByProps({ testID: 'group-clear-messages-btn' });
+    assert.ok(clearBtn, 'group-clear-messages-btn should be rendered');
+    await act(async () => {
+      clearBtn.props.onPress();
+    });
+    const confirmBtn = detailsTree.root.findAll(el => el.props?.label === t('清空') && typeof el.props?.onPress === 'function')[0];
+    assert.ok(confirmBtn, 'confirm clear button should appear');
+    await act(async () => {
+      confirmBtn.props.onPress();
+    });
+    assert.deepEqual(clearedGroupIds, ['g-1']);
+  } finally {
+    if (detailsTree) await act(async () => detailsTree.unmount());
   }
 });

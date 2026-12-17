@@ -59,19 +59,24 @@ export { relativeTime };
 import { clearHermesHostSnapshot, KEEP_RECENT_MESSAGES_ON_CLEAN, pruneLocalCacheKeepingRecent, readHermesSnapshot, writeHermesSnapshot } from './hermesCache';
 import { loadCueThreadHistory, loadMuseThreadHistory } from './providers';
 import { isPhonePilotInternalReplyText, isPhonePilotSessionId } from './phonePilot';
+import { clearDraft } from './drafts';
 import {
   appendOutgoingMessage,
   canonicalNativeBindings,
+  clipPreviewText,
   createLivenessWatchdog,
   cuePendingKey,
   groupThread,
   hostOf,
   isTransientMuseGatewayError,
+  latestActivityFromMessages,
   MUSE_CHAT_CAPABILITIES,
   museReplyText,
   nativeBindingToBot,
   previewOf,
   readSaved,
+  reconcileGroupThreadPreview,
+  reconcileThreadAfterMessageRemoval,
   relayDeviceIdFor,
   resumeNativePendingOnForeground,
   setWatchdogForegroundState,
@@ -374,7 +379,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const currentIds = new Set(hydrated.map(thread => thread.id));
         const restoredGroups = groups
           .filter(group => !currentIds.has(group.id))
-          .map(group => ({ ...group, pinned: localPinnedRef.current[group.id] ?? group.pinned }));
+          .map(group => ({ ...reconcileGroupThreadPreview(group, snapshot.messages[group.id] || []), pinned: localPinnedRef.current[group.id] ?? group.pinned }));
         const next = [...additions, ...restoredGroups, ...hydrated];
         threadsRef.current = next;
         return next;
@@ -1583,7 +1588,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...extraNativeThreads,
         ...savedLocalGroups
           .filter(thread => !nextThreads.some(row => row.id === thread.id))
-          .map(thread => ({ ...thread, pinned: savedLocalPins[thread.id] ?? thread.pinned })),
+          .map(thread => ({ ...reconcileGroupThreadPreview(thread, nativeSnapshot.messages[thread.id] || []), pinned: savedLocalPins[thread.id] ?? thread.pinned })),
         ...current.filter(thread => sameHost && thread.localGroup && !nextThreads.some(row => row.id === thread.id) && !savedLocalGroups.some(saved => saved.id === thread.id)),
       ];
     });
@@ -3153,6 +3158,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [leaveGroup, invalidateSync, retireThread]);
 
+  const clearGroupMessages = useCallback<NonNullable<Store['clearGroupMessages']>>(async (threadId) => {
+    const thread = threadsRef.current.find(row => row.id === threadId);
+    if (!thread || thread.kind !== 'group') return;
+    clearDraft(threadId);
+    const nextMessages = { ...messagesRef.current, [threadId]: [] };
+    messagesRef.current = nextMessages;
+    setMessages(nextMessages);
+    threadsRef.current = threadsRef.current.map(row => row.id === threadId
+      ? { ...row, preview: t('暂无会话'), lastActivityAt: undefined, time: '', unread: false, unreadCount: 0, typing: false, tool: undefined }
+      : row);
+    setThreads(threadsRef.current);
+  }, []);
+
+  const clearGroupGoalPreview = useCallback<NonNullable<Store['clearGroupGoalPreview']>>((threadId, clearedGoal) => {
+    const target = clipPreviewText(clearedGoal);
+    if (!target) return;
+    const thread = threadsRef.current.find(row => row.id === threadId);
+    if (!thread || thread.kind !== 'group') return;
+    const rows = messagesRef.current[threadId] ?? [];
+    const nonGoalRows = rows.filter(row => clipPreviewText(row.text) !== target);
+    if (clipPreviewText(thread.preview) !== target && nonGoalRows.length === rows.length) return;
+    const latest = latestActivityFromMessages(nonGoalRows);
+    const emptyLabel = t('暂无会话');
+    threadsRef.current = threadsRef.current.map(row => row.id === threadId ? {
+      ...row,
+      preview: previewOf(nonGoalRows, emptyLabel),
+      lastActivityAt: latest.lastActivityAt,
+      time: latest.time,
+    } : row);
+    setThreads(threadsRef.current);
+  }, []);
+
   const clearThread = removeThread;
 
   /* ------------------------------------------------------- the messages */
@@ -4006,10 +4043,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const removeMessage = useCallback<Store['removeMessage']>((threadId, messageId) => {
+    const remaining = (messagesRef.current[threadId] ?? []).filter((message) => message.id !== messageId);
     setMessages((current) => ({
       ...current,
       [threadId]: (current[threadId] ?? []).filter((message) => message.id !== messageId),
     }));
+    const thread = threadsRef.current.find((row) => row.id === threadId);
+    if (!thread) return;
+    const nativeBot = thread.kind === 'bot' ? botsRef.current.find((bot) => bot.id === thread.botId)?.nativeBinding : undefined;
+    const fallback = nativeBot ? nativeBindingPreview(nativeBot) : t('暂无会话');
+    threadsRef.current = threadsRef.current.map((row) =>
+      row.id === threadId ? reconcileThreadAfterMessageRemoval(row, remaining, fallback) : row);
+    setThreads(threadsRef.current);
   }, []);
 
   const value = useMemo<Store>(
@@ -4085,6 +4130,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       markUnread,
       removeThread,
       clearThread,
+      clearGroupMessages,
+      clearGroupGoalPreview,
       send,
       stop,
       react,
@@ -4104,6 +4151,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       botById,
       bots,
       clearThread,
+      clearGroupMessages,
+      clearGroupGoalPreview,
       connect,
       connection,
       devices,

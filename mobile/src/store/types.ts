@@ -202,6 +202,8 @@ export type Store = {
   markUnread: (threadId: string) => void;
   removeThread: (threadId: string) => Promise<void>;
   clearThread: (threadId: string) => Promise<void>;
+  clearGroupMessages?: (threadId: string) => Promise<void>;
+  clearGroupGoalPreview?: (threadId: string, clearedGoal: string) => void;
 
   send: (threadId: string, payload: Outgoing) => void;
   /** Stop the reply being written; the part already received stays. */
