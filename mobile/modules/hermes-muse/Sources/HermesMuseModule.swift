@@ -258,6 +258,7 @@ public final class HermesMuseModule: Module {
       Prop("accountId") { (view, value: String) in view.accountId = value }
       Prop("taskId") { (view, value: String) in view.taskId = value }
       Prop("viewOnly") { (view, value: Bool) in view.viewOnly = value }
+      Prop("interactionMode") { (view, value: String) in view.interactionMode = value }
       Prop("reloadSignal") { (view, value: Int) in view.reloadSignal = value }
       OnViewDidUpdateProps { view in
         if view.streamOpener == nil {
@@ -798,7 +799,11 @@ public final class HermesMuseModule: Module {
            let json = String(data: data, encoding: .utf8) {
           warmupBody = json
         }
-        _ = try? await self.gateway(accountId: cleanId, path: "/chats/warmup", method: "POST", body: warmupBody, requestId: nil, timeoutSeconds: 8)
+        let warmRes = try? await self.gateway(accountId: cleanId, path: "/chats/warmup", method: "POST", body: warmupBody, requestId: nil, timeoutSeconds: 8)
+        let warmStatus = warmRes?["status"] as? Int ?? 0
+        if warmStatus < 200 || warmStatus >= 300 {
+          _ = try? await self.gateway(accountId: cleanId, path: "/api/chats/warmup", method: "POST", body: warmupBody, requestId: nil, timeoutSeconds: 8)
+        }
       }
       let (storeId, storedCookies) = self.resolveOfficialVoiceStoreAndCookies(for: cleanId)
       await MainActor.run {
@@ -828,7 +833,8 @@ public final class HermesMuseModule: Module {
         method: method ?? "GET",
         body: body,
         timeoutSeconds: 20,
-        maxBodyBytes: 15 * 1024 * 1024
+        maxBodyBytes: 15 * 1024 * 1024,
+        service: service
       )
       return [
         "status": res.status,

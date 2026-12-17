@@ -249,14 +249,26 @@ enum MuseMapSnapshotService {
         span: MKCoordinateSpan(latitudeDelta: 0.35, longitudeDelta: 0.35)
       )
     }
-    guard let resp = try? await MKLocalSearch(request: req).start(),
-          let item = resp.mapItems.first else {
-      return nil
+    if let resp = try? await MKLocalSearch(request: req).start(),
+          let item = resp.mapItems.first {
+      let coord = item.placemark.coordinate
+      if MuseGeoMath.isValidCoordinate(coord.latitude, coord.longitude) {
+        let resolvedTitle = item.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (coord, (resolvedTitle?.isEmpty == false ? resolvedTitle! : title), item.placemark.title)
+      }
     }
-    let coord = item.placemark.coordinate
-    guard MuseGeoMath.isValidCoordinate(coord.latitude, coord.longitude) else { return nil }
-    let resolvedTitle = item.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return (coord, (resolvedTitle?.isEmpty == false ? resolvedTitle! : title), item.placemark.title)
+    if let placemarks = try? await CLGeocoder().geocodeAddressString(cleanQuery),
+       let pm = placemarks.first,
+       let loc = pm.location,
+       MuseGeoMath.isValidCoordinate(loc.coordinate.latitude, loc.coordinate.longitude) {
+      let resolvedTitle = pm.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let subtitle = [pm.administrativeArea, pm.locality, pm.thoroughfare, pm.subThoroughfare]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+        .joined()
+      return (loc.coordinate, (resolvedTitle?.isEmpty == false ? resolvedTitle! : title), subtitle.isEmpty ? nil : subtitle)
+    }
+    return nil
   }
 
   static func renderSnapshot(

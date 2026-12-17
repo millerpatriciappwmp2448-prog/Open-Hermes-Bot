@@ -253,6 +253,12 @@ export function MuseDocumentViewerModal({
     };
   }, [NativeWebView, isPptDoc, isPptxFile, localUri, visible]);
 
+  useEffect(() => {
+    if (pptxJsFailed && viewMode === 'visual' && pptxSlides.length > 0) {
+      setViewMode('slides');
+    }
+  }, [pptxJsFailed, pptxSlides.length, viewMode]);
+
   const pptxViewerHtml = useMemo(
     () => (pptxBase64 && !pptxJsFailed ? buildPptxViewerHtml(pptxBase64, title) : ''),
     [pptxBase64, pptxJsFailed, title],
@@ -640,6 +646,7 @@ type ListRowDisplay = {
   sendText?: string;
   path?: string;
   actionLabel?: string;
+  mapTarget?: MuseLiveMapTarget;
 };
 
 function cardBadgeText(cardType: string): string {
@@ -684,14 +691,30 @@ function collectNormalizedRows(cardType: string, data: Record<string, any>): Lis
     })).filter((r: ListRowDisplay) => r.title);
   }
   if (cardType === 'local_map') {
-    return (Array.isArray(data.places) ? data.places : []).map((p: any) => ({
-      title: String(p.name || '').trim(),
-      subtitle: p.subtitle,
-      badge: p.category,
-      imageUrl: p.imageUrl,
-      url: p.url,
-      actionLabel: t('地图'),
-    })).filter((r: ListRowDisplay) => r.title);
+    return (Array.isArray(data.places) ? data.places : []).map((p: any) => {
+      const placeName = String(p.name || '').trim();
+      const subtitle = typeof p.subtitle === 'string' && p.subtitle.trim() ? p.subtitle.trim() : undefined;
+      return {
+        title: placeName,
+        subtitle,
+        badge: p.category,
+        imageUrl: p.imageUrl,
+        url: p.url,
+        actionLabel: t('地图'),
+        ...(placeName
+          ? {
+              mapTarget: {
+                title: placeName,
+                subtitle,
+                query: [placeName, subtitle].filter(Boolean).join(' '),
+                latitude: typeof p.latitude === 'number' ? p.latitude : undefined,
+                longitude: typeof p.longitude === 'number' ? p.longitude : undefined,
+                mapUrl: p.url,
+              },
+            }
+          : {}),
+      };
+    }).filter((r: ListRowDisplay) => r.title);
   }
   if (cardType === 'idea') {
     return (Array.isArray(data.ideas) ? data.ideas : []).map((idea: any) => ({
@@ -934,7 +957,7 @@ export const MuseRichCard = memo(function MuseRichCard({
         </View>
       ) : null}
 
-      {isMapCard && mapSnap?.localUri && NativeImage ? (
+      {isMapCard && liveMapTarget ? (
         <Pressable
           testID={`muse-inline-map-preview-${artifact.id}`}
           accessibilityRole="button"
@@ -944,12 +967,21 @@ export const MuseRichCard = memo(function MuseRichCard({
             if (liveMapTarget && onOpenLiveMap) onOpenLiveMap(liveMapTarget);
             else if (data.mapUrl || artifact.url) onOpenUrl(String(data.mapUrl || artifact.url));
           }}
-          style={({ pressed }) => [styles.inlineMapWrap, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.inlineMapWrap, !(mapSnap?.localUri && NativeImage) && styles.inlineMapPlaceholderWrap, pressed && styles.pressed]}
         >
-          <NativeImage source={{ uri: mapSnap.localUri }} style={styles.inlineMapImage} resizeMode="cover" />
+          {mapSnap?.localUri && NativeImage ? (
+            <NativeImage source={{ uri: mapSnap.localUri }} style={styles.inlineMapImage} resizeMode="cover" />
+          ) : (
+            <View style={styles.inlineMapPlaceholderBody}>
+              <MonitorIcon size={18} color={C.blue} />
+              <Text numberOfLines={1} style={styles.inlineMapPlaceholderTitle}>
+                {liveMapTarget.title || t('地图位置')}
+              </Text>
+            </View>
+          )}
           <View style={styles.inlineMapOverlayBar}>
             <Text numberOfLines={1} style={styles.inlineMapOverlayText}>
-              {mapSnap.distanceMeters !== undefined
+              {mapSnap?.distanceMeters !== undefined
                 ? t('距你 {0}{1}', {
                     '0': formatDistanceLabel(mapSnap.distanceMeters),
                     '1': mapSnap.cardinalDirection ? ` · ${mapSnap.cardinalDirection}` : '',
@@ -964,14 +996,15 @@ export const MuseRichCard = memo(function MuseRichCard({
       {visibleRows.length > 0 ? (
         <View style={styles.rowsWrap}>
           {visibleRows.map((row, idx) => {
-            const tappable = Boolean(row.url || row.sendText || row.path);
+            const tappable = Boolean(row.mapTarget || row.url || row.sendText || row.path);
             return (
               <Pressable
                 key={`${row.title}:${idx}`}
                 disabled={!tappable}
                 onPress={() => {
                   void Haptics.selectionAsync?.().catch(() => undefined);
-                  if (row.url) onOpenUrl(row.url);
+                  if (row.mapTarget && onOpenLiveMap) onOpenLiveMap(row.mapTarget);
+                  else if (row.url) onOpenUrl(row.url);
                   else if (row.sendText) onSendMessage(row.sendText);
                   else if (row.path) onOpenFile?.(row.path, row.title);
                 }}
@@ -1282,6 +1315,24 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderWidth: 1,
     borderColor: C.line,
     backgroundColor: C.field,
+  },
+  inlineMapPlaceholderWrap: {
+    height: 92,
+  },
+  inlineMapPlaceholderBody: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingBottom: 28,
+    paddingHorizontal: 14,
+  },
+  inlineMapPlaceholderTitle: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   inlineMapImage: {
     width: '100%',

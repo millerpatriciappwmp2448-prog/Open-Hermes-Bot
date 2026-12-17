@@ -1237,6 +1237,7 @@ actor MusePersistentGateway {
     body: String,
     timeoutSeconds: UInt64,
     maxBodyBytes: Int = 15 * 1024 * 1024,
+    serviceType: UInt64 = 0,
     forceRefresh: Bool,
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws -> (status: Int, data: Data) {
@@ -1247,6 +1248,7 @@ actor MusePersistentGateway {
       body: body,
       timeoutSeconds: timeoutSeconds,
       maxBodyBytes: maxBodyBytes,
+      serviceType: serviceType,
       isSubscription: false,
       resolveOnFirstAck: false,
       subscriptionId: nil,

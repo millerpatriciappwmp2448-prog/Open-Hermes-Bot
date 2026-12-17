@@ -1134,6 +1134,8 @@ export type MuseSpaceSummary = {
   id: string;
   name: string;
   slug?: string;
+  sessionId?: string;
+  description?: string;
 };
 
 export type MuseIdentityInfo = {
@@ -2026,20 +2028,22 @@ export async function listMusePermissionsAndConnectors(
       accountId,
       [
         { service: 'daemon', path: '/connectors?surface=settings&capabilities=credential_forms_v1', method: 'GET', body: null },
+        { service: 'daemon', path: '/api/connectors?surface=settings&capabilities=credential_forms_v1', method: 'GET', body: null },
         { service: 'daemon', path: '/connectors/homepage?preview_limit=10&capabilities=credential_forms_v1', method: 'GET', body: null },
         { path: '/custom-connectors', method: 'GET', body: null },
         { path: '/custom-connectors/list', method: 'GET', body: null },
         { path: '/api/custom-connectors/list', method: 'GET', body: null },
         { path: '/connectors', method: 'GET', body: null },
+        { path: '/api/connectors', method: 'GET', body: null },
       ],
       gatewayRequest,
     ),
-    museServiceGatewayRequest(
+    museRequestWithFallback(
       accountId,
-      'daemon',
-      '/connectors?category=connected&capabilities=credential_forms_v1',
-      'GET',
-      null,
+      [
+        { service: 'daemon', path: '/connectors?category=connected&capabilities=credential_forms_v1', method: 'GET', body: null },
+        { service: 'daemon', path: '/api/connectors?category=connected&capabilities=credential_forms_v1', method: 'GET', body: null },
+      ],
       gatewayRequest,
     ).then(res => (res.status >= 200 && res.status < 300 ? museJson(res.body) : null)).catch(() => null),
     listMuseCustomConnectors(accountId, gatewayRequest).catch(() => []),
@@ -2130,7 +2134,7 @@ export async function fetchMuseWorkspaceOverview(
     fetchMuseIdentity(accountId, gwReq),
     queryMuseFirstOk(accountId, [{ path: '/skills', method: 'GET', body: null }, { path: '/skills/list', method: 'POST', body: '{}' }], gwReq),
     listMuseFeed(accountId, gwReq),
-    queryMuseFirstOk(accountId, [{ path: '/api/peer-spaces', method: 'GET', body: null }, { path: '/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
+    queryMuseFirstOk(accountId, [{ path: '/api/peer-spaces', method: 'GET', body: null }, { path: '/spaces', method: 'GET', body: null }, { path: '/api/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
     listMuseSharedAgents(accountId, gwReq),
     listMusePodcasts(accountId, gwReq),
     queryMuseFirstOk(accountId, [{ path: '/api/email/mailbox', method: 'GET', body: null }], gwReq),
@@ -2181,11 +2185,17 @@ export async function fetchMuseWorkspaceOverview(
     : [];
 
   const spaces: MuseSpaceSummary[] = spacesRaw.status === 'fulfilled' && spacesRaw.value
-    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => ({
-        id: String(row.id || row.space_id || row.slug || idx),
-        name: String(row.name || row.title || row.slug || 'Space').trim(),
-        ...(row.slug ? { slug: String(row.slug).trim() } : {}),
-      }))
+    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => {
+        const sid = String(row.session_id || row.sessionId || row.thread_id || '').trim() || undefined;
+        const desc = String(row.description || row.summary || '').trim() || undefined;
+        return {
+          id: String(row.id || row.space_id || row.slug || idx),
+          name: String(row.name || row.title || row.slug || 'Space').trim(),
+          ...(row.slug ? { slug: String(row.slug).trim() } : {}),
+          ...(sid ? { sessionId: sid } : {}),
+          ...(desc ? { description: desc } : {}),
+        };
+      })
     : [];
 
   const sharedAgents = sharedRes.status === 'fulfilled' ? sharedRes.value : [];
@@ -3305,6 +3315,7 @@ export async function listMuseConnectors(
   if (opts.q?.trim()) queryParts.push(`q=${encodeURIComponent(opts.q.trim())}`);
   const routes: Array<{ service?: string; path: string; method: 'GET' | 'POST'; body: string | null }> = [
     { service: 'daemon', path: `/connectors?${queryParts.join('&')}`, method: 'GET', body: null },
+    { service: 'daemon', path: `/api/connectors?${queryParts.join('&')}`, method: 'GET', body: null },
   ];
   if (!opts.category && !opts.q?.trim()) {
     routes.push({
@@ -3326,12 +3337,12 @@ export async function getMuseConnectorDetail(
 ): Promise<MuseConnectorItem | null> {
   const encoded = encodeURIComponent(connectorId);
   const qs = `capabilities=credential_forms_v1${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''}`;
-  const res = await museServiceGatewayRequest(
+  const res = await museRequestWithFallback(
     accountId,
-    'daemon',
-    `/connectors/${encoded}?${qs}`,
-    'GET',
-    null,
+    [
+      { service: 'daemon', path: `/connectors/${encoded}?${qs}`, method: 'GET', body: null },
+      { service: 'daemon', path: `/api/connectors/${encoded}?${qs}`, method: 'GET', body: null },
+    ],
     gatewayRequest,
   );
   if (res.status < 200 || res.status >= 300) return null;
@@ -3512,12 +3523,12 @@ export async function getMuseConnectorConnectInfo(
 ): Promise<MuseConnectorConnectAction> {
   const encoded = encodeURIComponent(connectorId);
   const qs = `capabilities=credential_forms_v1${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''}`;
-  const res = await museServiceGatewayRequest(
+  const res = await museRequestWithFallback(
     accountId,
-    'daemon',
-    `/connectors/${encoded}/connect/info?${qs}`,
-    'GET',
-    null,
+    [
+      { service: 'daemon', path: `/connectors/${encoded}/connect/info?${qs}`, method: 'GET', body: null },
+      { service: 'daemon', path: `/api/connectors/${encoded}/connect/info?${qs}`, method: 'GET', body: null },
+    ],
     gatewayRequest,
   );
   let action: MuseConnectorConnectAction = { type: 'none', provider: connectorId };
@@ -3930,12 +3941,13 @@ export async function listMuseCustomConnectors(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<MuseConnectorItem[]> {
-  const res = await museServiceGatewayRequest(
+  const res = await museRequestWithFallback(
     accountId,
-    'authd',
-    '/v1/custom-connectors/list',
-    'POST',
-    '{}',
+    [
+      { service: 'authd', path: '/v1/custom-connectors/list', method: 'POST', body: '{}' },
+      { service: 'authd', path: '/v1/custom-connectors/list', method: 'GET', body: null },
+      { service: 'authd', path: '/custom_connectors/list', method: 'GET', body: null },
+    ],
     gatewayRequest,
   );
   if (res.status < 200 || res.status >= 300) return [];

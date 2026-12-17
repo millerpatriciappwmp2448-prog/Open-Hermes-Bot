@@ -23,6 +23,9 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
   private var audioPlayer: AVAudioPlayer?
   private var activePlayerUtteranceId = ""
   private var chatAudioPlayer: AVAudioPlayer?
+  private var chatAvPlayer: AVPlayer?
+  private var chatAvTimeObserver: Any?
+  private var chatAvEndObserver: NSObjectProtocol?
   private var activeChatClipId = ""
   private var chatProgressTimer: Timer?
   var onEvent: (([String: Any]) -> Void)?
@@ -231,6 +234,24 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
       }
     }
 
+    if activeChatClipId == cleanClipId, let av = chatAvPlayer {
+      let curMs = Int(max(0, CMTimeGetSeconds(av.currentTime()) * 1000))
+      let durSec = av.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
+      let durMs = durSec.isFinite && durSec > 0 ? Int(durSec * 1000) : 0
+      if av.timeControlStatus == .playing || av.rate > 0 {
+        av.pause()
+        onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "paused", "positionMs": curMs, "durationMs": durMs])
+        return ["ok": true, "status": "paused", "positionMs": curMs, "durationMs": durMs]
+      }
+      configurePlaybackSession()
+      if durSec.isFinite && durSec > 0 && CMTimeGetSeconds(av.currentTime()) >= max(0, durSec - 0.1) {
+        av.seek(to: .zero)
+      }
+      av.play()
+      onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "playing", "positionMs": curMs, "durationMs": durMs])
+      return ["ok": true, "status": "playing", "positionMs": curMs, "durationMs": durMs]
+    }
+
     stopAudioFile(clipId: nil)
     if synthesizer.isSpeaking {
       synthesizer.stopSpeaking(at: .immediate)
@@ -238,37 +259,86 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
     stopAudioPlayerIfNeeded()
 
     let resolvedUrl: URL? = {
-      if let parsed = URL(string: fileUri), parsed.isFileURL { return parsed }
+      if let parsed = URL(string: fileUri), parsed.isFileURL || parsed.scheme == "https" || parsed.scheme == "http" { return parsed }
       let cleanPath = fileUri.hasPrefix("file://") ? String(fileUri.dropFirst("file://".count)) : fileUri
       return cleanPath.isEmpty ? nil : URL(fileURLWithPath: cleanPath)
     }()
-    guard let url = resolvedUrl, FileManager.default.fileExists(atPath: url.path) else {
+    guard let url = resolvedUrl, (!url.isFileURL || FileManager.default.fileExists(atPath: url.path)) else {
       emitChatAudioState("error", clipId: cleanClipId, player: nil)
       return ["ok": false, "status": "error", "error": "Audio file not found"]
     }
 
     configurePlaybackSession()
-    guard let player = try? AVAudioPlayer(contentsOf: url) else {
-      emitChatAudioState("error", clipId: cleanClipId, player: nil)
-      return ["ok": false, "status": "error", "error": "Unsupported audio format"]
+    if url.isFileURL, let player = try? AVAudioPlayer(contentsOf: url) {
+      player.delegate = self
+      player.volume = 1.0
+      player.prepareToPlay()
+      if player.play() {
+        chatAudioPlayer = player
+        activeChatClipId = cleanClipId
+        startChatProgressTimer()
+        emitChatAudioState("playing", clipId: cleanClipId, player: player)
+        return [
+          "ok": true,
+          "status": "playing",
+          "positionMs": 0,
+          "durationMs": Int(max(0, player.duration * 1000)),
+        ]
+      }
     }
-    player.delegate = self
-    player.volume = 1.0
-    player.prepareToPlay()
-    guard player.play() else {
-      emitChatAudioState("error", clipId: cleanClipId, player: nil)
-      return ["ok": false, "status": "error", "error": "Audio playback failed"]
-    }
-    chatAudioPlayer = player
+
+    // Fallback to AVPlayer for streaming URLs or audio containers rejected by AVAudioPlayer.
+    let item = AVPlayerItem(url: url)
+    let av = AVPlayer(playerItem: item)
+    av.volume = 1.0
+    chatAvPlayer = av
     activeChatClipId = cleanClipId
-    startChatProgressTimer()
-    emitChatAudioState("playing", clipId: cleanClipId, player: player)
-    return [
-      "ok": true,
-      "status": "playing",
-      "positionMs": 0,
-      "durationMs": Int(max(0, player.duration * 1000)),
-    ]
+    chatAvEndObserver = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemDidPlayToEndTime,
+      object: item,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, self.chatAvPlayer === av else { return }
+        let id = self.activeChatClipId
+        let durSec = CMTimeGetSeconds(item.duration)
+        let durMs = durSec.isFinite && durSec > 0 ? Int(durSec * 1000) : 0
+        self.stopAvAudioPlayer()
+        self.activeChatClipId = ""
+        if !id.isEmpty {
+          self.onAudioPlaybackEvent?(["clipId": id, "status": "ended", "positionMs": durMs, "durationMs": durMs])
+        }
+      }
+    }
+    chatAvTimeObserver = av.addPeriodicTimeObserver(
+      forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+      queue: .main
+    ) { [weak self, weak av] time in
+      Task { @MainActor [weak self, weak av] in
+        guard let self, let av, self.chatAvPlayer === av, !self.activeChatClipId.isEmpty else { return }
+        let posMs = Int(max(0, CMTimeGetSeconds(time) * 1000))
+        let durSec = av.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
+        let durMs = durSec.isFinite && durSec > 0 ? Int(durSec * 1000) : 0
+        self.onAudioPlaybackEvent?(["clipId": self.activeChatClipId, "status": av.rate > 0 ? "playing" : "paused", "positionMs": posMs, "durationMs": durMs])
+      }
+    }
+    av.play()
+    onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "playing", "positionMs": 0, "durationMs": 0])
+    return ["ok": true, "status": "playing", "positionMs": 0, "durationMs": 0]
+  }
+
+  private func stopAvAudioPlayer() {
+    if let obs = chatAvTimeObserver, let av = chatAvPlayer {
+      av.removeTimeObserver(obs)
+    }
+    chatAvTimeObserver = nil
+    if let endObs = chatAvEndObserver {
+      NotificationCenter.default.removeObserver(endObs)
+      chatAvEndObserver = nil
+    }
+    chatAvPlayer?.pause()
+    chatAvPlayer?.replaceCurrentItem(with: nil)
+    chatAvPlayer = nil
   }
 
   func pauseAudioFile(clipId: String?) -> Bool {
@@ -285,6 +355,7 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
   func stopAudioFile(clipId: String?) {
     if let clipId, !clipId.isEmpty, clipId != activeChatClipId { return }
     stopChatProgressTimer()
+    stopAvAudioPlayer()
     if let player = chatAudioPlayer {
       player.stop()
       chatAudioPlayer = nil

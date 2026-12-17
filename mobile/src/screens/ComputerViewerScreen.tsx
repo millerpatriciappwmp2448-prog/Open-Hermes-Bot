@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { requireNativeViewManager } from 'expo-modules-core';
 import { BotAvatar } from '../components/BotAvatar';
 import { BackIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, MonitorIcon, PhotoIcon, PlusIcon, RefreshIcon } from '../components/Icons';
+import { MuseDocumentViewerModal } from '../components/MuseRichCards';
 import { Card, Field, Hint, PrimaryButton, SectionLabel } from '../components/UI';
 import {
   normalizeViewerUrl,
@@ -35,6 +36,7 @@ import {
   fetchMuseWorkspaceOverview,
   getMuseBrowserTask,
   heartbeatMuseBrowserTakeover,
+  isMuseDocumentPreviewCandidate,
   leaseMuseCloudBrowser,
   listMuseArtifacts,
   listMuseBrowserTasks,
@@ -43,11 +45,13 @@ import {
   museNative,
   pasteMuseBrowserClipboard,
   presentMuseBrowserTask,
+  presentMuseNativeFilePreview,
   readAttachmentBase64,
   readMuseWorkspaceFile,
   releaseMuseBrowserTask,
   resizeMuseBrowserViewer,
   takeoverMuseBrowserTask,
+  unwrapMuseWorkspaceFilePath,
   uploadMuseWorkspaceFile,
   wakeMuseVm,
   type MuseBrowserTaskDetail,
@@ -57,6 +61,7 @@ import {
   type MusePermissionItem,
   type MuseWorkspaceFile,
 } from '../museNative';
+import { fetchMuseDocWithHints, inferDocumentExtBadge } from '../utils/museDocPreview';
 import { nativeQuotaLabel, nativeQuotaRemainingPercent } from '../nativeAgents';
 import { t, useTranslation } from '../i18n';
 import type { RootStackParamList } from '../nav';
@@ -83,6 +88,7 @@ type MuseCloudBrowserViewProps = {
   accountId: string;
   taskId: string;
   viewOnly?: boolean;
+  interactionMode?: 'scroll' | 'drag';
   reloadSignal?: number;
   onBrowserState?: (event: { nativeEvent?: { state?: string; hasVideo?: boolean; width?: number; height?: number; message?: string } }) => void;
 };
@@ -205,6 +211,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   const [museBrowserPreviewUri, setMuseBrowserPreviewUri] = useState<string | null>(null);
   const [museTakeoverId, setMuseTakeoverId] = useState('');
   const [museTakeoverBusy, setMuseTakeoverBusy] = useState(false);
+  const [museBrowserInteractionMode, setMuseBrowserInteractionMode] = useState<'scroll' | 'drag'>('scroll');
   const [museLaunchingBrowser, setMuseLaunchingBrowser] = useState(false);
   const [museClosingBrowser, setMuseClosingBrowser] = useState(false);
   const [museBrowserTextDraft, setMuseBrowserTextDraft] = useState('');
@@ -212,6 +219,13 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   const [museWaking, setMuseWaking] = useState(false);
   const [museUploading, setMuseUploading] = useState(false);
   const [museReader, setMuseReader] = useState<MuseReaderState | null>(null);
+  const [museDocViewer, setMuseDocViewer] = useState<{
+    title: string;
+    extBadge?: string;
+    localUri?: string;
+    text?: string;
+    path?: string;
+  } | null>(null);
   const [museCopied, setMuseCopied] = useState(false);
   const [musePreviewImage, setMusePreviewImage] = useState<{ url: string; title: string } | null>(null);
 
@@ -535,21 +549,114 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
     }
     if (!museAccountId) return;
     setMuseCopied(false);
+    const sourceCandidate = String(entry.url || entry.path || entry.name || '').trim();
+    const mime = entry.mimeType || '';
+    const isImg = /\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i.test(entry.name || sourceCandidate) || mime.toLowerCase().startsWith('image/');
+    const isVideo = /\.(mp4|mov|m4v|webm|avi|mkv)(\?|#|$)/i.test(entry.name || sourceCandidate) || mime.toLowerCase().startsWith('video/');
+    const isAudio = /\.(mp3|m4a|wav|aac|ogg|opus|flac)(\?|#|$)/i.test(entry.name || sourceCandidate) || mime.toLowerCase().startsWith('audio/');
+    const isRichDoc = isMuseDocumentPreviewCandidate(entry.name || sourceCandidate);
+
+    if (isImg) {
+      if (typeof museNative.fetchChatMedia === 'function') {
+        const media = await museNative.fetchChatMedia(museAccountId, sourceCandidate, 'image').catch(() => null);
+        if (mountedRef.current && scope === museConsoleScopeRef.current && media?.localUri) {
+          setMusePreviewImage({ url: media.localUri, title: entry.name });
+          return;
+        }
+      }
+    }
+
+    if (isVideo) {
+      try {
+        const localUri = /^file:\/\//i.test(sourceCandidate)
+          ? sourceCandidate
+          : (typeof museNative.fetchChatMedia === 'function'
+              ? (await museNative.fetchChatMedia(museAccountId, sourceCandidate, 'video'))?.localUri || ''
+              : '');
+        if (!mountedRef.current || scope !== museConsoleScopeRef.current) return;
+        if (localUri && typeof museNative.presentVideoPlayer === 'function') {
+          await museNative.presentVideoPlayer(localUri);
+          return;
+        }
+      } catch { /* fall through to reader error */ }
+    }
+
+    if (isAudio) {
+      try {
+        const localUri = /^file:\/\//i.test(sourceCandidate)
+          ? sourceCandidate
+          : (typeof museNative.fetchChatMedia === 'function'
+              ? (await museNative.fetchChatMedia(museAccountId, sourceCandidate, 'audio'))?.localUri || ''
+              : '');
+        if (!mountedRef.current || scope !== museConsoleScopeRef.current) return;
+        if (localUri && typeof museNative.togglePlayAudioFile === 'function') {
+          await museNative.togglePlayAudioFile(`cv:${entry.path}`, localUri, true);
+          return;
+        }
+      } catch { /* fall through */ }
+    }
+
     setMuseReader({ path: entry.path, name: entry.name, loading: true });
     try {
-      const loaded = await readMuseWorkspaceFile(museAccountId, entry.path);
+      const unwrapped = unwrapMuseWorkspaceFilePath(sourceCandidate);
+      let loaded: Awaited<ReturnType<typeof readMuseWorkspaceFile>> | null = null;
+      if (unwrapped && !/^https?:\/\//i.test(unwrapped)) {
+        loaded = await readMuseWorkspaceFile(museAccountId, unwrapped).catch(() => null);
+      }
       if (!mountedRef.current || scope !== museConsoleScopeRef.current) return;
-      if (isMuseImageCandidate(loaded.name, loaded.mimeType) && loaded.dataBase64) {
-        setMuseReader(null);
-        setMusePreviewImage({ url: `data:${loaded.mimeType || 'image/png'};base64,${loaded.dataBase64}`, title: loaded.name });
-        return;
+      if (loaded) {
+        if (isImg && loaded.dataBase64) {
+          setMuseReader(null);
+          setMusePreviewImage({ url: `data:${loaded.mimeType || 'image/png'};base64,${loaded.dataBase64}`, title: loaded.name });
+          return;
+        }
+        if (loaded.text !== undefined) {
+          if (isRichDoc && /\.(html?|svg|md|markdown)$/i.test(loaded.name || entry.name)) {
+            setMuseReader(null);
+            setMuseDocViewer({
+              title: loaded.name || entry.name,
+              extBadge: inferDocumentExtBadge({ name: loaded.name || entry.name, path: entry.path, mimeType: loaded.mimeType || mime }),
+              text: loaded.text,
+              path: entry.path,
+            });
+            return;
+          }
+          setMuseReader({ path: loaded.path, name: loaded.name, loading: false, text: loaded.text });
+          return;
+        }
+        if (loaded.dataBase64 && typeof museNative.cacheChatDocument === 'function') {
+          const cached = await museNative.cacheChatDocument(museAccountId, entry.name || loaded.name, loaded.dataBase64, null).catch(() => null);
+          if (cached?.localUri && mountedRef.current && scope === museConsoleScopeRef.current) {
+            setMuseReader(null);
+            setMuseDocViewer({
+              title: loaded.name || entry.name,
+              extBadge: inferDocumentExtBadge({ name: loaded.name || entry.name, path: entry.path, mimeType: cached.mimeType || mime }),
+              localUri: cached.localUri,
+              path: entry.path,
+            });
+            return;
+          }
+        }
+      }
+      if (isRichDoc || !loaded) {
+        const fetched = await fetchMuseDocWithHints(museAccountId, sourceCandidate, entry.name, mime).catch(() => null);
+        if (!mountedRef.current || scope !== museConsoleScopeRef.current) return;
+        if (fetched?.localUri) {
+          setMuseReader(null);
+          setMuseDocViewer({
+            title: entry.name,
+            extBadge: inferDocumentExtBadge({ name: entry.name, path: entry.path, mimeType: fetched.mimeType || mime }),
+            localUri: fetched.localUri,
+            path: entry.path,
+          });
+          return;
+        }
       }
       setMuseReader({
-        path: loaded.path,
-        name: loaded.name,
+        path: entry.path,
+        name: entry.name,
         loading: false,
-        text: loaded.text,
-        ...(!loaded.text ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。') } : {}),
+        error: t('无法下载或打开该文件，请检查网络或代理后重试。'),
       });
     } catch (err) {
       if (mountedRef.current && scope === museConsoleScopeRef.current) {
@@ -1047,6 +1154,21 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                           {museTakeoverBusy ? t('处理中…') : museTakeoverId ? t('交还 Muse') : t('接管操作')}
                         </Text>
                       </Pressable>
+                      {museTakeoverId ? (
+                        <Pressable
+                          testID="muse-browser-mode-toggle"
+                          onPress={() => setMuseBrowserInteractionMode(m => (m === 'scroll' ? 'drag' : 'scroll'))}
+                          style={({ pressed }) => [
+                            styles.subPill,
+                            museBrowserInteractionMode === 'drag' && { borderColor: C.blue },
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.subPillText}>
+                            {museBrowserInteractionMode === 'drag' ? t('拖拽/滑块') : t('滚动网页')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
                       <Pressable
                         disabled={museClosingBrowser}
                         accessibilityRole="button"
@@ -1096,6 +1218,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                         accountId={museAccountId}
                         taskId={activeBrowserTaskId}
                         viewOnly={!museTakeoverId}
+                        interactionMode={museBrowserInteractionMode}
                         reloadSignal={reloadSignal}
                         onBrowserState={event => {
                           const ev = event?.nativeEvent;
@@ -1409,6 +1532,21 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
               ) : null}
             </ScrollView>
           )}
+
+          {museDocViewer ? (
+            <MuseDocumentViewerModal
+              visible
+              inline
+              title={museDocViewer.title}
+              extBadge={museDocViewer.extBadge}
+              localUri={museDocViewer.localUri}
+              text={museDocViewer.text}
+              onOpenQuickLook={museDocViewer.localUri ? () => {
+                void presentMuseNativeFilePreview(museDocViewer.localUri!, museDocViewer.title);
+              } : undefined}
+              onClose={() => setMuseDocViewer(null)}
+            />
+          ) : null}
 
           <Modal
             visible={musePreviewImage !== null}

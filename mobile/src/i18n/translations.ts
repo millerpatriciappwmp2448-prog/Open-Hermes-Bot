@@ -2457,5 +2457,7 @@ export const english: Readonly<Record<string, string>> = {
   "请帮我设置一个每天上午 9 点的工作提醒任务。": "Please set up a daily 9:00 AM work reminder task for me.",
   "在对话中安排任务": "Schedule in chat",
   "Muse 邮箱": "Muse Mailbox",
-  "恢复存储": "Recovery Storage"
+  "恢复存储": "Recovery Storage",
+  "拖拽/滑块": "Drag / Slider",
+  "滚动网页": "Scroll page"
 };

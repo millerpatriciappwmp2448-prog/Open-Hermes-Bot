@@ -715,7 +715,10 @@ extension HermesMuseModule {
       || clean.hasPrefix("/api/foa_auth/callback")
       || clean.hasPrefix("/v1/foa-auth/")
       || clean.hasPrefix("/v1/custom-connectors")
-      || clean.hasPrefix("/custom_connectors") {
+      || clean.hasPrefix("/custom_connectors")
+      || clean.hasPrefix("/v1/credentials")
+      || clean == "/credentials"
+      || clean.hasPrefix("/credentials/") {
       return "authd"
     }
     if clean.hasPrefix("/approvals")
@@ -2143,7 +2146,7 @@ extension HermesMuseModule {
     if working.hasPrefix("https://") || working.hasPrefix("http://"),
        let url = URL(string: working),
        let host = url.host?.lowercased() {
-      if (host == "muse.ai" || host.hasSuffix(".muse.ai")) {
+      if (host == "muse.ai" || host.hasSuffix(".muse.ai") || host.hasSuffix(".metaaivm.com")) {
         if url.path.hasPrefix("/api/session/fileserver-read"),
            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let qPath = comps.queryItems?.first(where: { $0.name == "path" })?.value,
@@ -2152,9 +2155,10 @@ extension HermesMuseModule {
           let ext = ((qPath as NSString).pathExtension).lowercased()
           return encoded.isEmpty ? (nil, nil, "") : ("/fs/raw/\(encoded)", nil, ext)
         }
-        if url.path.hasPrefix("/fs/raw/") || url.path.hasPrefix("/media/raw/") {
+        if url.path.hasPrefix("/fs/raw/") || url.path.hasPrefix("/media/raw/") || url.path.hasPrefix("/api/") || url.path.hasPrefix("/artifacts/") {
+          let fullPath = url.query.map { "\(url.path)?\($0)" } ?? url.path
           let ext = ((url.path as NSString).pathExtension).lowercased()
-          return (url.path, nil, ext)
+          return (fullPath, nil, ext)
         }
       }
       let ext = ((url.path as NSString).pathExtension).lowercased()
@@ -2596,10 +2600,11 @@ extension HermesMuseModule {
     }
   }
 
-  func gatewayRaw(accountId: String, path: String, method: String, body: String?, timeoutSeconds: UInt64 = 20, maxBodyBytes: Int = 4 * 1024 * 1024) async throws -> (status: Int, data: Data) {
+  func gatewayRaw(accountId: String, path: String, method: String, body: String?, timeoutSeconds: UInt64 = 20, maxBodyBytes: Int = 4 * 1024 * 1024, service: String? = nil) async throws -> (status: Int, data: Data) {
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
+    let serviceType = Self.serviceTypeCode(service ?? Self.defaultServiceForPath(path))
     let gw = await gatewayPool.gateway(for: accountId)
     let profile = clientProfile(for: accountId)
     var lastError: Error?
@@ -2615,6 +2620,7 @@ extension HermesMuseModule {
           body: body ?? "{}",
           timeoutSeconds: timeoutSeconds,
           maxBodyBytes: maxBodyBytes,
+          serviceType: serviceType,
           forceRefresh: attempt > 0,
           fetchTicket: { [weak self] force in
             guard let self else { throw MuseError(message: "Muse module released") }

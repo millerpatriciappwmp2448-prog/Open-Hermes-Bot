@@ -19,7 +19,8 @@ export function buildPptxViewerHtml(base64Data: string, title?: string): string 
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=yes" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, minimum-scale=1.0, user-scalable=yes, viewport-fit=cover" />
+  <meta name="color-scheme" content="only light" />
   <title>${safeTitle}</title>
   <style>
 ${PPTXJS_CSS}
@@ -47,7 +48,7 @@ ${PPTXJS_CSS}
       border-radius: 10px;
       box-shadow: 0 2px 10px rgba(32, 26, 21, 0.12);
       overflow: hidden;
-      background: #FFFFFF;
+      background: transparent;
     }
     #status {
       padding: 28px 16px;

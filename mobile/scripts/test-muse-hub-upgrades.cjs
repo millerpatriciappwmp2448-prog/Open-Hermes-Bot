@@ -1074,3 +1074,74 @@ test('HatchApp parity: real feed/ideas/ping routes, graceful 404 gating, and iOS
   assert.match(wsSrc, /memoryUnsupported/);
 });
 
+test('All six Muse subsystems: media/doc fallback, multi-place live maps, scroll/drag VNC, AVPlayer audio fallback, connector & space paths', async () => {
+  const museNativeMod = require('../src/museNative.ts');
+
+  const connCalls = [];
+  const connDetail = await museNativeMod.getMuseConnectorDetail('acc-1', 'notion', 'sess-1', async (_acc, p) => {
+    connCalls.push(p);
+    if (p.startsWith('/connectors/')) return { status: 404, body: '{}' };
+    return { status: 200, body: JSON.stringify({ connector: { id: 'notion', name: 'Notion', connected: true } }) };
+  });
+  assert.equal(connDetail?.connected, true);
+  assert.ok(connCalls.some(p => p.startsWith('/api/connectors/notion')));
+
+  const connInfo = await museNativeMod.getMuseConnectorConnectInfo('acc-1', 'notion', 'sess-1', async (_acc, p) => {
+    if (p.startsWith('/connectors/')) return { status: 404, body: '{}' };
+    if (p.startsWith('/api/connectors/notion/connect/info')) {
+      return { status: 200, body: JSON.stringify({ type: 'oauth', url: 'https://muse.ai/oauth/notion' }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(connInfo.type, 'oauth');
+  assert.equal(connInfo.url, 'https://muse.ai/oauth/notion');
+
+  const ov = await museNativeMod.fetchMuseWorkspaceOverview('acc-1', {
+    request: async () => ({ status: 200, body: '{}' }),
+    quotaAction: async () => ({ status: 200, body: '{}' }),
+    gatewayRequest: async (_acc, p) => {
+      if (p === '/api/peer-spaces') {
+        return {
+          status: 200,
+          body: JSON.stringify({ peer_spaces: [{ id: 'sp-1', name: 'Research Space', session_id: 'sess-sp-1' }] }),
+        };
+      }
+      return { status: 404, body: '{}' };
+    },
+  });
+  assert.equal(ov.spaces.length, 1);
+  assert.equal(ov.spaces[0].sessionId, 'sess-sp-1');
+
+  const swiftOps = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'), 'utf8');
+  assert.match(swiftOps, /func gatewayRaw\([^)]*service:\s*String\? = nil/);
+  assert.match(swiftOps, /serviceType:\s*serviceType/);
+  assert.match(swiftOps, /host\.hasSuffix\("\.metaaivm\.com"\)/);
+
+  const hermesModule = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'HermesMuseModule.swift'), 'utf8');
+  assert.match(hermesModule, /Prop\("interactionMode"\)/);
+  assert.match(hermesModule, /service:\s*service/);
+
+  const vncSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseCloudBrowserView.swift'), 'utf8');
+  assert.match(vncSwift, /var interactionMode = "scroll"/);
+  assert.match(vncSwift, /UILongPressGestureRecognizer/);
+  assert.match(vncSwift, /sendWheelDelta/);
+  assert.equal(/\btry!/.test(vncSwift), false);
+
+  const speakerSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseVoiceSpeaker.swift'), 'utf8');
+  assert.match(speakerSwift, /AVPlayerItem\(url:\s*url\)/);
+  assert.equal(/\btry!/.test(speakerSwift), false);
+
+  const mapSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseMapNavigator.swift'), 'utf8');
+  assert.match(mapSwift, /geocodeAddressString/);
+  assert.equal(/\btry!/.test(mapSwift), false);
+
+  const richCards = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseRichCards.tsx'), 'utf8');
+  assert.match(richCards, /row\.mapTarget && onOpenLiveMap/);
+  assert.match(richCards, /pptxJsFailed && viewMode === 'visual'/);
+
+  const cvSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ComputerViewerScreen.tsx'), 'utf8');
+  assert.match(cvSrc, /<MuseDocumentViewerModal/);
+  assert.match(cvSrc, /testID="muse-browser-mode-toggle"/);
+  assert.match(cvSrc, /fetchMuseDocWithHints/);
+});
+

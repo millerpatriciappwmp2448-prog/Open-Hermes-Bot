@@ -4539,31 +4539,62 @@ export function MuseWorkspaceSheet({
                         </Pressable>
                       </View>
                     ) : null}
-                    {overview.spaces.slice(0, 8).map((sp, idx) => (
-                      <View key={sp.id} style={[styles.subItem, idx === 0 && styles.subItemFirst, styles.subItemRow]}>
-                        <Pressable
-                          onPress={() => {
-                            onClose();
-                            onSendPrompt(t('请查看 Muse 空间「{0}」里的最新内容与上下文。', { '0': sp.name }));
-                          }}
-                          style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', minWidth: 0 }, pressed && styles.pressed]}
-                        >
-                          <View style={styles.itemCopy}>
-                            <Text numberOfLines={1} style={styles.itemTitle}>{sp.name}</Text>
-                            {sp.slug ? <Text numberOfLines={1} style={styles.itemSub}>{sp.slug}</Text> : null}
-                          </View>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => {
-                            setRenameSpaceTarget({ id: sp.id, name: sp.name });
-                            setRenameSpaceDraft(sp.name);
-                          }}
-                          style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
-                        >
-                          <Text style={styles.tinyBtnText}>{t('重命名')}</Text>
-                        </Pressable>
-                      </View>
-                    ))}
+                    {overview.spaces.slice(0, 8).map((sp, idx) => {
+                      const matchedSession = targets.find(trg =>
+                        (sp.sessionId && trg.sessionId === sp.sessionId)
+                        || trg.id === sp.id
+                        || trg.name === sp.name,
+                      );
+                      return (
+                        <View key={sp.id} style={[styles.subItem, idx === 0 && styles.subItemFirst, styles.subItemRow]}>
+                          <Pressable
+                            onPress={() => {
+                              if (matchedSession && botId && typeof setNativeBotTarget === 'function') {
+                                setTargetsBusy(true);
+                                void setNativeBotTarget(botId, matchedSession.id)
+                                  .then(() => onClose())
+                                  .catch(err => setVmNotice(err instanceof Error ? err.message : t('无法切换账号会话。')))
+                                  .finally(() => setTargetsBusy(false));
+                                return;
+                              }
+                              onClose();
+                              onSendPrompt(t('请查看 Muse 空间「{0}」里的最新内容与上下文。', { '0': sp.name }));
+                            }}
+                            style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', minWidth: 0 }, pressed && styles.pressed]}
+                          >
+                            <View style={styles.itemCopy}>
+                              <Text numberOfLines={1} style={styles.itemTitle}>{sp.name}</Text>
+                              {(sp.description || sp.slug) ? (
+                                <Text numberOfLines={1} style={styles.itemSub}>{sp.description || sp.slug}</Text>
+                              ) : null}
+                            </View>
+                          </Pressable>
+                          {matchedSession && botId && typeof setNativeBotTarget === 'function' ? (
+                            <Pressable
+                              onPress={() => {
+                                setTargetsBusy(true);
+                                void setNativeBotTarget(botId, matchedSession.id)
+                                  .then(() => onClose())
+                                  .catch(err => setVmNotice(err instanceof Error ? err.message : t('无法切换账号会话。')))
+                                  .finally(() => setTargetsBusy(false));
+                              }}
+                              style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.tinyBtnText}>{t('切换')}</Text>
+                            </Pressable>
+                          ) : null}
+                          <Pressable
+                            onPress={() => {
+                              setRenameSpaceTarget({ id: sp.id, name: sp.name });
+                              setRenameSpaceDraft(sp.name);
+                            }}
+                            style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('重命名')}</Text>
+                          </Pressable>
+                        </View>
+                      );
+                    })}
                   </View>
                 ) : null}
 

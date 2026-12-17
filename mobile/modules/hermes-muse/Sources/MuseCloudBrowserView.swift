@@ -914,6 +914,7 @@ final class MuseCloudBrowserView: ExpoView {
   var accountId = ""
   var taskId = ""
   var viewOnly = true
+  var interactionMode = "scroll"
   var reloadSignal = 0
   var streamOpener: StreamOpener?
   let onBrowserState = EventDispatcher()
@@ -965,6 +966,10 @@ final class MuseCloudBrowserView: ExpoView {
     scroll.minimumNumberOfTouches = 2
     scroll.maximumNumberOfTouches = 2
     addGestureRecognizer(scroll)
+
+    let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+    longPress.minimumPressDuration = 0.45
+    addGestureRecognizer(longPress)
   }
 
   override func layoutSubviews() {
@@ -1241,6 +1246,32 @@ final class MuseCloudBrowserView: ExpoView {
     rfbClient?.sendPointer(mask: 0, x: mapped.x, y: mapped.y)
   }
 
+  @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+    guard !viewOnly, recognizer.state == .began else { return }
+    let pt = recognizer.location(in: self)
+    guard let mapped = framebufferPoint(for: pt) else { return }
+    let impact = UIImpactFeedbackGenerator(style: .medium)
+    impact.impactOccurred()
+    rfbClient?.sendPointer(mask: 4, x: mapped.x, y: mapped.y)
+    rfbClient?.sendPointer(mask: 0, x: mapped.x, y: mapped.y)
+  }
+
+  private func sendWheelDelta(delta: CGPoint, at mapped: (x: Int, y: Int)) {
+    if abs(delta.y) >= 3 {
+      let wheelMask: UInt8 = delta.y > 0 ? 8 : 16
+      let steps = min(3, max(1, Int(abs(delta.y) / 14)))
+      for _ in 0..<steps {
+        rfbClient?.sendPointer(mask: wheelMask, x: mapped.x, y: mapped.y)
+        rfbClient?.sendPointer(mask: 0, x: mapped.x, y: mapped.y)
+      }
+    }
+    if abs(delta.x) >= 6 {
+      let horizMask: UInt8 = delta.x > 0 ? 32 : 64
+      rfbClient?.sendPointer(mask: horizMask, x: mapped.x, y: mapped.y)
+      rfbClient?.sendPointer(mask: 0, x: mapped.x, y: mapped.y)
+    }
+  }
+
   @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
     if viewOnly {
       guard zoomScale > 1.01, recognizer.state == .changed else { return }
@@ -1252,6 +1283,14 @@ final class MuseCloudBrowserView: ExpoView {
     }
     let pt = recognizer.location(in: self)
     guard let mapped = framebufferPoint(for: pt) else { return }
+    if interactionMode != "drag" {
+      guard recognizer.state == .changed else { return }
+      let delta = recognizer.translation(in: self)
+      guard abs(delta.x) >= 3 || abs(delta.y) >= 3 else { return }
+      recognizer.setTranslation(.zero, in: self)
+      sendWheelDelta(delta: delta, at: mapped)
+      return
+    }
     switch recognizer.state {
     case .began, .changed:
       rfbClient?.sendPointer(mask: 1, x: mapped.x, y: mapped.y)
@@ -1263,14 +1302,17 @@ final class MuseCloudBrowserView: ExpoView {
   }
 
   @objc private func handleScrollPan(_ recognizer: UIPanGestureRecognizer) {
-    guard !viewOnly, recognizer.state == .changed else { return }
+    guard recognizer.state == .changed else { return }
     let delta = recognizer.translation(in: self)
     recognizer.setTranslation(.zero, in: self)
-    guard abs(delta.y) >= 4 else { return }
+    if zoomScale > 1.01 {
+      zoomOffset = CGPoint(x: zoomOffset.x + delta.x, y: zoomOffset.y + delta.y)
+      applyZoomTransform()
+      return
+    }
+    guard !viewOnly else { return }
     let pt = recognizer.location(in: self)
     guard let mapped = framebufferPoint(for: pt) else { return }
-    let wheelMask: UInt8 = delta.y > 0 ? 8 : 16
-    rfbClient?.sendPointer(mask: wheelMask, x: mapped.x, y: mapped.y)
-    rfbClient?.sendPointer(mask: 0, x: mapped.x, y: mapped.y)
+    sendWheelDelta(delta: delta, at: mapped)
   }
 }
