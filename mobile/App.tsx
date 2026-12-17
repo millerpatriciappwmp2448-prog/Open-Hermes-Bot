@@ -24,6 +24,7 @@ import { CueGroupsScreen } from './src/screens/CueGroupsScreen';
 import { WorkgroupsScreen } from './src/screens/WorkgroupsScreen';
 import { ServerStatusScreen } from './src/screens/ServerStatusScreen';
 import { CodexSupervisorScreen } from './src/screens/CodexSupervisorScreen';
+import { HiveScreen } from './src/screens/HiveScreen';
 import { SetupScreen } from './src/screens/SetupScreen';
 import { ConnectionScreen } from './src/screens/ConnectionScreen';
 import { ModelsScreen } from './src/screens/ModelsScreen';
@@ -109,6 +110,7 @@ function AppRoot() {
               <Stack.Screen name="Workgroups" component={WorkgroupsScreen} />
               <Stack.Screen name="ServerStatus" component={ServerStatusScreen} />
               <Stack.Screen name="CodexSupervisor" component={CodexSupervisorScreen} />
+              <Stack.Screen name="Hive" component={HiveScreen} />
               <Stack.Screen name="Setup" component={SetupScreen} />
               <Stack.Screen name="Connection" component={ConnectionScreen} />
               <Stack.Screen name="Models" component={ModelsScreen} />

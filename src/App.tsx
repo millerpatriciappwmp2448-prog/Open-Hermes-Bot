@@ -24,6 +24,7 @@ import { ModelPicker } from './components/ModelPicker';
 import {
   ArrowUpIcon,
   FileIcon,
+  HiveIcon,
   MenuIcon,
   MicIcon,
   PlusIcon,
@@ -90,6 +91,7 @@ import { avatarColor } from './profileColor';
 import { Onboarding } from './onboarding';
 import { SettingsView, type Section } from './components/SettingsView';
 import { ConnectorDock } from './components/ConnectorDock';
+import { HivePage } from './components/HivePage';
 import {
   dockConnectors,
   readConnectors,
@@ -485,6 +487,7 @@ export default function App() {
   } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [hiveOpen, setHiveOpen] = useState(false);
   // The page of the settings that is opened: the dock of the connectors
   // opens its own, the rest of the app opens the connection.
   const [settingsSection, setSettingsSection] = useState<Section>('connection');
@@ -3030,6 +3033,19 @@ export default function App() {
           >
             <PlusIcon size={20} />
           </button>
+          <button
+            type="button"
+            className="topbar-button hive-launcher"
+            onClick={() => {
+              setHiveOpen(true);
+              setSidebarOpen(false);
+              setSettingsOpen(false);
+            }}
+            aria-label="Open Agent Hive"
+            title="Agent Hive"
+          >
+            <HiveIcon size={19} />
+          </button>
         </div>
 
         <div className="search">
@@ -4004,6 +4020,8 @@ export default function App() {
           onClose={() => setDetails(null)}
         />
       ) : null}
+
+      {hiveOpen ? <HivePage onClose={() => setHiveOpen(false)} /> : null}
     </div>
   );
 }

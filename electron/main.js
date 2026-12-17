@@ -9,6 +9,7 @@ const {
   Menu,
   shell,
   ipcMain,
+  safeStorage,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -43,6 +44,7 @@ const {
   silenceWindow,
 } = require('./stream.js');
 const { modelRef } = require('./models.js');
+const { createHive } = require('./hive.js');
 
 app.setName('Hermes Bot');
 
@@ -152,6 +154,12 @@ function storedOnboarding() {
 // nobody else.
 const KEYCHAIN_SERVICE = 'Hermes Bot';
 const KEYCHAIN_ACCOUNT = 'Hermes API key';
+const HIVE_KEYCHAIN_SERVICE = 'Hermes Bot Hive Companion';
+const HIVE_KEYCHAIN_ACCOUNT = 'Codex companion token';
+
+function hiveTokenPath() {
+  return path.join(app.getPath('userData'), 'hive', 'companion-token.bin');
+}
 
 function security(args) {
   try {
@@ -216,6 +224,76 @@ function clearSecret() {
 
 function storedApiKey() {
   return readSecret();
+}
+
+const hiveTokenStore = {
+  get() {
+    if (process.platform !== 'darwin') {
+      try {
+        if (!safeStorage.isEncryptionAvailable()) return '';
+        return safeStorage.decryptString(fs.readFileSync(hiveTokenPath())).trim();
+      } catch {
+        return '';
+      }
+    }
+    return security([
+      'find-generic-password',
+      '-a',
+      HIVE_KEYCHAIN_ACCOUNT,
+      '-s',
+      HIVE_KEYCHAIN_SERVICE,
+      '-w',
+    ]).trim();
+  },
+  set(value) {
+    const secret = String(value ?? '').trim();
+    if (!secret) return false;
+    if (process.platform !== 'darwin') {
+      try {
+        if (!safeStorage.isEncryptionAvailable()) return false;
+        const target = hiveTokenPath();
+        fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+        const temporary = `${target}.${process.pid}.tmp`;
+        try {
+          fs.writeFileSync(temporary, safeStorage.encryptString(secret), { mode: 0o600 });
+          // Windows does not replace an existing file with renameSync. Remove
+          // only this app-owned token after the encrypted temporary is ready.
+          fs.rmSync(target, { force: true });
+          fs.renameSync(temporary, target);
+        } finally {
+          try { fs.rmSync(temporary, { force: true }); } catch { /* best effort */ }
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      execFileSync('/usr/bin/security', [
+        'add-generic-password', '-U', '-a', HIVE_KEYCHAIN_ACCOUNT,
+        '-s', HIVE_KEYCHAIN_SERVICE, '-w', secret,
+      ], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  delete() {
+    if (process.platform !== 'darwin') {
+      try { fs.unlinkSync(hiveTokenPath()); } catch (error) { if (error.code !== 'ENOENT') return false; }
+      return true;
+    }
+    security(['delete-generic-password', '-a', HIVE_KEYCHAIN_ACCOUNT, '-s', HIVE_KEYCHAIN_SERVICE]);
+    return true;
+  },
+};
+
+let hive;
+function hiveService() {
+  if (!hive) {
+    hive = createHive({ directory: path.join(app.getPath('userData'), 'hive'), tokenStore: hiveTokenStore });
+  }
+  return hive;
 }
 
 // Which machine the key in the Keychain was read from. A key read on this Mac
@@ -786,6 +864,26 @@ ipcMain.handle('hermes:settings:save', (_event, payload) => {
   });
   return { ok: true, settings: publicSettings() };
 });
+
+// Hive is deliberately a separate door from Hermes. The renderer only sees
+// bounded task results; the companion token stays in its own Keychain item.
+ipcMain.handle('hive:connect', async (_event, payload) => {
+  if (!payload || typeof payload.endpoint !== 'string' || typeof payload.token !== 'string') {
+    return { ok: false, error: 'Enter a companion address and token.' };
+  }
+  try {
+    return await hiveService().connect({ endpoint: payload.endpoint, token: payload.token });
+  } catch (error) {
+    return { ok: false, error: String(error?.message || 'Hive connection failed').slice(0, 300) };
+  }
+});
+
+ipcMain.handle('hive:disconnect', () => hiveService().disconnect());
+ipcMain.handle('hive:status', () => hiveService().status());
+ipcMain.handle('hive:threads', (_event, payload) => hiveService().listThreads(payload?.cursor));
+ipcMain.handle('hive:rooms', () => hiveService().rooms());
+ipcMain.handle('hive:create-room', (_event, payload) => hiveService().createRoom(payload));
+ipcMain.handle('hive:refresh-room', (_event, roomId) => hiveService().refreshRoom(roomId));
 
 // The setup is remembered so the app stops asking. It can be opened again by
 // hand, from the settings, and then this flag is the only thing that changes.

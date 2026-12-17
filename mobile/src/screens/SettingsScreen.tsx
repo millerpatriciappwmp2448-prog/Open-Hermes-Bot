@@ -186,6 +186,7 @@ export function SettingsScreen() {
           <Row name={t('服务器会话')} value="" onPress={() => navigation.navigate('SessionHistory')} />
           <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
           <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
+          <Row name={t('蜂巢')} value={t('Codex · Tailscale')} line onPress={() => navigation.navigate('Hive')} />
           <Row name={t('工具与插件')} value={t('MCP 与技能')} line onPress={() => navigation.navigate('Tools')} />
           <Row
             testID="settings-phone-pilot-row"

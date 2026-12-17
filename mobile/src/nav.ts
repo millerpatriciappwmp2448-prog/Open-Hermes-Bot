@@ -55,6 +55,7 @@ export type RootStackParamList = {
   CueGroups: { groupId?: string } | undefined;
   ServerStatus: undefined;
   CodexSupervisor: { threadId?: string; connectionUrl?: string } | undefined;
+  Hive: undefined;
   Workgroups: { roomId?: string } | undefined;
   Setup: undefined;
   Connection: undefined;

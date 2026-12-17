@@ -21,14 +21,26 @@ function recoverable(error) {
   return /\b429\b|rateLimitExceeded|rate_limit_exceeded|too many requests|ECONNRESET|ETIMEDOUT|EAI_AGAIN|streamDisconnected|httpConnectionFailed|connection (?:reset|closed)|\b50[234]\b/i.test(text);
 }
 
-function observation(raw, expectedId) {
+function observation(raw, expectedId, targetMarker = '') {
   if (!raw?.thread || raw.thread.id !== expectedId || !Array.isArray(raw.turns)) throw new Error('Codex returned a different or unsupported chat.');
   const thread = raw.thread;
-  const turn = raw.turns[0];
+  const turn = targetMarker
+    ? raw.turns.find(candidate => (candidate?.items || []).some(item => item?.type === 'userMessage' &&
+      (item.content || []).some(part => part?.type === 'text' && part.text?.includes(targetMarker)))) || raw.turns[0]
+    : raw.turns[0];
   const flags = thread.status?.activeFlags || [];
   const attention = thread.status?.type === 'needsAttention' || flags.some(flag => /waitingOnApproval|waitingOnUserInput|approval|userInput/i.test(typeof flag === 'string' ? flag : JSON.stringify(flag)));
-  const userItems = (turn?.items || []).filter(item => item.type === 'userMessage');
-  const sourceItems = [...userItems.slice(0, 1), ...userItems.slice(-3), ...(turn?.items || []).filter(item => item.type !== 'userMessage').slice(-30)];
+  const turnItems = Array.isArray(turn?.items) ? turn.items : [];
+  const userIndexes = turnItems.flatMap((item, index) => item?.type === 'userMessage' ? [index] : []);
+  const selectedUserIndexes = new Set([userIndexes[0], ...userIndexes.slice(-3)].filter(index => index !== undefined));
+  if (targetMarker) {
+    const markerIndex = turnItems.findIndex(item => item?.type === 'userMessage' &&
+      (item.content || []).some(part => part?.type === 'text' && part.text?.includes(targetMarker)));
+    if (markerIndex >= 0) selectedUserIndexes.add(markerIndex);
+  }
+  const nonUserIndexes = turnItems.flatMap((item, index) => item?.type !== 'userMessage' ? [index] : []);
+  const selectedIndexes = new Set([...selectedUserIndexes, ...nonUserIndexes.slice(-30)]);
+  const sourceItems = turnItems.filter((_item, index) => selectedIndexes.has(index));
   const items = sourceItems.flatMap(item => {
     if (item.type === 'userMessage') return [{ type: item.type, text: (item.content || []).filter(part => part.type === 'text').map(part => clip(part.text)).join('\n').slice(0, 6000) }];
     if (item.type === 'agentMessage') return [{ type: item.type, text: clip(item.text), phase: item.phase }];

@@ -329,6 +329,40 @@ export type HermesUpdateHistory = {
   message?: string;
 };
 
+export type HiveThread = {
+  id: string;
+  title: string;
+  updatedAt?: number;
+  status?: string;
+  cwd?: string;
+  projectId?: string;
+};
+
+export type HiveRoom = {
+  id: string;
+  name: string;
+  agent: 'codex';
+  threadId: string;
+  threadTitle: string;
+  goal: string;
+  status: string;
+  delivery: string;
+  createdAt: number;
+  updatedAt: number;
+  latest?: string | null;
+  error?: string;
+};
+
+export type HiveBridge = {
+  connect: (payload: { endpoint: string; token: string }) => Promise<{ ok: boolean; connected?: boolean; endpoint?: string; state?: string; error?: string }>;
+  disconnect: () => Promise<{ ok: boolean }>;
+  status: () => Promise<{ ok: boolean; connected?: boolean; credentialStored?: boolean; endpoint?: string; state?: string; error?: string }>;
+  threads: (payload?: { cursor?: string }) => Promise<{ ok: boolean; threads?: HiveThread[]; nextCursor?: string | null }>;
+  rooms: () => Promise<{ ok: boolean; rooms?: HiveRoom[] }>;
+  createRoom: (payload: { threadId: string; name?: string; goal: string }) => Promise<{ ok: boolean; room?: HiveRoom; error?: string; deliveryUnknown?: boolean }>;
+  refreshRoom: (roomId: string) => Promise<{ ok: boolean; room: HiveRoom; observed?: { turnStatus: string; attention: boolean } }>;
+};
+
 export type HermesBridge = {
   createSession: (payload: {
     profile?: string;
@@ -635,5 +669,6 @@ export type HermesBridge = {
 declare global {
   interface Window {
     hermes?: HermesBridge;
+    hive?: HiveBridge;
   }
 }

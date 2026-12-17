@@ -12,6 +12,7 @@ const { extractMessages } = require('./messages.cjs');
 const MAX_BODY = 64 * 1024;
 const MAX_PROMPT = 8000;
 const THREAD_ID = /^[a-zA-Z0-9_-]{1,160}$/;
+const HIVE_MARKER = /^\[hive-task:[a-zA-Z0-9_-]{1,160}\]$/;
 const authorized = (actual, expected) => {
   const left = Buffer.from(actual || ''), right = Buffer.from(`Bearer ${expected}`);
   return left.length === right.length && timingSafeEqual(left, right);
@@ -46,8 +47,9 @@ function createServer({ token, desktop, supervisor }) {
       }
       if (route === 'POST /read') {
         if (typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||
-            Object.keys(body).some(key => key !== 'threadId')) throw Object.assign(new Error('Choose one local Codex chat.'), { status: 400 });
-        json(200, { observed: observation(await desktop.read(body.threadId, 'local'), body.threadId) }); return;
+            (body.marker !== undefined && (typeof body.marker !== 'string' || !HIVE_MARKER.test(body.marker))) ||
+            Object.keys(body).some(key => !['threadId', 'marker'].includes(key))) throw Object.assign(new Error('Choose one local Codex chat.'), { status: 400 });
+        json(200, { observed: observation(await desktop.read(body.threadId, 'local', body.marker ? 20 : 3), body.threadId, body.marker || '') }); return;
       }
       if (route === 'POST /messages') {
         if (typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||

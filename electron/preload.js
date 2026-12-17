@@ -111,3 +111,13 @@ if (process.env.VITE_DEMO !== '1') contextBridge.exposeInMainWorld('hermes', {
     return () => ipcRenderer.removeListener('hermes:status', listener);
   },
 });
+
+if (process.env.VITE_DEMO !== '1') contextBridge.exposeInMainWorld('hive', {
+  connect: (payload) => ipcRenderer.invoke('hive:connect', payload),
+  disconnect: () => ipcRenderer.invoke('hive:disconnect'),
+  status: () => ipcRenderer.invoke('hive:status'),
+  threads: (payload) => ipcRenderer.invoke('hive:threads', payload),
+  rooms: () => ipcRenderer.invoke('hive:rooms'),
+  createRoom: (payload) => ipcRenderer.invoke('hive:create-room', payload),
+  refreshRoom: (roomId) => ipcRenderer.invoke('hive:refresh-room', roomId),
+});

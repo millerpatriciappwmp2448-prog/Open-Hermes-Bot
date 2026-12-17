@@ -64,6 +64,25 @@ test('bounded chat reads observe an active target without sending or starting wo
   assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ threadId: '../invalid' }) })).status, 400);
 });
 
+test('marked chat reads select the matching Codex turn after later activity', async t => {
+  const server = createServer({ token: 'private', desktop: { read: async (_id, _host, limit) => {
+    assert.equal(limit, 20);
+    return { thread: { id: 'work', status: { type: 'idle' } }, turns: [
+      { id: 'later', status: 'completed', items: [{ type: 'userMessage', content: [{ type: 'text', text: 'Later question' }] }, { type: 'agentMessage', phase: 'final_answer', text: 'Later answer' }] },
+      { id: 'target', status: 'completed', items: [{ type: 'userMessage', content: [{ type: 'text', text: '[hive-task:room-1]\nOriginal task' }] }, { type: 'agentMessage', phase: 'final_answer', text: 'Original answer' }] },
+    ] };
+  } }, supervisor: {} });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const headers = { Authorization: 'Bearer private', 'Content-Type': 'application/json' };
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/read`, { method: 'POST', headers,
+    body: JSON.stringify({ threadId: 'work', marker: '[hive-task:room-1]' }) });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.observed.turnId, 'target');
+  assert.equal(result.observed.items.at(-1).text, 'Original answer');
+});
+
 test('chat pagination only accepts an authenticated cursor and cannot inject another desktop operation', async t => {
   const cursors = [];
   const server = createServer({ token: 'private', desktop: { sidebar: async cursor => {

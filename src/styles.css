@@ -197,6 +197,10 @@ button:focus-visible {
     transform 120ms ease;
 }
 
+.hive-launcher {
+  right: 50px;
+}
+
 .topbar-button:hover {
   background: rgba(255, 255, 255, 0.06);
   color: #f2f2f4;
@@ -204,6 +208,184 @@ button:focus-visible {
 
 .topbar-button:active {
   transform: scale(0.92);
+}
+
+.hive-page {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  overflow: auto;
+  padding: 42px clamp(22px, 6vw, 92px) 64px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.hive-header,
+.hive-card {
+  width: min(880px, 100%);
+  margin: 0 auto;
+}
+
+.hive-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 22px;
+}
+
+.hive-kicker {
+  margin: 0 0 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+}
+
+.hive-header h1,
+.hive-card h2,
+.hive-room h3 {
+  margin: 0;
+}
+
+.hive-header p,
+.hive-card-heading p,
+.hive-help,
+.hive-empty,
+.hive-room-heading p {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.hive-header > div > p:last-child,
+.hive-card-heading p,
+.hive-room-heading p {
+  margin: 7px 0 0;
+}
+
+.hive-card {
+  box-sizing: border-box;
+  margin-bottom: 16px;
+  padding: 20px;
+  border: 1px solid var(--divider);
+  border-radius: 16px;
+  background: var(--sidebar);
+}
+
+.hive-card-heading,
+.hive-room-heading,
+.hive-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hive-state {
+  flex: 0 0 auto;
+  padding: 4px 9px;
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.hive-state.is-connected {
+  border-color: rgba(75, 190, 130, 0.45);
+  color: #75d6a5;
+}
+
+.hive-form,
+.hive-label {
+  display: grid;
+  gap: 8px;
+}
+
+.hive-form {
+  gap: 15px;
+  margin-top: 18px;
+}
+
+.hive-label {
+  margin-top: 16px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.hive-label input,
+.hive-label select,
+.hive-label textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid var(--divider);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.hive-label textarea {
+  resize: vertical;
+}
+
+.hive-actions {
+  justify-content: flex-start;
+  margin-top: 16px;
+}
+
+.hive-help {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.hive-rooms {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.hive-room {
+  padding: 14px;
+  border: 1px solid var(--divider);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.1);
+}
+
+.hive-room-heading p {
+  margin-bottom: 0;
+}
+
+.hive-goal,
+.hive-error {
+  margin: 13px 0 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.hive-error,
+.hive-message.is-error {
+  color: #f38c8c;
+}
+
+.hive-result {
+  max-height: 260px;
+  overflow: auto;
+  margin: 13px 0 0;
+  padding: 11px;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-2);
+  font: 12px/1.5 var(--mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+}
+
+.hive-message {
+  width: min(880px, 100%);
+  margin: 12px auto 0;
+  color: var(--text-2);
+  font-size: 13px;
 }
 
 /* The foot of the sidebar: who the app is talking to, and what it can reach.

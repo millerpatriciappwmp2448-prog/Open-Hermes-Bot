@@ -13,6 +13,7 @@ import {
   CheckIcon,
   ChevronIcon,
   FolderIcon,
+  HiveIcon,
   MonitorIcon,
   PinIcon,
   PlusIcon,
@@ -476,6 +477,14 @@ export function ConversationsScreen() {
           <Bloub shape="cercle" color={primaryBot?.color ?? '#8b5cf6'} size={24} animated={false} />
         </Pressable>
         <View style={styles.actions}>
+          <Pressable
+            style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel={t('蜂巢')}
+            onPress={() => navigation.navigate('Hive')}
+          >
+            <HiveIcon size={20} color={C.text} />
+          </Pressable>
           <Pressable
             style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
             accessibilityRole="button"

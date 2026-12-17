@@ -42,6 +42,15 @@ export function PlusIcon({ size = 20, className }: IconProps) {
   );
 }
 
+export function HiveIcon({ size = 20, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" strokeWidth="1.7" className={className} {...base}>
+      <path d="m12 3.5 6.5 3.7v7.6L12 18.5l-6.5-3.7V7.2z" />
+      <path d="m5.5 7.2 6.5 3.8 6.5-3.8M12 11v7.5M3.5 11.2 6 12.6v3M20.5 11.2 18 12.6v3" />
+    </svg>
+  );
+}
+
 export function FileIcon({ size = 24, className }: IconProps) {
   return (
     <svg
