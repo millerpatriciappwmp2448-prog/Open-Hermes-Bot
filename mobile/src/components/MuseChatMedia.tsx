@@ -553,7 +553,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderColor: C.line,
   },
   gridCard: {
-    width: 258,
+    width: 260,
     padding: 6,
     borderRadius: 18,
     backgroundColor: C.cardRaised,
@@ -573,8 +573,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
     position: 'relative',
   },
   gridImageTile: {
-    width: 119,
-    height: 119,
+    width: 118,
+    height: 118,
     borderRadius: 12,
     overflow: 'hidden',
     backgroundColor: C.field,

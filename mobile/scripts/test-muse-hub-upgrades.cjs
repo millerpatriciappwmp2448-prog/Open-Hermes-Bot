@@ -691,5 +691,29 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   assert.equal(credSpec?.usernameLabel, 'Username');
   assert.equal(credSpec?.passwordLabel, 'Password');
   assert.equal(credSpec?.captureAuthorization, 'auth-123');
+
+  const noBareWidgetChips = museEventArtifacts({
+    event: 'message.assistant',
+    payload: {
+      message_id: 'msg-bare-widget',
+      display_text: '2. HTML 卡：\n[[hatch_widget:widget-0ff605c1-033c-44fc-b111]]',
+      markdown: '2. HTML 卡：\n[[hatch_widget:widget-0ff605c1-033c-44fc-b111]]',
+      text: '2. HTML 卡：\n[[hatch_widget:widget-0ff605c1-033c-44fc-b111]]',
+      widgets: [
+        { widget_id: 'widget-0ff605c1-033c-44fc-b111', kind: 'html', data: { name: 'HTML卡片測試', html: '<p>Hello</p>' } },
+      ],
+    },
+  });
+  assert.equal(noBareWidgetChips.length, 1);
+  assert.equal(noBareWidgetChips[0].kind, 'html');
+
+  const richCardsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseRichCards.tsx'), 'utf8');
+  assert.match(richCardsSrc, /card:\s*\{[^}]*width:\s*'100%'[^}]*alignSelf:\s*'stretch'/s);
+  const chatLayoutSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatLayoutSrc, /bubbleWrapGroupStretch:\s*\{\s*flex:\s*1\s*\}/);
+  assert.match(chatLayoutSrc, /art\.kind\s*!==\s*'widget'/);
+  const mediaGridSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseChatMedia.tsx'), 'utf8');
+  assert.match(mediaGridSrc, /gridCard:\s*\{\s*width:\s*260/);
+  assert.match(mediaGridSrc, /gridImageTile:\s*\{\s*width:\s*118/);
 });
 

@@ -1039,6 +1039,12 @@ export function ChatScreen({ route, navigation }: Props) {
 
     const isFreshBubble = Boolean(knownMessageIdsRef.current && !knownMessageIdsRef.current.has(message.id));
     const mediaArtifacts = (message.artifacts || []).filter(art => art.kind === 'image' || art.kind === 'audio' || art.kind === 'video');
+    const imageOptionArtifacts = mediaArtifacts.filter(
+      art => art.kind === 'image' && Boolean(art.widgetId) && art.optionIndex !== undefined,
+    );
+    const regularMediaArtifacts = mediaArtifacts.filter(
+      art => !(art.kind === 'image' && Boolean(art.widgetId) && art.optionIndex !== undefined),
+    );
     const htmlArtifacts = (message.artifacts || []).filter(art => art.kind === 'html');
     const richCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'rich_card');
     const actionCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'action_card');
@@ -1050,15 +1056,25 @@ export function ChatScreen({ route, navigation }: Props) {
       art.kind !== 'html' &&
       art.kind !== 'rich_card' &&
       art.kind !== 'action_card' &&
-      art.kind !== 'option_group'
+      art.kind !== 'option_group' &&
+      art.kind !== 'widget'
     ));
     const docCardArtifacts = chipArtifacts.filter(art => art.kind === 'artifact' || art.kind === 'file');
     const otherChipArtifacts = chipArtifacts.filter(art => art.kind !== 'artifact' && art.kind !== 'file');
+    const hasWideCards = !mine && (
+      regularMediaArtifacts.length > 0
+      || imageOptionArtifacts.length > 0
+      || htmlArtifacts.length > 0
+      || richCardArtifacts.length > 0
+      || actionCardArtifacts.length > 0
+      || optionGroupArtifacts.length > 0
+      || docCardArtifacts.length > 0
+    );
     const showBubbleFrame = Boolean(
       failed
       || message.kind === 'attachment'
       || message.kind === 'voice'
-      || (mediaArtifacts.length === 0 && htmlArtifacts.length === 0 && richCardArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0 && docCardArtifacts.length === 0)
+      || (regularMediaArtifacts.length === 0 && imageOptionArtifacts.length === 0 && htmlArtifacts.length === 0 && richCardArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0 && docCardArtifacts.length === 0)
       || message.text.trim().length > 0,
     );
 
@@ -1354,14 +1370,32 @@ export function ChatScreen({ route, navigation }: Props) {
             )
           ) : null}
 
-          <View style={[styles.bubbleWrap, mine && styles.bubbleWrapUser]}>
+          <View
+            style={[
+              styles.bubbleWrap,
+              mine && styles.bubbleWrapUser,
+              hasWideCards && ((isGroup || isMuseBot) ? styles.bubbleWrapGroupStretch : styles.bubbleWrapColStretch),
+            ]}
+          >
             {isGroup && !mine && author && !samePrev ? <Text style={styles.author}>{author.name}</Text> : null}
 
-            {mediaArtifacts.length > 0 ? (
+            {regularMediaArtifacts.length > 0 ? (
               <MuseChatMedia
                 accountId={nativeBinding?.accountId || ''}
                 messageId={message.id}
-                artifacts={mediaArtifacts}
+                artifacts={regularMediaArtifacts}
+                mine={mine}
+                onPreviewImage={handlePreviewImage}
+              />
+            ) : null}
+
+            {bubble}
+
+            {imageOptionArtifacts.length > 0 ? (
+              <MuseChatMedia
+                accountId={nativeBinding?.accountId || ''}
+                messageId={`${message.id}:imgopts`}
+                artifacts={imageOptionArtifacts}
                 mine={mine}
                 onPreviewImage={handlePreviewImage}
                 onSelectImageOption={
@@ -1384,8 +1418,6 @@ export function ChatScreen({ route, navigation }: Props) {
                 }
               />
             ) : null}
-
-            {bubble}
 
             {htmlArtifacts.length > 0 ? htmlArtifacts.map(art => (
               <MuseHtmlWidgetCard
@@ -2895,6 +2927,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
   notice: { alignItems: 'center', paddingHorizontal: 18, paddingVertical: 5 },
   noticeText: { color: C.text2, fontSize: 12, lineHeight: 18, textAlign: 'center' },
   bubbleWrap: { flexShrink: 1, minWidth: 0, maxWidth: '92%', alignItems: 'flex-start' },
+  bubbleWrapGroupStretch: { flex: 1 },
+  bubbleWrapColStretch: { width: '100%' },
   bubbleWrapUser: { alignItems: 'flex-end', maxWidth: '82%' },
 
   bubble: { maxWidth: '100%', paddingVertical: 11.5, paddingHorizontal: 14, borderRadius: 20 },
@@ -3162,7 +3196,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     gap: 8,
     marginTop: 6,
     width: '100%',
-    maxWidth: 268,
+    maxWidth: 304,
   },
   actionCard: {
     gap: 10,

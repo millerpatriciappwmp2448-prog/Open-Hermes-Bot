@@ -22,14 +22,17 @@ function injectResponsiveHtml(rawHtml: string, dark: boolean): string {
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
   const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" />';
+  const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}html,body{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}body{margin:0;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video,iframe,svg{max-width:100%;height:auto;}</style>`;
   if (/<!doctype|<html/i.test(rawHtml)) {
-    if (/name=["']viewport["']/i.test(rawHtml)) return rawHtml;
-    if (/<head[^>]*>/i.test(rawHtml)) {
-      return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}`);
-    }
-    return `${viewportMeta}${rawHtml}`;
+    const withHead = /<head[^>]*>/i.test(rawHtml)
+      ? rawHtml.replace(
+          /<head([^>]*)>/i,
+          `<head$1>${/name=["']viewport["']/i.test(rawHtml) ? '' : viewportMeta}${baseReset}`,
+        )
+      : `${viewportMeta}${baseReset}${rawHtml}`;
+    return withHead;
   }
-  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;box-sizing:border-box;max-width:100%;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}</body></html>`;
 }
 
 export function MuseHtmlViewerModal({
@@ -388,17 +391,17 @@ export function MuseHtmlWidgetCard({
   if (!html) return null;
 
   return (
-    <Pressable
-      testID={`muse-html-card-${artifact.widgetId || artifact.id}`}
-      accessibilityRole="button"
-      accessibilityLabel={artifact.name}
-      onPress={() => {
-        void Haptics.selectionAsync?.().catch(() => undefined);
-        onOpenHtml(artifact.name || t('交互页面'), html);
-      }}
-      style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-    >
-      <View style={styles.cardHeaderRow}>
+    <View style={styles.card}>
+      <Pressable
+        testID={`muse-html-card-${artifact.widgetId || artifact.id}`}
+        accessibilityRole="button"
+        accessibilityLabel={artifact.name}
+        onPress={() => {
+          void Haptics.selectionAsync?.().catch(() => undefined);
+          onOpenHtml(artifact.name || t('交互页面'), html);
+        }}
+        style={({ pressed }) => [styles.cardHeaderRow, pressed && styles.pressed]}
+      >
         <View style={styles.iconCircle}>
           <MonitorIcon size={16} color={C.blue} />
         </View>
@@ -413,20 +416,23 @@ export function MuseHtmlWidgetCard({
         <View style={styles.pillBtn}>
           <Text style={styles.pillBtnText}>{NativeWebView ? t('全屏') : t('查看')}</Text>
         </View>
-      </View>
+      </Pressable>
       {NativeWebView ? (
         <View style={styles.inlineHtmlFrame}>
           <NativeWebView
-            source={{ html: injectResponsiveHtml(html, dark) }}
+            source={{ html: injectResponsiveHtml(html, dark), baseUrl: 'https://muse.ai' }}
             originWhitelist={['*']}
             javaScriptEnabled
             domStorageEnabled
+            scrollEnabled
             nestedScrollEnabled
-            style={styles.inlineHtmlWebView}
+            scalesPageToFit={false}
+            automaticallyAdjustContentInsets={false}
+            style={[styles.inlineHtmlWebView, { backgroundColor: dark ? '#0b101b' : '#ffffff' }]}
           />
         </View>
       ) : null}
-    </Pressable>
+    </View>
   );
 }
 
@@ -754,13 +760,15 @@ export function MuseRichCard({
 const useStyles = themedStyles(({ C, INK }) => ({
   card: {
     marginTop: 6,
+    width: '100%',
+    alignSelf: 'stretch',
+    maxWidth: 312,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: C.line,
     backgroundColor: C.cardRaised,
     padding: 12,
     gap: 10,
-    maxWidth: 312,
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -968,7 +976,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   inlineHtmlFrame: {
     width: '100%',
-    height: 210,
+    height: 220,
     borderRadius: 10,
     overflow: 'hidden',
     borderWidth: 1,
@@ -977,6 +985,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   inlineHtmlWebView: {
     flex: 1,
+    width: '100%',
     backgroundColor: 'transparent',
   },
   modalFallback: {

@@ -1837,6 +1837,7 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     }
     if (raw.includes('[[hatch_widget:')) {
       let m: RegExpExecArray | null;
+      widgetRe.lastIndex = 0;
       while ((m = widgetRe.exec(raw)) !== null) {
         const inner = m[1].trim();
         let parsedName = '';
@@ -1855,11 +1856,15 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
           if (kv) parsedPath = kv[1];
           parsedName = parsedPath.split('/').pop() || inner.split(/[|:]/)[0].trim() || 'Muse Artifact';
         }
+        if (!parsedPath) continue;
+        const normPath = normalizeMuseSandboxPath(parsedPath);
+        if (!normPath || existingPaths.has(normPath)) continue;
+        existingPaths.add(normPath);
         found.push({
           id: parsedId || parsedPath || `widget:${parsedName}:${found.length}`,
           name: parsedName || parsedPath.split('/').pop() || 'Muse Artifact',
-          ...(parsedPath ? { path: parsedPath } : {}),
-          kind: parsedPath ? inferArtifactKind('artifact', parsedPath) : 'widget',
+          path: parsedPath,
+          kind: inferArtifactKind('artifact', parsedPath),
         });
       }
     }
