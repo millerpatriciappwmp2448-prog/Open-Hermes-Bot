@@ -944,5 +944,32 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   );
   assert.match(coreAudio, /setPreferredSampleRate\(48000\)/);
   assert.match(coreAudio, /setPreferredIOBufferDuration\(0\.02\)/);
+
+  const mapSwift = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseMapNavigator.swift'),
+    'utf8',
+  );
+  assert.equal(/\btry!/.test(mapSwift), false, 'MuseMapNavigator.swift must not contain try!');
+  assert.match(mapSwift, /class MuseLiveMapView: ExpoView/);
+  assert.match(mapSwift, /MKMapSnapshotter/);
+  assert.match(mapSwift, /CLLocationManager/);
+  const podspecSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'HermesMuse.podspec'),
+    'utf8',
+  );
+  assert.match(podspecSrc, /'CoreLocation'/);
+  assert.match(podspecSrc, /'MapKit'/);
+  const appJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'app.json'), 'utf8'));
+  assert.ok(appJson.expo.ios.infoPlist.NSLocationWhenInUseUsageDescription);
+  assert.match(richCardsSrc, /tap_card/);
+  assert.match(richCardsSrc, /open_url/);
+  assert.match(richCardsSrc, /renderMuseChatMapSnapshot/);
+  assert.match(richCardsSrc, /muse-inline-map-preview-/);
+  assert.match(chatLayoutSrc, /<MuseLiveMapModal/);
+  const composerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Composer.tsx'), 'utf8');
+  assert.match(composerSrc, /testID="composer-location-btn"/);
+  const { formatDistanceLabel } = require('../src/components/MuseMapModal.tsx');
+  assert.equal(formatDistanceLabel(620), '620 m');
+  assert.equal(formatDistanceLabel(2450), '2.5 km');
 });
 

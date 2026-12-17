@@ -270,6 +270,18 @@ public final class HermesMuseModule: Module {
       }
     }
 
+    View(MuseLiveMapView.self) {
+      ViewName("MuseLiveMapView")
+      Events("onNavigationUpdate")
+      Prop("latitude") { (view, value: Double) in view.latitude = value }
+      Prop("longitude") { (view, value: Double) in view.longitude = value }
+      Prop("destinationName") { (view, value: String) in view.destinationName = value }
+      Prop("destinationQuery") { (view, value: String) in view.destinationQuery = value }
+      Prop("transportMode") { (view, value: String) in view.transportMode = value }
+      Prop("recenterSignal") { (view, value: Int) in view.recenterSignal = value }
+      OnViewDidUpdateProps { view in view.update() }
+    }
+
     AsyncFunction("getCachedAccountAvatar") { (accountId: String) async -> [String: Any]? in
       return self.loadCachedAvatarSnapshot(accountId: accountId)
     }
@@ -629,6 +641,20 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("readChatDocumentBase64") { (fileUri: String) async -> String? in
       return self.readCachedDocumentBase64(fileUri: fileUri)
+    }
+
+    AsyncFunction("getCurrentLocationSnapshot") { (resolveAddress: Bool?) async -> [String: Any] in
+      return await MuseLocationCompassManager.shared.fetchCurrentSnapshot(resolveAddress: resolveAddress ?? true)
+    }
+
+    AsyncFunction("renderMapSnapshot") { (title: String, query: String, latitude: Double?, longitude: Double?, includeUserLocation: Bool?) async -> [String: Any] in
+      return await MuseMapSnapshotService.renderSnapshot(
+        title: title,
+        query: query,
+        latitude: latitude,
+        longitude: longitude,
+        includeUserLocation: includeUserLocation ?? true
+      )
     }
 
     AsyncFunction("presentVideoPlayer") { (fileUri: String) async -> Bool in

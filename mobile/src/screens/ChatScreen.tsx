@@ -45,6 +45,7 @@ import { MuseConnectorAuthOverlay } from '../components/MuseConnectorAuthOverlay
 import { isMuseHost } from '../museConnectorHelpers';
 import { MuseChatMedia } from '../components/MuseChatMedia';
 import { MuseHtmlViewerModal, MuseHtmlWidgetCard, MuseRichCard, MuseDocumentViewerModal } from '../components/MuseRichCards';
+import { MuseLiveMapModal, type MuseLiveMapTarget } from '../components/MuseMapModal';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
@@ -187,6 +188,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [htmlPreview, setHtmlPreview] = useState<{ title: string; html: string } | null>(null);
+  const [liveMapTarget, setLiveMapTarget] = useState<MuseLiveMapTarget | null>(null);
   const [docLoadingTitle, setDocLoadingTitle] = useState<string | null>(null);
   const [docPreview, setDocPreview] = useState<{
     title: string;
@@ -1550,6 +1552,8 @@ export function ChatScreen({ route, navigation }: Props) {
                 key={art.id}
                 artifact={art}
                 onOpenHtml={(title, html) => setHtmlPreview({ title, html })}
+                onOpenUrl={url => handleOpenMarkdownLink(url)}
+                onSendMessage={text => delivery({ text })}
               />
             )) : null}
 
@@ -1560,6 +1564,7 @@ export function ChatScreen({ route, navigation }: Props) {
                 onOpenUrl={url => handleOpenMarkdownLink(url)}
                 onSendMessage={text => delivery({ text })}
                 onOpenHtml={(title, html) => setHtmlPreview({ title, html })}
+                onOpenLiveMap={target => setLiveMapTarget(target)}
                 onOpenWorkspaceTab={tab => {
                   if (!isMuseBot) return;
                   setMuseInitialFile(null);
@@ -2777,7 +2782,19 @@ export function ChatScreen({ route, navigation }: Props) {
         visible={htmlPreview !== null}
         title={htmlPreview?.title || t('交互页面')}
         html={htmlPreview?.html || ''}
+        onOpenUrl={url => {
+          setHtmlPreview(null);
+          handleOpenMarkdownLink(url);
+        }}
+        onSendMessage={text => delivery({ text })}
         onClose={() => setHtmlPreview(null)}
+      />
+
+      <MuseLiveMapModal
+        visible={liveMapTarget !== null}
+        target={liveMapTarget}
+        onAskMuseRoute={prompt => delivery({ text: prompt })}
+        onClose={() => setLiveMapTarget(null)}
       />
 
       <MuseDocumentViewerModal

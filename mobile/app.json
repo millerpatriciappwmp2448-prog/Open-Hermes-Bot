@@ -36,6 +36,7 @@
         "NSCameraUsageDescription": "允许拍照发送给智能体",
         "NSMicrophoneUsageDescription": "允许语音输入",
         "NSSpeechRecognitionUsageDescription": "允许语音识别",
+        "NSLocationWhenInUseUsageDescription": "允许获取你的当前位置与朝向，用于在对话中直接展示地图、规划路线和指引行走方向。",
         "NSLocalNetworkUsageDescription": "连接你授权的原生智能体服务。",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,

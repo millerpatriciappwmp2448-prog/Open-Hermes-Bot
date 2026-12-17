@@ -124,6 +124,35 @@ type MuseModule = {
     slides: Array<{ index: number; title: string; body: string; notes?: string; imageUri?: string }>;
   }>;
   readChatDocumentBase64?: (fileUri: string) => Promise<string | null>;
+  getCurrentLocationSnapshot?: (resolveAddress?: boolean) => Promise<{
+    ok: boolean;
+    latitude?: number;
+    longitude?: number;
+    accuracy?: number;
+    headingDeg?: number;
+    cardinalDirection?: string;
+    address?: string;
+    permissionDenied?: boolean;
+    error?: string;
+  }>;
+  renderMapSnapshot?: (
+    title: string,
+    query: string,
+    latitude?: number | null,
+    longitude?: number | null,
+    includeUserLocation?: boolean,
+  ) => Promise<{
+    ok: boolean;
+    localUri?: string;
+    latitude?: number;
+    longitude?: number;
+    title?: string;
+    subtitle?: string;
+    distanceMeters?: number;
+    bearingDeg?: number;
+    cardinalDirection?: string;
+    error?: string;
+  }>;
   cacheChatDocument?: (accountId: string, fileName: string, dataBase64?: string | null, text?: string | null) => Promise<{
     localUri: string;
     mimeType?: string;
@@ -184,6 +213,8 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   fetchChatThumbnail: async () => null,
   extractPptxSlides: async () => ({ slideCount: 0, slides: [] }),
   readChatDocumentBase64: async () => null,
+  getCurrentLocationSnapshot: async () => ({ ok: false, error: 'Location unavailable' }),
+  renderMapSnapshot: async () => ({ ok: false, error: 'Map snapshot unavailable' }),
   cacheChatDocument: unavailable as NonNullable<MuseModule['cacheChatDocument']>,
   togglePlayAudioFile: async () => ({ ok: false, status: 'error', error: 'Audio playback unavailable' }),
   pauseAudioFile: async () => false,
@@ -4777,5 +4808,83 @@ export async function listMusePairedDevices(
     const platform = String(row.platform || row.os || '').trim() || undefined;
     return [{ id, name, ...(platform ? { platform } : {}) }];
   });
+}
+
+export type MuseLocationSnapshot = {
+  ok: boolean;
+  latitude?: number;
+  longitude?: number;
+  accuracy?: number;
+  headingDeg?: number;
+  cardinalDirection?: string;
+  address?: string;
+  permissionDenied?: boolean;
+  error?: string;
+};
+
+export type MuseMapSnapshotResult = {
+  ok: boolean;
+  localUri?: string;
+  latitude?: number;
+  longitude?: number;
+  title?: string;
+  subtitle?: string;
+  distanceMeters?: number;
+  bearingDeg?: number;
+  cardinalDirection?: string;
+  error?: string;
+};
+
+const mapSnapshotCache = new Map<string, MuseMapSnapshotResult>();
+const mapSnapshotInFlight = new Map<string, Promise<MuseMapSnapshotResult | null>>();
+
+export async function getCurrentMuseLocation(resolveAddress = true): Promise<MuseLocationSnapshot> {
+  if (typeof museNative.getCurrentLocationSnapshot !== 'function') {
+    return { ok: false, error: t('当前设备暂不支持获取定位与朝向。') };
+  }
+  try {
+    return await museNative.getCurrentLocationSnapshot(resolveAddress);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : t('获取当前位置失败。') };
+  }
+}
+
+export async function renderMuseChatMapSnapshot(params: {
+  title: string;
+  query?: string;
+  latitude?: number;
+  longitude?: number;
+  includeUserLocation?: boolean;
+}): Promise<MuseMapSnapshotResult | null> {
+  if (typeof museNative.renderMapSnapshot !== 'function') return null;
+  const cleanTitle = String(params.title || '').trim();
+  const cleanQuery = String(params.query || cleanTitle).trim();
+  const lat = typeof params.latitude === 'number' && Number.isFinite(params.latitude) ? params.latitude : null;
+  const lng = typeof params.longitude === 'number' && Number.isFinite(params.longitude) ? params.longitude : null;
+  const key = `${lat ?? 'q'}:${lng ?? 'q'}:${cleanQuery}`;
+  const cached = mapSnapshotCache.get(key);
+  if (cached?.ok && cached.localUri) return cached;
+  const inflight = mapSnapshotInFlight.get(key);
+  if (inflight) return inflight;
+  const work = (async () => {
+    try {
+      const res = await museNative.renderMapSnapshot!(cleanTitle, cleanQuery, lat, lng, params.includeUserLocation ?? true);
+      if (res?.ok && res.localUri) {
+        if (mapSnapshotCache.size >= 40) {
+          const oldest = mapSnapshotCache.keys().next().value;
+          if (oldest) mapSnapshotCache.delete(oldest);
+        }
+        mapSnapshotCache.set(key, res);
+        return res;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      mapSnapshotInFlight.delete(key);
+    }
+  })();
+  mapSnapshotInFlight.set(key, work);
+  return work;
 }
 

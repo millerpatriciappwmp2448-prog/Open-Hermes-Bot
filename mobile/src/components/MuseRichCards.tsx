@@ -5,11 +5,12 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
-import { readMuseChatDocumentBase64 } from '../museNative';
+import { readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnapshotResult } from '../museNative';
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
 import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, ShieldIcon } from './Icons';
+import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
 
 function getWebViewComponent(): ComponentType<any> | null {
   try {
@@ -20,13 +21,44 @@ function getWebViewComponent(): ComponentType<any> | null {
   }
 }
 
-function injectResponsiveHtml(rawHtml: string, dark: boolean, enableResizeBridge = false): string {
+function extractHtmlHeadline(rawHtml: string): string {
+  const titleMatch = /<title[^>]*>([^<]{1,80})<\/title>/i.exec(rawHtml)
+    || /<h[12][^>]*>([^<]{1,80})<\/h[12]>/i.exec(rawHtml);
+  return titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || '';
+}
+
+function injectResponsiveHtml(
+  rawHtml: string,
+  dark: boolean,
+  opts: { enableResizeBridge?: boolean; inlineTapFallback?: boolean } = {},
+): string {
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
   const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" />';
-  const resizeBridge = enableResizeBridge
-    ? `<script>(function(){function sendH(){try{var h=Math.ceil(Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0));if(h>0&&window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){window.ReactNativeWebView.postMessage(JSON.stringify({event:'resize',height:h}));}}catch(_){}}window.addEventListener('message',function(e){try{var d=e&&e.data;if(d&&d.type==='html-preview-resize'&&typeof d.height==='number'&&window.ReactNativeWebView){window.ReactNativeWebView.postMessage(JSON.stringify({event:'resize',height:d.height}));}}catch(_){}});if(typeof ResizeObserver==='function'&&document.documentElement){try{new ResizeObserver(sendH).observe(document.documentElement);}catch(_){}}window.addEventListener('load',sendH);setTimeout(sendH,80);setTimeout(sendH,350);})();</script>`
-    : '';
+  const bridgeScript = `<script>(function(){
+    function post(obj){try{if(window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){window.ReactNativeWebView.postMessage(JSON.stringify(obj));}}catch(_){}}
+    function sendH(){try{var h=Math.ceil(Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0));if(h>0)post({event:'resize',height:h});}catch(_){}}
+    window.open=function(u){if(u&&typeof u==='string'){post({event:'open_url',url:u});}return null;};
+    window.addEventListener('message',function(e){try{var d=e&&e.data;if(!d||typeof d!=='object')return;if(d.type==='html-preview-resize'&&typeof d.height==='number'){post({event:'resize',height:d.height});}else if(d.type==='html-preview-open'||d.type==='open_fullscreen'){post({event:'open_fullscreen'});}else if((d.type==='send_message'||d.type==='hatch-send-message')&&typeof d.text==='string'){post({event:'send_message',text:d.text});}else if((d.type==='open_url'||d.type==='hatch-open-url')&&typeof d.url==='string'){post({event:'open_url',url:d.url});}}catch(_){}});
+    document.addEventListener('click',function(ev){
+      try{
+        var el=ev.target&&ev.target.closest?ev.target.closest('a[href],button,input,select,textarea,label,[role="button"],[data-send-text],[onclick]'):null;
+        var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;
+        if(a){
+          var href=(a.getAttribute('href')||'').trim();
+          if(href&&!/^#/.test(href)&&!/^javascript:/i.test(href)){
+            ev.preventDefault();
+            post({event:'open_url',url:href});
+            return;
+          }
+        }
+        var sendAttr=el&&el.getAttribute?el.getAttribute('data-send-text'):'';
+        if(sendAttr){ev.preventDefault();post({event:'send_message',text:sendAttr});return;}
+        ${opts.inlineTapFallback ? "if(!el){post({event:'tap_card'});}" : ''}
+      }catch(_){}
+    },false);
+    ${opts.enableResizeBridge ? "if(typeof ResizeObserver==='function'&&document.documentElement){try{new ResizeObserver(sendH).observe(document.documentElement);}catch(_){}}window.addEventListener('load',sendH);setTimeout(sendH,80);setTimeout(sendH,350);" : ''}
+  })();</script>`;
   const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}html,body{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}body{margin:0;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video,iframe,svg{max-width:100%;height:auto;}</style>`;
   if (/<!doctype|<html/i.test(rawHtml)) {
     const withHead = /<head[^>]*>/i.test(rawHtml)
@@ -35,20 +67,24 @@ function injectResponsiveHtml(rawHtml: string, dark: boolean, enableResizeBridge
           `<head$1>${/name=["']viewport["']/i.test(rawHtml) ? '' : viewportMeta}${baseReset}`,
         )
       : `${viewportMeta}${baseReset}${rawHtml}`;
-    return resizeBridge ? `${withHead}${resizeBridge}` : withHead;
+    return `${withHead}${bridgeScript}`;
   }
-  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;box-sizing:border-box;max-width:100%;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}${resizeBridge}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;box-sizing:border-box;max-width:100%;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}${bridgeScript}</body></html>`;
 }
 
 export function MuseHtmlViewerModal({
   visible,
   title,
   html,
+  onOpenUrl,
+  onSendMessage,
   onClose,
 }: {
   visible: boolean;
   title: string;
   html: string;
+  onOpenUrl?: (url: string) => void;
+  onSendMessage?: (text: string) => void;
   onClose: () => void;
 }) {
   useTranslation();
@@ -56,13 +92,14 @@ export function MuseHtmlViewerModal({
   const dark = /^#0|^#1/i.test(C.bg);
   const insets = useSafeAreaInsets();
   const NativeWebView = getWebViewComponent();
+  const resolvedTitle = (!title || title === '交互页面') ? (extractHtmlHeadline(html || '') || t('交互页面')) : title;
   const documentHtml = injectResponsiveHtml(html || '', dark);
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <View style={[styles.modalRoot, { paddingTop: Math.max(8, insets.top), paddingBottom: Math.max(8, insets.bottom) }]}>
         <View style={styles.modalHeader}>
-          <Text numberOfLines={1} style={styles.modalTitle}>{title || t('交互页面')}</Text>
+          <Text numberOfLines={1} style={styles.modalTitle}>{resolvedTitle}</Text>
           <Pressable
             testID="muse-html-modal-close"
             accessibilityRole="button"
@@ -75,10 +112,32 @@ export function MuseHtmlViewerModal({
         </View>
         {NativeWebView ? (
           <NativeWebView
-            source={{ html: documentHtml }}
+            source={{ html: documentHtml, baseUrl: 'https://muse.ai' }}
             originWhitelist={['*']}
             javaScriptEnabled
             domStorageEnabled
+            onShouldStartLoadWithRequest={(req: { url?: string }) => {
+              const nextUrl = String(req?.url || '').trim();
+              if (!nextUrl || nextUrl.startsWith('about:') || nextUrl.startsWith('data:') || nextUrl.startsWith('blob:') || /^https:\/\/muse\.ai\/?$/i.test(nextUrl)) {
+                return true;
+              }
+              if (/^(?:https?|mailto|tel):/i.test(nextUrl)) {
+                onOpenUrl?.(nextUrl);
+                return false;
+              }
+              return true;
+            }}
+            onMessage={(ev: { nativeEvent?: { data?: string } }) => {
+              try {
+                const parsed = ev?.nativeEvent?.data ? JSON.parse(ev.nativeEvent.data) : null;
+                if (parsed?.event === 'open_url' && typeof parsed.url === 'string') {
+                  onOpenUrl?.(parsed.url);
+                } else if (parsed?.event === 'send_message' && typeof parsed.text === 'string' && parsed.text.trim()) {
+                  onClose();
+                  onSendMessage?.(parsed.text.trim());
+                }
+              } catch { /* ignore */ }
+            }}
             style={styles.modalWebView}
           />
         ) : (
@@ -465,9 +524,13 @@ export function MuseDocumentViewerModal({
 export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
   artifact,
   onOpenHtml,
+  onOpenUrl,
+  onSendMessage,
 }: {
   artifact: MessageArtifact;
   onOpenHtml: (title: string, html: string) => void;
+  onOpenUrl?: (url: string) => void;
+  onSendMessage?: (text: string) => void;
 }) {
   useTranslation();
   const { styles, C } = useStyles();
@@ -479,16 +542,19 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
     setFrameHeight(200);
   }, [html]);
   if (!html) return null;
+  const resolvedTitle = (!artifact.name || artifact.name === '交互页面')
+    ? (extractHtmlHeadline(html) || t('交互页面'))
+    : artifact.name;
 
   return (
     <View style={styles.card}>
       <Pressable
         testID={`muse-html-card-${artifact.widgetId || artifact.id}`}
         accessibilityRole="button"
-        accessibilityLabel={artifact.name}
+        accessibilityLabel={resolvedTitle}
         onPress={() => {
           void Haptics.selectionAsync?.().catch(() => undefined);
-          onOpenHtml(artifact.name || t('交互页面'), html);
+          onOpenHtml(resolvedTitle, html);
         }}
         style={({ pressed }) => [styles.cardHeaderRow, pressed && styles.pressed]}
       >
@@ -496,7 +562,7 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
           <MonitorIcon size={16} color={C.blue} />
         </View>
         <View style={styles.headerMeta}>
-          <Text numberOfLines={1} style={styles.cardTitle}>{artifact.name || t('交互页面')}</Text>
+          <Text numberOfLines={1} style={styles.cardTitle}>{resolvedTitle}</Text>
           {!NativeWebView ? (
             <Text numberOfLines={2} style={styles.cardSubtitle}>
               {artifact.subtitle || t('包含可交互网页内容 · 点击全屏浏览')}
@@ -510,7 +576,7 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
       {NativeWebView ? (
         <View style={[styles.inlineHtmlFrame, { height: frameHeight }]}>
           <NativeWebView
-            source={{ html: injectResponsiveHtml(html, dark, true), baseUrl: 'https://muse.ai' }}
+            source={{ html: injectResponsiveHtml(html, dark, { enableResizeBridge: true, inlineTapFallback: true }), baseUrl: 'https://muse.ai' }}
             originWhitelist={['*']}
             javaScriptEnabled
             domStorageEnabled
@@ -518,12 +584,30 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
             nestedScrollEnabled
             scalesPageToFit={false}
             automaticallyAdjustContentInsets={false}
+            onShouldStartLoadWithRequest={(req: { url?: string }) => {
+              const nextUrl = String(req?.url || '').trim();
+              if (!nextUrl || nextUrl.startsWith('about:') || nextUrl.startsWith('data:') || nextUrl.startsWith('blob:') || /^https:\/\/muse\.ai\/?$/i.test(nextUrl)) {
+                return true;
+              }
+              if (/^(?:https?|mailto|tel):/i.test(nextUrl)) {
+                onOpenUrl?.(nextUrl);
+                return false;
+              }
+              return true;
+            }}
             onMessage={(ev: { nativeEvent?: { data?: string } }) => {
               try {
                 const parsed = ev?.nativeEvent?.data ? JSON.parse(ev.nativeEvent.data) : null;
                 if (parsed?.event === 'resize' && typeof parsed.height === 'number' && Number.isFinite(parsed.height)) {
                   const clamped = Math.min(360, Math.max(110, Math.round(parsed.height)));
                   setFrameHeight(curr => (Math.abs(curr - clamped) > 6 ? clamped : curr));
+                } else if (parsed?.event === 'tap_card' || parsed?.event === 'open_fullscreen') {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  onOpenHtml(resolvedTitle, html);
+                } else if (parsed?.event === 'open_url' && typeof parsed.url === 'string') {
+                  onOpenUrl?.(parsed.url);
+                } else if (parsed?.event === 'send_message' && typeof parsed.text === 'string' && parsed.text.trim()) {
+                  onSendMessage?.(parsed.text.trim());
                 }
               } catch { /* ignore */ }
             }}
@@ -621,6 +705,7 @@ export const MuseRichCard = memo(function MuseRichCard({
   onOpenUrl,
   onSendMessage,
   onOpenHtml,
+  onOpenLiveMap,
   onOpenWorkspaceTab,
   onOpenFile,
 }: {
@@ -628,6 +713,7 @@ export const MuseRichCard = memo(function MuseRichCard({
   onOpenUrl: (url: string) => void;
   onSendMessage: (text: string) => void;
   onOpenHtml: (title: string, html: string) => void;
+  onOpenLiveMap?: (target: MuseLiveMapTarget) => void;
   onOpenWorkspaceTab?: (tab: 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more') => void;
   onOpenFile?: (path: string, name: string) => void;
 }) {
@@ -638,6 +724,41 @@ export const MuseRichCard = memo(function MuseRichCard({
   const cardType = artifact.cardType || 'fallback';
   const data = artifact.cardData || {};
   const NativeImage = Image;
+  const isMapCard = cardType === 'local_map' || cardType === 'maps_navigation';
+  const mapDestName = String(data.destinationName || data.destination || artifact.name || '').trim();
+  const mapLat = typeof data.latitude === 'number' ? data.latitude : undefined;
+  const mapLng = typeof data.longitude === 'number' ? data.longitude : undefined;
+  const mapQuery = [mapDestName, artifact.subtitle].filter(Boolean).join(' ').trim();
+  const [mapSnap, setMapSnap] = useState<MuseMapSnapshotResult | null>(null);
+
+  useEffect(() => {
+    if (!isMapCard || (!mapDestName && (mapLat === undefined || mapLng === undefined))) {
+      setMapSnap(null);
+      return;
+    }
+    let active = true;
+    void renderMuseChatMapSnapshot({
+      title: mapDestName || artifact.name,
+      query: mapQuery,
+      latitude: mapLat,
+      longitude: mapLng,
+      includeUserLocation: true,
+    }).then(res => {
+      if (active && res?.ok && res.localUri) setMapSnap(res);
+    });
+    return () => { active = false; };
+  }, [artifact.name, isMapCard, mapDestName, mapLat, mapLng, mapQuery]);
+
+  const liveMapTarget: MuseLiveMapTarget | null = isMapCard
+    ? {
+        title: mapSnap?.title || mapDestName || artifact.name,
+        subtitle: mapSnap?.subtitle || artifact.subtitle,
+        query: mapQuery,
+        latitude: mapSnap?.latitude ?? mapLat,
+        longitude: mapSnap?.longitude ?? mapLng,
+        mapUrl: String(data.mapUrl || artifact.url || '').trim() || undefined,
+      }
+    : null;
 
   if (cardType === 'text_with_button') {
     const btn = data.button;
@@ -695,13 +816,19 @@ export const MuseRichCard = memo(function MuseRichCard({
   const badge = cardBadgeText(cardType);
 
   const primaryAction = (() => {
+    if (isMapCard && liveMapTarget && onOpenLiveMap) {
+      return {
+        label: t('实时方向指引'),
+        onPress: () => onOpenLiveMap(liveMapTarget),
+      };
+    }
     if (artifact.htmlContent) {
       return {
-        label: cardType === 'local_map' || cardType === 'maps_navigation' ? t('交互地图') : t('打开页面'),
+        label: isMapCard ? t('交互地图') : t('打开页面'),
         onPress: () => onOpenHtml(artifact.name, artifact.htmlContent!),
       };
     }
-    if (cardType === 'maps_navigation' || cardType === 'local_map') {
+    if (isMapCard) {
       const targetUrl = String(data.mapUrl || artifact.url || '').trim();
       if (targetUrl) return { label: t('打开苹果地图'), onPress: () => onOpenUrl(targetUrl) };
     }
@@ -793,6 +920,33 @@ export const MuseRichCard = memo(function MuseRichCard({
             <Text key={i} style={styles.bodyText}>{line}</Text>
           ))}
         </View>
+      ) : null}
+
+      {isMapCard && mapSnap?.localUri && NativeImage ? (
+        <Pressable
+          testID={`muse-inline-map-preview-${artifact.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={t('查看实时地图与路线指引')}
+          onPress={() => {
+            void Haptics.selectionAsync?.().catch(() => undefined);
+            if (liveMapTarget && onOpenLiveMap) onOpenLiveMap(liveMapTarget);
+            else if (data.mapUrl || artifact.url) onOpenUrl(String(data.mapUrl || artifact.url));
+          }}
+          style={({ pressed }) => [styles.inlineMapWrap, pressed && styles.pressed]}
+        >
+          <NativeImage source={{ uri: mapSnap.localUri }} style={styles.inlineMapImage} resizeMode="cover" />
+          <View style={styles.inlineMapOverlayBar}>
+            <Text numberOfLines={1} style={styles.inlineMapOverlayText}>
+              {mapSnap.distanceMeters !== undefined
+                ? t('距你 {0}{1}', {
+                    '0': formatDistanceLabel(mapSnap.distanceMeters),
+                    '1': mapSnap.cardinalDirection ? ` · ${mapSnap.cardinalDirection}` : '',
+                  })
+                : t('点击开启实时方向与步行规划')}
+            </Text>
+            <ChevronIcon size={12} color="#ffffff" />
+          </View>
+        </Pressable>
       ) : null}
 
       {visibleRows.length > 0 ? (
@@ -1107,6 +1261,39 @@ const useStyles = themedStyles(({ C, INK }) => ({
     flex: 1,
     width: '100%',
     backgroundColor: 'transparent',
+  },
+  inlineMapWrap: {
+    width: '100%',
+    height: 156,
+    borderRadius: 12,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.field,
+  },
+  inlineMapImage: {
+    width: '100%',
+    height: '100%',
+  },
+  inlineMapOverlayBar: {
+    position: 'absolute',
+    left: 8,
+    right: 8,
+    bottom: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+  },
+  inlineMapOverlayText: {
+    flex: 1,
+    color: '#ffffff',
+    fontSize: 11.5,
+    fontWeight: '600',
   },
   modalFallback: {
     flex: 1,

@@ -13,6 +13,7 @@ import { themedStyles } from '../theme';
 import { createDictation, type DictationError, type DictationState } from '../dictation';
 import { getDictationRecognizer } from '../dictationDevice';
 import { buildEphemeralSecretPayload } from '../ephemeralSecret';
+import { getCurrentMuseLocation } from '../museNative';
 import { insertNativeGroupMention, nativeGroupMentionDraft } from '../nativeGroup';
 import {
   ArrowUpIcon,
@@ -264,6 +265,39 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
       const size = asset.fileSize ? `${(asset.fileSize / 1024 / 1024).toFixed(1)} MB` : '未知';
       sendAttachment({ kind: '相机', name, size, uri: asset.uri,
         bytes: asset.fileSize, mimeType: asset.mimeType, file: asset.file });
+    }
+  }
+
+  const [locating, setLocating] = useState(false);
+
+  async function insertCurrentLocationForRoute() {
+    if (locating) return;
+    setLocating(true);
+    setAttaching(false);
+    try {
+      const snap = await getCurrentMuseLocation(true);
+      if (!snap.ok || typeof snap.latitude !== 'number' || typeof snap.longitude !== 'number') {
+        Alert.alert(t('无法获取当前位置'), snap.error || t('请确认已开启定位权限后重试。'));
+        return;
+      }
+      void Haptics.selectionAsync?.().catch(() => undefined);
+      const addrPart = snap.address ? `${snap.address} ` : '';
+      const headingPart = snap.cardinalDirection
+        ? t('，手机当前朝向：{0}（{1}°）', {
+            '0': snap.cardinalDirection,
+            '1': String(Math.round(snap.headingDeg || 0)),
+          })
+        : '';
+      const prefix = t('[我的当前位置：{0}({1}, {2}){3}]\n请告诉我现在该往哪边走、路线怎么规划。我想去：', {
+        '0': addrPart,
+        '1': snap.latitude.toFixed(5),
+        '2': snap.longitude.toFixed(5),
+        '3': headingPart,
+      });
+      setDraft(current => (current.trim() ? `${prefix}${current.trim()}` : prefix));
+      setTimeout(() => input.current?.focus(), 180);
+    } finally {
+      setLocating(false);
     }
   }
 
@@ -667,6 +701,19 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
             >
               <ClipboardPasteIcon size={15} color={C.text} />
               <Text style={styles.attachUtilText} numberOfLines={1}>{t("粘贴剪贴板")}</Text>
+            </Pressable>
+
+            <Pressable
+              testID="composer-location-btn"
+              accessibilityRole="button"
+              accessibilityLabel={t("发位置问路")}
+              disabled={locating}
+              style={({ pressed }) => [styles.attachUtilPill, pressed && styles.attachTilePressed]}
+              onPress={() => void insertCurrentLocationForRoute()}
+            >
+              <Text style={styles.attachUtilText} numberOfLines={1}>
+                {locating ? t("定位中…") : t("发位置问路")}
+              </Text>
             </Pressable>
 
             {onStartVoiceCall ? (

@@ -1152,6 +1152,8 @@ function parseMuseRichCardPresentation(
       return base('maps_navigation', String(navLink.title || destLabel || '路线导航').trim(), {
         source: String(src.name || src.address || '').trim() || undefined,
         destination: destLabel,
+        destinationName: destLabel,
+        ...(Number.isFinite(lat) && Number.isFinite(lng) ? { latitude: lat, longitude: lng } : {}),
         travelModes: Array.isArray(navLink.travel_modes) ? navLink.travel_modes : [],
         mapUrl,
       }, {
@@ -1204,12 +1206,18 @@ function parseMuseRichCardPresentation(
           subtitle: String(el.subtitle || el.description || el.address || el.category || '').trim() || undefined,
           category: String(el.category || '').trim() || undefined,
           imageUrl: String(el.background_image_url || el.image_url || '').trim() || undefined,
+          ...(Number.isFinite(lat) && Number.isFinite(lng) ? { latitude: lat, longitude: lng } : {}),
           url: mapUrl,
         };
       });
     const firstPlaceUrl = places[0]?.url;
-    return base('local_map', String(data.title || places[0]?.name || '地图位置').trim(), {
+    const firstLat = typeof places[0]?.latitude === 'number' ? places[0].latitude : undefined;
+    const firstLng = typeof places[0]?.longitude === 'number' ? places[0].longitude : undefined;
+    const resolvedMapTitle = String(data.title || places[0]?.name || '地图位置').trim();
+    return base('local_map', resolvedMapTitle, {
       places,
+      destinationName: String(places[0]?.name || resolvedMapTitle).trim(),
+      ...(firstLat !== undefined && firstLng !== undefined ? { latitude: firstLat, longitude: firstLng } : {}),
       motivation: String(typed.motivation || data.motivation || '').trim() || undefined,
       mapUrl: firstPlaceUrl,
       hasHtml: Boolean(htmlStr),
