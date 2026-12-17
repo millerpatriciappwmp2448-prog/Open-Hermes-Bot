@@ -17,6 +17,8 @@ import {
   museJson,
   museNative,
   museWidgetCompletedId,
+  resumeMuseChat,
+  warmupMuseChat,
   type MuseInteractivePrompt,
 } from '../museNative';
 import { attachMuseBindingSession, type NativeBinding } from '../nativeAgents';
@@ -102,6 +104,9 @@ export async function loadMuseThreadHistory(
   void deps.ensureSubscription(binding.accountId).catch(() => undefined);
   let museSessionId = binding.sessionId || '';
   if (!museSessionId) return null;
+  if (!isMuseLazySessionId(museSessionId) && typeof deps.museNative.gatewayRequest === 'function') {
+    void warmupMuseChat(binding.accountId, museSessionId, deps.museNative.gatewayRequest);
+  }
   if (isMuseLazySessionId(museSessionId)) {
     const listSessionsFn = deps.listSessions ?? listMuseAccountSessions;
     const attachFn = deps.attachSession ?? attachMuseBindingSession;
@@ -285,7 +290,15 @@ export async function loadMuseThreadHistory(
           const nextVer = widgetVersionByWidgetId.get(art.widgetId);
           const done = completedWidgetIds.has(art.widgetId);
           if (!selText && nextVer === undefined && !done) return art;
-          return {
+          if (
+    history.length > 0
+    && history[history.length - 1]?.from === 'user'
+    && !isMuseLazySessionId(museSessionId)
+    && typeof deps.museNative.gatewayRequest === 'function'
+  ) {
+    void resumeMuseChat(binding.accountId, museSessionId, undefined, deps.museNative.gatewayRequest);
+  }
+  return {
             ...art,
             ...(selText ? { selectedText: selText } : {}),
             ...(nextVer !== undefined ? { stateVersion: nextVer } : {}),
@@ -322,6 +335,22 @@ export async function loadMuseThreadHistory(
         }
       }
     }
+  }
+  if (
+    history.length > 0
+    && history[history.length - 1]?.from === 'user'
+    && !isMuseLazySessionId(museSessionId)
+    && typeof deps.museNative.gatewayRequest === 'function'
+  ) {
+    void resumeMuseChat(binding.accountId, museSessionId, undefined, deps.museNative.gatewayRequest);
+  }
+  if (
+    history.length > 0
+    && history[history.length - 1]?.from === 'user'
+    && !isMuseLazySessionId(museSessionId)
+    && typeof deps.museNative.gatewayRequest === 'function'
+  ) {
+    void resumeMuseChat(binding.accountId, museSessionId, undefined, deps.museNative.gatewayRequest);
   }
   return {
     messages: history,

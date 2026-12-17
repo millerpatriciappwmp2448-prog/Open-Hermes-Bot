@@ -101,6 +101,8 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
         mode: .voiceChat,
         options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
       )
+      try? session.setPreferredSampleRate(48000)
+      try? session.setPreferredIOBufferDuration(0.02)
       try? session.setActive(true)
       return
     }
@@ -109,6 +111,7 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
       mode: .spokenAudio,
       options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
     )
+    try? session.setPreferredSampleRate(48000)
     try? session.setActive(true)
     if loudspeaker && !Self.hasExternalOutputRoute(session) {
       try? session.overrideOutputAudioPort(.speaker)

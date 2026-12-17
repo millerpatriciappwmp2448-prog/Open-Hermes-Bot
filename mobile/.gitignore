@@ -42,3 +42,5 @@ yarn-error.*
 
 # Local device build output
 /artifacts/
+.expo-export-*/
+.expo-introspect*.json

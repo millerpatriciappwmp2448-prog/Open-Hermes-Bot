@@ -726,5 +726,223 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   assert.match(groupSheetSrc, /compactHead/);
   const sheetSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Sheet.tsx'), 'utf8');
   assert.match(sheetSrc, /paddingBottom:\s*keyboardHeight\s*>\s*0\s*\?\s*keyboardHeight\s*\+\s*6/);
+
+  const { parseMuseApiKeyLinkUrl } = require('../src/museEvents.ts');
+  const metaApiSpec = parseMuseApiKeyLinkUrl(
+    'https://agent.meta.ai/connect/api-key?spec=' + encodeURIComponent(JSON.stringify({
+      version: 2,
+      connector: { name: 'custom.axonhub', mode: 'api_key', hosts: ['axonhub.cc.cd'] },
+    })),
+  );
+  assert.equal(metaApiSpec?.serviceName, 'custom.axonhub');
+  assert.equal(metaApiSpec?.specVersion, 2);
+
+  const customCardActs = museEventArtifacts({
+    widgets: [
+      {
+        presentationId: 'pres-axon-2',
+        kind: 'internal_link_action_card',
+        data: {
+          title: 'Axonhub',
+          subtitle: 'Connector',
+          action: { type: 'connector', connectorId: 'custom.axonhub' },
+        },
+      },
+    ],
+  });
+  assert.equal(customCardActs[0].kind, 'action_card');
+  assert.equal(customCardActs[0].actionType, 'api_key');
+
+  const relaySrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'nativeRelay.ts'), 'utf8');
+  assert.match(relaySrc, /Phone-native relay stopped\./);
+  const apiSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'api.ts'), 'utf8');
+  assert.match(apiSrc, /if\s*\(retryable\s*&&\s*!init\.signal\?\.aborted/);
+
+  const { buildPptxViewerHtml } = require('../src/utils/pptxViewerHtml.ts');
+  const pptxHtml = buildPptxViewerHtml('UEsDBBQAAAAIA', 'Deck <Demo>');
+  assert.match(pptxHtml, /<title>Deck &lt;Demo&gt;<\/title>/);
+  assert.match(pptxHtml, /new window\.PPTXjs\.PptxViewer\('#slides'/);
+  assert.match(pptxHtml, /mode:\s*'list'/);
+  assert.match(pptxHtml, /UEsDBBQAAAAIA/);
+  assert.match(richCardsSrc, /readMuseChatDocumentBase64/);
+  assert.match(richCardsSrc, /buildPptxViewerHtml/);
+
+  const swiftOps = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'),
+    'utf8',
+  );
+  assert.match(swiftOps, /clean\.hasPrefix\("\/v1\/api-key-auth\/"\)/);
+  assert.match(swiftOps, /clean\.hasPrefix\("\/v1\/username-password-auth\/"\)/);
+  assert.match(swiftOps, /clean\.hasPrefix\("\/v1\/oauth\/"\)/);
+  assert.match(swiftOps, /clean\.hasPrefix\("\/api\/hatch\/oauth\/"\)/);
+  assert.match(swiftOps, /func readCachedDocumentBase64/);
+  assert.match(swiftOps, /\/connection\/ping/);
+
+  const swiftMod = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'HermesMuseModule.swift'),
+    'utf8',
+  );
+  assert.match(swiftMod, /AsyncFunction\("readChatDocumentBase64"\)/);
+  assert.match(swiftMod, /\/chats\/warmup/);
+
+  const museNativeMod = require('../src/museNative.ts');
+  const calls = [];
+  const fallbackGw = async (_acc, p, _m, _b) => {
+    calls.push(p);
+    if (p === '/api_key_auth/callback' || p === '/username_password_auth/callback' || p === '/v1/credentials/capture' || p === '/widgets/state' || p === '/widgets/state/set' || p === '/session/archive' || p === '/chat/delete-turn' || p === '/connection/ping' || p === '/chats/warmup') {
+      return { status: 404, body: '{}' };
+    }
+    if (p === '/chat/unread-count') {
+      return { status: 200, body: JSON.stringify({ unread_count: 3 }) };
+    }
+    if (p === '/session/has-unread-threads') {
+      return { status: 200, body: JSON.stringify({ has_unread_threads: true }) };
+    }
+    return { status: 200, body: JSON.stringify({ ok: true }) };
+  };
+
+  await museNativeMod.submitMuseApiKeyAuth('acc-1', { provider: 'axonhub', key: 'sk-test-123' }, fallbackGw);
+  assert.ok(calls.includes('/v1/api-key-auth/callback'));
+
+  await museNativeMod.connectMuseConnectorUsernamePassword('acc-1', 'jira', { username: 'u', password: 'p' }, undefined, fallbackGw);
+  assert.ok(calls.includes('/v1/username-password-auth/callback'));
+
+  await museNativeMod.setMuseWidgetState('acc-1', 'w-1', { done: true }, 0, fallbackGw);
+  await museNativeMod.selectMuseImageOption('acc-1', 'w-2', 'm-1', 'img.png', undefined, 1, fallbackGw);
+  assert.ok(calls.filter(p => p === '/widgets/state-patch').length >= 2);
+
+  await museNativeMod.archiveMuseAccountSession('acc-1', 'sess-1', true, fallbackGw);
+  assert.ok(calls.includes('/api/session/archive'));
+
+  assert.equal(await museNativeMod.pingMuseConnection('acc-1', 'visible', fallbackGw), true);
+  assert.ok(calls.includes('/api/ping'));
+
+  assert.equal(await museNativeMod.warmupMuseChat('acc-1', 'sess-1', fallbackGw), true);
+  assert.ok(calls.includes('/api/chats/warmup'));
+
+  assert.equal(await museNativeMod.deleteMuseChatTurn('acc-1', 'sess-1', 'msg-1', fallbackGw), true);
+  assert.ok(calls.includes('/api/chat/delete-turn'));
+
+  const unread = await museNativeMod.fetchMuseUnreadCount('acc-1', fallbackGw);
+  assert.deepEqual(unread, { unreadCount: 3, hasUnreadThreads: true });
+
+  await museNativeMod.syncMuseVoiceStatus('acc-1', { sessionId: 'sess-1', micMuted: true, playbackState: 'playing', userSpeechStarted: true }, fallbackGw);
+  assert.ok(calls.includes('/voice/mic-status'));
+  assert.ok(calls.includes('/voice/playback-status'));
+  assert.ok(calls.includes('/voice/user-speech-started'));
+
+  const schedCreated = await museNativeMod.createMuseSchedule(
+    'acc-1',
+    { name: 'Morning', prompt: 'Summarize', cron: '0 9 * * *' },
+    async (_acc, p) => {
+      if (p === '/tasks') return { status: 404, body: '{}' };
+      if (p === '/api/tasks') return { status: 200, body: JSON.stringify({ id: 'sched-99' }) };
+      return { status: 200, body: '{}' };
+    },
+  );
+  assert.equal(schedCreated.ok, true);
+  assert.equal(schedCreated.id, 'sched-99');
+
+  const credDelCalls = [];
+  await museNativeMod.deleteMuseCredential('acc-1', 'OpenAI Key', async (_acc, p, m) => {
+    credDelCalls.push({ p, m });
+    if (p === '/v1/credentials/delete') return { status: 404, body: '{}' };
+    return { status: 200, body: '{}' };
+  });
+  assert.equal(credDelCalls[1].p, '/v1/credentials/OpenAI%20Key');
+  assert.equal(credDelCalls[1].m, 'DELETE');
+
+  const wsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
+  assert.match(wsSrc, /testID="muse-doc-inline-preview-btn"/);
+  assert.match(wsSrc, /testID="muse-newfile-btn"/);
+  assert.match(wsSrc, /testID="muse-task-create-form"/);
+  assert.match(wsSrc, /testID="muse-custom-connector-apikey"/);
+  assert.match(wsSrc, /testID=\{`muse-session-archive-\$\{target\.id\}`\}/);
+  assert.match(wsSrc, /\/AGENTS\.md/);
+  assert.match(wsSrc, /\/USER\.md/);
+  assert.match(wsSrc, /pingMuseConnection/);
+
+  const { unwrapMuseOutboundUrl } = require('../src/museEvents.ts');
+  assert.equal(unwrapMuseOutboundUrl('https://l.meta.ai/?u=https%3A%2F%2Fexample.com%2Ftest&h=abc'), 'https://example.com/test');
+
+  const webListArts = museEventArtifacts({
+    presentations: [
+      {
+        presentation_id: 'pres-list-web',
+        kind: 'list',
+        data: {
+          title: '列表卡測試',
+          subtitle: '點行可跳轉或回覆',
+          items: [
+            { title: '連結行測試', subtitle: '點開 example.com', url: 'https://l.meta.ai/?u=https%3A%2F%2Fexample.com&h=xyz' },
+            { kind: 'send_message', title: '回覆行測試', subtitle: '點了會發一條消息', sendText: '你好，這是列表卡回覆測試' },
+          ],
+          moreItems: [{ title: '更多項目', sendText: '查看下一頁' }],
+        },
+      },
+      {
+        presentation_id: 'pres-map-web',
+        kind: 'local_map',
+        data: {
+          title: '石龍鎮政務服務中心',
+          maps: {
+            trip: {
+              destination: {
+                placeId: 'place-sl',
+                title: '石龍鎮政務服務中心',
+                subtitle: '東莞市石龍鎮',
+                latitude: 23.106,
+                longitude: 113.854,
+              },
+            },
+          },
+        },
+      },
+      {
+        presentation_id: 'pres-meeting-web',
+        kind: 'meeting_card',
+        data: { title: '週會紀要', status: '已完成', summary: ['結論一', '結論二'] },
+      },
+    ],
+  });
+  assert.equal(webListArts.length, 3);
+  assert.equal(webListArts[0].cardType, 'generic_list');
+  assert.equal(webListArts[0].cardData.items[0].url, 'https://example.com');
+  assert.equal(webListArts[0].cardData.items[1].sendText, '你好，這是列表卡回覆測試');
+  assert.equal(webListArts[0].cardData.items.length, 3);
+  assert.equal(webListArts[1].cardType, 'local_map');
+  assert.equal(webListArts[1].cardData.places[0].name, '石龍鎮政務服務中心');
+  assert.match(webListArts[1].cardData.places[0].url, /maps\.apple\.com\/\?ll=23\.106,113\.854/);
+  assert.equal(webListArts[2].cardType, 'meeting');
+
+  assert.match(richCardsSrc, /html-preview-resize/);
+  assert.match(richCardsSrc, /setFrameHeight/);
+  assert.match(richCardsSrc, /export const MuseHtmlWidgetCard = memo\(/);
+  assert.match(chatLayoutSrc, /unwrapMuseOutboundUrl/);
+
+  assert.equal(await museNativeMod.resumeMuseChat('acc-1', 'sess-1', 'm-1', async (_acc, p) => (
+    p === '/chat/resume' ? { status: 404, body: '{}' } : { status: 200, body: '{}' }
+  )), true);
+  const profilesRes = await museNativeMod.fetchMuseVoicePipelineProfiles('acc-1', async (_acc, p) => {
+    if (p === '/voice/pipeline-profiles') {
+      return { status: 200, body: JSON.stringify({ profiles: [{ id: 'fast', label: '低延迟' }, { id: 'hq', label: '高音质' }] }) };
+    }
+    if (p === '/voice/pipeline-profile') return { status: 200, body: JSON.stringify({ profile: 'hq' }) };
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(profilesRes.activeProfile, 'hq');
+  assert.equal(profilesRes.profiles.length, 2);
+
+  const devicesList = await museNativeMod.listMusePairedDevices('acc-1', async (_acc, p) => (
+    p === '/v1/devices/list' ? { status: 200, body: JSON.stringify({ devices: [{ id: 'd1', name: 'iPhone 16' }] }) } : { status: 404, body: '{}' }
+  ));
+  assert.equal(devicesList[0].name, 'iPhone 16');
+
+  const coreAudio = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-core', 'Sources', 'HermesAudioSessionManager.swift'),
+    'utf8',
+  );
+  assert.match(coreAudio, /setPreferredSampleRate\(48000\)/);
+  assert.match(coreAudio, /setPreferredIOBufferDuration\(0\.02\)/);
 });
 

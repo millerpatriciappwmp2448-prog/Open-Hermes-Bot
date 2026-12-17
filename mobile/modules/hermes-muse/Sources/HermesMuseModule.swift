@@ -627,6 +627,10 @@ public final class HermesMuseModule: Module {
       return self.extractPptxSlides(fileUri: fileUri)
     }
 
+    AsyncFunction("readChatDocumentBase64") { (fileUri: String) async -> String? in
+      return self.readCachedDocumentBase64(fileUri: fileUri)
+    }
+
     AsyncFunction("presentVideoPlayer") { (fileUri: String) async -> Bool in
       await MainActor.run {
         self.presentVideoPlayer(fileUri: fileUri)
@@ -758,6 +762,17 @@ public final class HermesMuseModule: Module {
         if let ticket = try? await self.resolveTicket(accountId: cleanId, forceRefresh: false) {
           await self.wakeVm(accountId: cleanId, vmId: ticket.vmId, retryCount: 0)
         }
+        _ = try? await self.gateway(accountId: cleanId, path: "/connection/ping", method: "POST", body: "{\"presence\":\"visible\"}", requestId: nil, timeoutSeconds: 8)
+        let cleanSid = (sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var warmupBody = "{}"
+        if !cleanSid.isEmpty,
+           !cleanSid.hasPrefix("muse:"),
+           !cleanSid.contains("/"),
+           let data = try? JSONSerialization.data(withJSONObject: ["session_id": cleanSid]),
+           let json = String(data: data, encoding: .utf8) {
+          warmupBody = json
+        }
+        _ = try? await self.gateway(accountId: cleanId, path: "/chats/warmup", method: "POST", body: warmupBody, requestId: nil, timeoutSeconds: 8)
       }
       let (storeId, storedCookies) = self.resolveOfficialVoiceStoreAndCookies(for: cleanId)
       await MainActor.run {

@@ -125,10 +125,22 @@ export function createNativeRelayLoop({
           backoffMs = 2000;
         }
         const { requests } = await transport.poll(deviceId, waitSec);
-        if (stopped) return;
+        if (stopped) {
+          for (const request of requests || []) {
+            void transport.reply(deviceId, request.requestId, {
+              error: 'Phone-native relay stopped.',
+            }).catch(() => undefined);
+          }
+          return;
+        }
         backoffMs = 2000;
         for (const request of requests || []) {
-          if (stopped) return;
+          if (stopped) {
+            void transport.reply(deviceId, request.requestId, {
+              error: 'Phone-native relay stopped.',
+            }).catch(() => undefined);
+            continue;
+          }
           handleRequest(request);
         }
       } catch (error) {

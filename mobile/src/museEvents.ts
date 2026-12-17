@@ -529,7 +529,7 @@ export function parseMuseApiKeyLinkUrl(rawUrl: string): MuseApiKeyLinkSpec | nul
   const base = qIdx >= 0 ? noHash.slice(0, qIdx) : noHash;
   const query = qIdx >= 0 ? noHash.slice(qIdx + 1) : '';
   const apiKeyProto = /^api-key:(?:\/\/)?([^/?]*)/i.exec(base);
-  const connectPath = /^(?:https?:\/\/(?:[^/]+\.)?muse\.ai)?\/connect\/api-key(?:\/([^/?]+))?$/i.exec(base);
+  const connectPath = /^(?:https?:\/\/(?:[^/]+\.)?(?:muse\.ai|meta\.ai|metaaivm\.com|metaaiusercontent\.com))?\/connect\/api-key(?:\/([^/?]+))?$/i.exec(base);
   if (!apiKeyProto && !connectPath) return null;
 
   let serviceFromPath = '';
@@ -924,6 +924,22 @@ export function mergeMessageArtifacts(prev?: MessageArtifact[], incoming?: Messa
   return Array.from(dedup.values());
 }
 
+export function unwrapMuseOutboundUrl(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'l.meta.ai' || host === 'l.facebook.com' || host === 'lm.facebook.com') {
+      const target = parsed.searchParams.get('u');
+      if (target && /^https?:\/\//i.test(target.trim())) {
+        return target.trim();
+      }
+    }
+  } catch { /* keep non-URL or relative paths unchanged */ }
+  return clean;
+}
+
 function formatMinorPrice(amount: unknown, currency = ''): string {
   const num = Number(amount);
   if (!Number.isFinite(num) || num <= 0) return '';
@@ -941,8 +957,17 @@ function normalizeGenericListItem(raw: any): Record<string, any> | null {
   if (typeof raw.subtitle === 'string' && raw.subtitle.trim()) subtitleParts.push(raw.subtitle.trim());
   if (typeof raw.tertiary_title === 'string' && raw.tertiary_title.trim()) subtitleParts.push(raw.tertiary_title.trim());
 
-  let actionUrl = String(itemData.url || raw.url || '').trim() || undefined;
-  let sendText = String(itemData.text || '').trim() || undefined;
+  let actionUrl = unwrapMuseOutboundUrl(String(itemData.url || itemData.href || raw.url || raw.href || '').trim()) || undefined;
+  let sendText = String(
+    itemData.sendText ||
+    itemData.send_text ||
+    itemData.message ||
+    itemData.prompt ||
+    itemData.text ||
+    raw.sendText ||
+    raw.send_text ||
+    '',
+  ).trim() || undefined;
   let filePath = normalizeMuseSandboxPath(String(itemData.path || itemData.file_path || raw.path || '').trim()) || undefined;
   let metaText = '';
 
@@ -993,16 +1018,21 @@ function unpackInternalLinkActionCard(
   ).trim();
   const apiKeySpec = rawUrl ? parseMuseApiKeyLinkUrl(rawUrl) : null;
   const credentialSpec = rawUrl ? parseMuseCredentialLinkUrl(rawUrl) : null;
+  const connectorId = String(
+    action.connector_id || action.connectorId || data.connector_id || data.connectorId || '',
+  ).trim() || undefined;
+  const isCustomApiKeyConnector = Boolean(
+    connectorId?.startsWith('custom.')
+    || rawActionType === 'custom_connector'
+    || rawActionType === 'api_key_link',
+  );
   const looksLikeSecureStore = /^secure store$/i.test(String(data.title || '').trim())
     || /credentials_vault|browser-credentials/i.test(`${rawActionType} ${rawUrl}`);
-  const actionType = apiKeySpec
+  const actionType = (apiKeySpec || isCustomApiKeyConnector)
     ? 'api_key'
     : (credentialSpec || looksLikeSecureStore)
       ? 'credentials_vault'
       : rawActionType;
-  const connectorId = String(
-    action.connector_id || action.connectorId || data.connector_id || data.connectorId || '',
-  ).trim() || undefined;
   const provider = String(
     apiKeySpec?.serviceName || action.provider || connectorId || data.title || '',
   ).trim() || undefined;
@@ -1060,13 +1090,23 @@ function parseMuseRichCardPresentation(
     ...extra,
   });
 
-  if (kind === 'generic_list') {
-    const rawItems = Array.isArray(data.items) ? data.items : [];
-    const rawMore = Array.isArray(data.more_items) ? data.more_items : [];
+  if (kind === 'generic_list' || kind === 'list' || kind === 'interactive_list' || kind === 'appointment_results') {
+    const rawItems = Array.isArray(data.items)
+      ? data.items
+      : Array.isArray(data.appointments)
+        ? data.appointments
+        : Array.isArray(data.results)
+          ? data.results
+          : [];
+    const rawMore = Array.isArray(data.more_items)
+      ? data.more_items
+      : Array.isArray(data.moreItems)
+        ? data.moreItems
+        : [];
     const items = [...rawItems, ...rawMore].map(normalizeGenericListItem).filter(Boolean);
     if (!items.length && !data.title) return null;
     const providerName = String(data.provider || data.attribution || '').trim() || undefined;
-    return base('generic_list', String(data.title || providerName || '推荐列表').trim(), {
+    return base('generic_list', String(data.title || providerName || (kind === 'appointment_results' ? '预约选项' : '推荐列表')).trim(), {
       items,
       primaryCount: rawItems.length || items.length,
       provider: providerName,
@@ -1075,25 +1115,40 @@ function parseMuseRichCardPresentation(
     });
   }
 
-  if (kind === 'local_map' || kind === 'maps_app_navigation_link' || kind === 'marketplace_map') {
-    const typed = nestedObject(data.typed_data);
-    const isNav = kind === 'maps_app_navigation_link' || (Number(typed.schema_version) === 2 && typed.kind === 'maps');
+  if (kind === 'local_map' || kind === 'maps_app_navigation_link' || kind === 'marketplace_map' || kind === 'map') {
+    const typedRaw = nestedObject(data.typed_data);
+    const mapsRaw = nestedObject(data.maps);
+    const typed = Object.keys(typedRaw).length ? typedRaw : mapsRaw;
+    const trip = nestedObject(typed.trip || data.trip);
+    const navLink = nestedObject(
+      typed.maps_app_navigation_link ||
+      typed.mapsAppNavigationLink ||
+      mapsRaw.maps_app_navigation_link ||
+      mapsRaw.mapsAppNavigationLink ||
+      data.maps_app_navigation_link ||
+      data.mapsAppNavigationLink,
+    );
+    const hasDestination = Boolean(Object.keys(nestedObject(trip.destination || data.destination)).length);
+    const isNav = kind === 'maps_app_navigation_link'
+      || Number(typed.schema_version) === 2 && typed.kind === 'maps'
+      || (hasDestination && Boolean(Object.keys(nestedObject(trip.source)).length));
     const htmlStr = typeof data.html === 'string' && data.html.trim() ? data.html.trim() : undefined;
     if (isNav) {
-      const trip = nestedObject(typed.trip);
-      const navLink = nestedObject(typed.maps_app_navigation_link);
-      const dest = nestedObject(trip.destination);
+      const dest = nestedObject(trip.destination || data.destination);
       const src = nestedObject(trip.source);
-      const destLabel = String(dest.name || dest.address || dest.label || navLink.title || '目的地').trim();
+      const destLabel = String(dest.name || dest.title || dest.address || dest.label || navLink.title || data.title || '目的地').trim();
       const destCoord = nestedObject(dest.coordinate);
       const srcCoord = nestedObject(src.coordinate);
-      const lat = Number(destCoord.latitude ?? dest.latitude);
-      const lng = Number(destCoord.longitude ?? dest.longitude);
-      const srcLat = Number(srcCoord.latitude ?? src.latitude);
-      const srcLng = Number(srcCoord.longitude ?? src.longitude);
-      const mapUrl = Number.isFinite(lat) && Number.isFinite(lng)
-        ? `https://maps.apple.com/?daddr=${lat},${lng}${Number.isFinite(srcLat) && Number.isFinite(srcLng) ? `&saddr=${srcLat},${srcLng}` : ''}`
-        : `https://maps.apple.com/?q=${encodeURIComponent(destLabel)}`;
+      const lat = Number(destCoord.latitude ?? dest.latitude ?? dest.lat);
+      const lng = Number(destCoord.longitude ?? dest.longitude ?? dest.lng);
+      const srcLat = Number(srcCoord.latitude ?? src.latitude ?? src.lat);
+      const srcLng = Number(srcCoord.longitude ?? src.longitude ?? src.lng);
+      const explicitNavUrl = unwrapMuseOutboundUrl(String(navLink.url || (typeof typed.mapsAppNavigationLink === 'string' ? typed.mapsAppNavigationLink : '') || data.url || '').trim());
+      const mapUrl = explicitNavUrl || (
+        Number.isFinite(lat) && Number.isFinite(lng)
+          ? `https://maps.apple.com/?daddr=${lat},${lng}${Number.isFinite(srcLat) && Number.isFinite(srcLng) ? `&saddr=${srcLat},${srcLng}` : ''}`
+          : `https://maps.apple.com/?q=${encodeURIComponent(destLabel)}`
+      );
       return base('maps_navigation', String(navLink.title || destLabel || '路线导航').trim(), {
         source: String(src.name || src.address || '').trim() || undefined,
         destination: destLabel,
@@ -1102,23 +1157,51 @@ function parseMuseRichCardPresentation(
       }, {
         url: mapUrl,
         ...(htmlStr ? { htmlContent: htmlStr } : {}),
-        subtitle: String(typed.motivation || '').trim() || undefined,
+        subtitle: String(typed.motivation || dest.subtitle || dest.address || '').trim() || undefined,
       });
     }
-    const elements = Array.isArray(typed.elements) ? typed.elements : [];
-    const places = elements
+    const elements = Array.isArray(typed.elements)
+      ? typed.elements
+      : Array.isArray(data.places)
+        ? data.places
+        : Array.isArray(data.markers)
+          ? data.markers
+          : [];
+    const fallbackPlace = nestedObject(
+      hasDestination
+        ? (trip.destination || data.destination)
+        : (Object.keys(nestedObject(typed.place)).length ? typed.place : (Object.keys(nestedObject(data.place)).length ? data.place : data.location)),
+    );
+    const placeRows = elements.length
+      ? elements
+      : (Object.keys(fallbackPlace).length || data.title || data.address
+          ? [{
+              name: fallbackPlace.name || fallbackPlace.title || data.title || data.address || '地图位置',
+              subtitle: fallbackPlace.subtitle || fallbackPlace.address || data.subtitle || data.address,
+              category: fallbackPlace.category,
+              latitude: fallbackPlace.latitude ?? fallbackPlace.lat ?? data.latitude ?? data.lat,
+              longitude: fallbackPlace.longitude ?? fallbackPlace.lng ?? data.longitude ?? data.lng,
+              coordinate: fallbackPlace.coordinate,
+              url: fallbackPlace.url || navLink.url || (typeof mapsRaw.mapsAppNavigationLink === 'string' ? mapsRaw.mapsAppNavigationLink : '') || data.url,
+              image_url: fallbackPlace.image_url || fallbackPlace.imageUrl,
+            }]
+          : []);
+    const places = placeRows
       .filter((el: any) => el && typeof el === 'object')
       .map((el: any) => {
         const coord = nestedObject(el.coordinate);
-        const lat = Number(coord.latitude ?? el.latitude);
-        const lng = Number(coord.longitude ?? el.longitude);
-        const placeName = String(el.name || el.title || '地点').trim();
-        const mapUrl = Number.isFinite(lat) && Number.isFinite(lng)
-          ? `https://maps.apple.com/?ll=${lat},${lng}&q=${encodeURIComponent(placeName)}`
-          : String(el.url || '').trim() || `https://maps.apple.com/?q=${encodeURIComponent(placeName)}`;
+        const lat = Number(coord.latitude ?? el.latitude ?? el.lat);
+        const lng = Number(coord.longitude ?? el.longitude ?? el.lng);
+        const placeName = String(el.name || el.title || el.label || '地点').trim();
+        const explicitUrl = unwrapMuseOutboundUrl(String(el.url || '').trim());
+        const mapUrl = explicitUrl || (
+          Number.isFinite(lat) && Number.isFinite(lng)
+            ? `https://maps.apple.com/?ll=${lat},${lng}&q=${encodeURIComponent(placeName)}`
+            : `https://maps.apple.com/?q=${encodeURIComponent(placeName)}`
+        );
         return {
           name: placeName,
-          subtitle: String(el.subtitle || el.description || el.category || '').trim() || undefined,
+          subtitle: String(el.subtitle || el.description || el.address || el.category || '').trim() || undefined,
           category: String(el.category || '').trim() || undefined,
           imageUrl: String(el.background_image_url || el.image_url || '').trim() || undefined,
           url: mapUrl,
@@ -1127,12 +1210,13 @@ function parseMuseRichCardPresentation(
     const firstPlaceUrl = places[0]?.url;
     return base('local_map', String(data.title || places[0]?.name || '地图位置').trim(), {
       places,
-      motivation: String(typed.motivation || '').trim() || undefined,
+      motivation: String(typed.motivation || data.motivation || '').trim() || undefined,
+      mapUrl: firstPlaceUrl,
       hasHtml: Boolean(htmlStr),
     }, {
       ...(firstPlaceUrl ? { url: firstPlaceUrl } : {}),
       ...(htmlStr ? { htmlContent: htmlStr } : {}),
-      subtitle: places.length > 0 ? `${places.length} 个地点` : (typeof typed.motivation === 'string' ? typed.motivation : undefined),
+      subtitle: places[0]?.subtitle || (places.length > 0 ? `${places.length} 个地点` : (typeof typed.motivation === 'string' ? typed.motivation : undefined)),
     });
   }
 
@@ -1263,18 +1347,26 @@ function parseMuseRichCardPresentation(
     });
   }
 
-  if (kind === 'meeting' || kind === 'phone_call') {
-    const isMeeting = kind === 'meeting';
+  if (kind === 'meeting' || kind === 'meeting_card' || kind === 'phone_call' || kind === 'phone_call_card') {
+    const isMeeting = kind === 'meeting' || kind === 'meeting_card';
     const notes = nestedObject(data.notes);
-    const summaryArr = Array.isArray(notes.summary) ? notes.summary.map((x: unknown) => String(x)).filter(Boolean) : [];
-    const insightsArr = Array.isArray(data.insights) ? data.insights.map((x: any) => String(x?.text || '')).filter(Boolean) : [];
-    const statusText = String(data.status || nestedObject(data.phoneCall).status || '').trim() || undefined;
-    return base(kind, isMeeting ? '会议助手记录' : '电话任务记录', {
+    const rawSummary = Array.isArray(notes.summary)
+      ? notes.summary
+      : Array.isArray(data.summary)
+        ? data.summary
+        : Array.isArray(data.highlights)
+          ? data.highlights
+          : [];
+    const summaryArr = rawSummary.map((x: unknown) => String(x)).filter(Boolean);
+    const insightsArr = Array.isArray(data.insights) ? data.insights.map((x: any) => String(x?.text || x || '')).filter(Boolean) : [];
+    const phoneObj = nestedObject(data.phoneCall || data.phone_call);
+    const statusText = String(data.status || phoneObj.status || '').trim() || undefined;
+    return base(isMeeting ? 'meeting' : 'phone_call', String(data.title || (isMeeting ? '会议助手记录' : '电话任务记录')).trim(), {
       status: statusText,
       summary: summaryArr,
       insights: insightsArr.slice(0, 5),
     }, {
-      subtitle: statusText,
+      subtitle: statusText || summaryArr[0],
     });
   }
 

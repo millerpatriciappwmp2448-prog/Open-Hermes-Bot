@@ -51,6 +51,7 @@ import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
 import { connectMuseConnectorConsent, connectMuseConnectorDirect, getMuseConnectorConnectInfo, getMuseConnectorDetail, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { unwrapMuseOutboundUrl } from '../museEvents';
 import { fetchMuseDocWithHints, inferDocumentExtBadge } from '../utils/museDocPreview';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
@@ -508,7 +509,7 @@ export function ChatScreen({ route, navigation }: Props) {
       : null;
 
   const handleOpenMarkdownLink = useCallback((rawUrl: string, label?: string) => {
-    const cleanUrl = String(rawUrl || '').trim();
+    const cleanUrl = unwrapMuseOutboundUrl(String(rawUrl || '').trim());
     if (!cleanUrl) return;
     const apiKeySpec = parseMuseApiKeyLinkUrl(cleanUrl);
     if (apiKeySpec && nativeHistoryAccountId) {
@@ -581,6 +582,22 @@ export function ChatScreen({ route, navigation }: Props) {
         url: resolvedMuseUrl,
         mode: 'web_setup',
         ...(nativeHistorySessionId ? { sessionId: nativeHistorySessionId } : {}),
+      });
+      return;
+    }
+    if (
+      nativeHistoryProvider === 'muse'
+      && nativeHistoryAccountId
+      && (cleanUrl.startsWith('/') || isMuseHost(cleanUrl) || /^https?:\/\/[^/]*agent\.meta\.ai\//i.test(cleanUrl))
+    ) {
+      const targetUrl = cleanUrl.startsWith('/') ? `https://muse.ai${cleanUrl}` : cleanUrl;
+      setConnectorAuthModal({
+        accountId: nativeHistoryAccountId,
+        connectorId: label || 'muse-link',
+        name: label || 'Muse',
+        url: targetUrl,
+        mode: 'web_setup',
+        sessionId: nativeHistorySessionId,
       });
       return;
     }
@@ -1241,6 +1258,25 @@ export function ChatScreen({ route, navigation }: Props) {
                   const targetUrl = String(info.url || art.url || '').trim();
                   if (targetUrl) openInAppMuseAuth(targetUrl, art.connectorId, 'web_setup');
                 });
+            } else if (
+              (info.type === 'none' || info.type === 'web_setup')
+              && (/^(?:custom\.|axonhub\b)/i.test(art.connectorId || '') || /axonhub|api.?key/i.test(`${art.name} ${art.subtitle || ''}`))
+            ) {
+              const prompt: MuseInteractivePrompt = {
+                kind: 'api_key',
+                id: art.promptId || art.id,
+                accountId: cardAccountId,
+                ...(cardSessionId ? { sessionId: cardSessionId } : {}),
+                ...(art.widgetId ? { widgetId: art.widgetId } : {}),
+                ...(art.hostMessageId ? { hostMessageId: art.hostMessageId } : {}),
+                connectorId: art.connectorId,
+                title: art.name || info.provider || t('填写 API Key'),
+                ...(art.subtitle ? { subtitle: art.subtitle } : {}),
+                provider: info.provider || art.connectorId || art.name || 'api_key',
+                ...(art.url ? { url: art.url } : {}),
+              };
+              setAdHocMusePrompt(prompt);
+              setMusePromptModalId(prompt.id);
             } else if (info.url || art.url) {
               const targetUrl = String(info.url || art.url || '').trim();
               openInAppMuseAuth(targetUrl, art.connectorId, info.type === 'web_setup' ? 'web_setup' : 'oauth');

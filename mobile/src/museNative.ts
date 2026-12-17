@@ -123,6 +123,7 @@ type MuseModule = {
     slideCount: number;
     slides: Array<{ index: number; title: string; body: string; notes?: string; imageUri?: string }>;
   }>;
+  readChatDocumentBase64?: (fileUri: string) => Promise<string | null>;
   cacheChatDocument?: (accountId: string, fileName: string, dataBase64?: string | null, text?: string | null) => Promise<{
     localUri: string;
     mimeType?: string;
@@ -182,6 +183,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   fetchChatDocument: unavailable as NonNullable<MuseModule['fetchChatDocument']>,
   fetchChatThumbnail: async () => null,
   extractPptxSlides: async () => ({ slideCount: 0, slides: [] }),
+  readChatDocumentBase64: async () => null,
   cacheChatDocument: unavailable as NonNullable<MuseModule['cacheChatDocument']>,
   togglePlayAudioFile: async () => ({ ok: false, status: 'error', error: 'Audio playback unavailable' }),
   pauseAudioFile: async () => false,
@@ -843,6 +845,53 @@ export async function resumeMuseSchedule(
   if (response.status < 200 || response.status >= 300) {
     throw new Error(t('恢复 Muse 定时任务失败（HTTP {0}）。', { '0': response.status || 0 }));
   }
+}
+
+export async function createMuseSchedule(
+  accountId: string,
+  params: { name: string; prompt: string; cron?: string; timezone?: string },
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ ok: boolean; id?: string; unsupported?: boolean; error?: string }> {
+  const name = params.name.trim();
+  const prompt = params.prompt.trim();
+  const cron = (params.cron || '0 9 * * *').trim() || '0 9 * * *';
+  const timezone = (params.timezone || '').trim();
+  if (!name || !prompt) {
+    throw new Error(t('请填写定时任务名称和执行指令。'));
+  }
+  const body = JSON.stringify({
+    name,
+    title: name,
+    prompt,
+    instruction: prompt,
+    schedule: cron,
+    cron,
+    cron_expression: cron,
+    ...(timezone ? { timezone } : {}),
+  });
+  const response = await museRequestWithFallback(
+    accountId,
+    [
+      { path: '/tasks', method: 'POST', body },
+      { path: '/api/tasks', method: 'POST', body },
+      { path: '/tasks/create', method: 'POST', body },
+      { path: '/api/tasks/create', method: 'POST', body },
+    ],
+    gatewayRequest,
+  );
+  if (response.status >= 200 && response.status < 300) {
+    const parsed = museJson(response.body);
+    const createdId = String(parsed.id || parsed.task_id || parsed.job_id || parsed.task?.id || '').trim() || undefined;
+    return { ok: true, ...(createdId ? { id: createdId } : {}) };
+  }
+  if ([400, 404, 405, 501].includes(response.status)) {
+    return { ok: false, unsupported: true, error: `HTTP ${response.status}` };
+  }
+  const detail = extractMuseErrorDetail(response.body);
+  return {
+    ok: false,
+    error: detail || t('创建 Muse 定时任务失败（HTTP {0}）。', { '0': response.status || 0 }),
+  };
 }
 
 export type MuseChatItem = {
@@ -1855,7 +1904,7 @@ export async function listMusePermissionsAndConnectors(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<{ permissions: MusePermissionItem[]; connectors: MuseConnectorItem[] }> {
-  const [permRaw, connRaw, customConnectors] = await Promise.all([
+  const [permRaw, connRaw, connectedRaw, customConnectors] = await Promise.all([
     queryMuseFirstOk(
       accountId,
       [
@@ -1877,14 +1926,32 @@ export async function listMusePermissionsAndConnectors(
       ],
       gatewayRequest,
     ),
+    museServiceGatewayRequest(
+      accountId,
+      'daemon',
+      '/connectors?category=connected&capabilities=credential_forms_v1',
+      'GET',
+      null,
+      gatewayRequest,
+    ).then(res => (res.status >= 200 && res.status < 300 ? museJson(res.body) : null)).catch(() => null),
     listMuseCustomConnectors(accountId, gatewayRequest).catch(() => []),
   ]);
   const connectors = connRaw ? parseMuseConnectors(connRaw) : [];
+  const existingById = new Map(connectors.map(c => [c.id, c]));
+  const connectedItems = connectedRaw ? parseMuseConnectors(connectedRaw) : [];
+  for (const item of connectedItems) {
+    const prev = existingById.get(item.id);
+    if (!prev) {
+      existingById.set(item.id, item);
+      connectors.push(item);
+    } else if (item.connected && !prev.connected) {
+      Object.assign(prev, item);
+    }
+  }
   if (customConnectors.length > 0) {
-    const existingIds = new Set(connectors.map(c => c.id));
     for (const custom of customConnectors) {
-      if (!existingIds.has(custom.id)) {
-        existingIds.add(custom.id);
+      if (!existingById.has(custom.id)) {
+        existingById.set(custom.id, custom);
         connectors.push(custom);
       }
     }
@@ -2419,17 +2486,18 @@ export async function setMuseWidgetState(
   const cleanWidget = widgetId.trim();
   if (!accountId || !cleanWidget) return;
   const mutationId = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  await museServiceGatewayRequest(
+  const body = JSON.stringify({
+    widget_id: cleanWidget,
+    base_version: baseVersion,
+    mutation_id: mutationId,
+    state,
+  });
+  await museRequestWithFallback(
     accountId,
-    'daemon',
-    '/widgets/state',
-    'POST',
-    JSON.stringify({
-      widget_id: cleanWidget,
-      base_version: baseVersion,
-      mutation_id: mutationId,
-      state,
-    }),
+    [
+      { service: 'daemon', path: '/widgets/state', method: 'POST', body },
+      { service: 'daemon', path: '/widgets/state-patch', method: 'POST', body },
+    ],
     gatewayRequest,
   );
 }
@@ -2773,16 +2841,18 @@ export async function submitMuseApiKeyAuth(
     return;
   }
 
-  const res = await museServiceGatewayRequest(
+  const callbackBody = JSON.stringify({
+    provider: parsedUrl?.serviceName || params.provider,
+    key: cleanKey,
+    ...(params.sessionId ? { session_id: params.sessionId } : {}),
+  });
+  const res = await museRequestWithFallback(
     accountId,
-    'authd',
-    '/api_key_auth/callback',
-    'POST',
-    JSON.stringify({
-      provider: parsedUrl?.serviceName || params.provider,
-      key: cleanKey,
-      ...(params.sessionId ? { session_id: params.sessionId } : {}),
-    }),
+    [
+      { service: 'authd', path: '/api_key_auth/callback', method: 'POST', body: callbackBody },
+      { service: 'authd', path: '/v1/api-key-auth/callback', method: 'POST', body: callbackBody },
+      { service: 'authd', path: '/api/api_key_auth/callback', method: 'POST', body: callbackBody },
+    ],
     gatewayRequest,
   );
   if (res.status < 200 || res.status >= 300) {
@@ -3343,7 +3413,17 @@ export async function getMuseConnectorConnectInfo(
   const detail = await getMuseConnectorDetail(accountId, connectorId, sessionId, gatewayRequest).catch(() => null);
   const detailUrl = detail?.connectUrl || detail?.consentUrl;
   if (detailUrl) {
+    if (parseMuseApiKeyLinkUrl(detailUrl)) {
+      return { type: 'api_key', url: detailUrl, provider: detail?.name || connectorId };
+    }
     return { type: 'oauth', url: detailUrl, provider: connectorId };
+  }
+
+  if (connectorId.startsWith('custom.') || detail?.isCustom || detail?.kind === 'custom') {
+    return {
+      type: 'api_key',
+      provider: detail?.name || connectorId,
+    };
   }
 
   if (action.type === 'none' || action.type === 'foa_auth' || action.type === 'messenger' || action.type === 'whatsapp') {
@@ -3436,6 +3516,14 @@ export async function connectMuseConnectorUsernamePassword(
     throw new Error(t('请输入账号或登录凭据。'));
   }
 
+  const passwordCallbackBody = JSON.stringify({
+    provider,
+    ...cleaned,
+    ...(username ? { username } : {}),
+    ...(password ? { password } : {}),
+    fields: cleaned,
+    ...(sessionId ? { session_id: sessionId } : {}),
+  });
   const res = await museRequestWithFallback(
     accountId,
     [
@@ -3443,14 +3531,7 @@ export async function connectMuseConnectorUsernamePassword(
         service: 'authd',
         path: '/username_password_auth/callback',
         method: 'POST',
-        body: JSON.stringify({
-          provider,
-          ...cleaned,
-          ...(username ? { username } : {}),
-          ...(password ? { password } : {}),
-          fields: cleaned,
-          ...(sessionId ? { session_id: sessionId } : {}),
-        }),
+        body: passwordCallbackBody,
       },
       {
         service: 'authd',
@@ -3464,6 +3545,18 @@ export async function connectMuseConnectorUsernamePassword(
           fields: Object.entries(cleaned).map(([name, value]) => ({ name, value })),
           ...(sessionId ? { session_id: sessionId } : {}),
         }),
+      },
+      {
+        service: 'authd',
+        path: '/v1/username-password-auth/callback',
+        method: 'POST',
+        body: passwordCallbackBody,
+      },
+      {
+        service: 'authd',
+        path: '/api/username_password_auth/callback',
+        method: 'POST',
+        body: passwordCallbackBody,
       },
     ],
     gatewayRequest,
@@ -3491,17 +3584,19 @@ export async function connectMuseConnectorApiKey(
     const cv = String(v ?? '').trim();
     if (ck && cv) extraPayload[ck] = cv;
   });
-  const res = await museServiceGatewayRequest(
+  const apiKeyBody = JSON.stringify({
+    provider,
+    key: trimmedKey,
+    ...extraPayload,
+    ...(sessionId ? { session_id: sessionId } : {}),
+  });
+  const res = await museRequestWithFallback(
     accountId,
-    'authd',
-    '/api_key_auth/callback',
-    'POST',
-    JSON.stringify({
-      provider,
-      key: trimmedKey,
-      ...extraPayload,
-      ...(sessionId ? { session_id: sessionId } : {}),
-    }),
+    [
+      { service: 'authd', path: '/api_key_auth/callback', method: 'POST', body: apiKeyBody },
+      { service: 'authd', path: '/v1/api-key-auth/callback', method: 'POST', body: apiKeyBody },
+      { service: 'authd', path: '/api/api_key_auth/callback', method: 'POST', body: apiKeyBody },
+    ],
     gatewayRequest,
   );
   if (res.status < 200 || res.status >= 300) {
@@ -3734,30 +3829,74 @@ export async function listMuseCustomConnectors(
 
 export async function registerMuseCustomConnector(
   accountId: string,
-  params: { name: string; endpoint: string; description?: string },
+  params: {
+    name: string;
+    endpoint: string;
+    description?: string;
+    apiKey?: string;
+    clientId?: string;
+    clientSecret?: string;
+  },
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<void> {
   const name = params.name.trim();
   const endpoint = params.endpoint.trim();
   const description = (params.description || '').trim();
+  const apiKey = (params.apiKey || '').trim();
+  const clientId = (params.clientId || '').trim();
+  const clientSecret = (params.clientSecret || '').trim();
   if (!name) {
     throw new Error(t('请输入连接器名称。'));
   }
   if (!/^https?:\/\/\S+/i.test(endpoint)) {
     throw new Error(t('请输入有效的 http:// 或 https:// 地址。'));
   }
-  const body = JSON.stringify({
-    name,
-    endpoint,
-    url: endpoint,
-    ...(description ? { description } : {}),
-  });
-  const res = await museServiceGatewayRequest(
+  let host = '';
+  try {
+    host = new URL(endpoint).hostname;
+  } catch {
+    host = '';
+  }
+  const normalizedConnectorName = name.startsWith('custom.')
+    ? name
+    : `custom.${name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')}`;
+  const payload: Record<string, unknown> = apiKey
+    ? {
+        connector: {
+          name: normalizedConnectorName,
+          mode: 'api_key',
+          ...(host ? { hosts: [host] } : {}),
+          token_proxy: [{ field: 'api_key', placement: 'bearer_header' }],
+        },
+        api_key: { key: apiKey },
+        replace_existing: true,
+        ...(description ? { description } : {}),
+      }
+    : (clientId && clientSecret)
+      ? {
+          connector: {
+            name: normalizedConnectorName,
+            mode: 'oauth',
+            ...(host ? { hosts: [host] } : {}),
+            endpoint,
+          },
+          oauth: { client_id: clientId, client_secret: clientSecret },
+          replace_existing: true,
+          ...(description ? { description } : {}),
+        }
+      : {
+          name,
+          endpoint,
+          url: endpoint,
+          ...(description ? { description } : {}),
+        };
+  const body = JSON.stringify(payload);
+  const res = await museRequestWithFallback(
     accountId,
-    'authd',
-    '/v1/custom-connectors/register',
-    'POST',
-    body,
+    [
+      { service: 'authd', path: '/v1/custom-connectors/register', method: 'POST', body },
+      { service: 'authd', path: '/custom_connectors/register', method: 'POST', body },
+    ],
     gatewayRequest,
   );
   if (res.status < 200 || res.status >= 300) {
@@ -3929,6 +4068,27 @@ export async function listMuseCredentials(
     const domains = Array.isArray(obj.domains) ? obj.domains.map((d: unknown) => String(d).trim()).filter(Boolean) : [];
     return [{ name, domains }];
   });
+}
+
+export async function deleteMuseCredential(
+  accountId: string,
+  nameOrId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const clean = nameOrId.trim();
+  if (!clean) throw new Error(t('凭据名称无效。'));
+  const encoded = encodeURIComponent(clean);
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      { service: 'authd', path: '/v1/credentials/delete', method: 'POST', body: JSON.stringify({ name: clean, label: clean, id: clean }) },
+      { service: 'authd', path: `/v1/credentials/${encoded}`, method: 'DELETE', body: null },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('删除 Muse 凭据失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
 }
 
 export interface MuseAccountAvatarOption {
@@ -4151,6 +4311,17 @@ export async function presentMuseNativeFilePreview(fileUri: string, title?: stri
   }
 }
 
+export async function readMuseChatDocumentBase64(fileUri: string): Promise<string | null> {
+  const cleanUri = String(fileUri || '').trim();
+  if (!cleanUri || typeof museNative.readChatDocumentBase64 !== 'function') return null;
+  try {
+    const res = await museNative.readChatDocumentBase64(cleanUri);
+    return typeof res === 'string' && res.trim() ? res.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 const docPreviewCache = new Map<string, string | null>();
 const docPreviewInFlight = new Map<string, Promise<string | null>>();
 const MAX_DOC_PREVIEW_CACHE = 60;
@@ -4236,26 +4407,375 @@ export async function selectMuseImageOption(
   path?: string,
   imageId?: string,
   optionIndex?: number,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<void> {
   const cleanAcc = String(accountId || '').trim();
   const cleanWidget = String(widgetId || '').trim();
-  if (!cleanAcc || !cleanWidget || typeof museNative.gatewayRequest !== 'function') return;
-  await museNative.gatewayRequest(
-    cleanAcc,
-    '/widgets/state/set',
-    'POST',
-    JSON.stringify({
-      widget_id: cleanWidget,
-      base_version: 0,
-      mutation_id: museNodeId('widget'),
-      state: {
-        version: 1,
-        data: {
-          selectedIndices: [optionIndex ?? 0],
-          ...(path ? { selectedImage: { path, ...(imageId ? { image_id: imageId } : {}) } } : {}),
-        },
+  if (!cleanAcc || !cleanWidget || typeof gatewayRequest !== 'function') return;
+  const body = JSON.stringify({
+    widget_id: cleanWidget,
+    base_version: 0,
+    mutation_id: museNodeId('widget'),
+    state: {
+      version: 1,
+      data: {
+        selectedIndices: [optionIndex ?? 0],
+        ...(path ? { selectedImage: { path, ...(imageId ? { image_id: imageId } : {}) } } : {}),
       },
-    }),
+    },
+  });
+  await museRequestWithFallback(
+    cleanAcc,
+    [
+      { path: '/widgets/state/set', method: 'POST', body },
+      { path: '/widgets/state-patch', method: 'POST', body },
+      { path: '/widgets/state', method: 'POST', body },
+    ],
+    gatewayRequest,
   ).catch(() => undefined);
+}
+
+/** Archive or unarchive a Muse thread session with daemon/api path fallback. */
+export async function archiveMuseAccountSession(
+  accountId: string,
+  sessionId: string,
+  archived: boolean,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const cleanId = String(sessionId || '').trim();
+  if (!cleanId || isMuseLazySessionId(cleanId)) return;
+  const action = archived ? 'archive' : 'unarchive';
+  const body = JSON.stringify({ method: `/api/session/${action}`, session_id: cleanId });
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      { path: `/session/${action}`, method: 'POST', body },
+      { path: `/api/session/${action}`, method: 'POST', body },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(
+      archived
+        ? t('Muse 归档会话失败（HTTP {0}）', { '0': res.status || 0 })
+        : t('Muse 取消归档会话失败（HTTP {0}）', { '0': res.status || 0 }),
+    );
+  }
+}
+
+/** Ping Muse VM gateway health via /connection/ping (fallback /api/ping). */
+export async function pingMuseConnection(
+  accountId: string,
+  presence: 'visible' | 'background' = 'visible',
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc || typeof gatewayRequest !== 'function') return false;
+  try {
+    const res = await museRequestWithFallback(
+      cleanAcc,
+      [
+        { path: '/connection/ping', method: 'POST', body: JSON.stringify({ presence }) },
+        { path: '/api/ping', method: 'POST', body: JSON.stringify({ presence }) },
+      ],
+      gatewayRequest,
+    );
+    return res.status >= 200 && res.status < 300;
+  } catch {
+    return false;
+  }
+}
+
+/** Warm up a Muse chat thread so first turn / voice call starts with hot VM context. */
+export async function warmupMuseChat(
+  accountId: string,
+  sessionId?: string | null,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanSid = String(sessionId || '').trim();
+  if (!cleanAcc || typeof gatewayRequest !== 'function') return false;
+  const payload = cleanSid && !isMuseLazySessionId(cleanSid)
+    ? JSON.stringify({ session_id: cleanSid })
+    : '{}';
+  try {
+    const res = await museRequestWithFallback(
+      cleanAcc,
+      [
+        { path: '/chats/warmup', method: 'POST', body: payload },
+        { path: '/api/chats/warmup', method: 'POST', body: payload },
+      ],
+      gatewayRequest,
+    );
+    return res.status >= 200 && res.status < 300;
+  } catch {
+    return false;
+  }
+}
+
+/** Delete a conversation turn on Muse server history (best-effort fallback paths). */
+export async function deleteMuseChatTurn(
+  accountId: string,
+  sessionId: string,
+  messageId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanSid = String(sessionId || '').trim();
+  const cleanMsg = String(messageId || '').trim();
+  if (!cleanAcc || !cleanSid || !cleanMsg || isMuseLazySessionId(cleanSid)) return false;
+  const body = JSON.stringify({ session_id: cleanSid, message_id: cleanMsg, turn_id: cleanMsg });
+  try {
+    const res = await museRequestWithFallback(
+      cleanAcc,
+      [
+        { path: '/chat/delete-turn', method: 'POST', body },
+        { path: '/api/chat/delete-turn', method: 'POST', body },
+      ],
+      gatewayRequest,
+    );
+    return res.status >= 200 && res.status < 300;
+  } catch {
+    return false;
+  }
+}
+
+/** Query Muse unread count & unread threads indicator. */
+export async function fetchMuseUnreadCount(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ unreadCount: number; hasUnreadThreads: boolean }> {
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc || typeof gatewayRequest !== 'function') {
+    return { unreadCount: 0, hasUnreadThreads: false };
+  }
+  const [countRes, threadsRes] = await Promise.allSettled([
+    gatewayRequest(cleanAcc, '/chat/unread-count', 'GET', null),
+    gatewayRequest(cleanAcc, '/session/has-unread-threads', 'GET', null),
+  ]);
+  let unreadCount = 0;
+  let hasUnreadThreads = false;
+  if (countRes.status === 'fulfilled' && countRes.value.status >= 200 && countRes.value.status < 300) {
+    const parsed = museJson(countRes.value.body);
+    const val = Number(parsed.unread_count ?? parsed.unreadCount ?? parsed.count ?? 0);
+    if (Number.isFinite(val) && val > 0) unreadCount = val;
+    if (typeof parsed.has_unread === 'boolean') hasUnreadThreads = parsed.has_unread;
+  }
+  if (threadsRes.status === 'fulfilled' && threadsRes.value.status >= 200 && threadsRes.value.status < 300) {
+    const parsed = museJson(threadsRes.value.body);
+    if (typeof parsed.has_unread_threads === 'boolean') {
+      hasUnreadThreads = parsed.has_unread_threads;
+    } else if (typeof parsed.has_unread === 'boolean') {
+      hasUnreadThreads = parsed.has_unread;
+    } else if (typeof parsed.unread === 'boolean') {
+      hasUnreadThreads = parsed.unread;
+    }
+  }
+  return { unreadCount, hasUnreadThreads: hasUnreadThreads || unreadCount > 0 };
+}
+
+/** Best-effort voice status sync matching HatchApp /voice/* endpoints. */
+export async function syncMuseVoiceStatus(
+  accountId: string,
+  params: { sessionId?: string; micMuted?: boolean; playbackState?: string; userSpeechStarted?: boolean },
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc || typeof gatewayRequest !== 'function') return;
+  const sid = params.sessionId && !isMuseLazySessionId(params.sessionId) ? params.sessionId.trim() : undefined;
+  const tasks: Promise<unknown>[] = [];
+  if (typeof params.micMuted === 'boolean') {
+    tasks.push(
+      gatewayRequest(
+        cleanAcc,
+        '/voice/mic-status',
+        'POST',
+        JSON.stringify({ muted: params.micMuted, ...(sid ? { session_id: sid } : {}) }),
+      ).catch(() => undefined),
+    );
+  }
+  if (params.playbackState) {
+    tasks.push(
+      gatewayRequest(
+        cleanAcc,
+        '/voice/playback-status',
+        'POST',
+        JSON.stringify({ status: params.playbackState, ...(sid ? { session_id: sid } : {}) }),
+      ).catch(() => undefined),
+    );
+  }
+  if (params.userSpeechStarted) {
+    const speechBody = JSON.stringify({ ...(sid ? { session_id: sid } : {}) });
+    tasks.push(
+      museRequestWithFallback(
+        cleanAcc,
+        [
+          { path: '/voice/user-speech-started', method: 'POST', body: speechBody },
+          { path: '/voice/calls/user-speech', method: 'POST', body: speechBody },
+        ],
+        gatewayRequest,
+      ).catch(() => undefined),
+    );
+  }
+  await Promise.allSettled(tasks);
+}
+
+/** Resume an interrupted/in-flight Muse turn stream after app backgrounding or reconnect. */
+export async function resumeMuseChat(
+  accountId: string,
+  sessionId: string,
+  messageId?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanSid = String(sessionId || '').trim();
+  if (!cleanAcc || !cleanSid || isMuseLazySessionId(cleanSid) || typeof gatewayRequest !== 'function') {
+    return false;
+  }
+  const body = JSON.stringify({
+    session_id: cleanSid,
+    ...(messageId ? { message_id: messageId } : {}),
+  });
+  try {
+    const res = await museRequestWithFallback(
+      cleanAcc,
+      [
+        { path: '/chat/resume', method: 'POST', body },
+        { path: '/api/chat/resume', method: 'POST', body },
+      ],
+      gatewayRequest,
+    );
+    return res.status >= 200 && res.status < 300;
+  } catch {
+    return false;
+  }
+}
+
+export type MuseVoicePipelineProfile = {
+  id: string;
+  label: string;
+  description?: string;
+  active?: boolean;
+};
+
+/** Fetch official Muse voice pipeline profiles (/voice/pipeline-profiles & /voice/pipeline-profile). */
+export async function fetchMuseVoicePipelineProfiles(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ activeProfile?: string; profiles: MuseVoicePipelineProfile[] }> {
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc || typeof gatewayRequest !== 'function') return { profiles: [] };
+  const [listRes, activeRes] = await Promise.allSettled([
+    museRequestWithFallback(
+      cleanAcc,
+      [
+        { path: '/voice/pipeline-profiles', method: 'GET', body: null },
+        { path: '/api/voice/pipeline-profiles', method: 'GET', body: null },
+      ],
+      gatewayRequest,
+    ),
+    museRequestWithFallback(
+      cleanAcc,
+      [
+        { path: '/voice/pipeline-profile', method: 'GET', body: null },
+        { path: '/api/voice/pipeline-profile', method: 'GET', body: null },
+      ],
+      gatewayRequest,
+    ),
+  ]);
+  let activeProfile = '';
+  if (activeRes.status === 'fulfilled' && activeRes.value.status >= 200 && activeRes.value.status < 300) {
+    const obj = museJson(activeRes.value.body);
+    activeProfile = String(obj.profile || obj.profile_id || obj.id || obj.name || '').trim();
+  }
+  const rows = listRes.status === 'fulfilled' && listRes.value.status >= 200 && listRes.value.status < 300
+    ? unwrapMuseCollection(museJson(listRes.value.body), ['profiles', 'items', 'options', 'results'])
+    : [];
+  const profiles: MuseVoicePipelineProfile[] = rows.flatMap((row, idx) => {
+    const id = String(row.id || row.profile || row.name || `profile-${idx}`).trim();
+    const label = String(row.label || row.display_name || row.title || id).trim();
+    if (!id) return [];
+    const active = Boolean(row.active || row.is_active || row.selected || (activeProfile && id === activeProfile));
+    if (active && !activeProfile) activeProfile = id;
+    return [{
+      id,
+      label,
+      ...(row.description ? { description: String(row.description).trim() } : {}),
+      ...(active ? { active: true } : {}),
+    }];
+  });
+  return { ...(activeProfile ? { activeProfile } : {}), profiles };
+}
+
+/** Switch official Muse voice call pipeline profile. */
+export async function setMuseVoicePipelineProfile(
+  accountId: string,
+  profileId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const cleanAcc = String(accountId || '').trim();
+  const cleanProfile = String(profileId || '').trim();
+  if (!cleanAcc || !cleanProfile) throw new Error(t('请选择有效的通话模式。'));
+  const body = JSON.stringify({ profile: cleanProfile, profile_id: cleanProfile });
+  const res = await museRequestWithFallback(
+    cleanAcc,
+    [
+      { path: '/voice/pipeline-profile', method: 'POST', body },
+      { path: '/api/voice/pipeline-profile', method: 'POST', body },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('切换 Muse 通话模式失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
+/** Rename a Muse Space (/spaces/rename). */
+export async function renameMuseSpace(
+  accountId: string,
+  spaceId: string,
+  name: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<void> {
+  const cleanName = name.trim();
+  const cleanSpace = spaceId.trim();
+  if (!cleanSpace || !cleanName) throw new Error(t('请输入空间名称。'));
+  const body = JSON.stringify({ id: cleanSpace, space_id: cleanSpace, name: cleanName, title: cleanName });
+  const res = await museRequestWithFallback(
+    accountId,
+    [
+      { path: '/spaces/rename', method: 'POST', body },
+      { path: '/api/spaces/rename', method: 'POST', body },
+    ],
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(t('重命名 Muse 空间失败（HTTP {0}）。', { '0': res.status || 0 }));
+  }
+}
+
+/** List paired Muse devices (/v1/devices/list fallback /devices). */
+export async function listMusePairedDevices(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<Array<{ id: string; name: string; platform?: string }>> {
+  const cleanAcc = String(accountId || '').trim();
+  if (!cleanAcc || typeof gatewayRequest !== 'function') return [];
+  const raw = await queryMuseFirstOk(
+    cleanAcc,
+    [
+      { path: '/v1/devices/list', method: 'GET', body: null },
+      { path: '/devices', method: 'GET', body: null },
+    ],
+    gatewayRequest,
+  );
+  if (!raw) return [];
+  return unwrapMuseCollection(raw, ['devices', 'items', 'results']).flatMap((row, idx) => {
+    const id = String(row.id || row.device_id || idx).trim();
+    const name = String(row.name || row.device_name || row.model || id).trim();
+    if (!name) return [];
+    const platform = String(row.platform || row.os || '').trim() || undefined;
+    return [{ id, name, ...(platform ? { platform } : {}) }];
+  });
 }
 

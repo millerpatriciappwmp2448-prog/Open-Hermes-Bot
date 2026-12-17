@@ -326,7 +326,13 @@ export function createBridgeClient(rawBase: string, token: string) {
             });
           } catch (error) {
             if (error instanceof BridgeError) throw error;
-            if ((error as Error)?.name === 'AbortError') throw error;
+            if ((error as Error)?.name === 'AbortError') {
+              if (retryable && !init.signal?.aborted && attempt + 1 < maxAttempts) {
+                shouldRetry = true;
+                retryWait = false;
+              }
+              throw error;
+            }
             if (attempt + 1 < maxAttempts) {
               shouldRetry = true;
               retryWait = true;

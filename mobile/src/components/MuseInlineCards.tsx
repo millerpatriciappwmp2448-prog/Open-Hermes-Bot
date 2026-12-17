@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
@@ -249,7 +249,7 @@ export function MuseInlineApprovalCard({
   );
 }
 
-export function MuseInlineOptionsCard({
+export const MuseInlineOptionsCard = memo(function MuseInlineOptionsCard({
   artifact,
   disabled,
   locallySelectedText,
@@ -349,7 +349,7 @@ export function MuseInlineOptionsCard({
       ) : null}
     </View>
   );
-}
+});
 
 type PreviewLine = {
   kind: 'h1' | 'h2' | 'bullet' | 'body';
@@ -511,7 +511,7 @@ function MuseDocThumbnailBanner({
   );
 }
 
-export function MuseDocumentPreviewCard({
+export const MuseDocumentPreviewCard = memo(function MuseDocumentPreviewCard({
   accountId,
   artifact,
   onOpen,
@@ -608,9 +608,9 @@ export function MuseDocumentPreviewCard({
       </View>
     </Pressable>
   );
-}
+});
 
-export function MuseYoloAuditCapsule({
+export const MuseYoloAuditCapsule = memo(function MuseYoloAuditCapsule({
   entries,
   onClear,
 }: {
@@ -662,7 +662,7 @@ export function MuseYoloAuditCapsule({
       ) : null}
     </View>
   );
-}
+});
 
 const useStyles = themedStyles(({ C }) => {
   const dark = C.paper === '#0d0e10' || C.bg === '#000000' || C.bg === '#0d0e10' || C.bg === '#121212';

@@ -1120,6 +1120,7 @@ ipcMain.handle('hermes:update:history', async () => {
   try {
     const answer = await fetch(RELEASES_URL, {
       headers: { 'User-Agent': 'Hermes-Bot', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(15000),
     });
     if (!answer.ok) {
       throw new Error(`GitHub answered ${answer.status} to the ask for the history.`);

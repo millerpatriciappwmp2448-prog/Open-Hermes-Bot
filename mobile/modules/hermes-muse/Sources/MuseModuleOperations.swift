@@ -703,9 +703,17 @@ extension HermesMuseModule {
     let clean = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if clean.hasPrefix("/v1/credentials")
       || clean.hasPrefix("/api_key_auth/")
+      || clean.hasPrefix("/v1/api-key-auth/")
+      || clean.hasPrefix("/api/api_key_auth/")
       || clean.hasPrefix("/username_password_auth/")
+      || clean.hasPrefix("/v1/username-password-auth/")
+      || clean.hasPrefix("/api/username_password_auth/")
       || clean.hasPrefix("/oauth/callback")
+      || clean.hasPrefix("/v1/oauth/")
+      || clean.hasPrefix("/api/hatch/oauth/")
+      || clean.hasPrefix("/api/hatch/ac_oauth")
       || clean.hasPrefix("/api/foa_auth/callback")
+      || clean.hasPrefix("/v1/foa-auth/")
       || clean.hasPrefix("/v1/custom-connectors")
       || clean.hasPrefix("/custom_connectors") {
       return "authd"
@@ -1320,9 +1328,13 @@ extension HermesMuseModule {
     var gatewayLatencyMs = 0
     var gatewayError = ""
     do {
-      let pingRes = try await gateway(accountId: cleanId, path: "/api/ping", method: "POST", body: "{\"presence\":\"visible\"}", requestId: nil, timeoutSeconds: 10)
+      var pingRes = try await gateway(accountId: cleanId, path: "/api/ping", method: "POST", body: "{\"presence\":\"visible\"}", requestId: nil, timeoutSeconds: 10)
+      var pingStatus = pingRes["status"] as? Int ?? 0
+      if pingStatus == 404 || pingStatus == 405 || pingStatus == 501 {
+        pingRes = try await gateway(accountId: cleanId, path: "/connection/ping", method: "POST", body: "{}", requestId: nil, timeoutSeconds: 10)
+        pingStatus = pingRes["status"] as? Int ?? 0
+      }
       gatewayLatencyMs = max(1, Int(Date().timeIntervalSince(gwStart) * 1000))
-      let pingStatus = pingRes["status"] as? Int ?? 0
       gatewayOk = pingStatus >= 200 && pingStatus < 300
       if !gatewayOk {
         gatewayError = "HTTP \(pingStatus)"
@@ -3342,5 +3354,38 @@ extension HermesMuseModule {
     parser.delegate = delegate
     guard parser.parse() else { return [] }
     return delegate.paragraphs
+  }
+
+  /// Read base64 bytes of a locally cached Muse chat document within Caches/.
+  func readCachedDocumentBase64(fileUri: String) -> String? {
+    let clean = fileUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return nil }
+    let url: URL?
+    if let parsed = URL(string: clean), parsed.scheme != nil {
+      url = parsed
+    } else if clean.hasPrefix("/") {
+      url = URL(fileURLWithPath: clean)
+    } else {
+      url = nil
+    }
+    guard let fileUrl = url, fileUrl.isFileURL else { return nil }
+    guard let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    let resolvedRoot = cachesRoot.resolvingSymlinksInPath().path
+    let resolvedTarget = fileUrl.resolvingSymlinksInPath().path
+    let rootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+    guard resolvedTarget.hasPrefix(rootPrefix), FileManager.default.fileExists(atPath: resolvedTarget) else {
+      return nil
+    }
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolvedTarget),
+          let size = attrs[.size] as? NSNumber,
+          size.intValue > 0,
+          size.intValue <= 30 * 1024 * 1024,
+          let data = try? Data(contentsOf: URL(fileURLWithPath: resolvedTarget), options: .mappedIfSafe),
+          !data.isEmpty else {
+      return nil
+    }
+    return data.base64EncodedString()
   }
 }

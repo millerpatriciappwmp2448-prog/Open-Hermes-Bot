@@ -99,6 +99,8 @@ public final class HermesVoiceAudioController {
     if session.category != .playAndRecord || session.mode != .voiceChat || session.categoryOptions != options {
       try? session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
     }
+    try? session.setPreferredSampleRate(48000)
+    try? session.setPreferredIOBufferDuration(0.02)
     if !sessionActivated {
       try? session.setActive(true)
       sessionActivated = true

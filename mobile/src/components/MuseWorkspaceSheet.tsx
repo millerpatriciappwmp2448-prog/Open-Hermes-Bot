@@ -17,19 +17,24 @@ import { ImeTextInput } from './ImeTextInput';
 import type { Bot, Message, MessageArtifact, Thread } from '../data';
 import { t, useTranslation } from '../i18n';
 import {
+  archiveMuseAccountSession,
   connectMuseConnectorApiKey,
   connectMuseConnectorConsent,
   connectMuseConnectorDirect,
   connectMuseConnectorUsernamePassword,
   consolidateMuseMemory,
+  createMuseSchedule,
   createMuseWorkspaceFolder,
   decideMuseApproval,
+  deleteMuseCredential,
   deleteMuseCustomConnector,
   deleteMuseSchedule,
   deleteMuseWorkspaceEntry,
   disconnectMuseConnector,
   fetchMuseActiveVoice,
   fetchMuseChatDocumentFile,
+  fetchMuseUnreadCount,
+  fetchMuseVoicePipelineProfiles,
   fetchMuseWorkspaceOverview,
   getMuseConnectorConnectInfo,
   getMuseConnectorDetail,
@@ -42,6 +47,7 @@ import {
   listMuseCredentials,
   listMuseFeed,
   listMuseIdeas,
+  listMusePairedDevices,
   listMusePermissionsAndConnectors,
   listMuseAccountAvatars,
   listMusePodcasts,
@@ -50,6 +56,7 @@ import {
   listMuseTaskRuns,
   listMuseWorkspaceFiles,
   pauseMuseSchedule,
+  pingMuseConnection,
   pinMuseSession,
   presentMuseNativeFilePreview,
   readAttachmentBase64,
@@ -57,6 +64,7 @@ import {
   reconnectMuseConnector,
   registerMuseCustomConnector,
   renameMuseSession,
+  renameMuseSpace,
   renameMuseWorkspaceEntry,
   resetMuseConnectorPermissions,
   resumeMuseSchedule,
@@ -64,6 +72,8 @@ import {
   runMuseSchedule,
   searchMuseWorkspace,
   setMuseActiveVoice,
+  setMuseVoicePipelineProfile,
+  submitMuseApiKeyAuth,
   toggleMuseSkill,
   unlinkMuseConnectorAccount,
   updateMuseConnectorPermission,
@@ -86,6 +96,7 @@ import {
   type MuseSearchResults,
   type MuseSharedAgentSummary,
   type MuseVoiceOption,
+  type MuseVoicePipelineProfile,
   type MuseWorkspaceFile,
 } from '../museNative';
 import { speakCallReply, stopReplySpeech } from '../speechDevice';
@@ -125,6 +136,7 @@ import { MuseConnectorAuthOverlay } from './MuseConnectorAuthOverlay';
 import { MuseConnectorIcon } from './MuseConnectorIcon';
 import { MuseGoalsPanel } from './MuseGoalsPanel';
 import { MusePersonaPanel } from './MusePersonaPanel';
+import { MuseDocumentViewerModal } from './MuseRichCards';
 import {
   getMuseApprovalPolicy,
   hydrateMuseApprovalPolicies,
@@ -343,6 +355,10 @@ export function MuseWorkspaceSheet({
   const [customConnName, setCustomConnName] = useState('');
   const [customConnUrl, setCustomConnUrl] = useState('');
   const [customConnDesc, setCustomConnDesc] = useState('');
+  const [customConnAuthMode, setCustomConnAuthMode] = useState<'none' | 'api_key' | 'oauth'>('none');
+  const [customConnApiKey, setCustomConnApiKey] = useState('');
+  const [customConnClientId, setCustomConnClientId] = useState('');
+  const [customConnClientSecret, setCustomConnClientSecret] = useState('');
   const [customConnBusy, setCustomConnBusy] = useState(false);
 
   const [sharedAgents, setSharedAgents] = useState<MuseSharedAgentSummary[]>([]);
@@ -351,11 +367,29 @@ export function MuseWorkspaceSheet({
   const [filesBusy, setFilesBusy] = useState(false);
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [mkdirName, setMkdirName] = useState('');
+  const [createFileOpen, setCreateFileOpen] = useState(false);
+  const [createFileName, setCreateFileName] = useState('');
+  const [createFileContent, setCreateFileContent] = useState('');
   const [renameEntryTarget, setRenameEntryTarget] = useState<MuseWorkspaceFile | null>(null);
   const [renameEntryDraft, setRenameEntryDraft] = useState('');
 
   const [renameSessionId, setRenameSessionId] = useState('');
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
+  const [unreadThreadsCount, setUnreadThreadsCount] = useState(0);
+
+  const [createTaskOpen, setCreateTaskOpen] = useState(false);
+  const [taskDraftName, setTaskDraftName] = useState('');
+  const [taskDraftCron, setTaskDraftCron] = useState('0 9 * * *');
+  const [taskDraftPrompt, setTaskDraftPrompt] = useState('');
+  const [taskCreating, setTaskCreating] = useState(false);
+  const [pingingVm, setPingingVm] = useState(false);
+  const [docViewer, setDocViewer] = useState<{
+    title: string;
+    extBadge?: string;
+    localUri?: string;
+    text?: string;
+    path?: string;
+  } | null>(null);
 
   const [activeVoiceId, setActiveVoiceId] = useState('');
   const [voices, setVoices] = useState<MuseVoiceOption[]>([]);
@@ -364,6 +398,12 @@ export function MuseWorkspaceSheet({
   const [voiceBusyId, setVoiceBusyId] = useState('');
   const [voicePreviewing, setVoicePreviewing] = useState(false);
   const [voiceError, setVoiceError] = useState('');
+  const [voiceProfiles, setVoiceProfiles] = useState<MuseVoicePipelineProfile[]>([]);
+  const [activeVoiceProfile, setActiveVoiceProfile] = useState('');
+  const [voiceProfileBusy, setVoiceProfileBusy] = useState('');
+  const [pairedDevices, setPairedDevices] = useState<Array<{ id: string; name: string; platform?: string }>>([]);
+  const [renameSpaceTarget, setRenameSpaceTarget] = useState<{ id: string; name: string } | null>(null);
+  const [renameSpaceDraft, setRenameSpaceDraft] = useState('');
   const [vmNotice, setVmNotice] = useState('');
   const [skillBusyName, setSkillBusyName] = useState('');
   const [skillError, setSkillError] = useState('');
@@ -435,12 +475,31 @@ export function MuseWorkspaceSheet({
     setCustomConnName('');
     setCustomConnUrl('');
     setCustomConnDesc('');
+    setCustomConnAuthMode('none');
+    setCustomConnApiKey('');
+    setCustomConnClientId('');
+    setCustomConnClientSecret('');
+    setCreateFileOpen(false);
+    setCreateFileName('');
+    setCreateFileContent('');
+    setCreateTaskOpen(false);
+    setTaskDraftName('');
+    setTaskDraftCron('0 9 * * *');
+    setTaskDraftPrompt('');
+    setUnreadThreadsCount(0);
+    setDocViewer(null);
     setSharedAgents([]);
     setPodcasts([]);
     setActiveVoiceId('');
     setVoices([]);
     setVoiceSampleLine('');
     setVoiceError('');
+    setVoiceProfiles([]);
+    setActiveVoiceProfile('');
+    setVoiceProfileBusy('');
+    setPairedDevices([]);
+    setRenameSpaceTarget(null);
+    setRenameSpaceDraft('');
     setVmNotice('');
     setSkillError('');
     setShowAllVoices(false);
@@ -715,6 +774,15 @@ export function MuseWorkspaceSheet({
         await openConnectorWebAuth(conn, action.url, 'oauth');
         return;
       }
+      if (conn.isCustom || conn.kind === 'custom' || conn.id.startsWith('custom.')) {
+        setApiKeyPrompt({
+          id: conn.id,
+          provider: conn.name || conn.id,
+          name: conn.name,
+          connector: conn,
+        });
+        return;
+      }
       const fallbackUrl = conn.connectUrl || conn.consentUrl || action.url || buildMuseConnectorDeepLink(conn.id, 'connect');
       const phoneHint = action.phoneNumber ? t('当前绑定手机号：{0}', { '0': action.phoneNumber }) : undefined;
       await openConnectorWebAuth(conn, fallbackUrl, 'web_setup', phoneHint);
@@ -810,18 +878,37 @@ export function MuseWorkspaceSheet({
         name: customConnName,
         endpoint: customConnUrl,
         description: customConnDesc,
+        ...(customConnAuthMode === 'api_key' && customConnApiKey.trim() ? { apiKey: customConnApiKey.trim() } : {}),
+        ...(customConnAuthMode === 'oauth' && customConnClientId.trim() && customConnClientSecret.trim()
+          ? { clientId: customConnClientId.trim(), clientSecret: customConnClientSecret.trim() }
+          : {}),
       });
       setCustomConnOpen(false);
       setCustomConnName('');
       setCustomConnUrl('');
       setCustomConnDesc('');
+      setCustomConnAuthMode('none');
+      setCustomConnApiKey('');
+      setCustomConnClientId('');
+      setCustomConnClientSecret('');
       await loadPermissions();
     } catch (err) {
       setPermissionsError(err instanceof Error ? err.message : t('添加自定义连接器失败。'));
     } finally {
       setCustomConnBusy(false);
     }
-  }, [accountId, customConnBusy, customConnDesc, customConnName, customConnUrl, loadPermissions]);
+  }, [
+    accountId,
+    customConnApiKey,
+    customConnAuthMode,
+    customConnBusy,
+    customConnClientId,
+    customConnClientSecret,
+    customConnDesc,
+    customConnName,
+    customConnUrl,
+    loadPermissions,
+  ]);
 
   const handleDisconnectConnector = useCallback((conn: MuseConnectorItem) => {
     if (!accountId || connectorBusyId) return;
@@ -916,12 +1003,14 @@ export function MuseWorkspaceSheet({
     const token = scopeRef.current;
     setVoicesLoading(true);
     try {
-      const [agents, eps, currentVoice, catalog, avatarList] = await Promise.all([
+      const [agents, eps, currentVoice, catalog, avatarList, pipelineInfo, devicesList] = await Promise.all([
         listMuseSharedAgents(accountId).catch(() => []),
         listMusePodcasts(accountId).catch(() => []),
         fetchMuseActiveVoice(accountId).catch(() => ''),
         listMuseAvailableVoices(accountId).catch(() => ({ voices: [], sampleLine: undefined })),
         listMuseAccountAvatars(accountId).catch(() => ({ accountId, items: [] })),
+        fetchMuseVoicePipelineProfiles(accountId).catch(() => ({ profiles: [], activeProfile: undefined })),
+        listMusePairedDevices(accountId).catch(() => []),
       ]);
       if (scopeRef.current === token) {
         if (agents.length > 0) setSharedAgents(agents);
@@ -929,6 +1018,9 @@ export function MuseWorkspaceSheet({
         if (currentVoice) setActiveVoiceId(currentVoice);
         if (catalog.voices.length > 0) setVoices(catalog.voices);
         if (catalog.sampleLine) setVoiceSampleLine(catalog.sampleLine);
+        if (pipelineInfo.profiles.length > 0) setVoiceProfiles(pipelineInfo.profiles);
+        if (pipelineInfo.activeProfile) setActiveVoiceProfile(pipelineInfo.activeProfile);
+        if (devicesList.length > 0) setPairedDevices(devicesList);
         setAvatarGallery(avatarList.items || []);
       }
     } catch { /* non-fatal */ }
@@ -985,6 +1077,13 @@ export function MuseWorkspaceSheet({
       if (typeof listNativeBotTargets === 'function') {
         const rows = await listNativeBotTargets(botId);
         if (scopeRef.current === token) setTargets(rows);
+      }
+      if (accountId) {
+        void fetchMuseUnreadCount(accountId)
+          .then(stat => {
+            if (scopeRef.current === token) setUnreadThreadsCount(stat.unreadCount);
+          })
+          .catch(() => undefined);
       }
     } catch (err) {
       if (scopeRef.current === token) {
@@ -1096,9 +1195,12 @@ export function MuseWorkspaceSheet({
       setSearchResults(null);
       setSearchQuery('');
       setMkdirOpen(false);
+      setCreateFileOpen(false);
+      setCreateTaskOpen(false);
       setRenameEntryTarget(null);
       setRenameSessionId('');
       setCopiedNotice(false);
+      setDocViewer(null);
       setPendingOAuthConnector(null);
       setApiKeyPrompt(null);
       setApiKeyDraft('');
@@ -1112,8 +1214,11 @@ export function MuseWorkspaceSheet({
     setSearchResults(null);
     setSearchQuery('');
     setMkdirOpen(false);
+    setCreateFileOpen(false);
+    setCreateTaskOpen(false);
     setRenameEntryTarget(null);
     setRenameSessionId('');
+    setDocViewer(null);
     setMemoryNotice('');
     setVmNotice('');
     setVoiceError('');
@@ -1154,8 +1259,11 @@ export function MuseWorkspaceSheet({
     setEditingFile(false);
     setSearchResults(null);
     setMkdirOpen(false);
+    setCreateFileOpen(false);
+    setCreateTaskOpen(false);
     setRenameEntryTarget(null);
     setRenameSessionId('');
+    setDocViewer(null);
     setTab(next);
     if (next === 'artifacts' && artifacts.length === 0 && !artifactsLoading) void loadArtifacts();
     if (next === 'files' && files.length === 0 && !filesLoading) void loadFilesDir(dirPath);
@@ -1224,6 +1332,63 @@ export function MuseWorkspaceSheet({
       setFilesError(err instanceof Error ? err.message : t('新建文件夹失败。'));
     } finally {
       setFilesBusy(false);
+    }
+  }
+
+  async function handleCreateFileSubmit() {
+    const cleanName = createFileName.trim().replace(/^\/+|\/+$/g, '');
+    if (!accountId || !cleanName || filesBusy) return;
+    setFilesBusy(true);
+    setFilesError('');
+    try {
+      const targetPath = `${dirPath.replace(/\/+$/, '')}/${cleanName}`;
+      await writeMuseWorkspaceTextFile(accountId, targetPath, createFileContent || '');
+      setCreateFileOpen(false);
+      setCreateFileName('');
+      setCreateFileContent('');
+      await loadFilesDir(dirPath);
+    } catch (err) {
+      setFilesError(err instanceof Error ? err.message : t('创建文件失败。'));
+    } finally {
+      setFilesBusy(false);
+    }
+  }
+
+  async function handleCreateTaskSubmit() {
+    const cleanName = taskDraftName.trim();
+    const cleanPrompt = taskDraftPrompt.trim();
+    if (!accountId || !cleanName || !cleanPrompt || taskCreating) return;
+    setTaskCreating(true);
+    setTasksError('');
+    try {
+      const result = await createMuseSchedule(accountId, {
+        name: cleanName,
+        cron: taskDraftCron.trim() || '0 9 * * *',
+        prompt: cleanPrompt,
+      });
+      if (result.ok) {
+        setCreateTaskOpen(false);
+        setTaskDraftName('');
+        setTaskDraftPrompt('');
+        await loadTasks();
+        return;
+      }
+      if (result.unsupported) {
+        onClose();
+        onSendPrompt(
+          t('请帮我创建一个定时任务「{0}」（周期：{1}）：{2}', {
+            '0': cleanName,
+            '1': taskDraftCron.trim() || '0 9 * * *',
+            '2': cleanPrompt,
+          }),
+        );
+        return;
+      }
+      setTasksError(result.error || t('创建定时任务失败。'));
+    } catch (err) {
+      setTasksError(err instanceof Error ? err.message : t('创建定时任务失败。'));
+    } finally {
+      setTaskCreating(false);
     }
   }
 
@@ -1513,18 +1678,41 @@ export function MuseWorkspaceSheet({
               />
             ) : reader.isBinary && reader.localUri ? (
               <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('点击下方按钮用系统预览查看完整排版与翻页。')}</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    if (reader.localUri) {
-                      void presentMuseNativeFilePreview(reader.localUri, reader.name);
-                    }
-                  }}
-                  style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
-                >
-                  <Text style={styles.primaryPillText}>{t('系统快速预览')}</Text>
-                </Pressable>
+                <Text style={styles.mutedText}>{t('支持在应用内全屏排版浏览（含 PPTX 幻灯片与大纲），或调用系统预览。')}</Text>
+                <View style={styles.taskBtns}>
+                  <Pressable
+                    testID="muse-doc-inline-preview-btn"
+                    accessibilityRole="button"
+                    onPress={() => {
+                      const extLabel = fileBadgeFor({
+                        name: reader.name,
+                        isDir: false,
+                        kind: 'file',
+                        mimeType: reader.mimeType,
+                      }).label;
+                      setDocViewer({
+                        title: reader.name,
+                        extBadge: extLabel,
+                        localUri: reader.localUri,
+                        path: reader.path,
+                      });
+                    }}
+                    style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.primaryPillText}>{t('应用内排版预览')}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      if (reader.localUri) {
+                        void presentMuseNativeFilePreview(reader.localUri, reader.name);
+                      }
+                    }}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillText}>{t('系统快速预览')}</Text>
+                  </Pressable>
+                </View>
               </View>
             ) : (
               <ScrollView style={styles.readerScroll} contentContainerStyle={styles.readerScrollBody}>
@@ -1880,11 +2068,24 @@ export function MuseWorkspaceSheet({
                     disabled={filesBusy}
                     onPress={() => {
                       setRenameEntryTarget(null);
+                      setCreateFileOpen(false);
                       setMkdirOpen(v => !v);
                     }}
                     style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
                   >
                     <Text style={styles.smallPillText}>{t('新建文件夹')}</Text>
+                  </Pressable>
+                  <Pressable
+                    testID="muse-newfile-btn"
+                    disabled={filesBusy}
+                    onPress={() => {
+                      setRenameEntryTarget(null);
+                      setMkdirOpen(false);
+                      setCreateFileOpen(v => !v);
+                    }}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillText}>{t('新建文件')}</Text>
                   </Pressable>
                   <Pressable
                     testID="muse-upload-file"
@@ -1914,6 +2115,46 @@ export function MuseWorkspaceSheet({
                     >
                       <Text style={styles.primaryPillText}>{t('创建')}</Text>
                     </Pressable>
+                  </View>
+                ) : null}
+                {createFileOpen ? (
+                  <View testID="muse-newfile-form" style={styles.taskCard}>
+                    <Text style={styles.itemTitle}>{t('新建文本文件')}</Text>
+                    <ImeTextInput
+                      testID="muse-newfile-name"
+                      value={createFileName}
+                      onChangeText={setCreateFileName}
+                      placeholder={t('文件名（如 notes.md）')}
+                      placeholderTextColor={INK.meta}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                    />
+                    <TextInput
+                      value={createFileContent}
+                      onChangeText={setCreateFileContent}
+                      placeholder={t('可选初始文件内容…')}
+                      placeholderTextColor={INK.meta}
+                      multiline
+                      textAlignVertical="top"
+                      style={[styles.inlineInput, { minHeight: 72, backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                    />
+                    <View style={styles.taskBtns}>
+                      <Pressable
+                        onPress={() => setCreateFileOpen(false)}
+                        style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.tinyBtnText}>{t('取消')}</Text>
+                      </Pressable>
+                      <Pressable
+                        testID="muse-newfile-submit"
+                        disabled={!createFileName.trim() || filesBusy}
+                        onPress={() => void handleCreateFileSubmit()}
+                        style={({ pressed }) => [styles.primaryPillBtn, (!createFileName.trim() || filesBusy) && { opacity: 0.45 }, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.primaryPillText}>{filesBusy ? t('保存中…') : t('保存文件')}</Text>
+                      </Pressable>
+                    </View>
                   </View>
                 ) : null}
                 {renameEntryTarget ? (
@@ -2385,6 +2626,63 @@ export function MuseWorkspaceSheet({
                             placeholderTextColor={INK.meta}
                             style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
                           />
+                          <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                            {([
+                              ['none', t('无需认证')],
+                              ['api_key', 'API Key'],
+                              ['oauth', 'OAuth'],
+                            ] as Array<['none' | 'api_key' | 'oauth', string]>).map(([mode, label]) => (
+                              <Pressable
+                                key={mode}
+                                onPress={() => setCustomConnAuthMode(mode)}
+                                style={({ pressed }) => [
+                                  styles.tinyBtn,
+                                  customConnAuthMode === mode && styles.tinyBtnOn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Text style={styles.tinyBtnText}>{label}</Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                          {customConnAuthMode === 'api_key' ? (
+                            <TextInput
+                              testID="muse-custom-connector-apikey"
+                              value={customConnApiKey}
+                              onChangeText={setCustomConnApiKey}
+                              placeholder={t('输入 API Key / Bearer Token')}
+                              placeholderTextColor={INK.meta}
+                              secureTextEntry
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                            />
+                          ) : null}
+                          {customConnAuthMode === 'oauth' ? (
+                            <>
+                              <TextInput
+                                testID="muse-custom-connector-client-id"
+                                value={customConnClientId}
+                                onChangeText={setCustomConnClientId}
+                                placeholder="OAuth Client ID"
+                                placeholderTextColor={INK.meta}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                              />
+                              <TextInput
+                                testID="muse-custom-connector-client-secret"
+                                value={customConnClientSecret}
+                                onChangeText={setCustomConnClientSecret}
+                                placeholder="OAuth Client Secret"
+                                placeholderTextColor={INK.meta}
+                                secureTextEntry
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                              />
+                            </>
+                          ) : null}
                           <View style={styles.taskBtns}>
                             <Pressable
                               onPress={() => setCustomConnOpen(false)}
@@ -2493,7 +2791,25 @@ export function MuseWorkspaceSheet({
                               onPress={() => {
                                 const target = apiKeyPrompt;
                                 setConnectorBusyId(target.id);
-                                void connectMuseConnectorApiKey(accountId, target.provider, apiKeyDraft, sessionId, undefined, target.extraValues)
+                                const isCustomTarget = Boolean(target.connector?.isCustom || target.connector?.kind === 'custom' || target.id.startsWith('custom.'));
+                                const descHost = String(target.connector?.description || '').trim();
+                                const customHosts = descHost && !/\s/.test(descHost) && descHost.includes('.')
+                                  ? [descHost.replace(/^https?:\/\//i, '').split('/')[0]]
+                                  : [];
+                                const op = isCustomTarget
+                                  ? submitMuseApiKeyAuth(accountId, {
+                                      provider: target.provider,
+                                      key: apiKeyDraft,
+                                      sessionId,
+                                      connectorSpec: {
+                                        name: target.connector?.id || target.provider,
+                                        mode: 'api_key',
+                                        ...(customHosts.length ? { hosts: customHosts } : {}),
+                                        token_proxy: [{ field: 'api_key', placement: 'bearer_header' }],
+                                      },
+                                    })
+                                  : connectMuseConnectorApiKey(accountId, target.provider, apiKeyDraft, sessionId, undefined, target.extraValues);
+                                void op
                                   .then(async () => {
                                     setApiKeyPrompt(null);
                                     setApiKeyDraft('');
@@ -2796,6 +3112,33 @@ export function MuseWorkspaceSheet({
                                   <Text numberOfLines={1} style={styles.itemSub}>{cred.domains.join(', ')}</Text>
                                 ) : null}
                               </View>
+                              <Pressable
+                                disabled={Boolean(permBusyId)}
+                                onPress={() => {
+                                  Alert.alert(
+                                    t('删除凭据'),
+                                    t('确定要移除安全存储凭据「{0}」吗？', { '0': cred.name }),
+                                    [
+                                      { text: t('取消'), style: 'cancel' },
+                                      {
+                                        text: t('删除'),
+                                        style: 'destructive',
+                                        onPress: () => {
+                                          setPermBusyId(cred.name);
+                                          setPermissionsError('');
+                                          void deleteMuseCredential(accountId, cred.name)
+                                            .then(() => loadPermissions())
+                                            .catch(err => setPermissionsError(err instanceof Error ? err.message : t('删除凭据失败。')))
+                                            .finally(() => setPermBusyId(''));
+                                        },
+                                      },
+                                    ],
+                                  );
+                                }}
+                                style={({ pressed }) => [styles.tinyDeleteBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={[styles.tinyBtnText, { color: C.red }]}>{t('删除')}</Text>
+                              </Pressable>
                             </View>
                           ))}
                         </View>
@@ -2830,6 +3173,13 @@ export function MuseWorkspaceSheet({
                     <Text style={styles.sectionLabel}>{t('Muse 分会话')}</Text>
                     {targets.length > 0 ? (
                       <View style={styles.countPill}><Text style={styles.countPillText}>{targets.length}</Text></View>
+                    ) : null}
+                    {unreadThreadsCount > 0 ? (
+                      <View style={[styles.countPill, { backgroundColor: '#10b98122' }]}>
+                        <Text style={[styles.countPillText, { color: '#10b981' }]}>
+                          {t('{0} 未读', { '0': String(unreadThreadsCount) })}
+                        </Text>
+                      </View>
                     ) : null}
                   </View>
                   <Pressable
@@ -2982,6 +3332,35 @@ export function MuseWorkspaceSheet({
                             <Text style={styles.tinyBtnText}>{t('重命名')}</Text>
                           </Pressable>
                         ) : null}
+                        {!current && !target.isPrimary && resolvedSid && resolvedSid !== 'muse:auto' ? (
+                          <Pressable
+                            testID={`muse-session-archive-${target.id}`}
+                            disabled={targetsBusy}
+                            onPress={() => {
+                              Alert.alert(
+                                t('归档分会话'),
+                                t('确定归档分会话「{0}」吗？归档后仍可在 Muse 网页端找回。', { '0': target.name }),
+                                [
+                                  { text: t('取消'), style: 'cancel' },
+                                  {
+                                    text: t('归档'),
+                                    onPress: () => {
+                                      setTargetsBusy(true);
+                                      setSessionsError('');
+                                      void archiveMuseAccountSession(accountId, resolvedSid, true)
+                                        .then(() => loadSessions(true))
+                                        .catch(err => setSessionsError(err instanceof Error ? err.message : t('归档分会话失败。')))
+                                        .finally(() => setTargetsBusy(false));
+                                    },
+                                  },
+                                ],
+                              );
+                            }}
+                            style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('归档')}</Text>
+                          </Pressable>
+                        ) : null}
                         {!current && !target.isPrimary && targets.length > 1 && typeof deleteNativeBotSession === 'function' ? (
                           <Pressable
                             onPress={() => {
@@ -3046,16 +3425,82 @@ export function MuseWorkspaceSheet({
                         ) : null}
                       </View>
                       <Pressable
-                        onPress={() => {
-                          onClose();
-                          onSendPrompt(t('请帮我创建一个每天早上 9 点运行的定时任务：整理今日重点要闻与日程提醒。'));
-                        }}
+                        testID="muse-task-create-toggle"
+                        onPress={() => setCreateTaskOpen(v => !v)}
                         style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
                       >
                         <PlusIcon size={11} color={C.text} />
-                        <Text style={styles.smallPillText}>{t('创建')}</Text>
+                        <Text style={styles.smallPillText}>{createTaskOpen ? t('收起') : t('创建')}</Text>
                       </Pressable>
                     </View>
+                    {createTaskOpen ? (
+                      <View testID="muse-task-create-form" style={styles.taskCard}>
+                        <Text style={styles.itemTitle}>{t('新建 Muse 定时任务')}</Text>
+                        <ImeTextInput
+                          testID="muse-task-name-input"
+                          value={taskDraftName}
+                          onChangeText={setTaskDraftName}
+                          placeholder={t('任务名称（如每日早报）')}
+                          placeholderTextColor={INK.meta}
+                          style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                        />
+                        <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                          {([
+                            ['0 9 * * *', t('每天 09:00')],
+                            ['0 * * * *', t('每小时')],
+                            ['0 9 * * 1-5', t('工作日 09:00')],
+                            ['0 9 * * 1', t('每周一 09:00')],
+                          ] as Array<[string, string]>).map(([cronExpr, label]) => (
+                            <Pressable
+                              key={cronExpr}
+                              onPress={() => setTaskDraftCron(cronExpr)}
+                              style={({ pressed }) => [
+                                styles.tinyBtn,
+                                taskDraftCron === cronExpr && styles.tinyBtnOn,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.tinyBtnText}>{label}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                        <TextInput
+                          value={taskDraftCron}
+                          onChangeText={setTaskDraftCron}
+                          placeholder="Cron (e.g. 0 9 * * *)"
+                          placeholderTextColor={INK.meta}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          style={[styles.inlineInput, { backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                        />
+                        <TextInput
+                          testID="muse-task-prompt-input"
+                          value={taskDraftPrompt}
+                          onChangeText={setTaskDraftPrompt}
+                          placeholder={t('填写任务到期时要让 Muse 自动执行的内容…')}
+                          placeholderTextColor={INK.meta}
+                          multiline
+                          textAlignVertical="top"
+                          style={[styles.inlineInput, { minHeight: 68, backgroundColor: C.field, borderRadius: 10, borderWidth: 1, borderColor: C.hairline, paddingHorizontal: 10, paddingVertical: 8 }]}
+                        />
+                        <View style={styles.taskBtns}>
+                          <Pressable
+                            onPress={() => setCreateTaskOpen(false)}
+                            style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('取消')}</Text>
+                          </Pressable>
+                          <Pressable
+                            testID="muse-task-create-submit"
+                            disabled={!taskDraftName.trim() || !taskDraftPrompt.trim() || taskCreating}
+                            onPress={() => void handleCreateTaskSubmit()}
+                            style={({ pressed }) => [styles.primaryPillBtn, (!taskDraftName.trim() || !taskDraftPrompt.trim() || taskCreating) && { opacity: 0.45 }, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.primaryPillText}>{taskCreating ? t('创建中…') : t('保存任务')}</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ) : null}
                     {schedules.length === 0 ? (
                       <View style={styles.emptyCard}>
                         <View style={[styles.emptyIconRing, { backgroundColor: `${TAB_ACCENTS.tasks}18` }]}>
@@ -3063,13 +3508,10 @@ export function MuseWorkspaceSheet({
                         </View>
                         <Text style={styles.mutedText}>{t('暂无 Muse 定时任务。')}</Text>
                         <Pressable
-                          onPress={() => {
-                            onClose();
-                            onSendPrompt(t('请帮我创建一个每天早上 9 点运行的定时任务：整理今日重点要闻与日程提醒。'));
-                          }}
+                          onPress={() => setCreateTaskOpen(true)}
                           style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
                         >
-                          <Text style={styles.primaryPillText}>{t('让 Muse 新建定时任务')}</Text>
+                          <Text style={styles.primaryPillText}>{t('新建定时任务')}</Text>
                         </Pressable>
                       </View>
                     ) : (
@@ -3480,23 +3922,41 @@ export function MuseWorkspaceSheet({
                 <View style={styles.detailCard}>
                   <View style={styles.summaryTop}>
                     <Text style={styles.sectionLabel}>{t('云端主机与额度详情')}</Text>
-                    <Pressable
-                      disabled={wakingVm}
-                      onPress={() => {
-                        setWakingVm(true);
-                        setVmNotice('');
-                        void wakeMuseVm(accountId)
-                          .then(ok => {
-                            setVmNotice(ok ? t('已发送主机唤醒请求。') : t('唤醒请求未成功，请检查网络或代理。'));
-                            return loadOverview();
-                          })
-                          .catch(err => setVmNotice(err instanceof Error ? err.message : t('唤醒主机失败，请检查网络或代理。')))
-                          .finally(() => setWakingVm(false));
-                      }}
-                      style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
-                    >
-                      <Text style={styles.smallPillText}>{wakingVm ? t('唤醒中…') : t('唤醒主机')}</Text>
-                    </Pressable>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Pressable
+                        disabled={pingingVm}
+                        onPress={() => {
+                          setPingingVm(true);
+                          setVmNotice('');
+                          void pingMuseConnection(accountId, 'visible')
+                            .then(ok => {
+                              setVmNotice(ok ? t('网关连通正常。') : t('网关探测未通，请检查代理或唤醒主机。'));
+                            })
+                            .catch(() => setVmNotice(t('网关探测异常。')))
+                            .finally(() => setPingingVm(false));
+                        }}
+                        style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.smallPillText}>{pingingVm ? t('检测中…') : t('测连通性')}</Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={wakingVm}
+                        onPress={() => {
+                          setWakingVm(true);
+                          setVmNotice('');
+                          void wakeMuseVm(accountId)
+                            .then(ok => {
+                              setVmNotice(ok ? t('已发送主机唤醒请求。') : t('唤醒请求未成功，请检查网络或代理。'));
+                              return loadOverview();
+                            })
+                            .catch(err => setVmNotice(err instanceof Error ? err.message : t('唤醒主机失败，请检查网络或代理。')))
+                            .finally(() => setWakingVm(false));
+                        }}
+                        style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.smallPillText}>{wakingVm ? t('唤醒中…') : t('唤醒主机')}</Text>
+                      </Pressable>
+                    </View>
                   </View>
                   <View style={styles.kvList}>
                     {overview?.identity?.name ? (
@@ -3536,6 +3996,14 @@ export function MuseWorkspaceSheet({
                       <View style={styles.kvRow}>
                         <Text style={styles.kvKey}>{t('当前额度')}</Text>
                         <Text numberOfLines={1} style={styles.kvVal}>{quotaText}</Text>
+                      </View>
+                    ) : null}
+                    {pairedDevices.length > 0 ? (
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>{t('已配对设备')}</Text>
+                        <Text numberOfLines={1} style={styles.kvVal}>
+                          {t('{0} 台设备', { '0': String(pairedDevices.length) })}
+                        </Text>
                       </View>
                     ) : null}
                   </View>
@@ -3627,6 +4095,38 @@ export function MuseWorkspaceSheet({
                       ) : null}
                     </>
                   )}
+                  {voiceProfiles.length > 0 ? (
+                    <View style={{ gap: 6, marginTop: 6 }}>
+                      <Text style={styles.itemSub}>{t('通话管线模式')}</Text>
+                      <View style={styles.chipWrap}>
+                        {voiceProfiles.map(prof => {
+                          const selected = prof.id === activeVoiceProfile || prof.active;
+                          return (
+                            <Pressable
+                              key={prof.id}
+                              disabled={Boolean(voiceProfileBusy)}
+                              onPress={() => {
+                                setVoiceProfileBusy(prof.id);
+                                setVoiceError('');
+                                void setMuseVoicePipelineProfile(accountId, prof.id)
+                                  .then(() => setActiveVoiceProfile(prof.id))
+                                  .catch(err => setVoiceError(err instanceof Error ? err.message : t('切换通话模式失败。')))
+                                  .finally(() => setVoiceProfileBusy(''));
+                              }}
+                              style={({ pressed }) => [
+                                styles.tinyBtn,
+                                selected && styles.tinyBtnOn,
+                                voiceProfileBusy === prof.id && { opacity: 0.55 },
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.tinyBtnText}>{prof.label}</Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
                   {voiceError ? <Text style={styles.errorText}>{voiceError}</Text> : null}
                 </View>
 
@@ -3653,6 +4153,8 @@ export function MuseWorkspaceSheet({
                       ['/MEMORY.md', 'MEMORY.md', t('长期记忆 MEMORY.md'), '#4f46e5'],
                       ['/IDENTITY.md', 'IDENTITY.md', t('身份配置 IDENTITY.md'), '#0891b2'],
                       ['/SOUL.md', 'SOUL.md', t('人格灵魂 SOUL.md'), '#8b5cf6'],
+                      ['/AGENTS.md', 'AGENTS.md', t('行为准则 AGENTS.md'), '#10b981'],
+                      ['/USER.md', 'USER.md', t('用户档案 USER.md'), '#f59e0b'],
                     ] as Array<[string, string, string, string]>).map(([pathKey, fileName, labelText, tint], idx) => (
                       <Pressable
                         key={pathKey}
@@ -3745,21 +4247,62 @@ export function MuseWorkspaceSheet({
                       <Text style={styles.sectionLabel}>{t('Muse 空间')}</Text>
                       <View style={styles.countPill}><Text style={styles.countPillText}>{overview.spaces.length}</Text></View>
                     </View>
+                    {renameSpaceTarget ? (
+                      <View style={styles.inlineFormRow}>
+                        <ImeTextInput
+                          value={renameSpaceDraft}
+                          onChangeText={setRenameSpaceDraft}
+                          placeholder={t('输入新的空间名称…')}
+                          placeholderTextColor={INK.meta}
+                          style={styles.inlineInput}
+                          returnKeyType="done"
+                        />
+                        <Pressable onPress={() => setRenameSpaceTarget(null)} style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}>
+                          <Text style={styles.smallPillText}>{t('取消')}</Text>
+                        </Pressable>
+                        <Pressable
+                          disabled={!renameSpaceDraft.trim()}
+                          onPress={() => {
+                            if (!renameSpaceTarget || !renameSpaceDraft.trim()) return;
+                            const targetId = renameSpaceTarget.id;
+                            const nextName = renameSpaceDraft.trim();
+                            void renameMuseSpace(accountId, targetId, nextName)
+                              .then(() => {
+                                setRenameSpaceTarget(null);
+                                return loadOverview();
+                              })
+                              .catch(err => setVmNotice(err instanceof Error ? err.message : t('重命名空间失败。')));
+                          }}
+                          style={({ pressed }) => [styles.primaryPillBtn, !renameSpaceDraft.trim() && { opacity: 0.45 }, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.primaryPillText}>{t('保存')}</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
                     {overview.spaces.slice(0, 8).map((sp, idx) => (
-                      <Pressable
-                        key={sp.id}
-                        onPress={() => {
-                          onClose();
-                          onSendPrompt(t('请查看 Muse 空间「{0}」里的最新内容与上下文。', { '0': sp.name }));
-                        }}
-                        style={({ pressed }) => [styles.subItem, idx === 0 && styles.subItemFirst, styles.subItemRow, pressed && styles.pressed]}
-                      >
-                        <View style={styles.itemCopy}>
-                          <Text numberOfLines={1} style={styles.itemTitle}>{sp.name}</Text>
-                          {sp.slug ? <Text numberOfLines={1} style={styles.itemSub}>{sp.slug}</Text> : null}
-                        </View>
-                        <ChevronIcon size={13} color={INK.meta} />
-                      </Pressable>
+                      <View key={sp.id} style={[styles.subItem, idx === 0 && styles.subItemFirst, styles.subItemRow]}>
+                        <Pressable
+                          onPress={() => {
+                            onClose();
+                            onSendPrompt(t('请查看 Muse 空间「{0}」里的最新内容与上下文。', { '0': sp.name }));
+                          }}
+                          style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', minWidth: 0 }, pressed && styles.pressed]}
+                        >
+                          <View style={styles.itemCopy}>
+                            <Text numberOfLines={1} style={styles.itemTitle}>{sp.name}</Text>
+                            {sp.slug ? <Text numberOfLines={1} style={styles.itemSub}>{sp.slug}</Text> : null}
+                          </View>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            setRenameSpaceTarget({ id: sp.id, name: sp.name });
+                            setRenameSpaceDraft(sp.name);
+                          }}
+                          style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.tinyBtnText}>{t('重命名')}</Text>
+                        </Pressable>
+                      </View>
                     ))}
                   </View>
                 ) : null}
@@ -3839,6 +4382,26 @@ export function MuseWorkspaceSheet({
               setConnectorAuthOverlay(null);
               void getMuseConnectorDetail(accountId, targetId, sessionId).catch(() => null).finally(() => void loadPermissions());
             }}
+          />
+        ) : null}
+        {docViewer ? (
+          <MuseDocumentViewerModal
+            visible
+            inline
+            title={docViewer.title}
+            extBadge={docViewer.extBadge}
+            localUri={docViewer.localUri}
+            text={docViewer.text}
+            onOpenQuickLook={docViewer.localUri ? () => {
+              void presentMuseNativeFilePreview(docViewer.localUri!, docViewer.title);
+            } : undefined}
+            onSummarize={() => {
+              const targetLabel = docViewer.path || docViewer.title;
+              setDocViewer(null);
+              onClose();
+              onSendPrompt(t('请帮我总结工作区文件 {0} 的核心要点：', { '0': targetLabel }));
+            }}
+            onClose={() => setDocViewer(null)}
           />
         ) : null}
       </View>

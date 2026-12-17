@@ -1,11 +1,13 @@
-import { useEffect, useState, type ComponentType } from 'react';
+import { memo, useEffect, useMemo, useState, type ComponentType } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
+import { readMuseChatDocumentBase64 } from '../museNative';
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
+import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
 import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, ShieldIcon } from './Icons';
 
@@ -18,10 +20,13 @@ function getWebViewComponent(): ComponentType<any> | null {
   }
 }
 
-function injectResponsiveHtml(rawHtml: string, dark: boolean): string {
+function injectResponsiveHtml(rawHtml: string, dark: boolean, enableResizeBridge = false): string {
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
   const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" />';
+  const resizeBridge = enableResizeBridge
+    ? `<script>(function(){function sendH(){try{var h=Math.ceil(Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0));if(h>0&&window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){window.ReactNativeWebView.postMessage(JSON.stringify({event:'resize',height:h}));}}catch(_){}}window.addEventListener('message',function(e){try{var d=e&&e.data;if(d&&d.type==='html-preview-resize'&&typeof d.height==='number'&&window.ReactNativeWebView){window.ReactNativeWebView.postMessage(JSON.stringify({event:'resize',height:d.height}));}}catch(_){}});if(typeof ResizeObserver==='function'&&document.documentElement){try{new ResizeObserver(sendH).observe(document.documentElement);}catch(_){}}window.addEventListener('load',sendH);setTimeout(sendH,80);setTimeout(sendH,350);})();</script>`
+    : '';
   const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}html,body{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}body{margin:0;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video,iframe,svg{max-width:100%;height:auto;}</style>`;
   if (/<!doctype|<html/i.test(rawHtml)) {
     const withHead = /<head[^>]*>/i.test(rawHtml)
@@ -30,9 +35,9 @@ function injectResponsiveHtml(rawHtml: string, dark: boolean): string {
           `<head$1>${/name=["']viewport["']/i.test(rawHtml) ? '' : viewportMeta}${baseReset}`,
         )
       : `${viewportMeta}${baseReset}${rawHtml}`;
-    return withHead;
+    return resizeBridge ? `${withHead}${resizeBridge}` : withHead;
   }
-  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;box-sizing:border-box;max-width:100%;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;box-sizing:border-box;max-width:100%;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}${resizeBridge}</body></html>`;
 }
 
 export function MuseHtmlViewerModal({
@@ -88,6 +93,7 @@ export function MuseHtmlViewerModal({
 
 export function MuseDocumentViewerModal({
   visible,
+  inline,
   title,
   extBadge,
   loading,
@@ -99,6 +105,7 @@ export function MuseDocumentViewerModal({
   onClose,
 }: {
   visible: boolean;
+  inline?: boolean;
   title: string;
   extBadge?: string;
   loading?: boolean;
@@ -115,12 +122,18 @@ export function MuseDocumentViewerModal({
   const [copied, setCopied] = useState(false);
   const [pptxSlides, setPptxSlides] = useState<MusePptxSlide[]>([]);
   const [slidesLoading, setSlidesLoading] = useState(false);
+  const [pptxBase64, setPptxBase64] = useState<string | null>(null);
+  const [pptxJsLoading, setPptxJsLoading] = useState(false);
+  const [pptxJsFailed, setPptxJsFailed] = useState(false);
   const [viewMode, setViewMode] = useState<'visual' | 'slides'>('visual');
   const [webViewFailed, setWebViewFailed] = useState(false);
 
   const NativeWebView = getWebViewComponent();
   const isPptDoc = Boolean(
     extBadge === 'PPTX' || extBadge === 'PPT' || /\.(pptx?|odp)(\?|#|$)/i.test(localUri || title || ''),
+  );
+  const isPptxFile = Boolean(
+    extBadge === 'PPTX' || /\.pptx(\?|#|$)/i.test(localUri || title || ''),
   );
   const isWebViewRenderable = Boolean(
     localUri && /^file:\/\//i.test(localUri) && typeof text !== 'string' && NativeWebView,
@@ -133,8 +146,11 @@ export function MuseDocumentViewerModal({
     setWebViewFailed(false);
     setViewMode('visual');
     setPptxSlides([]);
+    setPptxBase64(null);
+    setPptxJsFailed(false);
     if (!visible || !localUri || !isPptDoc) {
       setSlidesLoading(false);
+      setPptxJsLoading(false);
       return;
     }
     let cancelled = false;
@@ -150,10 +166,35 @@ export function MuseDocumentViewerModal({
       .finally(() => {
         if (!cancelled) setSlidesLoading(false);
       });
+    if (isPptxFile && NativeWebView && /^file:\/\//i.test(localUri)) {
+      setPptxJsLoading(true);
+      void readMuseChatDocumentBase64(localUri)
+        .then(b64 => {
+          if (cancelled) return;
+          if (b64) {
+            setPptxBase64(b64);
+          } else {
+            setPptxJsFailed(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setPptxJsFailed(true);
+        })
+        .finally(() => {
+          if (!cancelled) setPptxJsLoading(false);
+        });
+    } else {
+      setPptxJsLoading(false);
+    }
     return () => {
       cancelled = true;
     };
-  }, [NativeWebView, isPptDoc, localUri, visible]);
+  }, [NativeWebView, isPptDoc, isPptxFile, localUri, visible]);
+
+  const pptxViewerHtml = useMemo(
+    () => (pptxBase64 && !pptxJsFailed ? buildPptxViewerHtml(pptxBase64, title) : ''),
+    [pptxBase64, pptxJsFailed, title],
+  );
 
   const slidesPlainText = pptxSlides.length > 0
     ? pptxSlides
@@ -195,9 +236,17 @@ export function MuseDocumentViewerModal({
   );
   const showWebViewBody = Boolean(isWebViewRenderable && !webViewFailed && !showSlidesBody && typeof text !== 'string');
 
-  return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
-      <View style={[styles.modalRoot, { paddingTop: Math.max(6, insets.top), paddingBottom: Math.max(6, insets.bottom) }]}>
+  if (!visible) return null;
+
+  const content = (
+      <View
+        style={[
+          styles.modalRoot,
+          inline
+            ? styles.inlineOverlayRoot
+            : { paddingTop: Math.max(6, insets.top), paddingBottom: Math.max(6, insets.bottom) },
+        ]}
+      >
         <View style={styles.modalHeader}>
           <Text numberOfLines={1} style={styles.modalTitle}>{title || t('文档预览')}</Text>
           {extBadge ? (
@@ -296,18 +345,46 @@ export function MuseDocumentViewerModal({
             ))}
           </ScrollView>
         ) : showWebViewBody && NativeWebView ? (
-          <NativeWebView
-            source={{ uri: localUri }}
-            allowingReadAccessToURL={readAccessDir}
-            originWhitelist={['file://*', '*']}
-            scalesPageToFit
-            startInLoadingState
-            onError={() => {
-              setWebViewFailed(true);
-              if (pptxSlides.length > 0) setViewMode('slides');
-            }}
-            style={styles.modalWebView}
-          />
+          isPptxFile && pptxJsLoading && !pptxViewerHtml ? (
+            <View style={styles.modalFallback}>
+              <ActivityIndicator size="small" color={C.blue} />
+              <Text style={styles.modalFallbackText}>{t('正在解析幻灯片内容…')}</Text>
+            </View>
+          ) : pptxViewerHtml ? (
+            <NativeWebView
+              source={{ html: pptxViewerHtml }}
+              originWhitelist={['*']}
+              javaScriptEnabled
+              domStorageEnabled
+              scalesPageToFit
+              onMessage={(ev: { nativeEvent?: { data?: string } }) => {
+                try {
+                  const raw = ev?.nativeEvent?.data;
+                  const parsed = raw ? JSON.parse(raw) : null;
+                  if (parsed?.event === 'error') {
+                    setPptxJsFailed(true);
+                  }
+                } catch { /* ignore malformed message */ }
+              }}
+              onError={() => {
+                setPptxJsFailed(true);
+              }}
+              style={styles.modalWebView}
+            />
+          ) : (
+            <NativeWebView
+              source={{ uri: localUri }}
+              allowingReadAccessToURL={readAccessDir}
+              originWhitelist={['file://*', '*']}
+              scalesPageToFit
+              startInLoadingState
+              onError={() => {
+                setWebViewFailed(true);
+                if (pptxSlides.length > 0) setViewMode('slides');
+              }}
+              style={styles.modalWebView}
+            />
+          )
         ) : slidesLoading ? (
           <View style={styles.modalFallback}>
             <ActivityIndicator size="small" color={C.blue} />
@@ -374,11 +451,18 @@ export function MuseDocumentViewerModal({
           </ScrollView>
         </View>
       </View>
+  );
+
+  if (inline) return content;
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+      {content}
     </Modal>
   );
 }
 
-export function MuseHtmlWidgetCard({
+export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
   artifact,
   onOpenHtml,
 }: {
@@ -390,6 +474,10 @@ export function MuseHtmlWidgetCard({
   const dark = /^#0|^#1/i.test(C.bg);
   const NativeWebView = getWebViewComponent();
   const html = artifact.htmlContent || '';
+  const [frameHeight, setFrameHeight] = useState(200);
+  useEffect(() => {
+    setFrameHeight(200);
+  }, [html]);
   if (!html) return null;
 
   return (
@@ -420,9 +508,9 @@ export function MuseHtmlWidgetCard({
         </View>
       </Pressable>
       {NativeWebView ? (
-        <View style={styles.inlineHtmlFrame}>
+        <View style={[styles.inlineHtmlFrame, { height: frameHeight }]}>
           <NativeWebView
-            source={{ html: injectResponsiveHtml(html, dark), baseUrl: 'https://muse.ai' }}
+            source={{ html: injectResponsiveHtml(html, dark, true), baseUrl: 'https://muse.ai' }}
             originWhitelist={['*']}
             javaScriptEnabled
             domStorageEnabled
@@ -430,13 +518,22 @@ export function MuseHtmlWidgetCard({
             nestedScrollEnabled
             scalesPageToFit={false}
             automaticallyAdjustContentInsets={false}
+            onMessage={(ev: { nativeEvent?: { data?: string } }) => {
+              try {
+                const parsed = ev?.nativeEvent?.data ? JSON.parse(ev.nativeEvent.data) : null;
+                if (parsed?.event === 'resize' && typeof parsed.height === 'number' && Number.isFinite(parsed.height)) {
+                  const clamped = Math.min(360, Math.max(110, Math.round(parsed.height)));
+                  setFrameHeight(curr => (Math.abs(curr - clamped) > 6 ? clamped : curr));
+                }
+              } catch { /* ignore */ }
+            }}
             style={[styles.inlineHtmlWebView, { backgroundColor: dark ? '#0b101b' : '#ffffff' }]}
           />
         </View>
       ) : null}
     </View>
   );
-}
+});
 
 type ListRowDisplay = {
   title: string;
@@ -519,7 +616,7 @@ function collectNormalizedRows(cardType: string, data: Record<string, any>): Lis
   return [];
 }
 
-export function MuseRichCard({
+export const MuseRichCard = memo(function MuseRichCard({
   artifact,
   onOpenUrl,
   onSendMessage,
@@ -649,6 +746,18 @@ export function MuseRichCard({
   if (cardType === 'maps_navigation' && data.destination) {
     extraBullets.push(data.source ? `${data.source} → ${data.destination}` : String(data.destination));
   }
+  if (cardType === 'local_map' && data.motivation) {
+    extraBullets.push(String(data.motivation));
+  }
+  if (cardType === 'browser_task' && data.summary) {
+    extraBullets.push(String(data.summary));
+  }
+  if (cardType === 'payment_handoff' && (data.amount || data.payee)) {
+    extraBullets.push([data.amount, data.payee].filter(Boolean).join(' · '));
+  }
+  if (cardType === 'node_card' && data.markdown) {
+    extraBullets.push(String(data.markdown).slice(0, 360));
+  }
   if (cardType === 'fallback' && data.markdown) {
     extraBullets.push(String(data.markdown).slice(0, 360));
   }
@@ -757,7 +866,7 @@ export function MuseRichCard({
       </View>
     </View>
   );
-}
+});
 
 const useStyles = themedStyles(({ C, INK }) => ({
   card: {
@@ -946,6 +1055,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   modalRoot: {
     flex: 1,
+    backgroundColor: C.bg,
+  },
+  inlineOverlayRoot: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 40,
     backgroundColor: C.bg,
   },
   modalHeader: {
