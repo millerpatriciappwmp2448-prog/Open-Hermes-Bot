@@ -54,7 +54,7 @@ export function MuseHtmlViewerModal({
   const documentHtml = injectResponsiveHtml(html || '', dark);
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <View style={[styles.modalRoot, { paddingTop: Math.max(8, insets.top), paddingBottom: Math.max(8, insets.bottom) }]}>
         <View style={styles.modalHeader}>
           <Text numberOfLines={1} style={styles.modalTitle}>{title || t('交互页面')}</Text>
@@ -196,8 +196,8 @@ export function MuseDocumentViewerModal({
   const showWebViewBody = Boolean(isWebViewRenderable && !webViewFailed && !showSlidesBody && typeof text !== 'string');
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View style={[styles.modalRoot, { paddingTop: Math.max(8, insets.top), paddingBottom: Math.max(8, insets.bottom) }]}>
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+      <View style={[styles.modalRoot, { paddingTop: Math.max(6, insets.top), paddingBottom: Math.max(6, insets.bottom) }]}>
         <View style={styles.modalHeader}>
           <Text numberOfLines={1} style={styles.modalTitle}>{title || t('文档预览')}</Text>
           {extBadge ? (
@@ -330,46 +330,48 @@ export function MuseDocumentViewerModal({
         )}
 
         <View style={styles.docModalFooter}>
-          {onOpenQuickLook ? (
-            <Pressable
-              testID="muse-doc-modal-quicklook-footer"
-              accessibilityRole="button"
-              onPress={onOpenQuickLook}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-            >
-              <Text style={styles.secondaryBtnText}>{t('系统快速预览')}</Text>
-            </Pressable>
-          ) : null}
-          {copyPayload ? (
-            <Pressable
-              testID="muse-doc-modal-copy"
-              accessibilityRole="button"
-              onPress={handleCopy}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-            >
-              <Text style={styles.secondaryBtnText}>{copied ? t('已复制') : t('复制内容')}</Text>
-            </Pressable>
-          ) : null}
-          {(localUri || copyPayload) ? (
-            <Pressable
-              testID="muse-doc-modal-share"
-              accessibilityRole="button"
-              onPress={handleShare}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-            >
-              <Text style={styles.secondaryBtnText}>{t('系统分享')}</Text>
-            </Pressable>
-          ) : null}
-          {onSummarize ? (
-            <Pressable
-              testID="muse-doc-modal-summarize"
-              accessibilityRole="button"
-              onPress={onSummarize}
-              style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-            >
-              <Text style={styles.primaryBtnText}>{t('总结要点')}</Text>
-            </Pressable>
-          ) : null}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.docModalFooterRow}>
+            {onOpenQuickLook ? (
+              <Pressable
+                testID="muse-doc-modal-quicklook-footer"
+                accessibilityRole="button"
+                onPress={onOpenQuickLook}
+                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.footerChipText}>{t('系统快速预览')}</Text>
+              </Pressable>
+            ) : null}
+            {copyPayload ? (
+              <Pressable
+                testID="muse-doc-modal-copy"
+                accessibilityRole="button"
+                onPress={handleCopy}
+                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.footerChipText}>{copied ? t('已复制') : t('复制内容')}</Text>
+              </Pressable>
+            ) : null}
+            {(localUri || copyPayload) ? (
+              <Pressable
+                testID="muse-doc-modal-share"
+                accessibilityRole="button"
+                onPress={handleShare}
+                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.footerChipText}>{t('系统分享')}</Text>
+              </Pressable>
+            ) : null}
+            {onSummarize ? (
+              <Pressable
+                testID="muse-doc-modal-summarize"
+                accessibilityRole="button"
+                onPress={onSummarize}
+                style={({ pressed }) => [styles.footerPrimaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.footerPrimaryText}>{t('总结要点')}</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -950,11 +952,11 @@ const useStyles = themedStyles(({ C, INK }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderBottomWidth: 1,
     borderBottomColor: C.line,
-    gap: 12,
+    gap: 10,
   },
   modalTitle: {
     flex: 1,
@@ -1125,15 +1127,40 @@ const useStyles = themedStyles(({ C, INK }) => ({
     lineHeight: 18,
   },
   docModalFooter: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
     borderTopWidth: 1,
     borderTopColor: C.line,
     backgroundColor: C.bg,
+  },
+  docModalFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  footerChipBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.field,
+  },
+  footerChipText: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  footerPrimaryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6.5,
+    borderRadius: 999,
+    backgroundColor: C.blue,
+  },
+  footerPrimaryText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '600',
   },
   disabled: {
     opacity: 0.45,

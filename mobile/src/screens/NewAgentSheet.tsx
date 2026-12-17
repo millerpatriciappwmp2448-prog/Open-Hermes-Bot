@@ -219,7 +219,7 @@ export function NewAgentSheet({
         </View>
       ) : (
         <>
-          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
             <View style={styles.segmented}>
               {(['bot', 'native', 'group'] as const).map((entry) => (
                 <Pressable

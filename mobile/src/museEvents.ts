@@ -610,12 +610,21 @@ export function parseMuseCredentialLinkUrl(rawUrl: string): MuseCredentialLinkSp
   const cleanUrl = String(rawUrl || '').trim();
   if (!cleanUrl) return null;
   const hashIdx = cleanUrl.indexOf('#');
-  if (hashIdx < 0) return null;
-  const base = cleanUrl.slice(0, hashIdx);
-  if (!/\/connect\/browser-credentials\b/i.test(base)) return null;
-  const params = new URLSearchParams(cleanUrl.slice(hashIdx + 1));
-  const pageUrl = String(params.get('page_url') || params.get('pageUrl') || '').trim();
-  if (!pageUrl) return null;
+  const qIdx = cleanUrl.indexOf('?');
+  const splitIdx = hashIdx >= 0 ? hashIdx : qIdx;
+  const base = splitIdx >= 0 ? cleanUrl.slice(0, splitIdx) : cleanUrl;
+  const isCredRoute = /\/connect\/(?:browser-)?credentials\b/i.test(base) || /^credentials:/i.test(cleanUrl);
+  if (!isCredRoute) return null;
+  const queryPart = qIdx >= 0 ? cleanUrl.slice(qIdx + 1, hashIdx > qIdx ? hashIdx : undefined) : '';
+  const hashPart = hashIdx >= 0 ? cleanUrl.slice(hashIdx + 1) : '';
+  const params = new URLSearchParams(hashPart || queryPart);
+  if (hashPart && queryPart) {
+    const qParams = new URLSearchParams(queryPart);
+    qParams.forEach((v, k) => {
+      if (!params.has(k)) params.set(k, v);
+    });
+  }
+  const pageUrl = String(params.get('page_url') || params.get('pageUrl') || '').trim() || cleanUrl;
   const captureRaw = String(params.get('capture') || 'sign_in').trim().toLowerCase();
   const capture: 'sign_in' | 'verification_code' = captureRaw === 'verification_code' ? 'verification_code' : 'sign_in';
   const authMethodRaw = String(params.get('auth_method') || params.get('authMethod') || (capture === 'verification_code' ? 'otp' : 'login')).trim().toLowerCase();
@@ -984,7 +993,13 @@ function unpackInternalLinkActionCard(
   ).trim();
   const apiKeySpec = rawUrl ? parseMuseApiKeyLinkUrl(rawUrl) : null;
   const credentialSpec = rawUrl ? parseMuseCredentialLinkUrl(rawUrl) : null;
-  const actionType = apiKeySpec ? 'api_key' : credentialSpec ? 'credentials_vault' : rawActionType;
+  const looksLikeSecureStore = /^secure store$/i.test(String(data.title || '').trim())
+    || /credentials_vault|browser-credentials/i.test(`${rawActionType} ${rawUrl}`);
+  const actionType = apiKeySpec
+    ? 'api_key'
+    : (credentialSpec || looksLikeSecureStore)
+      ? 'credentials_vault'
+      : rawActionType;
   const connectorId = String(
     action.connector_id || action.connectorId || data.connector_id || data.connectorId || '',
   ).trim() || undefined;

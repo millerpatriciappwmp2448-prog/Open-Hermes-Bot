@@ -5,7 +5,7 @@ import type { Attachment } from './data';
 import { t } from './i18n';
 import { parseMuseQuota } from './museQuota';
 import { sortSchedules, type Schedule } from './schedules';
-import { parseMuseApprovalObject, type MuseApprovalDecisionOption } from './museEvents';
+import { parseMuseApiKeyLinkUrl, parseMuseApprovalObject, parseMuseCredentialLinkUrl, type MuseApprovalDecisionOption } from './museEvents';
 import { buildMuseConnectorDeepLink, resolveMuseConnectorIconSource, resolveMuseUrl } from './museConnectorHelpers';
 export { museEventName, museEventText, museEventArtifacts, mergeMessageArtifacts, museEventPayload, museEventSessionId, museEventUserMessageId, museEventMessageId, museEventTimestampMs, mergeNativeHistoryMessages, museEventSequence, museEventActivityCode, museActivityBusy, isMuseCommentaryEvent, museTurnCanSettle, museEventToolInfo, museActivityLabelKey, museHistoryEvents, museStreamAck, museStreamAckError, museAssistantReplyAfterAck, museHistoryTurnStatus, museEventInteractivePrompts, museWidgetCompletedId, museEventBrowserTasks, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, parseMuseApprovalObject, matchMusePromptsForThread, type MuseApiKeyLinkSpec, type MuseCredentialLinkSpec, type MuseApprovalDecisionOption, type MuseCredentialPrompt, type MuseApprovalPrompt, type MuseOptionsPrompt, type MuseApiKeyPrompt, type MuseInteractivePrompt, type MuseBrowserTaskSummary } from './museEvents';
 
@@ -3240,6 +3240,10 @@ export function parseMuseConnectorConnectAction(raw: unknown, connectorId: strin
     type = 'meta_business';
   } else if (['web_setup', 'web'].includes(rawType)) {
     type = 'web_setup';
+  } else if (url && parseMuseApiKeyLinkUrl(url)) {
+    type = 'api_key';
+  } else if (url && parseMuseCredentialLinkUrl(url)) {
+    type = 'username_password';
   } else if (url) {
     type = 'oauth';
   } else if (fields.length > 0) {

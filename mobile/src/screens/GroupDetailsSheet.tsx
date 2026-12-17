@@ -121,14 +121,23 @@ export function GroupDetailsSheet({
       if (action === 'leave') onLeave();
     }}>
         <>
-          <View style={styles.top}>
-            <Pressable disabled={busy} style={styles.close} onPress={onClose} accessibilityLabel={t("关闭")}>
-              <CloseIcon />
-            </Pressable>
-            <GroupAvatar members={faces} size={58} ringColor={C.sheet} />
-            <Text style={styles.name}>{thread?.name ?? t("群组")}</Text>
-            <Text style={styles.sub}>{thread?.subtitle ?? ''}</Text>
-          </View>
+          {editing === 'name' ? (
+            <View style={styles.compactHead}>
+              <Text style={styles.compactTitle}>{t('群组名称')}</Text>
+              <Pressable disabled={busy} style={styles.compactClose} onPress={onClose} accessibilityLabel={t("关闭")}>
+                <CloseIcon />
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.top}>
+              <Pressable disabled={busy} style={styles.close} onPress={onClose} accessibilityLabel={t("关闭")}>
+                <CloseIcon />
+              </Pressable>
+              <GroupAvatar members={faces} size={58} ringColor={C.sheet} />
+              <Text style={styles.name}>{thread?.name ?? t("群组")}</Text>
+              <Text style={styles.sub}>{thread?.subtitle ?? ''}</Text>
+            </View>
+          )}
 
           {pending ? (
             <ConfirmBlock
@@ -146,8 +155,8 @@ export function GroupDetailsSheet({
               onCancel={() => { if (!changing.current) { setPending(null); setError(''); } }}
               onConfirm={() => void confirm()}
             />
-          ) : editing ? <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-            <Text style={styles.label}>{editing === 'name' ? t('群组名称') : t('成员')}</Text>
+          ) : editing ? <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
+            {editing === 'name' ? null : <Text style={styles.label}>{t('成员')}</Text>}
             {editing === 'name' ? <ImeTextInput autoFocus accessibilityLabel={t('群组名称')} value={name} onChangeText={setName}
               maxLength={80} editable={!busy} keyboardAppearance={scheme} placeholder={t('群组名称')} placeholderTextColor={C.text2} style={styles.input} />
               : <View style={styles.card}>{[
@@ -171,9 +180,13 @@ export function GroupDetailsSheet({
                 </Pressable>;
               })}</View>}
             {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
-            <View style={styles.actions}>
-              <PrimaryButton tone="quiet" label={t('取消')} disabled={busy} onPress={() => { setEditing(null); setError(''); }} />
-              <PrimaryButton label={busy ? t('保存中…') : t('保存更改')} disabled={busy || (editing === 'name' ? !name.trim() : !selected.length)} onPress={() => void save()} />
+            <View style={[styles.actions, editing === 'name' && styles.actionsRow]}>
+              <View style={editing === 'name' ? styles.actionFlex : undefined}>
+                <PrimaryButton tone="quiet" label={t('取消')} disabled={busy} onPress={() => { setEditing(null); setError(''); }} />
+              </View>
+              <View style={editing === 'name' ? styles.actionFlex : undefined}>
+                <PrimaryButton label={busy ? t('保存中…') : t('保存更改')} disabled={busy || (editing === 'name' ? !name.trim() : !selected.length)} onPress={() => void save()} />
+              </View>
             </View>
           </ScrollView> : (
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
@@ -267,6 +280,23 @@ export function GroupDetailsSheet({
 
 const useStyles = themedStyles(({ C, INK }) => ({
   top: { alignItems: 'center', paddingTop: 14, paddingHorizontal: 16 },
+  compactHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 6,
+    paddingBottom: 4,
+    paddingHorizontal: 16,
+  },
+  compactTitle: { color: C.text, fontSize: 16, fontWeight: '700' },
+  compactClose: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 14,
+    backgroundColor: C.field2,
+  },
   close: {
     position: 'absolute',
     top: 12,
@@ -316,6 +346,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
     minHeight: 46,
   },
   actions: { marginTop: 12, gap: 8 },
+  actionsRow: { flexDirection: 'row', gap: 10 },
+  actionFlex: { flex: 1 },
   error: { color: C.red, fontSize: 11, lineHeight: 16, marginTop: 8 },
   danger: {
     height: 38,

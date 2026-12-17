@@ -205,7 +205,7 @@ export function BotSheet({
           }}
         />
       ) : (
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <View style={styles.face}>
           <Pressable
             onPress={() => setPreviewReaction((n) => n + 1)}

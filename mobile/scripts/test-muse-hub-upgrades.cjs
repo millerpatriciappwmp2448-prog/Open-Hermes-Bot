@@ -715,5 +715,16 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   const mediaGridSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseChatMedia.tsx'), 'utf8');
   assert.match(mediaGridSrc, /gridCard:\s*\{\s*width:\s*260/);
   assert.match(mediaGridSrc, /gridImageTile:\s*\{\s*width:\s*118/);
+
+  const credQuerySpec = parseMuseCredentialLinkUrl(
+    'https://muse.ai/connect/browser-credentials?page_url=https%3A%2F%2Fexample.com%2Fsignin&capture=sign_in',
+  );
+  assert.equal(credQuerySpec?.pageUrl, 'https://example.com/signin');
+  assert.match(richCardsSrc, /presentationStyle="fullScreen"/);
+  assert.match(richCardsSrc, /docModalFooterRow/);
+  assert.match(chatLayoutSrc, /<MuseConnectorAuthOverlay/);
+  assert.match(groupSheetSrc, /compactHead/);
+  const sheetSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Sheet.tsx'), 'utf8');
+  assert.match(sheetSrc, /paddingBottom:\s*keyboardHeight\s*>\s*0\s*\?\s*keyboardHeight\s*\+\s*6/);
 });
 

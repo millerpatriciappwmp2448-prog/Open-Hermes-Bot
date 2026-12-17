@@ -52,7 +52,6 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const wasShown = useRef(visible);
   const latest = useRef({ visible, onDismiss, onClose });
-  const Root = avoidKeyboard ? KeyboardAvoidingView : View;
   latest.current = { visible, onDismiss, onClose };
 
   useEffect(() => {
@@ -193,9 +192,14 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
       onDismiss={dismissed}
       statusBarTranslucent
     >
-      <Root
-        style={[styles.root, avoidKeyboard && { paddingTop: Math.max(insets.top + 8, 24) }]}
-        behavior={avoidKeyboard ? (Platform.OS === 'ios' ? 'padding' : 'height') : undefined}
+      <View
+        style={[
+          styles.root,
+          avoidKeyboard && {
+            paddingTop: Math.max(insets.top + 8, 24),
+            paddingBottom: keyboardHeight > 0 ? keyboardHeight + 6 : 0,
+          },
+        ]}
       >
         <Pressable style={styles.scrimPress} onPress={onClose} accessibilityLabel={t("关闭")}>
           <Animated.View style={[styles.scrim, { opacity: dim }]} />
@@ -207,7 +211,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
               opacity: fade,
               transform: [{ translateY }],
               maxHeight: avoidKeyboard && keyboardHeight > 0
-                ? Math.max(200, Math.round(windowHeight - keyboardHeight - insets.top - 18))
+                ? Math.max(220, Math.round(windowHeight - keyboardHeight - insets.top - 16))
                 : height,
               paddingBottom: avoidKeyboard && keyboardHeight > 0 ? 10 : Math.max(insets.bottom, 12),
             },
@@ -218,7 +222,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
           </View>
           {content}
         </Animated.View>
-      </Root>
+      </View>
     </Modal>
   );
 }

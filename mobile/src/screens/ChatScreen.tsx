@@ -41,6 +41,8 @@ import { VoiceCallModal } from '../components/VoiceCallModal';
 import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard, MuseYoloAuditCapsule } from '../components/MuseInlineCards';
 import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { MusePromptModal } from '../components/MusePromptModal';
+import { MuseConnectorAuthOverlay } from '../components/MuseConnectorAuthOverlay';
+import { isMuseHost } from '../museConnectorHelpers';
 import { MuseChatMedia } from '../components/MuseChatMedia';
 import { MuseHtmlViewerModal, MuseHtmlWidgetCard, MuseRichCard, MuseDocumentViewerModal } from '../components/MuseRichCards';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
@@ -48,7 +50,7 @@ import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } 
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
-import { getMuseConnectorConnectInfo, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { connectMuseConnectorConsent, connectMuseConnectorDirect, getMuseConnectorConnectInfo, getMuseConnectorDetail, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
 import { fetchMuseDocWithHints, inferDocumentExtBadge } from '../utils/museDocPreview';
 import { nativeQuotaLabel } from '../nativeAgents';
 import type { CodexChat } from '../codexSupervisor';
@@ -166,6 +168,15 @@ export function ChatScreen({ route, navigation }: Props) {
   const [museInitialFile, setMuseInitialFile] = useState<MusePreviewFileInput | null>(null);
   const [musePromptModalId, setMusePromptModalId] = useState<string | null>(null);
   const [adHocMusePrompt, setAdHocMusePrompt] = useState<MuseInteractivePrompt | null>(null);
+  const [connectorAuthModal, setConnectorAuthModal] = useState<{
+    accountId: string;
+    connectorId: string;
+    name: string;
+    url: string;
+    mode: 'oauth' | 'web_setup';
+    sessionId?: string;
+    hintText?: string;
+  } | null>(null);
   const [selectedOptionByWidgetId, setSelectedOptionByWidgetId] = useState<Record<string, string>>({});
   const seenMusePromptIdsRef = useRef<Set<string>>(new Set());
   const lastApprovalRefreshAtRef = useRef<number>(0);
@@ -517,16 +528,22 @@ export function ChatScreen({ route, navigation }: Props) {
       setMusePromptModalId(prompt.id);
       return;
     }
-    if ((cleanUrl.startsWith('password:') || cleanUrl.includes('/connect/password')) && nativeHistoryAccountId) {
+    const credSpec = parseMuseCredentialLinkUrl(cleanUrl);
+    if ((credSpec || cleanUrl.startsWith('password:') || cleanUrl.includes('/connect/password')) && nativeHistoryAccountId) {
       const prompt: MuseInteractivePrompt = {
         kind: 'credentials',
         id: `link:${cleanUrl}`,
         accountId: nativeHistoryAccountId,
         ...(nativeHistorySessionId ? { sessionId: nativeHistorySessionId } : {}),
         title: label || t('输入账号或密码'),
-        pageUrl: cleanUrl,
-        capture: 'sign_in',
-        authMethod: 'login',
+        pageUrl: credSpec?.pageUrl || cleanUrl,
+        capture: credSpec?.capture || 'sign_in',
+        authMethod: credSpec?.authMethod || 'login',
+        ...(credSpec?.credentialId ? { credentialId: credSpec.credentialId } : {}),
+        ...(credSpec?.usernameLabel ? { usernameLabel: credSpec.usernameLabel } : {}),
+        ...(credSpec?.passwordLabel ? { passwordLabel: credSpec.passwordLabel } : {}),
+        ...(credSpec?.verificationCodeLabel ? { verificationCodeLabel: credSpec.verificationCodeLabel } : {}),
+        ...(credSpec?.captureAuthorization ? { captureAuthorization: credSpec.captureAuthorization } : {}),
       };
       setAdHocMusePrompt(prompt);
       setMusePromptModalId(prompt.id);
@@ -547,6 +564,23 @@ export function ChatScreen({ route, navigation }: Props) {
         name: resolvedName,
         ...(isMuseGatewayPath || !isHttp ? { path: unwrappedPath } : { url: cleanUrl }),
         kind: /\.html?$/i.test(cleanBare) ? 'artifact' : 'file',
+      });
+      return;
+    }
+    const isMuseInAppTarget = nativeHistoryProvider === 'muse' && nativeHistoryAccountId && (
+      cleanUrl.startsWith('/')
+      || isMuseHost(cleanUrl)
+      || /^https?:\/\/[^/]*agent\.meta\.ai\//i.test(cleanUrl)
+    );
+    if (isMuseInAppTarget) {
+      const resolvedMuseUrl = cleanUrl.startsWith('/') ? `https://muse.ai${cleanUrl}` : cleanUrl;
+      setConnectorAuthModal({
+        accountId: nativeHistoryAccountId,
+        connectorId: 'muse_link',
+        name: label || 'Muse',
+        url: resolvedMuseUrl,
+        mode: 'web_setup',
+        ...(nativeHistorySessionId ? { sessionId: nativeHistorySessionId } : {}),
       });
       return;
     }
@@ -1090,6 +1124,17 @@ export function ChatScreen({ route, navigation }: Props) {
       }
       const cardAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
       const cardSessionId = nativeBinding?.sessionId || nativeHistorySessionId;
+      const openInAppMuseAuth = (targetUrl: string, connectorIdHint?: string, mode: 'oauth' | 'web_setup' = 'oauth') => {
+        const resolvedUrl = targetUrl.startsWith('/') ? `https://muse.ai${targetUrl}` : targetUrl;
+        setConnectorAuthModal({
+          accountId: cardAccountId,
+          connectorId: connectorIdHint || art.connectorId || art.provider || art.id,
+          name: art.name || art.provider || 'Muse',
+          url: resolvedUrl,
+          mode,
+          ...(cardSessionId ? { sessionId: cardSessionId } : {}),
+        });
+      };
       const spec = art.url ? parseMuseApiKeyLinkUrl(art.url) : null;
       if (cardAccountId && (spec || art.actionType === 'api_key' || art.actionType === 'api_key_auth')) {
         const prompt: MuseInteractivePrompt = {
@@ -1112,8 +1157,15 @@ export function ChatScreen({ route, navigation }: Props) {
         setMusePromptModalId(prompt.id);
         return;
       }
-      if (cardAccountId && art.actionType === 'credentials_vault') {
-        const credSpec = art.url ? parseMuseCredentialLinkUrl(art.url) : null;
+      const credSpec = art.url ? parseMuseCredentialLinkUrl(art.url) : null;
+      const isSecureStoreCard = art.actionType === 'credentials_vault'
+        || Boolean(credSpec)
+        || /^secure store$/i.test(String(art.name || '').trim());
+      if (cardAccountId && isSecureStoreCard) {
+        const subHostMatch = /^sign in to\s+([^\s]+)$/i.exec(String(art.subtitle || '').trim());
+        const fallbackPageUrl = subHostMatch?.[1]
+          ? (/^https?:\/\//i.test(subHostMatch[1]) ? subHostMatch[1] : `https://${subHostMatch[1]}`)
+          : (art.url || '');
         const prompt: MuseInteractivePrompt = {
           kind: 'credentials',
           id: art.promptId || art.id,
@@ -1123,7 +1175,7 @@ export function ChatScreen({ route, navigation }: Props) {
           ...(art.hostMessageId ? { hostMessageId: art.hostMessageId } : {}),
           title: art.name || t('输入账号或密码'),
           ...(art.subtitle ? { subtitle: art.subtitle } : {}),
-          pageUrl: credSpec?.pageUrl || art.url || '',
+          pageUrl: credSpec?.pageUrl || fallbackPageUrl,
           capture: credSpec?.capture || 'sign_in',
           authMethod: credSpec?.authMethod || 'login',
           ...(credSpec?.credentialId ? { credentialId: credSpec.credentialId } : {}),
@@ -1139,24 +1191,59 @@ export function ChatScreen({ route, navigation }: Props) {
       if (cardAccountId && art.connectorId) {
         void getMuseConnectorConnectInfo(cardAccountId, art.connectorId, cardSessionId)
           .then(info => {
-            if (info.type === 'api_key') {
+            const infoApiSpec = info.url ? parseMuseApiKeyLinkUrl(info.url) : null;
+            const infoCredSpec = info.url ? parseMuseCredentialLinkUrl(info.url) : null;
+            if (info.type === 'api_key' || infoApiSpec) {
               const prompt: MuseInteractivePrompt = {
                 kind: 'api_key',
                 id: art.promptId || art.id,
                 accountId: cardAccountId,
                 ...(cardSessionId ? { sessionId: cardSessionId } : {}),
+                ...(art.widgetId ? { widgetId: art.widgetId } : {}),
+                ...(art.hostMessageId ? { hostMessageId: art.hostMessageId } : {}),
                 connectorId: art.connectorId,
-                title: art.name || info.provider || t('填写 API Key'),
+                title: art.name || infoApiSpec?.serviceName || info.provider || t('填写 API Key'),
                 ...(art.subtitle ? { subtitle: art.subtitle } : {}),
-                provider: info.provider || art.connectorId || 'api_key',
-                ...(info.url ? { url: info.url } : {}),
+                provider: infoApiSpec?.serviceName || info.provider || art.connectorId || 'api_key',
+                ...(info.url || art.url ? { url: info.url || art.url } : {}),
+                ...(infoApiSpec?.connectorSpec ? { connectorSpec: infoApiSpec.connectorSpec } : {}),
+                ...(infoApiSpec?.dynamicCredentialSpec ? { dynamicCredentialSpec: infoApiSpec.dynamicCredentialSpec } : {}),
               };
               setAdHocMusePrompt(prompt);
               setMusePromptModalId(prompt.id);
+            } else if (info.type === 'username_password' || infoCredSpec) {
+              const prompt: MuseInteractivePrompt = {
+                kind: 'credentials',
+                id: art.promptId || art.id,
+                accountId: cardAccountId,
+                ...(cardSessionId ? { sessionId: cardSessionId } : {}),
+                ...(art.widgetId ? { widgetId: art.widgetId } : {}),
+                ...(art.hostMessageId ? { hostMessageId: art.hostMessageId } : {}),
+                title: art.name || t('输入账号或密码'),
+                ...(art.subtitle ? { subtitle: art.subtitle } : {}),
+                pageUrl: infoCredSpec?.pageUrl || info.url || art.url || '',
+                capture: infoCredSpec?.capture || 'sign_in',
+                authMethod: infoCredSpec?.authMethod || 'login',
+              };
+              setAdHocMusePrompt(prompt);
+              setMusePromptModalId(prompt.id);
+            } else if (info.type === 'consent_only' && art.connectorId) {
+              void connectMuseConnectorConsent(cardAccountId, art.connectorId, cardSessionId)
+                .then(() => { if (isMuseBot) void loadNativeHistory(threadId).catch(() => undefined); })
+                .catch(() => {
+                  const targetUrl = String(info.url || art.url || '').trim();
+                  if (targetUrl) openInAppMuseAuth(targetUrl, art.connectorId, 'web_setup');
+                });
+            } else if (info.type === 'meta_business' && art.connectorId) {
+              void connectMuseConnectorDirect(cardAccountId, art.connectorId, cardSessionId)
+                .then(() => { if (isMuseBot) void loadNativeHistory(threadId).catch(() => undefined); })
+                .catch(() => {
+                  const targetUrl = String(info.url || art.url || '').trim();
+                  if (targetUrl) openInAppMuseAuth(targetUrl, art.connectorId, 'web_setup');
+                });
             } else if (info.url || art.url) {
               const targetUrl = String(info.url || art.url || '').trim();
-              const resolvedUrl = targetUrl.startsWith('/') ? `https://muse.ai${targetUrl}` : targetUrl;
-              void Linking.openURL(resolvedUrl).catch(() => undefined);
+              openInAppMuseAuth(targetUrl, art.connectorId, info.type === 'web_setup' ? 'web_setup' : 'oauth');
             } else if (isMuseBot) {
               setMuseInitialFile(null);
               setMuseSheetTab('permissions');
@@ -1165,8 +1252,7 @@ export function ChatScreen({ route, navigation }: Props) {
           })
           .catch(() => {
             if (art.url) {
-              const resolvedUrl = art.url.startsWith('/') ? `https://muse.ai${art.url}` : art.url;
-              void Linking.openURL(resolvedUrl).catch(() => undefined);
+              openInAppMuseAuth(art.url, art.connectorId, 'web_setup');
               return;
             }
             if (isMuseBot) {
@@ -1178,6 +1264,10 @@ export function ChatScreen({ route, navigation }: Props) {
         return;
       }
       if (art.url) {
+        if (cardAccountId && (art.url.startsWith('/') || isMuseHost(art.url) || /^https?:\/\/[^/]*agent\.meta\.ai\//i.test(art.url))) {
+          openInAppMuseAuth(art.url, art.connectorId, 'web_setup');
+          return;
+        }
         if (/^https?:\/\//i.test(art.url)) {
           void Linking.openURL(art.url).catch(() => undefined);
           return;
@@ -2407,6 +2497,42 @@ export function ChatScreen({ route, navigation }: Props) {
           onSend={text => delivery({ text })}
           onStop={() => stop(thread.id)}
         />
+      ) : null}
+
+      {connectorAuthModal ? (
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={() => setConnectorAuthModal(null)}
+        >
+          <View style={{ flex: 1, backgroundColor: C.bg, paddingTop: Math.max(8, insets.top), paddingBottom: Math.max(8, insets.bottom) }}>
+            <MuseConnectorAuthOverlay
+              accountId={connectorAuthModal.accountId}
+              connector={{
+                id: connectorAuthModal.connectorId,
+                name: connectorAuthModal.name,
+                connected: false,
+              }}
+              url={connectorAuthModal.url}
+              mode={connectorAuthModal.mode}
+              sessionId={connectorAuthModal.sessionId}
+              hintText={connectorAuthModal.hintText}
+              onClose={() => {
+                const { accountId: accId, connectorId: connId, sessionId: sessId } = connectorAuthModal;
+                setConnectorAuthModal(null);
+                if (accId && connId !== 'muse_link') {
+                  void getMuseConnectorDetail(accId, connId, sessId).catch(() => null);
+                }
+                if (isMuseBot) void loadNativeHistory(threadId).catch(() => undefined);
+              }}
+              onConnected={() => {
+                setConnectorAuthModal(null);
+                if (isMuseBot) void loadNativeHistory(threadId).catch(() => undefined);
+              }}
+            />
+          </View>
+        </Modal>
       ) : null}
 
       {(isMuseBot && nativeBinding) || (isGroup && Boolean(openMusePrompt)) ? (
