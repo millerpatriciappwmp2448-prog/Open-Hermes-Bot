@@ -2159,6 +2159,12 @@ extension HermesMuseModule {
       return (working, nil, ext)
     }
 
+    if working.hasPrefix("/api/") || working.hasPrefix("/artifacts/") {
+      let cleanPath = (URLComponents(string: "https://muse.ai\(working)")?.path ?? working)
+      let ext = ((cleanPath as NSString).pathExtension).lowercased()
+      return (working, nil, ext)
+    }
+
     let cleanRelative = working.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard !cleanRelative.isEmpty else { return (nil, nil, "") }
     let encoded = encodeRelativePath(cleanRelative)
@@ -2428,11 +2434,25 @@ extension HermesMuseModule {
     var responseMime = ""
 
     if let gatewayPath = resolved.gatewayPath {
-      var res = try await gatewayRaw(accountId: cleanId, path: gatewayPath, method: "GET", body: nil, timeoutSeconds: UInt64(timeoutSec), maxBodyBytes: maxBytes)
-      if res.status == 404, gatewayPath.hasPrefix("/fs/raw/") {
-        let altPath = "/media/raw/" + String(gatewayPath.dropFirst("/fs/raw/".count))
-        if let altRes = try? await gatewayRaw(accountId: cleanId, path: altPath, method: "GET", body: nil, timeoutSeconds: UInt64(timeoutSec), maxBodyBytes: maxBytes) {
+      var candidates: [String] = [gatewayPath]
+      if gatewayPath.hasPrefix("/fs/raw/") {
+        let rel = String(gatewayPath.dropFirst("/fs/raw/".count))
+        if !rel.hasPrefix("workspace/") {
+          candidates.append("/fs/raw/workspace/\(rel)")
+        } else {
+          let stripped = String(rel.dropFirst("workspace/".count))
+          if !stripped.isEmpty { candidates.append("/fs/raw/\(stripped)") }
+        }
+        candidates.append("/media/raw/\(rel)")
+      }
+      var res = try await gatewayRaw(accountId: cleanId, path: candidates[0], method: "GET", body: nil, timeoutSeconds: UInt64(timeoutSec), maxBodyBytes: maxBytes)
+      for altPath in candidates.dropFirst() {
+        if res.status >= 200 && res.status < 300 && !res.data.isEmpty { break }
+        if res.status == 401 || res.status == 403 { break }
+        if let altRes = try? await gatewayRaw(accountId: cleanId, path: altPath, method: "GET", body: nil, timeoutSeconds: UInt64(timeoutSec), maxBodyBytes: maxBytes),
+           altRes.status >= 200 && altRes.status < 300 && !altRes.data.isEmpty {
           res = altRes
+          break
         }
       }
       guard res.status >= 200 && res.status < 300, !res.data.isEmpty, res.data.count <= maxBytes else {

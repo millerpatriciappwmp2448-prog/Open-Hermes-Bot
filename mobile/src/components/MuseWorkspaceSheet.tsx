@@ -26,6 +26,7 @@ import {
   createMuseSchedule,
   createMuseWorkspaceFolder,
   decideMuseApproval,
+  decodeBase64ToUtf8,
   deleteMuseCredential,
   deleteMuseCustomConnector,
   deleteMuseSchedule,
@@ -55,11 +56,14 @@ import {
   listMuseSharedAgents,
   listMuseTaskRuns,
   listMuseWorkspaceFiles,
+  looksTextReadable,
+  museNative,
   pauseMuseSchedule,
   pingMuseConnection,
   pinMuseSession,
   presentMuseNativeFilePreview,
   readAttachmentBase64,
+  readMuseChatDocumentBase64,
   readMuseWorkspaceFile,
   reconnectMuseConnector,
   registerMuseCustomConnector,
@@ -76,6 +80,7 @@ import {
   submitMuseApiKeyAuth,
   toggleMuseSkill,
   unlinkMuseConnectorAccount,
+  unwrapMuseWorkspaceFilePath,
   updateMuseConnectorPermission,
   uploadMuseWorkspaceFile,
   wakeMuseVm,
@@ -1120,19 +1125,46 @@ export function MuseWorkspaceSheet({
   const openFilePreview = useCallback(async (item: MusePreviewFileInput) => {
     const filePath = item.path || item.name;
     const mime = item.mimeType || '';
+    const sourceCandidate = String(item.url || filePath || '').trim();
+    const isVideo = /\.(mp4|mov|m4v|webm|avi|mkv)(\?|#|$)/i.test(item.name || sourceCandidate)
+      || mime.toLowerCase().startsWith('video/');
+
     if (isImageCandidate(item.name, mime)) {
-      if (item.url && !item.url.startsWith('workspace')) {
-        onClose();
-        onPreviewImage(item.url, item.name);
-        return;
-      }
       if (item.dataBase64) {
         onClose();
-        onPreviewImage(`data:${mime || 'image/png'};base64,${item.dataBase64}`, item.name);
+        setTimeout(() => onPreviewImage(`data:${mime || 'image/png'};base64,${item.dataBase64}`, item.name), 120);
+        return;
+      }
+      if (item.url && /^(?:file:|data:)/i.test(item.url)) {
+        onClose();
+        setTimeout(() => onPreviewImage(item.url!, item.name), 120);
         return;
       }
     }
-    if (!accountId || !filePath || /^https?:\/\//i.test(filePath)) {
+
+    if (item.dataBase64 && !isImageCandidate(item.name, mime)) {
+      if (looksTextReadable(item.name, mime)) {
+        setReader({
+          path: filePath,
+          name: item.name,
+          mimeType: mime || 'text/plain',
+          loading: false,
+          text: decodeBase64ToUtf8(item.dataBase64),
+        });
+        return;
+      }
+      if (accountId && typeof museNative?.cacheChatDocument === 'function') {
+        const cached = await museNative.cacheChatDocument(accountId, item.name, item.dataBase64, null).catch(() => null);
+        if (cached?.localUri) {
+          const extBadge = fileBadgeFor({ name: item.name, isDir: false, kind: 'artifact', mimeType: mime }).label;
+          setReader({ path: filePath, name: item.name, mimeType: mime || 'application/octet-stream', loading: false, isBinary: true, localUri: cached.localUri });
+          setDocViewer({ title: item.name, extBadge, localUri: cached.localUri, path: filePath });
+          return;
+        }
+      }
+    }
+
+    if (!accountId || !sourceCandidate) {
       if (item.url) {
         setReader({
           path: filePath,
@@ -1144,47 +1176,206 @@ export function MuseWorkspaceSheet({
       }
       return;
     }
+
     const token = scopeRef.current;
     setEditingFile(false);
     setSaveError('');
+    setDocViewer(null);
     setReader({ path: filePath, name: item.name, mimeType: mime || 'application/octet-stream', loading: true });
     setCopiedNotice(false);
-    try {
-      const loaded = await readMuseWorkspaceFile(accountId, filePath);
-      if (scopeRef.current !== token) return;
+
+    if (isImageCandidate(item.name, mime)) {
+      try {
+        if (typeof museNative?.fetchChatMedia === 'function') {
+          const media = await museNative.fetchChatMedia(accountId, sourceCandidate, 'image').catch(() => null);
+          if (scopeRef.current !== token) return;
+          if (media?.localUri) {
+            setReader(null);
+            onClose();
+            setTimeout(() => onPreviewImage(media.localUri, item.name), 120);
+            return;
+          }
+        }
+        const unwrapped = unwrapMuseWorkspaceFilePath(sourceCandidate);
+        if (unwrapped && !/^https?:\/\//i.test(unwrapped)) {
+          const loaded = await readMuseWorkspaceFile(accountId, unwrapped);
+          if (scopeRef.current !== token) return;
+          if (loaded.dataBase64) {
+            setReader(null);
+            onClose();
+            setTimeout(() => onPreviewImage(`data:${loaded.mimeType || 'image/png'};base64,${loaded.dataBase64}`, loaded.name || item.name), 120);
+            return;
+          }
+        }
+        throw new Error(t('无法下载或预览图片产物，请检查网络或刷新后重试。'));
+      } catch (err) {
+        if (scopeRef.current === token) {
+          setReader({
+            path: filePath,
+            name: item.name,
+            mimeType: mime || 'image/png',
+            loading: false,
+            error: err instanceof Error ? err.message : t('无法下载或预览图片产物，请检查网络或刷新后重试。'),
+          });
+        }
+        return;
+      }
+    }
+
+    if (isVideo) {
+      try {
+        let localUri = /^file:\/\//i.test(sourceCandidate) ? sourceCandidate : '';
+        let sizeBytes: number | undefined;
+        if (!localUri && typeof museNative?.fetchChatMedia === 'function') {
+          const media = await museNative.fetchChatMedia(accountId, sourceCandidate, 'video');
+          if (scopeRef.current !== token) return;
+          localUri = media?.localUri || '';
+          sizeBytes = media?.sizeBytes;
+        }
+        if (localUri) {
+          setReader({ path: filePath, name: item.name, mimeType: mime || 'video/mp4', loading: false, isBinary: true, localUri, sizeBytes });
+          if (typeof museNative?.presentVideoPlayer === 'function') {
+            void museNative.presentVideoPlayer(localUri);
+          }
+          return;
+        }
+        throw new Error(t('无法下载视频产物，请检查网络后重试。'));
+      } catch (err) {
+        if (scopeRef.current === token) {
+          setReader({
+            path: filePath,
+            name: item.name,
+            mimeType: mime || 'video/mp4',
+            loading: false,
+            error: err instanceof Error ? err.message : t('无法下载视频产物，请检查网络后重试。'),
+          });
+        }
+        return;
+      }
+    }
+
+    let readErr: unknown = null;
+    let loaded: Awaited<ReturnType<typeof readMuseWorkspaceFile>> | null = null;
+    const unwrapped = unwrapMuseWorkspaceFilePath(sourceCandidate);
+    if (unwrapped && !/^https?:\/\//i.test(unwrapped)) {
+      try {
+        loaded = await readMuseWorkspaceFile(accountId, unwrapped);
+      } catch (err) {
+        readErr = err;
+      }
+    }
+    if (scopeRef.current !== token) return;
+
+    if (loaded) {
       if (isImageCandidate(loaded.name, loaded.mimeType) && loaded.dataBase64) {
         setReader(null);
         onClose();
-        onPreviewImage(`data:${loaded.mimeType || 'image/png'};base64,${loaded.dataBase64}`, loaded.name);
+        setTimeout(() => onPreviewImage(`data:${loaded!.mimeType || 'image/png'};base64,${loaded!.dataBase64}`, loaded!.name), 120);
         return;
       }
-      setEditDraft(loaded.text || '');
+      if (loaded.text !== undefined) {
+        setEditDraft(loaded.text);
+        setReader({
+          path: loaded.path,
+          name: loaded.name,
+          mimeType: loaded.mimeType,
+          loading: false,
+          text: loaded.text,
+          sizeBytes: loaded.sizeBytes,
+        });
+        if (/\.(html?|svg)$/i.test(loaded.name || item.name)) {
+          const extBadge = fileBadgeFor({ name: loaded.name || item.name, isDir: false, kind: 'artifact', mimeType: loaded.mimeType }).label;
+          setDocViewer({ title: loaded.name || item.name, extBadge, text: loaded.text, path: loaded.path });
+        }
+        return;
+      }
       let resolvedLocalUri: string | undefined;
-      if (!loaded.text) {
-        const cached = await fetchMuseChatDocumentFile(accountId, filePath, loaded.name).catch(() => null);
+      if (loaded.dataBase64 && typeof museNative?.cacheChatDocument === 'function') {
+        const cachedFromB64 = await museNative.cacheChatDocument(accountId, item.name || loaded.name, loaded.dataBase64, null).catch(() => null);
+        resolvedLocalUri = cachedFromB64?.localUri;
+      }
+      if (!resolvedLocalUri) {
+        const cached = await fetchMuseChatDocumentFile(accountId, sourceCandidate, loaded.name || item.name, loaded.mimeType || mime).catch(() => null);
         resolvedLocalUri = cached?.localUri;
+      }
+      if (scopeRef.current !== token) return;
+      if (resolvedLocalUri) {
+        const extBadge = fileBadgeFor({ name: loaded.name || item.name, isDir: false, kind: 'artifact', mimeType: loaded.mimeType }).label;
+        setEditDraft('');
+        setReader({
+          path: loaded.path,
+          name: loaded.name || item.name,
+          mimeType: loaded.mimeType,
+          loading: false,
+          localUri: resolvedLocalUri,
+          sizeBytes: loaded.sizeBytes,
+          isBinary: true,
+        });
+        setDocViewer({ title: loaded.name || item.name, extBadge, localUri: resolvedLocalUri, path: loaded.path });
+        return;
       }
       setReader({
         path: loaded.path,
         name: loaded.name,
         mimeType: loaded.mimeType,
         loading: false,
-        text: loaded.text,
-        ...(resolvedLocalUri ? { localUri: resolvedLocalUri } : {}),
         sizeBytes: loaded.sizeBytes,
-        ...(!loaded.text && loaded.sizeBytes ? { isBinary: true, ...(!resolvedLocalUri ? { error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。') } : {}) } : {}),
+        isBinary: true,
+        error: t('该文件为二进制格式，暂不支持直接阅读文本，可使用系统分享或让 Muse 解读。'),
       });
-    } catch (err) {
-      if (scopeRef.current === token) {
-        setReader({
-          path: filePath,
-          name: item.name,
-          mimeType: mime || 'application/octet-stream',
-          loading: false,
-          error: err instanceof Error ? err.message : t('无法读取文件内容。'),
-        });
-      }
+      return;
     }
+
+    // Fallback: /fs/read failed (common for binary artifacts, /api/artifacts, /fs/raw paths, or URL-backed files).
+    const cached = await fetchMuseChatDocumentFile(accountId, sourceCandidate, item.name, mime).catch(() => null);
+    if (scopeRef.current !== token) return;
+    if (cached?.localUri) {
+      const resolvedMime = cached.mimeType || mime || 'application/octet-stream';
+      const resolvedName = item.name || unwrapped.split('/').pop() || filePath;
+      if (looksTextReadable(resolvedName, resolvedMime) && typeof readMuseChatDocumentBase64 === 'function') {
+        const b64 = await readMuseChatDocumentBase64(cached.localUri).catch(() => null);
+        if (scopeRef.current !== token) return;
+        if (b64) {
+          const decodedText = decodeBase64ToUtf8(b64);
+          setEditDraft(decodedText);
+          setReader({
+            path: unwrapped && !/^https?:\/\//i.test(unwrapped) ? unwrapped : filePath,
+            name: resolvedName,
+            mimeType: resolvedMime,
+            loading: false,
+            text: decodedText,
+            localUri: cached.localUri,
+            sizeBytes: cached.sizeBytes,
+          });
+          if (/\.(html?|svg)$/i.test(resolvedName)) {
+            const extBadge = fileBadgeFor({ name: resolvedName, isDir: false, kind: 'artifact', mimeType: resolvedMime }).label;
+            setDocViewer({ title: resolvedName, extBadge, text: decodedText, localUri: cached.localUri, path: filePath });
+          }
+          return;
+        }
+      }
+      const extBadge = fileBadgeFor({ name: resolvedName, isDir: false, kind: 'artifact', mimeType: resolvedMime }).label;
+      setEditDraft('');
+      setReader({
+        path: filePath,
+        name: resolvedName,
+        mimeType: resolvedMime,
+        loading: false,
+        localUri: cached.localUri,
+        sizeBytes: cached.sizeBytes,
+        isBinary: true,
+      });
+      setDocViewer({ title: resolvedName, extBadge, localUri: cached.localUri, path: filePath });
+      return;
+    }
+
+    setReader({
+      path: filePath,
+      name: item.name,
+      mimeType: mime || 'application/octet-stream',
+      loading: false,
+      error: readErr instanceof Error ? readErr.message : t('无法读取文件内容。'),
+    });
   }, [accountId, onClose, onPreviewImage]);
 
   useEffect(() => {
@@ -1725,6 +1916,17 @@ export function MuseWorkspaceSheet({
               style={{ flexGrow: 0 }}
               contentContainerStyle={styles.readerActions}
             >
+              {!reader.loading && !reader.error && typeof reader.text === 'string' && !editingFile && /\.(html?|svg)$/i.test(reader.name || '') ? (
+                <Pressable
+                  onPress={() => {
+                    const extBadge = fileBadgeFor({ name: reader.name, isDir: false, kind: 'artifact', mimeType: reader.mimeType }).label;
+                    setDocViewer({ title: reader.name, extBadge, text: reader.text, localUri: reader.localUri, path: reader.path });
+                  }}
+                  style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.primaryPillText}>{t('应用内排版预览')}</Text>
+                </Pressable>
+              ) : null}
               {!reader.loading && !reader.error && typeof reader.text === 'string' ? (
                 editingFile ? (
                   <>

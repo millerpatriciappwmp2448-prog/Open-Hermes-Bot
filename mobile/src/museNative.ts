@@ -1434,12 +1434,42 @@ function decodeUtf8Bytes(bytes: Uint8Array): string {
   return s;
 }
 
-function looksTextReadable(name: string, mimeType: string): boolean {
+export function decodeBase64ToUtf8(base64: string): string {
+  return decodeUtf8Bytes(base64ToUint8(base64));
+}
+
+export function looksTextReadable(name: string, mimeType: string): boolean {
   const m = mimeType.toLowerCase();
   if (m.startsWith('text/') || m.includes('json') || m.includes('xml') || m.includes('javascript') || m.includes('typescript') || m.includes('yaml')) {
     return true;
   }
   return /\.(txt|md|markdown|json|jsonl|html?|css|js|jsx|ts|tsx|py|swift|sh|yaml|yml|toml|csv|log|sql|xml|svg|env)$/i.test(name);
+}
+
+export function unwrapMuseWorkspaceFilePath(rawPath: string): string {
+  let clean = String(rawPath || '').trim();
+  if (!clean) return '';
+  if (/^sandbox:\/\//i.test(clean)) {
+    clean = clean.replace(/^sandbox:\/+/i, '');
+  }
+  try {
+    if (/^https?:\/\//i.test(clean)) {
+      const url = new URL(clean);
+      const qPath = url.searchParams.get('path');
+      if (url.pathname.startsWith('/api/session/fileserver-read') && qPath) {
+        clean = qPath;
+      } else if (url.pathname.startsWith('/fs/raw/') || url.pathname.startsWith('/media/raw/')) {
+        clean = decodeURIComponent(url.pathname.replace(/^\/(?:fs|media)\/raw\//, ''));
+      }
+    } else if (clean.startsWith('/api/session/fileserver-read')) {
+      const url = new URL(`https://muse.ai${clean}`);
+      const qPath = url.searchParams.get('path');
+      if (qPath) clean = qPath;
+    } else if (clean.startsWith('/fs/raw/') || clean.startsWith('/media/raw/')) {
+      clean = decodeURIComponent(clean.replace(/^\/(?:fs|media)\/raw\//, ''));
+    }
+  } catch { /* keep clean as-is if URL parsing fails */ }
+  return clean.trim();
 }
 
 export async function listMuseWorkspaceFiles(
@@ -1530,18 +1560,22 @@ export async function readMuseWorkspaceFile(
   filePath: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<{ path: string; name: string; mimeType: string; text?: string; dataBase64?: string; sizeBytes?: number }> {
-  const cleanPath = filePath.trim();
+  const cleanPath = unwrapMuseWorkspaceFilePath(filePath);
   if (!cleanPath) throw new Error(t('文件路径为空。'));
   const altPath = cleanPath.startsWith('/') ? cleanPath.slice(1) : `/${cleanPath}`;
-  const workspaceAlt = cleanPath.startsWith('workspace/') ? '' : `workspace/${cleanPath.replace(/^\/+/, '')}`;
+  const workspaceAlt = cleanPath.startsWith('workspace/') || /^https?:\/\//i.test(cleanPath)
+    ? ''
+    : `workspace/${cleanPath.replace(/^\/+/, '')}`;
   const pathVariants = Array.from(new Set([cleanPath, altPath, workspaceAlt].filter(Boolean)));
   const candidates: Array<{ variant: string; path: string; method: 'GET' | 'POST'; body: string | null }> = [];
   for (const variant of pathVariants) {
+    if (/^https?:\/\//i.test(variant)) continue;
     const encoded = encodeURIComponent(variant);
     candidates.push(
       { variant, path: '/fs/read', method: 'POST', body: JSON.stringify({ path: variant }) },
       { variant, path: `/fs/read?path=${encoded}`, method: 'GET', body: null },
       { variant, path: '/api/fs/read', method: 'POST', body: JSON.stringify({ path: variant }) },
+      { variant, path: `/api/fs/read?path=${encoded}`, method: 'GET', body: null },
     );
   }
   let lastStatus = 0;
@@ -1554,6 +1588,7 @@ export async function readMuseWorkspaceFile(
     }
     const parsed = museJson(res.body);
     if (parsed.ok === false || parsed.success === false) continue;
+    const isJsonPayload = parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0;
     const root = (parsed.result && typeof parsed.result === 'object'
       ? parsed.result
       : parsed.data && typeof parsed.data === 'object'
@@ -1562,20 +1597,28 @@ export async function readMuseWorkspaceFile(
     const resolvedPath = candidate.variant;
     const name = resolvedPath.split('/').pop() || cleanPath;
     const mimeType = String(root.mime_type || root.mimeType || inferMuseAttachmentMime({ name, mimeType: '' }));
+    const encodingLower = String(root.encoding || '').trim().toLowerCase();
+    const rawContent = typeof root.content === 'string'
+      ? root.content
+      : typeof root.body === 'string'
+        ? root.body
+        : undefined;
     const dataBase64 = typeof root.data_base64 === 'string'
       ? root.data_base64
       : typeof root.base64 === 'string'
         ? root.base64
-        : undefined;
+        : (encodingLower === 'base64' && rawContent ? rawContent : undefined);
     let text = typeof root.text === 'string'
       ? root.text
-      : typeof root.content === 'string'
-        ? root.content
-        : undefined;
+      : (encodingLower !== 'base64' && rawContent !== undefined ? rawContent : undefined);
+    if (text === undefined && !isJsonPayload && typeof res.body === 'string' && res.body.length > 0) {
+      text = res.body;
+    }
     const rawBytes = dataBase64 ? base64ToUint8(dataBase64) : undefined;
     if (text === undefined && rawBytes && looksTextReadable(name, mimeType)) {
       text = decodeUtf8Bytes(rawBytes);
     }
+    if (text === undefined && !dataBase64) continue;
     const sizeVal = Number(root.size_bytes ?? root.sizeBytes ?? root.size ?? rawBytes?.byteLength ?? (text ? text.length : 0));
     return {
       path: resolvedPath,
@@ -4292,6 +4335,7 @@ export async function fetchMuseChatDocumentFile(
   accountId: string,
   sourceOrPath: string,
   fileName?: string,
+  mimeType?: string,
 ): Promise<{ localUri: string; mimeType?: string; sizeBytes?: number } | null> {
   const cleanAcc = String(accountId || '').trim();
   const cleanSrc = String(sourceOrPath || '').trim();
@@ -4299,9 +4343,16 @@ export async function fetchMuseChatDocumentFile(
   if (/^file:\/\//i.test(cleanSrc)) {
     return { localUri: cleanSrc };
   }
-  if (cleanAcc && typeof museNative.fetchChatMedia === 'function') {
+  const docFn = museNative.fetchChatDocument;
+  const mediaFn = museNative.fetchChatMedia;
+  const fetchFn = typeof docFn === 'function'
+    ? () => docFn(cleanAcc, cleanSrc, fileName ?? null, mimeType ?? null)
+    : typeof mediaFn === 'function'
+      ? () => mediaFn(cleanAcc, cleanSrc, 'document')
+      : null;
+  if (cleanAcc && fetchFn) {
     try {
-      const res = await museNative.fetchChatMedia(cleanAcc, cleanSrc, 'document');
+      const res = await fetchFn();
       if (res?.localUri) {
         return {
           localUri: res.localUri,

@@ -2447,5 +2447,7 @@ export const english: Readonly<Record<string, string>> = {
   "全屏": "Fullscreen",
   "清空聊天记录": "Clear chat messages",
   "清空群聊天记录？": "Clear group chat messages?",
-  "将清空该群内的聊天记录并重置主页消息预览，各成员独立会话和群共享记忆仍会保留。": "This clears the group's chat messages and resets its home preview. Member chats and shared group memory will stay intact."
+  "将清空该群内的聊天记录并重置主页消息预览，各成员独立会话和群共享记忆仍会保留。": "This clears the group's chat messages and resets its home preview. Member chats and shared group memory will stay intact.",
+  "无法下载或预览图片产物，请检查网络或刷新后重试。": "Failed to download or preview image artifact. Check your network or refresh and try again.",
+  "无法下载视频产物，请检查网络后重试。": "Failed to download video artifact. Check your network and try again."
 };

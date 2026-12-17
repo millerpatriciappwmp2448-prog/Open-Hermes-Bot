@@ -973,3 +973,39 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   assert.equal(formatDistanceLabel(2450), '2.5 km');
 });
 
+test('Workspace artifact preview unwraps paths, decodes base64/plain text, and falls back to raw downloads on binary /fs/read failure', async () => {
+  const museNativeMod = require('../src/museNative.ts');
+  assert.equal(museNativeMod.unwrapMuseWorkspaceFilePath('sandbox://workspace/artifacts/deck.pptx'), 'workspace/artifacts/deck.pptx');
+  assert.equal(museNativeMod.unwrapMuseWorkspaceFilePath('https://muse.ai/fs/raw/artifacts/report.pdf'), 'artifacts/report.pdf');
+  assert.equal(
+    museNativeMod.unwrapMuseWorkspaceFilePath('/api/session/fileserver-read?path=workspace%2Foutputs%2Fchart.html'),
+    'workspace/outputs/chart.html',
+  );
+
+  const b64Bin = await museNativeMod.readMuseWorkspaceFile('acc-1', '/fs/raw/artifacts/slide.pptx', async () => ({
+    status: 200,
+    body: JSON.stringify({ encoding: 'base64', content: 'UEsDBBQ=' }),
+  }));
+  assert.equal(b64Bin.dataBase64, 'UEsDBBQ=');
+  assert.equal(b64Bin.text, undefined, 'base64 binary encoding must not leak into raw text');
+
+  const rawText = await museNativeMod.readMuseWorkspaceFile('acc-1', 'workspace/artifacts/index.html', async () => ({
+    status: 200,
+    body: '<h1>Report</h1>',
+  }));
+  assert.equal(rawText.text, '<h1>Report</h1>');
+
+  const wsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
+  assert.match(wsSrc, /fetchMuseChatDocumentFile\(accountId, sourceCandidate, item\.name, mime\)/);
+  assert.match(wsSrc, /cacheChatDocument\(accountId, item\.name \|\| loaded\.name, loaded\.dataBase64, null\)/);
+  assert.match(wsSrc, /fetchChatMedia\(accountId, sourceCandidate, 'image'\)/);
+  assert.match(wsSrc, /fetchChatMedia\(accountId, sourceCandidate, 'video'\)/);
+
+  const swiftOps = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'),
+    'utf8',
+  );
+  assert.match(swiftOps, /\/fs\/raw\/workspace\\?\//);
+  assert.match(swiftOps, /working\.hasPrefix\("\/api\/"\)/);
+});
+

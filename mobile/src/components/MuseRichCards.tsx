@@ -194,6 +194,9 @@ export function MuseDocumentViewerModal({
   const isPptxFile = Boolean(
     extBadge === 'PPTX' || /\.pptx(\?|#|$)/i.test(localUri || title || ''),
   );
+  const isHtmlDoc = Boolean(
+    extBadge === 'HTML' || extBadge === 'SVG' || /\.(html?|svg)(\?|#|$)/i.test(localUri || title || ''),
+  );
   const isWebViewRenderable = Boolean(
     localUri && /^file:\/\//i.test(localUri) && typeof text !== 'string' && NativeWebView,
   );
@@ -368,6 +371,15 @@ export function MuseDocumentViewerModal({
               </Pressable>
             ) : null}
           </View>
+        ) : isHtmlDoc && typeof text === 'string' && NativeWebView ? (
+          <NativeWebView
+            source={{ html: /^\s*<svg[\s>]/i.test(text) ? `<!DOCTYPE html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;">${text}</body></html>` : text }}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            scalesPageToFit
+            style={styles.modalWebView}
+          />
         ) : typeof text === 'string' ? (
           <ScrollView style={styles.docModalScroll} contentContainerStyle={styles.docModalBody}>
             <Text selectable style={styles.docModalText}>{text}</Text>
