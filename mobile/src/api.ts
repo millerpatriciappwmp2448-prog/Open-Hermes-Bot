@@ -1,7 +1,14 @@
 import { t } from './i18n';
 import type { Attachment, Message } from './data';
 import { parseTodos, type TodoItem } from './taskDock';
-import type { CodexSidebar, CodexSupervisorStatus, CodexWatchSpec, CodexChatMessage } from './codexSupervisor';
+import type {
+  CodexSidebar,
+  CodexSupervisorStatus,
+  CodexWatchSpec,
+  CodexChat,
+  CodexMessagesResponse,
+  HostAgentsResponse,
+} from './codexSupervisor';
 
 export type { TodoItem, TodoStatus } from './taskDock';
 
@@ -374,7 +381,7 @@ export function createBridgeClient(rawBase: string, token: string) {
     linkedAccounts: {
       rooms: () => request<{rooms: WorkRoom[]}>('/v1/workgroups'),
       room: (id: string) => request<WorkDetail>(`/v1/workgroups/${session(id)}`),
-      createRoom: (name: string, members: string[], thread: string) => request<{id: string}>('/v1/workgroups', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name,members,thread})}),
+      createRoom: (name: string, members: string[], thread: string, codexThreads: {id: string; title: string}[] = []) => request<{id: string}>('/v1/workgroups', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name,members,thread,codexThreads})}),
       roomAction: (id: string, op: 'messages'|'tasks'|'sync', body: Record<string,string>) => request<{status?: string}>(`/v1/workgroups/${session(id)}/${op}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}),
       list: () => request<{accounts: LinkedAccount[]}>('/v1/linked-accounts'),
       create: (provider: LinkedProvider, name: string, shape = 'cercle', color = '#8b5cf6', department = '') => request<{id: string; token: string; schemaUrl?: string}>('/v1/linked-accounts', {
@@ -448,8 +455,29 @@ export function createBridgeClient(rawBase: string, token: string) {
       (await request<{ bot: BridgeBot }>('/v1/codex/agent', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).bot,
     codexChats: async (cursor?: string): Promise<CodexSidebar> => request<CodexSidebar>('/v1/codex/threads', cursor
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cursor }) } : {}),
-    codexMessages: async (threadId: string): Promise<{ messages: CodexChatMessage[]; status: string; turnStatus: string | null }> =>
-      request(`/v1/codex/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId }) }),
+    codexMessages: async (threadId: string, includeDetails = false): Promise<CodexMessagesResponse> => {
+      if (!includeDetails) {
+        return request(`/v1/codex/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId }) });
+      }
+      try {
+        return await request(`/v1/codex/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ threadId, includeDetails: true }),
+        });
+      } catch (err) {
+        // Older desktop companions reject unknown keys with HTTP 400; fall back gracefully.
+        if (err instanceof BridgeError && err.status === 400) {
+          return request(`/v1/codex/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId }) });
+        }
+        throw err;
+      }
+    },
+    codexAgents: (): Promise<HostAgentsResponse> => request<HostAgentsResponse>('/v1/codex/agents'),
+    codexAgentThreads: (agent: string): Promise<{ agent: string; hostName: string; readOnly: boolean; threads: CodexChat[] }> =>
+      request('/v1/codex/agent/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent }) }),
+    codexAgentMessages: (agent: string, threadId: string): Promise<CodexMessagesResponse> =>
+      request('/v1/codex/agent/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
     codexSend: async (threadId: string, prompt: string): Promise<{ status: string }> =>
       request(`/v1/codex/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt }) }),
     startCodexWatch: (spec: CodexWatchSpec) => request<CodexSupervisorStatus>('/v1/codex/watch', {

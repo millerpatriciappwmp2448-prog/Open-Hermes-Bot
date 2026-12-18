@@ -1,3 +1,5 @@
+import { codexHiveSession, type HiveAgentSessionRef } from './agentHiveContract';
+
 export type CodexChat = {
   id: string;
   kind?: string;
@@ -12,9 +14,84 @@ export type CodexChat = {
   updatedAt?: number;
   pinnedIndex?: number | null;
   isUnread?: boolean;
+  agentId?: string;
+  readOnly?: boolean;
 };
 
-export type CodexChatMessage = { role: string; phase?: 'final' | 'progress'; content: string };
+/** Resolve legacy and explicit Workgroup member IDs through one session DTO. */
+export function codexGroupMember(id: string, title: string): HiveAgentSessionRef | null {
+  if (id === 'codex') return null; // legacy alias has no stable session ID
+  const sessionId = id.startsWith('codex:') ? id.slice('codex:'.length) : id;
+  return /^[a-zA-Z0-9_-]{1,160}$/.test(sessionId) ? codexHiveSession({ id: sessionId, title }) : null;
+}
+
+export type CodexFileChange = {
+  path: string;
+  kind: 'add' | 'update' | 'delete' | 'rename';
+  added: number;
+  removed: number;
+  diff: string;
+};
+
+export type CodexToolStep = {
+  type: 'command' | 'mcp';
+  name: string;
+  status: string;
+  exitCode: number | null;
+};
+
+export type CodexChatMessage = {
+  role: string;
+  phase?: 'final' | 'progress';
+  content: string;
+  fileChanges?: CodexFileChange[];
+  tools?: CodexToolStep[];
+};
+
+export type CodexMessagesResponse = {
+  messages: CodexChatMessage[];
+  status: string;
+  turnStatus: string | null;
+  fileChanges?: CodexFileChange[];
+  tools?: CodexToolStep[];
+  hostName?: string;
+  title?: string;
+  cwd?: string;
+  agentId?: string;
+  readOnly?: boolean;
+};
+
+export type HostAgentInfo = {
+  agentId: string;
+  displayName: string;
+  hostId: string;
+  online: boolean;
+  readOnly: boolean;
+  sessionCount?: number;
+  capabilities: string[];
+};
+
+export type HostAgentsResponse = {
+  hostName: string;
+  agents: HostAgentInfo[];
+};
+
+/** Remove Codex internal annotation markers before rendering Markdown on mobile. */
+export function cleanCodexDisplayText(text: string): string {
+  return (text || '')
+    .replace(/\s*:codex-annotation\{[^}]*\}/g, '')
+    .replace(/^\s*\[hive-task:[a-zA-Z0-9_-]{1,160}\]\s*\n?/, '')
+    .trim();
+}
+
+/** Short human-readable path for modified file rows (e.g. mobile/src/App.tsx). */
+export function shortFilePath(filePath: string): string {
+  const clean = (filePath || '').trim();
+  if (!clean) return '';
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 3) return clean;
+  return `…/${parts.slice(-3).join('/')}`;
+}
 
 export type CodexProject = { id: string; name: string; kind?: 'pinned' | 'project' | 'standalone'; chats: CodexChat[] };
 

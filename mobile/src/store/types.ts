@@ -14,7 +14,14 @@ import type {
 } from '../api';
 import type { BloubShape } from '../bloubFrames';
 import type { ChatPreferences } from '../chatPreferences';
-import type { CodexChatMessage, CodexSidebar, CodexSupervisorStatus, CodexWatchSpec } from '../codexSupervisor';
+import type {
+  CodexChat,
+  CodexMessagesResponse,
+  CodexSidebar,
+  CodexSupervisorStatus,
+  CodexWatchSpec,
+  HostAgentsResponse,
+} from '../codexSupervisor';
 import type { Attachment, Bot, Message, MessageArtifact, MessageKind, Prefs, Thread } from '../data';
 import type { ModelRef } from '../modelSelection';
 import type { MuseInteractivePrompt } from '../museNative';
@@ -151,7 +158,10 @@ export type Store = {
   loadCodexStatus: () => Promise<CodexSupervisorStatus>;
   withLinkedAccounts: <T>(run: (accounts: BridgeClient['linkedAccounts']) => Promise<T>) => Promise<T>;
   loadCodexChats: (cursor?: string) => Promise<CodexSidebar>;
-  loadCodexMessages: (threadId: string) => Promise<{ messages: CodexChatMessage[]; status: string; turnStatus: string | null }>;
+  loadCodexMessages: (threadId: string, includeDetails?: boolean) => Promise<CodexMessagesResponse>;
+  loadCodexAgents: () => Promise<HostAgentsResponse>;
+  loadCodexAgentThreads: (agent: string) => Promise<{ agent: string; hostName: string; readOnly: boolean; threads: CodexChat[] }>;
+  loadCodexAgentMessages: (agent: string, threadId: string) => Promise<CodexMessagesResponse>;
   sendCodexMessage: (threadId: string, prompt: string) => Promise<{ status: string }>;
   startCodexWatch: (spec: CodexWatchSpec) => Promise<CodexSupervisorStatus>;
   pauseCodexWatch: () => Promise<CodexSupervisorStatus>;

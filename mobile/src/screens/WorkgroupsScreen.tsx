@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ScrollView, Text } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import type { LinkedAccount, WorkDetail, WorkRoom } from '../api';
-import type { CodexChat } from '../codexSupervisor';
+import type { HiveAgentSessionRef } from '../agentHiveContract';
+import { codexHiveSession } from '../agentHiveContract';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../nav';
 import { CodexChatPicker } from '../components/CodexChatPicker';
@@ -28,7 +29,7 @@ function Rooms({initialRoomId}: {initialRoomId?: string}) {
   const [accounts,setAccounts] = useState<LinkedAccount[]>([]);
   const [detail,setDetail] = useState<WorkDetail | null>(null);
   const [members,setMembers] = useState<string[]>([]);
-  const [thread,setThread] = useState<CodexChat | null>(null);
+  const [codexThreads,setCodexThreads] = useState<HiveAgentSessionRef[]>([]);
   const [choosing,setChoosing] = useState(false);
   const [name,setName] = useState('');
   const [draft,setDraft] = useState('');
@@ -73,28 +74,32 @@ function Rooms({initialRoomId}: {initialRoomId?: string}) {
     {!room && !creating && <>
       <Hint>{t('仅在确认创建后保存群组。打开群组不会启动任何成员。')}</Hint>
       <Card>{rooms.map(row => <Row key={row.id} name={row.name} onPress={() => open(row)} />)}</Card>
-      <PrimaryButton label={t('新建任务群')} onPress={() => { setName('');setMembers([]);setThread(null);setChoosing(false);setCreating(true);setError(''); }} />
+      <PrimaryButton label={t('新建任务群')} onPress={() => { setName('');setMembers([]);setCodexThreads([]);setChoosing(false);setCreating(true);setError(''); }} />
     </>}
     {creating && <>
       <Field label={t('群组名称')} value={name} onChange={setName} editable={!busy} />
       <SectionLabel>{t('选择群成员')}</SectionLabel>
       <Card>{accounts.map(row => <Row key={row.id} name={`${row.provider.toUpperCase()} · ${row.name}`} meta={row.id.slice(-6)} value={members.includes(row.id)?'✓':'＋'} onPress={busy?undefined:() => setMembers(ids => ids.includes(row.id)?ids.filter(id => id!==row.id):[...ids,row.id])} />)}</Card>
       {!accounts.length && <Hint>{t('请先连接至少一个 Cue 或 Muse 账号。')}</Hint>}
-      <Row name="Codex" meta={thread?.title || t('选择已有的专用 Codex 会话')} onPress={busy?undefined:() => setChoosing(!choosing)} />
-      {choosing && <CodexChatPicker value={thread?.id || ''} onSelect={chat => { setThread(chat);setChoosing(false); }} />}
-      {thread && <PrimaryButton label={t('移除 Codex')} tone="quiet" disabled={busy} onPress={() => setThread(null)} />}
-      <PrimaryButton label={t('创建任务群')} disabled={busy || !name.trim() || name.trim().length>80 || members.length>20 || !members.length || members.length+Number(!!thread)<2} onPress={() => act(async () => {
-        const result=await withLinkedAccounts(api => api.createRoom(name.trim(),members,thread?.id || ''));open({id:result.id,name:name.trim()});
+      <Row name="Codex" meta={codexThreads.length ? t('{0} 个会话', { '0': String(codexThreads.length) }) : t('选择 Codex 会话')}
+        value={choosing ? '⌄' : '›'} onPress={busy?undefined:() => setChoosing(!choosing)} />
+      {choosing && <CodexChatPicker value="" multiple selectedIds={codexThreads.map(session => session.sessionId)}
+        onToggleSession={session => setCodexThreads(current => current.some(item => item.sessionId === session.sessionId)
+          ? current.filter(item => item.sessionId !== session.sessionId) : [...current, session])} />}
+      {codexThreads.map(session => <Row key={session.sessionId} name={session.title} meta={session.agentId.toUpperCase()}
+        value="×" onPress={busy?undefined:() => setCodexThreads(current => current.filter(item => item.sessionId !== session.sessionId))} />)}
+      <PrimaryButton label={t('创建任务群')} disabled={busy || !name.trim() || name.trim().length>80 || members.length+codexThreads.length>20 || members.length+codexThreads.length<2} onPress={() => act(async () => {
+        const result=await withLinkedAccounts(api => api.createRoom(name.trim(),members,'',codexThreads.map(session => ({id:session.sessionId,title:session.title}))));open({id:result.id,name:name.trim()});
       })} />
     </>}
     {room && <>
       <SectionLabel>{room.name}</SectionLabel>
-      <Hint>{t('群消息发给已连接的 Cue / Muse。只有点名分配的任务会提交到 Codex；回交的结果对群成员可见。')}</Hint>
+      <Hint>{t('群消息发给已连接的 Cue / Muse。Codex 会话仅接收明确分配的任务；回交的结果对群成员可见。')}</Hint>
       {detail?.events.map(event => <Card key={event.id}><Row name={event.assignee?`${t('分配任务')} → ${label(event.assignee)}`:label(event.sender)} meta={event.status?states[event.status]:undefined} />
         <Text selectable style={{padding:12,color:C.text}}>{event.body}</Text>
         {event.result && <Text selectable style={{padding:12,color:C.text}}>{t('任务结果')}：{event.result}</Text>}
-        {event.task && event.assignee==='codex' && event.status!=='done' && event.status!=='failed' && <PrimaryButton label={t('取回 Codex 结果')} tone="quiet" disabled={busy} onPress={() => act(async () => {
-          const result=await withLinkedAccounts(api => api.roomAction(room.id,'sync',{task:event.task!})); if(result.status==='unconfirmed') setNotice(t('尚未找到此任务的最终回复，请到所选 Codex 会话核对。'));
+        {event.task && event.assignee?.startsWith('codex') && event.status!=='done' && event.status!=='failed' && <PrimaryButton label={t('取回 Agent 结果')} tone="quiet" disabled={busy} onPress={() => act(async () => {
+          const result=await withLinkedAccounts(api => api.roomAction(room.id,'sync',{task:event.task!})); if(result.status==='unconfirmed') setNotice(t('尚未找到此任务的最终回复，请到所选 Agent 会话核对。'));
         })} />}
       </Card>)}
       <SectionLabel>{t('消息或任务')}</SectionLabel>

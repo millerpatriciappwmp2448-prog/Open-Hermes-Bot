@@ -1,11 +1,14 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { File, Paths } from 'expo-file-system';
+import type { CodexChat, CodexMessagesResponse, HostAgentsResponse } from './codexSupervisor';
 
 const CONFIG_KEY = 'hermes.hive.companion';
 const ROOMS_FILE = 'hermes-hive-rooms-v1.json';
 const THREAD_ID = /^[a-zA-Z0-9_-]{1,160}$/;
 const MAX_PROMPT = 8000;
+const MAX_MARKER_PREFIX = 48;
+export const MAX_HIVE_GOAL = MAX_PROMPT - MAX_MARKER_PREFIX;
 const MAX_RESPONSE = 1024 * 1024;
 const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
 
@@ -16,6 +19,8 @@ export type HiveThread = {
   status: string;
   cwd: string;
   projectId: string;
+  agentId?: string;
+  readOnly?: boolean;
 };
 
 export type HiveRoom = {
@@ -26,10 +31,11 @@ export type HiveRoom = {
   threadTitle: string;
   goal: string;
   status: string;
-  delivery: 'pending' | 'sent' | 'unknown';
+  delivery: 'pending' | 'sent' | 'rejected' | 'unknown';
   createdAt: number;
   updatedAt: number;
   latest?: string | null;
+  outOfWindow?: boolean;
   error?: string;
 };
 
@@ -39,11 +45,12 @@ export type HiveStatus = {
   credentialStored: boolean;
   state: string;
   endpoint: string;
+  hostName?: string;
   error?: string;
 };
 
 type StoredConfig = { endpoint: string; token: string };
-type Observed = {
+export type Observed = {
   threadId?: string;
   title?: string;
   turnStatus?: string;
@@ -51,20 +58,94 @@ type Observed = {
   items?: { type?: string; text?: string; phase?: string }[];
 };
 
+export class HiveHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'HiveHttpError';
+    this.status = status;
+  }
+}
+
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message.slice(0, 300) : fallback;
 }
 
-export function normalizeHiveEndpoint(raw: string): string {
-  let url: URL;
-  try { url = new URL(raw.trim()); }
-  catch { throw new Error('请输入 Tailscale HTTPS 地址，例如 https://电脑名.你的尾网.ts.net。'); }
-  const hostname = url.hostname.toLowerCase();
-  if (url.protocol !== 'https:' || !hostname.endsWith('.ts.net') || url.username || url.password ||
-      url.search || url.hash || url.pathname !== '/') {
-    throw new Error('手机蜂巢只接受 Tailscale 的 https://…ts.net 根地址。');
+/** Separate explicit HTTP 4xx rejections (safe to edit & resend) from uncertain transport failures. */
+export function classifySendError(error: unknown): { delivery: 'rejected' | 'unknown'; status: 'failed' | 'delivery_unknown'; deliveryUnknown: boolean; message: string } {
+  if (error instanceof HiveHttpError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+    return {
+      delivery: 'rejected',
+      status: 'failed',
+      deliveryUnknown: false,
+      message: errorText(error, `Companion 拒绝了请求（HTTP ${error.status}）。`),
+    };
   }
-  return url.origin;
+  return {
+    delivery: 'unknown',
+    status: 'delivery_unknown',
+    deliveryUnknown: true,
+    message: errorText(error, '任务送达状态未知。'),
+  };
+}
+
+/** Pure reconciliation logic so older confirmed tasks outside the 20-turn window do not regress to delivery_unknown. */
+export function reconcileHiveRoom(
+  room: HiveRoom,
+  observed: Observed,
+  marker: string,
+  now = Date.now(),
+): { room: HiveRoom; turnStatus: string; attention: boolean } {
+  const next: HiveRoom = { ...room };
+  const items = observed.items || [];
+  const task = markedAnswer(items, marker);
+  if (!task.delivered) {
+    const alreadyConfirmed = next.delivery === 'sent' && (TERMINAL.has(next.status) || Boolean(next.latest));
+    if (alreadyConfirmed) {
+      next.outOfWindow = true;
+    } else if (next.delivery !== 'rejected') {
+      next.delivery = 'unknown';
+      next.status = 'delivery_unknown';
+    }
+  } else {
+    next.delivery = 'sent';
+    next.outOfWindow = false;
+    next.latest = task.latest;
+    const turnStatus = observed.turnStatus || 'unknown';
+    if (turnStatus === 'completed') next.status = 'completed';
+    else if (TERMINAL.has(turnStatus)) next.status = turnStatus;
+    else if (observed.attention) next.status = 'needs_attention';
+    else next.status = 'running';
+  }
+  next.updatedAt = now;
+  delete next.error;
+  return { room: next, turnStatus: observed.turnStatus || 'unknown', attention: Boolean(observed.attention) };
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0']);
+
+export function normalizeHiveEndpoint(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('请输入 HTTPS 地址，例如 https://dshgo.oxneu.com。');
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let url: URL;
+  try { url = new URL(candidate); }
+  catch { throw new Error('请输入有效的 HTTPS 地址，例如 https://dshgo.oxneu.com。'); }
+  const hostname = url.hostname.toLowerCase();
+  if (url.protocol !== 'https:') {
+    throw new Error('手机蜂巢仅支持 HTTPS 地址，例如 https://dshgo.oxneu.com。');
+  }
+  if (!hostname || !hostname.includes('.') || LOOPBACK_HOSTS.has(hostname) || hostname.startsWith('127.')) {
+    throw new Error('请输入可从手机访问的域名地址（不能填写本机 127.0.0.1 或 localhost）。');
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error('地址不能包含账号密码、查询参数或锚点。');
+  }
+  const cleanPath = url.pathname.replace(/\/+$/, '');
+  if (cleanPath && (cleanPath.includes('..') || cleanPath.includes('//'))) {
+    throw new Error('地址路径格式无效。');
+  }
+  return `${url.origin}${cleanPath}`;
 }
 
 function validateToken(raw: string): string {
@@ -116,9 +197,23 @@ async function readRooms(): Promise<HiveRoom[]> {
 
 async function writeRooms(rows: HiveRoom[]): Promise<void> {
   const destination = new File(Paths.document, ROOMS_FILE);
-  const temporary = new File(Paths.document, `${ROOMS_FILE}.${Date.now()}.tmp`);
+  const temporary = new File(Paths.document, `${ROOMS_FILE}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
   await temporary.write(JSON.stringify(rows.slice(-100)));
   await temporary.move(destination, { overwrite: true });
+}
+
+/** Serialize disk mutations and re-read latest rows so concurrent refresh/create never clobber each other. */
+let roomMutationQueue: Promise<unknown> = Promise.resolve();
+async function mutateRooms<T>(updater: (rows: HiveRoom[]) => { rows: HiveRoom[]; result: T }): Promise<T> {
+  const run = async (): Promise<T> => {
+    const latest = await readRooms();
+    const { rows, result } = updater(latest);
+    await writeRooms(rows);
+    return result;
+  };
+  const next = roomMutationQueue.then(run, run);
+  roomMutationQueue = next.catch(() => undefined);
+  return next;
 }
 
 async function request<T>(config: StoredConfig, pathname: string, init: RequestInit = {}, timeout = 15000): Promise<T> {
@@ -140,12 +235,15 @@ async function request<T>(config: StoredConfig, pathname: string, init: RequestI
     try { body = raw ? JSON.parse(raw) : {}; } catch { throw new Error('Companion 返回了无法读取的内容。'); }
     if (!response.ok) {
       const message = (body as { error?: { message?: unknown } })?.error?.message;
-      throw new Error(typeof message === 'string' ? message.slice(0, 300) : `Companion 返回 HTTP ${response.status}。`);
+      throw new HiveHttpError(
+        typeof message === 'string' ? message.slice(0, 300) : `Companion 返回 HTTP ${response.status}。`,
+        response.status,
+      );
     }
     return body as T;
   } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw new Error('Companion 响应超时，请检查 Tailscale 和电脑端服务。');
-    if (error instanceof TypeError) throw new Error('无法连接 Companion，请检查 Tailscale 和地址。');
+    if ((error as Error)?.name === 'AbortError') throw new Error('Companion 响应超时，请检查网络隧道和电脑端服务。');
+    if (error instanceof TypeError) throw new Error('无法连接 Companion，请检查域名、隧道和电脑端服务。');
     throw error;
   } finally {
     clearTimeout(timer);
@@ -199,9 +297,61 @@ export async function listHiveThreads(cursor?: string): Promise<{ threads: HiveT
         ? (item.status as { type: string }).type : 'unknown';
     return [{ id: item.id, title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : item.id,
       updatedAt: Number(item.updatedAt) || 0, status, cwd: typeof item.cwd === 'string' ? item.cwd : '',
-      projectId: typeof item.projectId === 'string' ? item.projectId : '' }];
+      projectId: typeof item.projectId === 'string' ? item.projectId : '', agentId: 'codex', readOnly: false }];
   }).slice(0, 100) : [];
   return { threads, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
+}
+
+export async function readDirectHiveMessages(threadId: string, includeDetails = true): Promise<CodexMessagesResponse> {
+  if (!THREAD_ID.test(threadId)) throw new Error('请选择有效的 Codex 会话。');
+  const config = await requireConfig();
+  if (!includeDetails) {
+    return request<CodexMessagesResponse>(config, '/messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId }),
+    });
+  }
+  try {
+    return await request<CodexMessagesResponse>(config, '/messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, includeDetails: true }),
+    });
+  } catch (err) {
+    if (err instanceof HiveHttpError && err.status === 400) {
+      return request<CodexMessagesResponse>(config, '/messages', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId }),
+      });
+    }
+    throw err;
+  }
+}
+
+export async function sendDirectHiveMessage(threadId: string, prompt: string): Promise<{ status: string }> {
+  if (!THREAD_ID.test(threadId)) throw new Error('请选择有效的 Codex 会话。');
+  const clean = prompt.trim();
+  if (!clean || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
+  const config = await requireConfig();
+  return request<{ status: string }>(config, '/send', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt: clean }),
+  });
+}
+
+export async function listDirectHiveAgents(): Promise<HostAgentsResponse> {
+  const config = await requireConfig();
+  return request<HostAgentsResponse>(config, '/agents');
+}
+
+export async function listDirectAgentThreads(agent: string): Promise<{ agent: string; hostName: string; readOnly: boolean; threads: CodexChat[] }> {
+  const config = await requireConfig();
+  return request(config, '/agent/threads', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent }),
+  });
+}
+
+export async function readDirectAgentMessages(agent: string, threadId: string): Promise<CodexMessagesResponse> {
+  if (!THREAD_ID.test(threadId)) throw new Error('请选择有效的会话。');
+  const config = await requireConfig();
+  return request<CodexMessagesResponse>(config, '/agent/messages', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }),
+  });
 }
 
 export async function listHiveRooms(): Promise<HiveRoom[]> {
@@ -236,52 +386,77 @@ function taskId(): string {
 export async function createHiveTask(input: { threadId: string; threadTitle?: string; goal: string }): Promise<{ room: HiveRoom; deliveryUnknown: boolean }> {
   if (!THREAD_ID.test(input.threadId)) throw new Error('请选择有效的 Codex 会话。');
   const goal = input.goal.trim();
-  if (!goal || goal.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的任务目标。');
+  const id = taskId();
+  const prompt = `[hive-task:${id}]\n${goal}`;
+  if (!goal || prompt.length > MAX_PROMPT) {
+    throw new Error(`请输入不超过 ${MAX_HIVE_GOAL} 字符的任务目标。`);
+  }
   const config = await requireConfig();
   const observed = await readObserved(config, input.threadId);
   const now = Date.now();
-  const room: HiveRoom = { id: taskId(), name: input.threadTitle?.trim() || 'Codex 任务', agent: 'codex', threadId: input.threadId,
-    threadTitle: observed.title || input.threadTitle?.trim() || input.threadId, goal, status: 'sending', delivery: 'pending', createdAt: now, updatedAt: now };
-  const rows = await readRooms();
-  await writeRooms([...rows, room]);
+  const room: HiveRoom = {
+    id,
+    name: input.threadTitle?.trim() || 'Codex 任务',
+    agent: 'codex',
+    threadId: input.threadId,
+    threadTitle: observed.title || input.threadTitle?.trim() || input.threadId,
+    goal,
+    status: 'sending',
+    delivery: 'pending',
+    createdAt: now,
+    updatedAt: now,
+  };
+  await mutateRooms(rows => ({ rows: [...rows.filter(item => item.id !== room.id), room], result: room }));
   try {
     const result = await request<{ status?: unknown }>(config, '/send', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId: input.threadId, prompt: `[hive-task:${room.id}]\n${goal}` }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId: input.threadId, prompt }),
     });
-    const updatedRows = await readRooms();
-    const current = updatedRows.find(item => item.id === room.id) || room;
     const sent = result.status === 'sent';
-    current.delivery = sent ? 'sent' : 'unknown'; current.status = sent ? 'running' : 'delivery_unknown'; current.updatedAt = Date.now();
-    await writeRooms(updatedRows.map(item => item.id === current.id ? current : item));
-    return { room: current, deliveryUnknown: !sent };
+    const updated = await mutateRooms(rows => {
+      const existing = rows.find(item => item.id === room.id) || room;
+      const next: HiveRoom = {
+        ...existing,
+        delivery: sent ? 'sent' : 'unknown',
+        status: sent ? 'running' : 'delivery_unknown',
+        updatedAt: Date.now(),
+      };
+      return {
+        rows: rows.some(item => item.id === next.id) ? rows.map(item => item.id === next.id ? next : item) : [...rows, next],
+        result: next,
+      };
+    });
+    return { room: updated, deliveryUnknown: !sent };
   } catch (error) {
-    const updatedRows = await readRooms();
-    const current = updatedRows.find(item => item.id === room.id) || room;
-    current.delivery = 'unknown'; current.status = 'delivery_unknown'; current.error = errorText(error, '任务送达状态未知。'); current.updatedAt = Date.now();
-    await writeRooms(updatedRows.map(item => item.id === current.id ? current : item));
-    return { room: current, deliveryUnknown: true };
+    const classified = classifySendError(error);
+    const updated = await mutateRooms(rows => {
+      const existing = rows.find(item => item.id === room.id) || room;
+      const next: HiveRoom = {
+        ...existing,
+        delivery: classified.delivery,
+        status: classified.status,
+        error: classified.message,
+        updatedAt: Date.now(),
+      };
+      return {
+        rows: rows.some(item => item.id === next.id) ? rows.map(item => item.id === next.id ? next : item) : [...rows, next],
+        result: next,
+      };
+    });
+    return { room: updated, deliveryUnknown: classified.deliveryUnknown };
   }
 }
 
 export async function refreshHiveRoom(roomId: string): Promise<{ room: HiveRoom; turnStatus: string; attention: boolean }> {
-  const rows = await readRooms();
-  const room = rows.find(item => item.id === roomId);
-  if (!room) throw new Error('找不到该蜂巢任务。');
-  const marker = `[hive-task:${room.id}]`;
-  const observed = await readObserved(await requireConfig(), room.threadId, marker);
-  const items = observed.items || [];
-  const task = markedAnswer(items, marker);
-  if (!task.delivered) {
-    room.delivery = 'unknown'; room.status = 'delivery_unknown';
-  } else {
-    room.latest = task.latest;
-    const turnStatus = observed.turnStatus || 'unknown';
-    if (turnStatus === 'completed') room.status = 'completed';
-    else if (TERMINAL.has(turnStatus)) room.status = turnStatus;
-    else if (observed.attention) room.status = 'needs_attention';
-    else room.status = room.delivery === 'sent' ? 'running' : 'delivery_unknown';
-  }
-  room.updatedAt = Date.now(); delete room.error;
-  await writeRooms(rows);
-  return { room, turnStatus: observed.turnStatus || 'unknown', attention: Boolean(observed.attention) };
+  const initial = (await readRooms()).find(item => item.id === roomId);
+  if (!initial) throw new Error('找不到该蜂巢任务。');
+  const marker = `[hive-task:${initial.id}]`;
+  const observed = await readObserved(await requireConfig(), initial.threadId, marker);
+  return mutateRooms(rows => {
+    const current = rows.find(item => item.id === roomId) || initial;
+    const reconciled = reconcileHiveRoom(current, observed, marker, Date.now());
+    const nextRows = rows.some(item => item.id === roomId)
+      ? rows.map(item => item.id === roomId ? reconciled.room : item)
+      : [...rows, reconciled.room];
+    return { rows: nextRows, result: reconciled };
+  });
 }

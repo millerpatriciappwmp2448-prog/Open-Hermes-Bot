@@ -7,7 +7,8 @@ const { DesktopClient } = require('./desktop.cjs');
 const { Supervisor, observation } = require('./supervisor.cjs');
 const { JsonStore } = require('./store.cjs');
 const { createReviewer } = require('./reviewer.cjs');
-const { extractMessages } = require('./messages.cjs');
+const { extractMessages, extractRichMessages } = require('./messages.cjs');
+const { discoverLocalAgents, hostName, listClaudeSessions, readClaudeSession } = require('./localAgents.cjs');
 
 const MAX_BODY = 64 * 1024;
 const MAX_PROMPT = 8000;
@@ -18,7 +19,7 @@ const authorized = (actual, expected) => {
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
-function createServer({ token, desktop, supervisor }) {
+function createServer({ token, desktop, supervisor, claudeDir }) {
   if (!token) throw new Error('A companion authentication token is required.');
   return http.createServer(async (request, response) => {
     function json(status, value) {
@@ -31,7 +32,8 @@ function createServer({ token, desktop, supervisor }) {
       const route = `${request.method} ${request.url}`;
       if (route === 'GET /status') { json(200, supervisor.status()); return; }
       if (route === 'GET /threads') { json(200, await desktop.sidebar()); return; }
-      if (!['POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send'].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
+      if (route === 'GET /agents') { json(200, discoverLocalAgents({ desktopAvailable: Boolean(desktop), claudeDir })); return; }
+      if (!['POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send', 'POST /agent/threads', 'POST /agent/messages'].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
       let raw = '';
       for await (const chunk of request) {
         raw += chunk.toString('utf8');
@@ -53,14 +55,50 @@ function createServer({ token, desktop, supervisor }) {
       }
       if (route === 'POST /messages') {
         if (typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||
-            Object.keys(body).some(key => key !== 'threadId')) throw Object.assign(new Error('Choose one local Codex chat.'), { status: 400 });
-        const full = await desktop.read(body.threadId, 'local', 6);
+            (body.includeDetails !== undefined && typeof body.includeDetails !== 'boolean') ||
+            Object.keys(body).some(key => key !== 'threadId' && key !== 'includeDetails')) throw Object.assign(new Error('Choose one local Codex chat.'), { status: 400 });
+        const includeDetails = body.includeDetails === true;
+        const full = await desktop.read(body.threadId, 'local', includeDetails ? 12 : 6);
         const status = full?.thread?.status;
+        if (!includeDetails) {
+          json(200, {
+            messages: extractMessages(full, { limit: 30, includeUser: true }),
+            status: typeof status === 'string' ? status : (typeof status?.type === 'string' ? status.type : 'unknown'),
+            turnStatus: typeof full?.turns?.[0]?.status === 'string' ? full.turns[0].status : null,
+          });
+          return;
+        }
+        const rich = extractRichMessages(full, { limit: 40, includeUser: true });
         json(200, {
-          messages: extractMessages(full, { limit: 30, includeUser: true }),
+          messages: rich.messages,
+          fileChanges: rich.fileChanges,
+          tools: rich.tools,
+          hostName: hostName(),
+          title: typeof full?.thread?.title === 'string' ? full.thread.title : '',
+          cwd: typeof full?.thread?.cwd === 'string' ? full.thread.cwd : '',
           status: typeof status === 'string' ? status : (typeof status?.type === 'string' ? status.type : 'unknown'),
           turnStatus: typeof full?.turns?.[0]?.status === 'string' ? full.turns[0].status : null,
         });
+        return;
+      }
+      if (route === 'POST /agent/threads') {
+        if (body.agent !== 'claude' || Object.keys(body).some(key => key !== 'agent')) {
+          throw Object.assign(new Error('Choose a supported local agent.'), { status: 400 });
+        }
+        json(200, {
+          agent: 'claude',
+          hostName: hostName(),
+          readOnly: true,
+          threads: listClaudeSessions({ claudeDir }),
+        });
+        return;
+      }
+      if (route === 'POST /agent/messages') {
+        if (body.agent !== 'claude' || typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||
+            Object.keys(body).some(key => key !== 'agent' && key !== 'threadId')) {
+          throw Object.assign(new Error('Choose one valid local agent session.'), { status: 400 });
+        }
+        json(200, readClaudeSession(body.threadId, { claudeDir }));
         return;
       }
       if (route === 'POST /send') {

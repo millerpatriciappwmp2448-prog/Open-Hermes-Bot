@@ -5,21 +5,18 @@ profiles, API keys, connector settings, or Magpie configuration.
 
 ## Current MVP
 
-- Codex is the first supported member.
-- A task is sent to an existing Codex desktop chat through the local
-  `companion` service. The companion does not create chats.
-- Task state is kept in the app's private data directory. The companion token
-  is kept separately from `connection.json` and is never exposed to the
-  renderer: macOS uses its own Keychain item; Windows and Linux use Electron
-  `safeStorage` encryption in the app's private data directory.
-- A timeout or `ambiguous` response is shown as **delivery unknown**. Hive
-  never retries that task automatically; refresh the task and confirm delivery
-  before sending anything again.
+- The phone has a dedicated Agent Hive page for connecting to a Codex desktop Companion, listing existing Codex chats, dispatching a task, and refreshing its result. The phone does not create a desktop chat.
+- Companion credentials and Hive task state are stored separately from the Hermes bridge token and Magpie configuration.
+- Hermes Workgroups can now include multiple explicitly selected Codex desktop chats together with connected Cue/Muse accounts. Group creation validates those Codex sessions against the desktop Companion; it does not start them. A task is sent only after the user explicitly assigns it to a selected member.
+- Codex group task results are correlated with a unique task marker and read back from the selected chat only. Timeouts/ambiguous receipts remain uncertain and are never blindly retried.
+- Existing one-chat Workgroups remain supported; migration populates their selected chat in the session-membership table.
 
-Claude Code, Antigravity, and Hermes are not silently substituted for Codex.
-They need their own adapters before they can appear as available Hive members.
-Hermes can be made an explicit, opt-in member later without changing the
-existing Hermes chat path.
+Claude Code, Antigravity, and DSH Go are **not yet connected as Workgroups members**. They must each expose a supported desktop adapter before their sessions can be listed or their tasks dispatched. Agent names or models shown in Magpie are not by themselves proof that Hermes can control those sessions. No adapter may change Magpie's login, relay, model, or credential settings.
+
+## Shared adapter contract
+
+`mobile/src/agentHiveContract.ts` defines the client-side session, capability, delivery, and observation contract, and `bridge/hermes_bridge/workgroup_adapters.py` mirrors it on the bridge side with `CodexWorkgroupAdapter` as the first concrete adapter. Future adapters must report unsupported capabilities explicitly; a missing cancellation or approval endpoint must never be presented as available.
+
 
 ## Connection modes
 

@@ -17,9 +17,10 @@ from .hermes import HermesError
 
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {
-    ('GET', '/status'), ('GET', '/threads'), ('POST', '/threads'),
-    ('POST', '/watch'), ('POST', '/pause'), ('POST', '/read'),
+    ('GET', '/status'), ('GET', '/threads'), ('GET', '/agents'),
+    ('POST', '/threads'), ('POST', '/watch'), ('POST', '/pause'), ('POST', '/read'),
     ('POST', '/messages'), ('POST', '/send'),
+    ('POST', '/agent/threads'), ('POST', '/agent/messages'),
 }
 
 

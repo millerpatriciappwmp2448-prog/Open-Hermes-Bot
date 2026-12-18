@@ -1,0 +1,162 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const React = require('react');
+const { act, create } = require('react-test-renderer');
+require('./helpers/native-screen-harness.cjs');
+
+const {
+  HiveHttpError,
+  MAX_HIVE_GOAL,
+  classifySendError,
+  reconcileHiveRoom,
+  markedAnswer,
+  normalizeHiveEndpoint,
+} = require('../src/hive.ts');
+const { cleanCodexDisplayText, shortFilePath } = require('../src/codexSupervisor.ts');
+const { FileChangesCard } = require('../src/components/hive/FileChangesCard.tsx');
+
+test('normalizeHiveEndpoint accepts custom HTTPS domains like dshgo.oxneu.com and rejects insecure or loopback URLs', () => {
+  assert.equal(normalizeHiveEndpoint('dshgo.oxneu.com'), 'https://dshgo.oxneu.com');
+  assert.equal(normalizeHiveEndpoint('https://dshgo.oxneu.com/'), 'https://dshgo.oxneu.com');
+  assert.equal(normalizeHiveEndpoint('https://dshgo.oxneu.com/hive/'), 'https://dshgo.oxneu.com/hive');
+  assert.equal(normalizeHiveEndpoint('https://laptop.tailnet.ts.net'), 'https://laptop.tailnet.ts.net');
+
+  assert.throws(() => normalizeHiveEndpoint('http://dshgo.oxneu.com'));
+  assert.throws(() => normalizeHiveEndpoint('https://127.0.0.1:8770'));
+  assert.throws(() => normalizeHiveEndpoint('https://localhost:8770'));
+  assert.throws(() => normalizeHiveEndpoint('https://user:pass@dshgo.oxneu.com'));
+  assert.throws(() => normalizeHiveEndpoint('https://dshgo.oxneu.com?token=1'));
+});
+
+test('classifySendError separates HTTP 4xx rejections from uncertain transport failures', () => {
+  const rejected = classifySendError(new HiveHttpError('Prompt too long', 400));
+  assert.equal(rejected.delivery, 'rejected');
+  assert.equal(rejected.status, 'failed');
+  assert.equal(rejected.deliveryUnknown, false);
+
+  const authFail = classifySendError(new HiveHttpError('Unauthorized', 401));
+  assert.equal(authFail.delivery, 'rejected');
+  assert.equal(authFail.deliveryUnknown, false);
+
+  const timeout = classifySendError(new Error('Companion 响应超时'));
+  assert.equal(timeout.delivery, 'unknown');
+  assert.equal(timeout.status, 'delivery_unknown');
+  assert.equal(timeout.deliveryUnknown, true);
+
+  const serverErr = classifySendError(new HiveHttpError('Bad gateway', 502));
+  assert.equal(serverErr.delivery, 'unknown');
+  assert.equal(serverErr.deliveryUnknown, true);
+
+  assert.ok(MAX_HIVE_GOAL < 8000 && MAX_HIVE_GOAL >= 7900);
+});
+
+test('reconcileHiveRoom preserves confirmed/completed tasks that scrolled past the 20-turn window', () => {
+  const completedRoom = {
+    id: 'r-1',
+    name: 'Audit',
+    agent: 'codex',
+    threadId: 'chat-1',
+    threadTitle: 'Work',
+    goal: 'Check diff',
+    status: 'completed',
+    delivery: 'sent',
+    createdAt: 100,
+    updatedAt: 200,
+    latest: 'All checks passed.',
+  };
+
+  const outOfWindow = reconcileHiveRoom(
+    completedRoom,
+    { threadId: 'chat-1', turnStatus: 'completed', items: [{ type: 'userMessage', text: 'Unrelated later turn' }] },
+    '[hive-task:r-1]',
+    500,
+  );
+  assert.equal(outOfWindow.room.status, 'completed');
+  assert.equal(outOfWindow.room.delivery, 'sent');
+  assert.equal(outOfWindow.room.latest, 'All checks passed.');
+  assert.equal(outOfWindow.room.outOfWindow, true);
+
+  const pendingRoom = {
+    ...completedRoom,
+    id: 'r-2',
+    status: 'running',
+    delivery: 'pending',
+    latest: null,
+  };
+  const missing = reconcileHiveRoom(
+    pendingRoom,
+    { threadId: 'chat-1', turnStatus: 'completed', items: [] },
+    '[hive-task:r-2]',
+    600,
+  );
+  assert.equal(missing.room.status, 'delivery_unknown');
+  assert.equal(missing.room.delivery, 'unknown');
+
+  const matched = reconcileHiveRoom(
+    pendingRoom,
+    {
+      threadId: 'chat-1',
+      turnStatus: 'completed',
+      items: [
+        { type: 'userMessage', text: '[hive-task:r-2]\nRun tests' },
+        { type: 'agentMessage', phase: 'final_answer', text: 'Tests green.' },
+      ],
+    },
+    '[hive-task:r-2]',
+    700,
+  );
+  assert.equal(matched.room.status, 'completed');
+  assert.equal(matched.room.delivery, 'sent');
+  assert.equal(matched.room.latest, 'Tests green.');
+  assert.equal(matched.room.outOfWindow, false);
+
+  const extracted = markedAnswer(
+    [
+      { type: 'userMessage', text: '[hive-task:r-2]\nRun tests' },
+      { type: 'agentMessage', phase: 'final_answer', text: 'Done.' },
+      { type: 'userMessage', text: 'Later prompt' },
+      { type: 'agentMessage', phase: 'final_answer', text: 'Later answer.' },
+    ],
+    '[hive-task:r-2]',
+  );
+  assert.deepEqual(extracted, { delivered: true, latest: 'Done.' });
+});
+
+test('cleanCodexDisplayText strips annotations and shortFilePath compacts long Windows paths', () => {
+  assert.equal(
+    cleanCodexDisplayText('已完成修改。 :codex-annotation{index="1" id="abc-123"}'),
+    '已完成修改。',
+  );
+  assert.equal(
+    shortFilePath('D:\\AI Projects\\Open-Hermes-Bot\\mobile\\src\\screens\\HiveScreen.tsx'),
+    '…/src/screens/HiveScreen.tsx',
+  );
+});
+
+test('FileChangesCard summarizes diff counts and opens selected file diff', async () => {
+  const opened = [];
+  const changes = [
+    { path: 'D:\\AI Projects\\Open-Hermes-Bot\\mobile\\src\\App.tsx', kind: 'update', added: 5, removed: 2, diff: '+a\n-b' },
+    { path: 'D:\\AI Projects\\Open-Hermes-Bot\\mobile\\src\\theme.ts', kind: 'update', added: 3, removed: 1, diff: '+c' },
+  ];
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(FileChangesCard, {
+        changes,
+        onOpenDiff: idx => opened.push(idx),
+      }),
+    );
+  });
+  try {
+    const texts = tree.root.findAllByType('Text').map(node => node.props.children).flat();
+    assert.ok(texts.some(str => typeof str === 'string' && str.includes('2')));
+    const pressables = tree.root.findAll(node => typeof node.props?.onPress === 'function');
+    assert.ok(pressables.length >= 3);
+    await act(async () => pressables[1].props.onPress());
+    await act(async () => pressables[pressables.length - 1].props.onPress());
+    assert.deepEqual(opened, [1, 0]);
+  } finally {
+    await act(async () => tree.unmount());
+  }
+});

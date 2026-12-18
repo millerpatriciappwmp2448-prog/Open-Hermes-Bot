@@ -10,7 +10,19 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
   );
   const loadCodexStatus = useCallback(() => bridgeCall(active => active.codexStatus()), [bridgeCall]);
   const loadCodexChats = useCallback((cursor?: string) => bridgeCall(active => active.codexChats(cursor)), [bridgeCall]);
-  const loadCodexMessages = useCallback((threadId: string) => bridgeCall(active => active.codexMessages(threadId)), [bridgeCall]);
+  const loadCodexMessages = useCallback(
+    (threadId: string, includeDetails = false) => bridgeCall(active => active.codexMessages(threadId, includeDetails)),
+    [bridgeCall],
+  );
+  const loadCodexAgents = useCallback(() => bridgeCall(active => active.codexAgents()), [bridgeCall]);
+  const loadCodexAgentThreads = useCallback(
+    (agent: string) => bridgeCall(active => active.codexAgentThreads(agent)),
+    [bridgeCall],
+  );
+  const loadCodexAgentMessages = useCallback(
+    (agent: string, threadId: string) => bridgeCall(active => active.codexAgentMessages(agent, threadId)),
+    [bridgeCall],
+  );
   const sendCodexMessage = useCallback(
     (threadId: string, prompt: string) => bridgeCall(active => active.codexSend(threadId, prompt)),
     [bridgeCall],
@@ -26,6 +38,9 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexStatus,
     loadCodexChats,
     loadCodexMessages,
+    loadCodexAgents,
+    loadCodexAgentThreads,
+    loadCodexAgentMessages,
     sendCodexMessage,
     startCodexWatch,
     pauseCodexWatch,

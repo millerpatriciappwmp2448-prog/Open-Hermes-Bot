@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { mergeCodexSidebar, orderCodexSidebar, type CodexChat, type CodexSidebar } from '../codexSupervisor';
+import { codexHiveSession, type HiveAgentSessionRef } from '../agentHiveContract';
 import { t, useTranslation } from '../i18n';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 
 /** Only reads the desktop. Selecting a row does not start or change a watch. */
-export function CodexChatPicker({ value, onSelect }: { value: string; onSelect: (chat: CodexChat) => void }) {
+export function CodexChatPicker({ value = '', onSelect, onToggleSession, multiple = false, selectedIds = [] }: {
+  value: string;
+  onSelect?: (chat: CodexChat) => void;
+  onToggleSession?: (session: HiveAgentSessionRef) => void;
+  multiple?: boolean;
+  selectedIds?: string[];
+}) {
   useTranslation();
   const { styles, C, scheme } = useStyles();
   const { loadCodexChats, connection } = useStore();
@@ -54,19 +61,26 @@ export function CodexChatPicker({ value, onSelect }: { value: string; onSelect: 
     {sidebar?.historyUnavailable ? <Text style={styles.error}>{t('历史会话暂未读取，请刷新重试。')}</Text> : null}
     <ScrollView style={styles.list} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets nestedScrollEnabled>
       {groups.map(group => {
-        const expanded = Boolean(query) || (open[group.id] ?? (group.kind !== 'project' || group.chats.some(chat => chat.id === value)));
+        const expanded = Boolean(query) || (open[group.id] ?? (group.kind !== 'project' || group.chats.some(chat => multiple ? selectedIds.includes(chat.id) : chat.id === value)));
         return <View key={group.id}>
           <Pressable accessibilityRole="button" accessibilityState={{ expanded }} testID={`codex-group:${group.id}`}
             onPress={() => setOpen(previous => ({ ...previous, [group.id]: !expanded }))} style={styles.group}>
             <Text style={styles.groupName} numberOfLines={1}>{group.kind === 'project' ? group.name : t(group.name)}</Text>
             <Text style={styles.meta}>{group.chats.length}</Text><Text style={styles.meta}>{expanded ? '⌄' : '›'}</Text>
           </Pressable>
-          {expanded ? group.chats.length ? group.chats.map(chat => <Pressable key={chat.id} testID={`codex-choice:${chat.id}`}
-            accessibilityRole="radio" accessibilityState={{ selected: value === chat.id }} onPress={() => onSelect(chat)}
-            style={[styles.chat, value === chat.id && styles.selected]}>
-            <Text style={styles.title} numberOfLines={2}>{chat.title || chat.id}</Text>
-            <Text style={styles.meta}>{value === chat.id ? '✓' : chat.status?.type === 'active' ? t('正在运行') : '›'}</Text>
-          </Pressable>) : <Text style={styles.empty}>{t(sidebar?.nextCursor ? '加载更多以查看较早会话' : '暂无会话')}</Text> : null}
+          {expanded ? group.chats.length ? group.chats.map(chat => {
+            const selected = multiple ? selectedIds.includes(chat.id) : value === chat.id;
+            return <Pressable key={chat.id} testID={`codex-choice:${chat.id}`}
+              accessibilityRole={multiple ? 'checkbox' : 'radio'}
+              accessibilityState={multiple ? { checked: selected } : { selected }} onPress={() => {
+                if (multiple && onToggleSession) onToggleSession(codexHiveSession(chat));
+                else if (onSelect) onSelect(chat);
+              }}
+              style={[styles.chat, selected && styles.selected]}>
+              <Text style={styles.title} numberOfLines={2}>{chat.title || chat.id}</Text>
+              <Text style={styles.meta}>{selected ? '✓' : chat.status?.type === 'active' ? t('正在运行') : '›'}</Text>
+            </Pressable>;
+          }) : <Text style={styles.empty}>{t(sidebar?.nextCursor ? '加载更多以查看较早会话' : '暂无会话')}</Text> : null}
         </View>;
       })}
       {!groups.length && !loading && !error ? <Text style={styles.empty}>{t(query ? '未找到匹配的会话' : '电脑上暂无可用的 Codex 会话。')}</Text> : null}

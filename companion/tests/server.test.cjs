@@ -1,5 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createServer } = require('../server.cjs');
 
 test('host API authenticates, keeps configuration secrets private and accepts only fixed operations', async t => {
@@ -101,4 +104,89 @@ test('chat pagination only accepts an authenticated cursor and cannot inject ano
   assert.equal(response.status, 200);
   assert.equal((await response.json()).threads[0].id, 'old-chat');
   assert.deepEqual(cursors, ['opaque-next']);
+});
+
+test('enriched messages return file changes and local Claude sessions are read-only with diffs', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-claude-test-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const projDir = path.join(tmpDir, 'proj-a');
+  fs.mkdirSync(projDir, { recursive: true });
+  const sessionId = 'claude-session-1';
+  fs.writeFileSync(path.join(projDir, `${sessionId}.jsonl`), [
+    JSON.stringify({ type: 'custom-title', customTitle: '修复样式', sessionId, cwd: 'D:\\Code\\Demo' }),
+    JSON.stringify({ type: 'user', sessionId, cwd: 'D:\\Code\\Demo', message: { role: 'user', content: '帮我修改按钮样式' } }),
+    JSON.stringify({
+      type: 'assistant',
+      sessionId,
+      cwd: 'D:\\Code\\Demo',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: '已经更新了按钮样式。' },
+          { type: 'tool_use', name: 'Edit', input: { file_path: 'src/Button.tsx', old_string: 'padding: 8', new_string: 'padding: 12\nborderRadius: 10' } },
+        ],
+      },
+    }),
+  ].join('\n'));
+
+  const server = createServer({
+    token: 'private',
+    claudeDir: tmpDir,
+    desktop: {
+      read: async () => ({
+        page: { order: 'newest_first' },
+        thread: { id: 'chat', title: 'Codex Chat', cwd: 'D:\\Code\\Demo', status: { type: 'idle' } },
+        turns: [{
+          status: 'completed',
+          items: [
+            { type: 'userMessage', content: [{ type: 'text', text: '改一下主题色' }] },
+            { type: 'fileChange', changes: [{ path: 'src/theme.ts', kind: 'update', diff: '@@\n-red\n+blue\n+green' }] },
+            { type: 'agentMessage', phase: 'final_answer', text: '已改好。' },
+          ],
+        }],
+      }),
+    },
+    supervisor: {},
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer private', 'Content-Type': 'application/json' };
+
+  const detailed = await (await fetch(`${base}/messages`, {
+    method: 'POST', headers, body: JSON.stringify({ threadId: 'chat', includeDetails: true }),
+  })).json();
+  assert.equal(detailed.fileChanges.length, 1);
+  assert.equal(detailed.fileChanges[0].path, 'src/theme.ts');
+  assert.equal(detailed.fileChanges[0].added, 2);
+  assert.equal(detailed.fileChanges[0].removed, 1);
+  assert.equal(typeof detailed.hostName, 'string');
+  assert.equal(detailed.messages[1].fileChanges.length, 1);
+
+  const agents = await (await fetch(`${base}/agents`, { headers })).json();
+  assert.equal(agents.agents.some(a => a.agentId === 'codex' && a.readOnly === false), true);
+  assert.equal(agents.agents.some(a => a.agentId === 'claude' && a.readOnly === true && a.online === true), true);
+
+  const claudeList = await (await fetch(`${base}/agent/threads`, {
+    method: 'POST', headers, body: JSON.stringify({ agent: 'claude' }),
+  })).json();
+  assert.equal(claudeList.readOnly, true);
+  assert.equal(claudeList.threads.length, 1);
+  assert.equal(claudeList.threads[0].title, '修复样式');
+
+  const claudeMsg = await (await fetch(`${base}/agent/messages`, {
+    method: 'POST', headers, body: JSON.stringify({ agent: 'claude', threadId: sessionId }),
+  })).json();
+  assert.equal(claudeMsg.readOnly, true);
+  assert.equal(claudeMsg.fileChanges.length, 1);
+  assert.equal(claudeMsg.fileChanges[0].path, 'src/Button.tsx');
+  assert.equal(claudeMsg.fileChanges[0].added, 2);
+  assert.equal(claudeMsg.fileChanges[0].removed, 1);
+
+  assert.equal((await fetch(`${base}/agent/messages`, {
+    method: 'POST', headers, body: JSON.stringify({ agent: 'claude', threadId: '../etc/passwd' }),
+  })).status, 400);
+  assert.equal((await fetch(`${base}/agent/threads`, {
+    method: 'POST', headers, body: JSON.stringify({ agent: 'shell' }),
+  })).status, 400);
 });
