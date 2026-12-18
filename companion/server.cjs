@@ -8,7 +8,14 @@ const { Supervisor, observation } = require('./supervisor.cjs');
 const { JsonStore } = require('./store.cjs');
 const { createReviewer } = require('./reviewer.cjs');
 const { extractMessages, extractRichMessages } = require('./messages.cjs');
-const { discoverLocalAgents, hostName, listClaudeSessions, readClaudeSession } = require('./localAgents.cjs');
+const {
+  discoverLocalAgents,
+  hostName,
+  listAgentSessions,
+  readAgentMessages,
+  sendAgentMessage,
+} = require('./localAgents.cjs');
+const { HiveRoomStore } = require('./hiveRooms.cjs');
 
 const MAX_BODY = 64 * 1024;
 const MAX_PROMPT = 8000;
@@ -19,8 +26,18 @@ const authorized = (actual, expected) => {
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
-function createServer({ token, desktop, supervisor, claudeDir }) {
+const LOCAL_AGENTS = new Set(['claude', 'dsh', 'antigravity']);
+
+function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, hiveDirectory }) {
   if (!token) throw new Error('A companion authentication token is required.');
+  const agentOpts = {
+    ...(claudeDir !== undefined ? { claudeDir } : {}),
+    ...(dshDir !== undefined ? { dshDir } : {}),
+    ...(antigravityDir !== undefined ? { antigravityDir } : {}),
+    ...(claudeCli !== undefined ? { claudeCli } : {}),
+    ...(dshCli !== undefined ? { dshCli } : {}),
+  };
+  const hiveRooms = new HiveRoomStore({ directory: hiveDirectory, desktop, agentOpts });
   return http.createServer(async (request, response) => {
     function json(status, value) {
       response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close' });
@@ -32,8 +49,13 @@ function createServer({ token, desktop, supervisor, claudeDir }) {
       const route = `${request.method} ${request.url}`;
       if (route === 'GET /status') { json(200, supervisor.status()); return; }
       if (route === 'GET /threads') { json(200, await desktop.sidebar()); return; }
-      if (route === 'GET /agents') { json(200, discoverLocalAgents({ desktopAvailable: Boolean(desktop), claudeDir })); return; }
-      if (!['POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send', 'POST /agent/threads', 'POST /agent/messages'].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
+      if (route === 'GET /agents') { json(200, discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts })); return; }
+      if (route === 'GET /hive/rooms') { json(200, { hostName: hostName(), rooms: hiveRooms.list() }); return; }
+      if (![
+        'POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send',
+        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/send',
+        'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task', 'POST /hive/room/delete',
+      ].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
       let raw = '';
       for await (const chunk of request) {
         raw += chunk.toString('utf8');
@@ -82,23 +104,57 @@ function createServer({ token, desktop, supervisor, claudeDir }) {
         return;
       }
       if (route === 'POST /agent/threads') {
-        if (body.agent !== 'claude' || Object.keys(body).some(key => key !== 'agent')) {
+        if (!LOCAL_AGENTS.has(body.agent) || Object.keys(body).some(key => key !== 'agent')) {
           throw Object.assign(new Error('Choose a supported local agent.'), { status: 400 });
         }
-        json(200, {
-          agent: 'claude',
-          hostName: hostName(),
-          readOnly: true,
-          threads: listClaudeSessions({ claudeDir }),
-        });
+        json(200, listAgentSessions(body.agent, agentOpts));
         return;
       }
       if (route === 'POST /agent/messages') {
-        if (body.agent !== 'claude' || typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||
+        if (!LOCAL_AGENTS.has(body.agent) || typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||
             Object.keys(body).some(key => key !== 'agent' && key !== 'threadId')) {
           throw Object.assign(new Error('Choose one valid local agent session.'), { status: 400 });
         }
-        json(200, readClaudeSession(body.threadId, { claudeDir }));
+        json(200, readAgentMessages(body.agent, body.threadId, agentOpts));
+        return;
+      }
+      if (route === 'POST /agent/send') {
+        const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+        const threadId = typeof body.threadId === 'string' ? body.threadId.trim() : '';
+        const model = typeof body.model === 'string' ? body.model.trim() : '';
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
+        if (!LOCAL_AGENTS.has(body.agent) || !prompt || prompt.length > MAX_PROMPT ||
+            (threadId && threadId !== '__new__' && !THREAD_ID.test(threadId)) ||
+            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd'].includes(key))) {
+          throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
+        }
+        try {
+          const result = await sendAgentMessage(body.agent, { threadId, prompt, model, cwd }, agentOpts);
+          json(200, result);
+        } catch (error) {
+          if (error.ambiguous) { json(200, { status: 'ambiguous' }); return; }
+          throw error;
+        }
+        return;
+      }
+      if (route === 'POST /hive/rooms') {
+        json(200, { room: hiveRooms.create(body) });
+        return;
+      }
+      if (route === 'POST /hive/room/get') {
+        json(200, { room: hiveRooms.get(body.roomId) });
+        return;
+      }
+      if (route === 'POST /hive/room/say') {
+        json(200, { room: hiveRooms.say(body.roomId, body) });
+        return;
+      }
+      if (route === 'POST /hive/room/task') {
+        json(200, { room: hiveRooms.addTask(body.roomId, body) });
+        return;
+      }
+      if (route === 'POST /hive/room/delete') {
+        json(200, hiveRooms.delete(body.roomId));
         return;
       }
       if (route === 'POST /send') {
@@ -157,7 +213,7 @@ async function main() {
   const supervisor = new Supervisor({ desktop, review, store: new JsonStore(directory) });
   const port = Number(process.env.HERMES_CODEX_PORT || 8770);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('HERMES_CODEX_PORT must be a valid local port.');
-  const server = createServer({ token, desktop, supervisor });
+  const server = createServer({ token, desktop, supervisor, hiveDirectory: directory });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   const timer = setInterval(() => {
     try {

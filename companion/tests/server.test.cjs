@@ -132,6 +132,11 @@ test('enriched messages return file changes and local Claude sessions are read-o
   const server = createServer({
     token: 'private',
     claudeDir: tmpDir,
+    claudeCli: null,
+    dshCli: null,
+    dshDir: path.join(tmpDir, 'empty-dsh'),
+    antigravityDir: path.join(tmpDir, 'empty-agy'),
+    hiveDirectory: tmpDir,
     desktop: {
       read: async () => ({
         page: { order: 'newest_first' },
@@ -189,4 +194,34 @@ test('enriched messages return file changes and local Claude sessions are read-o
   assert.equal((await fetch(`${base}/agent/threads`, {
     method: 'POST', headers, body: JSON.stringify({ agent: 'shell' }),
   })).status, 400);
+
+  // Computer-agent Hive Room creation, listing, messaging, tasking, and deletion
+  const created = await (await fetch(`${base}/hive/rooms`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      title: '代码评审蜂巢',
+      mode: 'collaborate',
+      members: [
+        { agentId: 'codex', sessionId: 'chat', sessionTitle: 'Codex Chat' },
+        { agentId: 'claude', sessionId: sessionId, sessionTitle: '修复样式' },
+      ],
+    }),
+  })).json();
+  assert.equal(created.room.title, '代码评审蜂巢');
+  assert.equal(created.room.members.length, 2);
+
+  const list = await (await fetch(`${base}/hive/rooms`, { headers })).json();
+  assert.equal(list.rooms.length, 1);
+  assert.equal(list.rooms[0].id, created.room.id);
+
+  const got = await (await fetch(`${base}/hive/room/get`, {
+    method: 'POST', headers, body: JSON.stringify({ roomId: created.room.id }),
+  })).json();
+  assert.equal(got.room.id, created.room.id);
+
+  const del = await (await fetch(`${base}/hive/room/delete`, {
+    method: 'POST', headers, body: JSON.stringify({ roomId: created.room.id }),
+  })).json();
+  assert.equal(del.deleted, true);
 });

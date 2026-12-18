@@ -5,13 +5,12 @@ import { chatProject, type CodexChat, type HostAgentInfo } from '../../codexSupe
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import {
+  BackIcon,
   CloseIcon,
-  GridIcon,
   HiveIcon,
   MonitorIcon,
-  RefreshIcon,
+  PlusIcon,
   SearchIcon,
-  SettingsIcon,
 } from '../Icons';
 
 function formatSessionTime(updatedAt?: number): string {
@@ -38,43 +37,47 @@ function formatSessionTime(updatedAt?: number): string {
 export function HiveDrawer({
   visible,
   onClose,
+  onExitHive,
   agents,
   activeAgentId,
   onSelectAgent,
   sessions,
   selectedSessionId,
   onSelectSession,
+  onNewChat,
+  canNewChat,
   hasMore,
   loadingMore,
   onLoadMore,
-  onRefresh,
   loading,
   hostName,
   transportLabel,
   connected,
-  onOpenHivePanel,
-  onOpenWorkgroups,
-  onOpenSettings,
+  roomCount,
+  onOpenHiveRooms,
+  onOpenConnection,
 }: {
   visible: boolean;
   onClose: () => void;
+  onExitHive: () => void;
   agents: HostAgentInfo[];
   activeAgentId: string;
   onSelectAgent: (agentId: string) => void;
   sessions: CodexChat[];
   selectedSessionId: string;
   onSelectSession: (session: CodexChat) => void;
+  onNewChat: () => void;
+  canNewChat: boolean;
   hasMore: boolean;
   loadingMore: boolean;
   onLoadMore: () => void;
-  onRefresh: () => void;
   loading: boolean;
   hostName: string;
   transportLabel: string;
   connected: boolean;
-  onOpenHivePanel: () => void;
-  onOpenWorkgroups: () => void;
-  onOpenSettings: () => void;
+  roomCount: number;
+  onOpenHiveRooms: () => void;
+  onOpenConnection: () => void;
 }) {
   const { styles, C, INK } = useStyles();
   const [query, setQuery] = useState('');
@@ -98,40 +101,39 @@ export function HiveDrawer({
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <SafeAreaView style={styles.drawer} edges={['top', 'bottom']}>
-          {/* Top header bar */}
+          {/* Top header bar: Exit Hive on left, New Chat on right (matching DSH Go) */}
           <View style={styles.topRow}>
-            <View style={styles.brand}>
-              <View style={styles.brandIcon}>
-                <HiveIcon size={17} color={INK.onPaper} />
-              </View>
-              <View>
-                <Text style={styles.brandTitle}>{t('蜂巢')}</Text>
-                <Text style={styles.brandSub}>
-                  {t('{0} 个会话', { '0': String(sessions.length) })}
-                </Text>
-              </View>
-            </View>
-            <View style={styles.topActions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('刷新')}
-                onPress={onRefresh}
-                disabled={loading}
-                style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
-              >
-                <RefreshIcon size={15} color={C.text} />
-              </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                onClose();
+                onExitHive();
+              }}
+              style={({ pressed }) => [styles.exitBtn, pressed && styles.pressed]}
+            >
+              <BackIcon size={15} color={C.text} />
+              <Text style={styles.exitBtnText}>{t('返回')}</Text>
+            </Pressable>
+
+            {canNewChat ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {
+                  onNewChat();
                   onClose();
-                  onOpenWorkgroups();
                 }}
-                style={({ pressed }) => [styles.groupBtn, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.newChatBtn, pressed && styles.pressed]}
               >
-                <Text style={styles.groupBtnText}>{t('拉群协作')}</Text>
+                <PlusIcon size={14} color={INK.onPaper} />
+                <Text style={styles.newChatBtnText}>{t('新对话')}</Text>
               </Pressable>
-            </View>
+            ) : (
+              <View style={styles.countPill}>
+                <Text style={styles.countPillText}>
+                  {t('{0} 个会话', { '0': String(sessions.length) })}
+                </Text>
+              </View>
+            )}
           </View>
 
           {/* Search pill */}
@@ -152,7 +154,7 @@ export function HiveDrawer({
             ) : null}
           </View>
 
-          {/* Agent switcher pills */}
+          {/* Agent switcher pills (DSH / Codex / Claude / 反重力) */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -189,6 +191,28 @@ export function HiveDrawer({
               );
             })}
           </ScrollView>
+
+          {/* Dedicated Hive Rooms shortcut row (like DSH Go's 伙伴小屋 / 蜂巢群) */}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              onClose();
+              onOpenHiveRooms();
+            }}
+            style={({ pressed }) => [styles.hiveRoomBanner, pressed && styles.pressed]}
+          >
+            <View style={styles.hiveRoomIcon}>
+              <HiveIcon size={15} color={C.blue} />
+            </View>
+            <View style={styles.hiveRoomCopy}>
+              <Text style={styles.hiveRoomTitle}>{t('蜂巢协作群')}</Text>
+              <Text style={styles.hiveRoomSub}>
+                {roomCount > 0
+                  ? t('{0} 个电脑 Agent 协作群', { '0': String(roomCount) })
+                  : t('拉起多 Agent 分工协作或各答各的')}
+              </Text>
+            </View>
+          </Pressable>
 
           {/* Session list */}
           <View style={styles.sectionHeader}>
@@ -282,18 +306,18 @@ export function HiveDrawer({
             )}
           </ScrollView>
 
-          {/* Sticky bottom host status bar */}
+          {/* Clean bottom footer: ONLY Host Connection Card (ZERO duplicate buttons!) */}
           <View style={styles.footer}>
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 onClose();
-                onOpenSettings();
+                onOpenConnection();
               }}
               style={({ pressed }) => [styles.hostCard, pressed && styles.pressed]}
             >
               <View style={styles.hostIcon}>
-                <MonitorIcon size={15} color={C.text} />
+                <MonitorIcon size={16} color={C.text} />
               </View>
               <View style={styles.hostCopy}>
                 <Text style={styles.hostName} numberOfLines={1}>
@@ -307,34 +331,11 @@ export function HiveDrawer({
                     ]}
                   />
                   <Text style={styles.hostStateText} numberOfLines={1}>
-                    {connected ? transportLabel : t('未连接')}
+                    {connected ? transportLabel : t('点击配置连接')}
                   </Text>
                 </View>
               </View>
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('蜂巢协作')}
-              onPress={() => {
-                onClose();
-                onOpenHivePanel();
-              }}
-              style={({ pressed }) => [styles.footerIconBtn, pressed && styles.pressed]}
-            >
-              <GridIcon size={16} color={C.text} />
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('连接设置')}
-              onPress={() => {
-                onClose();
-                onOpenSettings();
-              }}
-              style={({ pressed }) => [styles.footerIconBtn, pressed && styles.pressed]}
-            >
-              <SettingsIcon size={16} color={C.text} />
+              <Text style={styles.hostChevron}>›</Text>
             </Pressable>
           </View>
         </SafeAreaView>
@@ -352,8 +353,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     backgroundColor: C.scrim,
   },
   drawer: {
-    width: '83%',
-    maxWidth: 348,
+    width: '84%',
+    maxWidth: 350,
     backgroundColor: C.sidebar,
     borderRightWidth: 1,
     borderRightColor: C.divider,
@@ -371,52 +372,45 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingBottom: 10,
     gap: 8,
   },
-  brand: {
+  exitBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
-  },
-  brandIcon: {
-    width: 34,
+    gap: 4,
     height: 34,
-    borderRadius: 11,
-    backgroundColor: C.paper,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  brandTitle: {
-    color: C.text,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  brandSub: {
-    color: C.text2,
-    fontSize: 11,
-  },
-  topActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  circleBtn: {
-    width: 34,
-    height: 34,
+    paddingHorizontal: 11,
     borderRadius: 17,
+    backgroundColor: C.field,
+  },
+  exitBtnText: {
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  newChatBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 34,
+    paddingHorizontal: 14,
+    borderRadius: 17,
+    backgroundColor: C.paper,
+  },
+  newChatBtnText: {
+    color: INK.onPaper,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  countPill: {
+    height: 30,
+    paddingHorizontal: 11,
+    borderRadius: 15,
     backgroundColor: C.field,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  groupBtn: {
-    height: 34,
-    paddingHorizontal: 12,
-    borderRadius: 17,
-    backgroundColor: C.paper,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  groupBtnText: {
-    color: INK.onPaper,
-    fontSize: 12,
+  countPillText: {
+    color: C.text2,
+    fontSize: 11.5,
     fontWeight: '600',
   },
   searchWrap: {
@@ -425,7 +419,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     gap: 8,
     marginHorizontal: 14,
     marginBottom: 10,
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     height: 38,
     borderRadius: 19,
     backgroundColor: C.field,
@@ -433,7 +427,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   searchInput: {
     flex: 1,
     color: C.text,
-    fontSize: 13,
+    fontSize: 13.5,
     paddingVertical: 0,
   },
   agentPillsBar: {
@@ -442,7 +436,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   agentPills: {
     paddingHorizontal: 14,
-    gap: 8,
+    gap: 7,
     alignItems: 'center',
   },
   agentPill: {
@@ -478,9 +472,43 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   roTagActive: {
     color: INK.onPaperQuiet,
   },
+  hiveRoomBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 14,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  hiveRoomIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hiveRoomCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  hiveRoomTitle: {
+    color: C.text,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  hiveRoomSub: {
+    color: C.text2,
+    fontSize: 11,
+  },
   sectionHeader: {
     paddingHorizontal: 16,
-    paddingTop: 4,
+    paddingTop: 2,
     paddingBottom: 6,
   },
   sectionTitle: {
@@ -553,9 +581,6 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     lineHeight: 18,
   },
   footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderTopWidth: 1,
@@ -563,18 +588,17 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     backgroundColor: C.sidebar,
   },
   hostCard: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    gap: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
     borderRadius: 14,
     backgroundColor: C.field,
   },
   hostIcon: {
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     borderRadius: 10,
     backgroundColor: C.cardRaised,
     alignItems: 'center',
@@ -586,7 +610,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   hostName: {
     color: C.text,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
   },
   hostStateRow: {
@@ -603,13 +627,10 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     color: C.text2,
     fontSize: 11,
   },
-  footerIconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: C.field,
-    alignItems: 'center',
-    justifyContent: 'center',
+  hostChevron: {
+    color: C.text2,
+    fontSize: 18,
+    paddingHorizontal: 4,
   },
   pressed: {
     opacity: 0.7,

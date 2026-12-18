@@ -42,7 +42,7 @@ export type CodexToolStep = {
 
 export type CodexChatMessage = {
   role: string;
-  phase?: 'final' | 'progress';
+  phase?: 'final' | 'progress' | 'prompt';
   content: string;
   fileChanges?: CodexFileChange[];
   tools?: CodexToolStep[];
@@ -68,12 +68,76 @@ export type HostAgentInfo = {
   online: boolean;
   readOnly: boolean;
   sessionCount?: number;
+  models?: string[];
+  activeModel?: string;
+  note?: string;
   capabilities: string[];
 };
 
 export type HostAgentsResponse = {
   hostName: string;
   agents: HostAgentInfo[];
+};
+
+export type HiveRoomMember = {
+  seatId: string;
+  agentId: string;
+  label: string;
+  sessionId: string;
+  sessionTitle?: string;
+  model?: string;
+  role: string;
+  status: 'idle' | 'working' | 'done' | 'error';
+  doing?: string;
+  lastError?: string;
+};
+
+export type HiveRoomTask = {
+  id: string;
+  title: string;
+  details?: string;
+  assigneeSeatId: string;
+  assigneeLabel: string;
+  status: 'open' | 'doing' | 'done' | 'failed';
+  result?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type HiveRoomMessage = {
+  id: string;
+  senderType: 'user' | 'agent' | 'system';
+  senderSeatId?: string;
+  senderName: string;
+  agentId?: string;
+  toSeatIds?: string[];
+  text: string;
+  fileChanges?: CodexFileChange[];
+  createdAt: number;
+};
+
+export type DesktopHiveRoom = {
+  id: string;
+  title: string;
+  mode: 'collaborate' | 'each';
+  members: HiveRoomMember[];
+  tasks: HiveRoomTask[];
+  messages: HiveRoomMessage[];
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type DesktopHiveRoomSummary = {
+  id: string;
+  title: string;
+  mode: 'collaborate' | 'each';
+  members: HiveRoomMember[];
+  taskCount: number;
+  doneTaskCount: number;
+  messageCount: number;
+  lastMessage: string;
+  createdAt: number;
+  updatedAt: number;
 };
 
 /** Remove Codex internal annotation markers before rendering Markdown on mobile. */

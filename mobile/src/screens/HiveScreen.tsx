@@ -4,8 +4,10 @@ import {
   AppState,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   Share,
   Text,
@@ -25,15 +27,17 @@ import {
   type CodexChat,
   type CodexChatMessage,
   type CodexFileChange,
+  type DesktopHiveRoom,
+  type DesktopHiveRoomSummary,
   type HostAgentInfo,
 } from '../codexSupervisor';
 import { DiffViewerModal } from '../components/hive/DiffViewerModal';
 import { FileChangesCard } from '../components/hive/FileChangesCard';
+import { HiveConnectionModal } from '../components/hive/HiveConnectionModal';
 import { HiveDrawer } from '../components/hive/HiveDrawer';
-import { HivePanelModal } from '../components/hive/HivePanelModal';
+import { HiveRoomsModal } from '../components/hive/HiveRoomsModal';
 import {
   ArrowUpIcon,
-  BackIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
@@ -41,7 +45,7 @@ import {
   HiveIcon,
   MenuIcon,
   PlusIcon,
-  RefreshIcon,
+  SparklesIcon,
 } from '../components/Icons';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { t, useTranslation } from '../i18n';
@@ -49,20 +53,23 @@ import type { RootStackParamList } from '../nav';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import {
+  addTaskDirectDesktopHiveRoom,
   connectHive,
-  createHiveTask,
+  createDirectDesktopHiveRoom,
+  deleteDirectDesktopHiveRoom,
   disconnectHive,
+  getDirectDesktopHiveRoom,
   hiveStatus,
   listDirectAgentThreads,
+  listDirectDesktopHiveRooms,
   listDirectHiveAgents,
-  listHiveRooms,
   listHiveThreads,
   readDirectAgentMessages,
   readDirectHiveMessages,
   readHiveConfig,
-  refreshHiveRoom,
+  sayDirectDesktopHiveRoom,
+  sendDirectAgentMessage,
   sendDirectHiveMessage,
-  type HiveRoom,
   type HiveStatus,
 } from '../hive';
 
@@ -72,7 +79,9 @@ const DEFAULT_CODEX_AGENT: HostAgentInfo = {
   hostId: 'local',
   online: true,
   readOnly: false,
-  capabilities: ['listSessions', 'dispatchTask', 'observeTask', 'approvalState'],
+  models: ['gpt-5.4', 'gpt-5.3-codex', 'o3'],
+  activeModel: 'default',
+  capabilities: ['listSessions', 'dispatchTask', 'observeTask', 'approvalState', 'modelInfo'],
 };
 
 const QUICK_PROMPTS: Array<{ label: string; prompt: string }> = [
@@ -85,7 +94,7 @@ export function HiveScreen() {
   useTranslation();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const focused = useIsFocused();
-  const { styles, C, INK } = useStyles();
+  const { styles, C, INK, scheme } = useStyles();
   const {
     connection,
     bots,
@@ -94,6 +103,13 @@ export function HiveScreen() {
     loadCodexAgents,
     loadCodexAgentThreads,
     loadCodexAgentMessages,
+    sendCodexAgentMessage,
+    loadDesktopHiveRooms,
+    createDesktopHiveRoom,
+    getDesktopHiveRoom,
+    sayDesktopHiveRoom,
+    addDesktopHiveRoomTask,
+    deleteDesktopHiveRoom,
     sendCodexMessage,
   } = useStore();
 
@@ -106,6 +122,7 @@ export function HiveScreen() {
   const [hostName, setHostName] = useState('');
   const [agents, setAgents] = useState<HostAgentInfo[]>([DEFAULT_CODEX_AGENT]);
   const [activeAgentId, setActiveAgentId] = useState('codex');
+  const [selectedModels, setSelectedModels] = useState<Record<string, string>>({});
 
   // Sessions & messages
   const [sessionsByAgent, setSessionsByAgent] = useState<Record<string, CodexChat[]>>({});
@@ -116,10 +133,14 @@ export function HiveScreen() {
   const [sessionFileChanges, setSessionFileChanges] = useState<CodexFileChange[]>([]);
   const [turnStatus, setTurnStatus] = useState<string | null>(null);
 
+  // Computer Hive rooms
+  const [desktopRooms, setDesktopRooms] = useState<DesktopHiveRoomSummary[]>([]);
+
   // UI overlays & composer
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
-  const [panelTab, setPanelTab] = useState<'hive' | 'settings'>('hive');
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  const [roomsOpen, setRoomsOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [diffModal, setDiffModal] = useState<{ visible: boolean; changes: CodexFileChange[]; index: number }>({
     visible: false,
     changes: [],
@@ -132,10 +153,9 @@ export function HiveScreen() {
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  // Hive tracked rooms & feedback
-  const [rooms, setRooms] = useState<HiveRoom[]>([]);
-  const [busyRoomId, setBusyRoomId] = useState('');
+  // Loading & feedback
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
@@ -162,7 +182,13 @@ export function HiveScreen() {
     () => agents.find(a => a.agentId === activeAgentId) || DEFAULT_CODEX_AGENT,
     [agents, activeAgentId],
   );
-  const isReadOnly = Boolean(selectedSession?.readOnly || activeAgent.readOnly);
+  const isReadOnly = Boolean(selectedSession?.readOnly ?? activeAgent.readOnly);
+  const canStartNewChat = !activeAgent.readOnly && activeAgent.agentId !== 'codex';
+  const availableModels = useMemo(
+    () => (Array.isArray(activeAgent.models) && activeAgent.models.length ? activeAgent.models : []),
+    [activeAgent.models],
+  );
+  const currentModel = selectedModels[activeAgentId] || activeAgent.activeModel || availableModels[0] || 'default';
 
   const hasInlineFileChanges = useMemo(
     () => messages.some(msg => Array.isArray(msg.fileChanges) && msg.fileChanges.length > 0),
@@ -174,11 +200,7 @@ export function HiveScreen() {
       if (agentId === 'codex') {
         if (mode === 'bridge') {
           const sidebar = await loadCodexChats(cursor);
-          const rows = (sidebar.threads || []).map(item => ({
-            ...item,
-            agentId: 'codex',
-            readOnly: false,
-          }));
+          const rows = (sidebar.threads || []).map(item => ({ ...item, agentId: 'codex', readOnly: false }));
           setCodexCursor(sidebar.nextCursor || null);
           setSessionsByAgent(prev => ({
             ...prev,
@@ -216,7 +238,7 @@ export function HiveScreen() {
       const rows = (res.threads || []).map(item => ({
         ...item,
         agentId,
-        readOnly: res.readOnly !== false,
+        readOnly: res.readOnly === true,
       }));
       setSessionsByAgent(prev => ({ ...prev, [agentId]: rows }));
       return rows;
@@ -224,9 +246,23 @@ export function HiveScreen() {
     [loadCodexChats, loadCodexAgentThreads],
   );
 
+  const refreshDesktopRooms = useCallback(async (modeOverride?: 'bridge' | 'direct') => {
+    const mode = modeOverride || transport;
+    if (mode === 'none') return;
+    try {
+      const res = mode === 'bridge'
+        ? await loadDesktopHiveRooms()
+        : await listDirectDesktopHiveRooms();
+      if (res.hostName) setHostName(res.hostName);
+      setDesktopRooms(Array.isArray(res.rooms) ? res.rooms : []);
+    } catch {
+      // Older companion versions may not expose /hive/rooms yet.
+    }
+  }, [transport, loadDesktopHiveRooms]);
+
   const loadMessagesFor = useCallback(
     async (session: CodexChat, mode: 'bridge' | 'direct', silent = false) => {
-      if (!session?.id) return;
+      if (!session?.id || session.id === '__new__') return;
       if (silent && msgPendingRef.current) return;
       msgPendingRef.current = true;
       if (!silent) setLoadingMessages(true);
@@ -263,14 +299,9 @@ export function HiveScreen() {
     setLoading(true);
     setError('');
     try {
-      const [config, dStatus, nextRooms] = await Promise.all([
-        readHiveConfig(),
-        hiveStatus(),
-        listHiveRooms(),
-      ]);
+      const [config, dStatus] = await Promise.all([readHiveConfig(), hiveStatus()]);
       setEndpoint(config.endpoint);
       setDirectStatus(dStatus);
-      setRooms(nextRooms);
 
       const mode: 'bridge' | 'direct' | 'none' = dStatus.connected
         ? 'direct'
@@ -282,7 +313,6 @@ export function HiveScreen() {
         return;
       }
 
-      // Discover agents (gracefully fall back to Codex-only on older companions)
       try {
         const agentInfo = mode === 'bridge' ? await loadCodexAgents() : await listDirectHiveAgents();
         if (agentInfo?.hostName) setHostName(agentInfo.hostName);
@@ -293,8 +323,10 @@ export function HiveScreen() {
         setAgents([DEFAULT_CODEX_AGENT]);
       }
 
+      void refreshDesktopRooms(mode);
       const rows = await loadAgentSessions(activeAgentId, mode);
       setSelectedSession(prev => {
+        if (prev?.id === '__new__' && prev.agentId === activeAgentId) return prev;
         if (prev && rows.some(item => item.id === prev.id && (item.agentId || 'codex') === (prev.agentId || 'codex'))) {
           return rows.find(item => item.id === prev.id) || prev;
         }
@@ -305,7 +337,7 @@ export function HiveScreen() {
     } finally {
       setLoading(false);
     }
-  }, [bridgeConnected, activeAgentId, loadCodexAgents, loadAgentSessions]);
+  }, [bridgeConnected, activeAgentId, loadCodexAgents, loadAgentSessions, refreshDesktopRooms]);
 
   useEffect(() => {
     if (focused) void bootstrap();
@@ -318,20 +350,19 @@ export function HiveScreen() {
     return () => sub.remove();
   }, [focused, bootstrap]);
 
-  // Load messages + gentle polling for active Codex session
   useEffect(() => {
     loadTokenRef.current += 1;
     setExpandedTools({});
     setCopiedIndex(null);
-    if (!focused || transport === 'none' || !selectedSession?.id) {
-      if (!selectedSession?.id) {
+    if (!focused || transport === 'none' || !selectedSession?.id || selectedSession.id === '__new__') {
+      if (!selectedSession?.id || selectedSession.id === '__new__') {
         setMessages([]);
         setSessionFileChanges([]);
       }
       return;
     }
     void loadMessagesFor(selectedSession, transport, false);
-    if (selectedSession.readOnly) return;
+    if (selectedSession.readOnly || (selectedSession.agentId && selectedSession.agentId !== 'codex')) return;
     const timer = setInterval(() => {
       void loadMessagesFor(selectedSession, transport, true);
     }, 8000);
@@ -340,16 +371,48 @@ export function HiveScreen() {
 
   async function handleSelectAgent(agentId: string) {
     setActiveAgentId(agentId);
+    setError('');
+    setNotice('');
     if (transport === 'none') return;
     setLoading(true);
     try {
       const rows = await loadAgentSessions(agentId, transport);
-      if (rows.length) setSelectedSession(rows[0]);
-      else setSelectedSession(null);
+      setSelectedSession(rows[0] || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('无法读取该 Agent 的会话列表。'));
     } finally {
       setLoading(false);
+    }
+  }
+
+  function handleStartNewChat() {
+    if (!canStartNewChat) {
+      setQuickOpen(prev => !prev);
+      return;
+    }
+    setSelectedSession({
+      id: '__new__',
+      title: t('新对话'),
+      agentId: activeAgentId,
+      readOnly: false,
+    });
+    setMessages([]);
+    setSessionFileChanges([]);
+    setNotice('');
+    setError('');
+  }
+
+  async function handlePullRefresh() {
+    if (refreshing || transport === 'none') return;
+    setRefreshing(true);
+    try {
+      if (selectedSession && selectedSession.id !== '__new__') {
+        await loadMessagesFor(selectedSession, transport, false);
+      } else {
+        await bootstrap();
+      }
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -367,30 +430,62 @@ export function HiveScreen() {
 
   async function handleSendPrompt(rawText: string, clearDraft = true) {
     const prompt = rawText.trim();
-    if (!prompt || !selectedSession?.id || isReadOnly || transport === 'none' || sendLockRef.current) return;
+    if (!prompt || !selectedSession || isReadOnly || transport === 'none' || sendLockRef.current) return;
     sendLockRef.current = true;
     setSending(true);
     setError('');
     setNotice('');
     Keyboard.dismiss();
     void Haptics.selectionAsync?.().catch(() => undefined);
+    const agentId = selectedSession.agentId || 'codex';
     try {
-      const res =
-        transport === 'bridge'
+      if (agentId === 'codex') {
+        const res = transport === 'bridge'
           ? await sendCodexMessage(selectedSession.id, prompt)
           : await sendDirectHiveMessage(selectedSession.id, prompt);
-      if (res?.status === 'ambiguous') {
-        setError(t('消息可能已经送达，请刷新确认，不要重复发送。'));
+        if (res?.status === 'ambiguous') {
+          setError(t('消息可能已经送达，请刷新确认，不要重复发送。'));
+          await loadMessagesFor(selectedSession, transport, false);
+          return;
+        }
+        if (clearDraft) setDraft('');
+        setQuickOpen(false);
+        setNotice(t('已发送到电脑 Codex，正在等待回复…'));
         await loadMessagesFor(selectedSession, transport, false);
-        return;
+      } else {
+        // Optimistic user bubble while Claude / DSH / Antigravity executes
+        setMessages(prev => [...prev, { role: 'user', phase: 'prompt', content: prompt }]);
+        if (clearDraft) setDraft('');
+        setQuickOpen(false);
+        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+
+        const payload = {
+          agent: agentId,
+          ...(selectedSession.id && selectedSession.id !== '__new__' ? { threadId: selectedSession.id } : {}),
+          prompt,
+          ...(currentModel && currentModel !== 'default' ? { model: currentModel } : {}),
+          ...(selectedSession.cwd ? { cwd: selectedSession.cwd } : {}),
+        };
+        const res = transport === 'bridge'
+          ? await sendCodexAgentMessage(payload)
+          : await sendDirectAgentMessage(payload);
+        if (res?.status === 'ambiguous') {
+          setError(t('指令执行超时，请下拉刷新核对结果，勿重复发送。'));
+          return;
+        }
+        if (res.reply) {
+          setMessages(prev => [...prev, { role: 'assistant', phase: 'final', content: res.reply! }]);
+        }
+        const rows = await loadAgentSessions(agentId, transport);
+        if (selectedSession.id === '__new__' && rows[0]) {
+          setSelectedSession(rows[0]);
+        } else if (selectedSession.id !== '__new__') {
+          await loadMessagesFor(selectedSession, transport, true);
+        }
       }
-      if (clearDraft) setDraft('');
-      setQuickOpen(false);
-      setNotice(t('已发送到电脑 Codex，正在等待回复…'));
-      await loadMessagesFor(selectedSession, transport, false);
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('无法发送到 Codex。'));
+      setError(err instanceof Error ? err.message : t('消息发送失败，请重试。'));
     } finally {
       sendLockRef.current = false;
       setSending(false);
@@ -406,7 +501,7 @@ export function HiveScreen() {
       setDirectStatus(next);
       if (next.ok) {
         setToken('');
-        setNotice(t('Codex Companion 已连接。'));
+        setNotice(t('电脑 Companion 已连接。'));
         await bootstrap();
       } else {
         setError(next.error || t('Companion 暂不可用。'));
@@ -427,44 +522,64 @@ export function HiveScreen() {
     await bootstrap();
   }
 
-  async function handleDispatchTrackedTask(goalText: string): Promise<boolean> {
-    if (!selectedSession?.id || selectedSession.readOnly) return false;
-    setError('');
-    setNotice('');
+  // Room action delegates (works over both Direct HTTPS and Bridge!)
+  const ensureAgentSessionsForRoom = useCallback(async (agentId: string) => {
+    if (transport === 'none') return;
+    if ((sessionsByAgent[agentId] || []).length) return;
     try {
-      const res = await createHiveTask({
-        threadId: selectedSession.id,
-        threadTitle: selectedSession.title,
-        goal: goalText,
-      });
-      setRooms(prev => [res.room, ...prev.filter(item => item.id !== res.room.id)]);
-      setNotice(
-        res.deliveryUnknown
-          ? t('派单状态不确定，请刷新任务确认 Codex 是否收到，暂勿重复发送。')
-          : res.room.delivery === 'rejected'
-            ? (res.room.error || t('任务被 Companion 拒绝，请修改后重试。'))
-            : t('任务已发送给 Codex。'),
-      );
-      return res.room.delivery === 'sent';
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('任务发送失败，请重试。'));
-      return false;
+      await loadAgentSessions(agentId, transport);
+    } catch {
+      // Ignore if agent has no sessions.
     }
-  }
+  }, [transport, sessionsByAgent, loadAgentSessions]);
 
-  async function handleRefreshRoom(room: HiveRoom) {
-    if (busyRoomId) return;
-    setBusyRoomId(room.id);
-    setError('');
-    try {
-      const res = await refreshHiveRoom(room.id);
-      setRooms(prev => prev.map(item => item.id === room.id ? res.room : item));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('任务状态读取失败，请重试。'));
-    } finally {
-      setBusyRoomId('');
-    }
-  }
+  const handleCreateDesktopRoom = useCallback(
+    async (input: { title: string; mode: 'collaborate' | 'each'; members: Array<{ agentId: string; sessionId?: string; sessionTitle?: string; label?: string; model?: string }>; goal?: string }): Promise<DesktopHiveRoom> => {
+      const res = transport === 'bridge'
+        ? await createDesktopHiveRoom(input)
+        : await createDirectDesktopHiveRoom(input);
+      return res.room;
+    },
+    [transport, createDesktopHiveRoom],
+  );
+
+  const handleGetDesktopRoom = useCallback(
+    async (roomId: string): Promise<DesktopHiveRoom> => {
+      const res = transport === 'bridge'
+        ? await getDesktopHiveRoom(roomId)
+        : await getDirectDesktopHiveRoom(roomId);
+      return res.room;
+    },
+    [transport, getDesktopHiveRoom],
+  );
+
+  const handleSayDesktopRoom = useCallback(
+    async (roomId: string, text: string, toSeatIds?: string[]): Promise<DesktopHiveRoom> => {
+      const res = transport === 'bridge'
+        ? await sayDesktopHiveRoom(roomId, text, toSeatIds)
+        : await sayDirectDesktopHiveRoom(roomId, text, toSeatIds);
+      return res.room;
+    },
+    [transport, sayDesktopHiveRoom],
+  );
+
+  const handleAddDesktopRoomTask = useCallback(
+    async (roomId: string, title: string, assigneeSeatId?: string, details?: string): Promise<DesktopHiveRoom> => {
+      const res = transport === 'bridge'
+        ? await addDesktopHiveRoomTask(roomId, title, assigneeSeatId, details)
+        : await addTaskDirectDesktopHiveRoom(roomId, title, assigneeSeatId, details);
+      return res.room;
+    },
+    [transport, addDesktopHiveRoomTask],
+  );
+
+  const handleDeleteDesktopRoom = useCallback(
+    async (roomId: string): Promise<void> => {
+      if (transport === 'bridge') await deleteDesktopHiveRoom(roomId);
+      else await deleteDirectDesktopHiveRoom(roomId);
+    },
+    [transport, deleteDesktopHiveRoom],
+  );
 
   async function copyMessage(index: number, content: string) {
     await Clipboard.setStringAsync(cleanCodexDisplayText(content));
@@ -490,10 +605,10 @@ export function HiveScreen() {
       ? t('已连接 · 经由桥接')
       : t('未连接');
 
-  const headerSubtitle = [
+  const centerSubtitle = [
     activeAgent.displayName,
-    isReadOnly ? t('只读') : null,
-    hostName || (connected ? t('电脑端') : t('未连接')),
+    currentModel && currentModel !== 'default' ? currentModel : null,
+    isReadOnly ? t('只读') : (hostName || (connected ? t('电脑端') : t('未连接'))),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -502,26 +617,16 @@ export function HiveScreen() {
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
-      {/* Floating DSH-style top bar */}
+      {/* Spacious DSH-style Top Header Bar (1 button left, wide capsule center, 2 distinct buttons right) */}
       <View style={styles.topBar}>
-        <View style={styles.topLeft}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('返回')}
-            onPress={() => navigation.goBack()}
-            style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
-          >
-            <BackIcon size={17} color={C.text} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('打开会话列表')}
-            onPress={() => setDrawerOpen(true)}
-            style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
-          >
-            <MenuIcon size={17} color={C.text} />
-          </Pressable>
-        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('打开会话列表')}
+          onPress={() => setDrawerOpen(true)}
+          style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
+        >
+          <MenuIcon size={18} color={C.text} />
+        </Pressable>
 
         <Pressable
           accessibilityRole="button"
@@ -529,17 +634,17 @@ export function HiveScreen() {
           style={({ pressed }) => [styles.titleCapsule, pressed && styles.pressed]}
         >
           <Text style={styles.capsuleTitle} numberOfLines={1}>
-            {selectedSession?.title || t('蜂巢 · 电脑 Agent')}
+            {selectedSession?.title || t('蜂巢')}
           </Text>
           <View style={styles.capsuleSubRow}>
             <View
               style={[
                 styles.liveDot,
-                { backgroundColor: connected ? (isRunningTurn ? C.blue : C.green) : C.text3 },
+                { backgroundColor: connected ? (isRunningTurn || sending ? C.blue : C.green) : C.text3 },
               ]}
             />
             <Text style={styles.capsuleSub} numberOfLines={1}>
-              {headerSubtitle}
+              {centerSubtitle}
             </Text>
           </View>
         </Pressable>
@@ -547,29 +652,25 @@ export function HiveScreen() {
         <View style={styles.topRight}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t('蜂巢控制台')}
-            onPress={() => {
-              setPanelTab('hive');
-              setPanelOpen(true);
-            }}
+            accessibilityLabel={t('蜂巢协作群')}
+            onPress={() => setRoomsOpen(true)}
             style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
           >
             <HiveIcon size={17} color={C.text} />
+            {desktopRooms.length > 0 ? (
+              <View style={styles.roomBadgeDot}>
+                <Text style={styles.roomBadgeText}>{Math.min(desktopRooms.length, 9)}</Text>
+              </View>
+            ) : null}
           </Pressable>
+
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t('刷新')}
-            disabled={loading || loadingMessages}
-            onPress={() => {
-              if (selectedSession && transport !== 'none') {
-                void loadMessagesFor(selectedSession, transport, false);
-              } else {
-                void bootstrap();
-              }
-            }}
+            accessibilityLabel={canStartNewChat ? t('新对话') : t('快捷指令')}
+            onPress={handleStartNewChat}
             style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
           >
-            <RefreshIcon size={16} color={C.text} />
+            <PlusIcon size={17} color={C.text} />
           </Pressable>
         </View>
       </View>
@@ -579,7 +680,6 @@ export function HiveScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
       >
-        {/* Main session body */}
         <View style={styles.flex}>
           {!connected ? (
             <View style={styles.emptyStage}>
@@ -588,15 +688,12 @@ export function HiveScreen() {
               </View>
               <Text style={styles.emptyHeading}>{t('连接电脑端 Agent 蜂巢')}</Text>
               <Text style={styles.emptyDesc}>
-                {t('连接 Hermes Bridge 或 Tailscale Companion 后，可直接在手机查看电脑上的 Codex 与本地会话、浏览改动文件的 Diff 并实时发送指令。')}
+                {t('连接电脑 Companion 后，可直接在手机操控 Codex、Claude、DSH 与反重力，浏览文件改动 Diff 并拉起多 Agent 分工蜂巢群。')}
               </Text>
               <View style={styles.emptyActions}>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => {
-                    setPanelTab('settings');
-                    setPanelOpen(true);
-                  }}
+                  onPress={() => setConnectionOpen(true)}
                   style={({ pressed }) => [styles.primaryPill, pressed && styles.pressed]}
                 >
                   <Text style={styles.primaryPillText}>{t('配置电脑连接')}</Text>
@@ -621,15 +718,26 @@ export function HiveScreen() {
                 <>
                   <Text style={styles.emptyHeading}>{t('选择一个电脑端会话')}</Text>
                   <Text style={styles.emptyDesc}>
-                    {t('打开左侧抽屉可切换电脑上的 Codex 或 Claude 会话，查看完整回答与代码改动。')}
+                    {t('打开左侧抽屉可切换电脑上的 Codex、Claude、DSH 或反重力会话，也可以右上角直接拉起多 Agent 蜂巢群。')}
                   </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setDrawerOpen(true)}
-                    style={({ pressed }) => [styles.primaryPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.primaryPillText}>{t('选择会话')}</Text>
-                  </Pressable>
+                  <View style={styles.emptyActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setDrawerOpen(true)}
+                      style={({ pressed }) => [styles.primaryPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{t('选择会话')}</Text>
+                    </Pressable>
+                    {canStartNewChat ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={handleStartNewChat}
+                        style={({ pressed }) => [styles.secondaryPill, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.secondaryPillText}>{t('新建对话')}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
                 </>
               )}
             </View>
@@ -641,6 +749,9 @@ export function HiveScreen() {
               keyboardShouldPersistTaps="handled"
               onScroll={handleScroll}
               scrollEventThrottle={16}
+              refreshControl={
+                <RefreshControl refreshing={refreshing} onRefresh={() => void handlePullRefresh()} tintColor={C.text2} />
+              }
             >
               {loadingMessages && !messages.length ? (
                 <View style={styles.loadingRow}>
@@ -651,7 +762,11 @@ export function HiveScreen() {
 
               {!loadingMessages && !messages.length ? (
                 <View style={styles.emptySessionBox}>
-                  <Text style={styles.emptyDesc}>{t('该会话暂时没有可显示的消息。')}</Text>
+                  <Text style={styles.emptyDesc}>
+                    {selectedSession.id === '__new__'
+                      ? t('在下方输入消息，即可在电脑上开启一段新的 {0} 对话。', { '0': activeAgent.displayName })
+                      : t('该会话暂时没有可显示的消息。')}
+                  </Text>
                 </View>
               ) : null}
 
@@ -680,7 +795,7 @@ export function HiveScreen() {
                       <MarkdownMessage text={displayText} users={bots} baseStyle={styles.assistantText} />
                     ) : null}
 
-                    {/* Action toolbar (Copy / Share / Tool steps) */}
+                    {/* DSH-style subtle action bar under assistant output */}
                     {displayText || msgTools.length ? (
                       <View style={styles.actionRow}>
                         <View style={styles.actionIcons}>
@@ -693,9 +808,9 @@ export function HiveScreen() {
                                 style={({ pressed }) => [styles.actionIconBtn, pressed && styles.pressed]}
                               >
                                 {copiedIndex === index ? (
-                                  <CheckIcon size={14} color={C.green} />
+                                  <CheckIcon size={15} color={C.green} />
                                 ) : (
-                                  <CopyIcon size={14} color={C.text2} />
+                                  <CopyIcon size={15} color={C.text2} />
                                 )}
                               </Pressable>
                               <Pressable
@@ -704,7 +819,7 @@ export function HiveScreen() {
                                 onPress={() => void Share.share({ message: displayText }).catch(() => undefined)}
                                 style={({ pressed }) => [styles.actionIconBtn, pressed && styles.pressed]}
                               >
-                                <ExportIcon size={14} color={C.text2} />
+                                <ExportIcon size={15} color={C.text2} />
                               </Pressable>
                             </>
                           ) : null}
@@ -741,7 +856,7 @@ export function HiveScreen() {
                       </View>
                     ) : null}
 
-                    {/* Inline File Changes Card (DSH Go style) */}
+                    {/* Inline File Changes Card (DSH Go Screenshot 2 style) */}
                     {msgChanges.length ? (
                       <FileChangesCard
                         changes={msgChanges}
@@ -752,7 +867,6 @@ export function HiveScreen() {
                 );
               })}
 
-              {/* Aggregate session-level FileChangesCard when not already shown inline */}
               {!hasInlineFileChanges && sessionFileChanges.length ? (
                 <FileChangesCard
                   changes={sessionFileChanges}
@@ -760,16 +874,17 @@ export function HiveScreen() {
                 />
               ) : null}
 
-              {isRunningTurn ? (
+              {(isRunningTurn || sending) ? (
                 <View style={styles.runningBanner}>
                   <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.runningText}>{t('电脑端 Agent 正在处理中…')}</Text>
+                  <Text style={styles.runningText}>
+                    {t('{0} 正在电脑端执行中…', { '0': activeAgent.displayName })}
+                  </Text>
                 </View>
               ) : null}
             </ScrollView>
           )}
 
-          {/* Floating scroll-to-bottom button */}
           {showScrollBottom && selectedSession ? (
             <Pressable
               accessibilityRole="button"
@@ -782,30 +897,23 @@ export function HiveScreen() {
           ) : null}
         </View>
 
-        {/* Feedback banners */}
         {error ? (
           <View style={styles.bannerError}>
-            <Text accessibilityRole="alert" style={styles.bannerErrorText}>
-              {error}
-            </Text>
+            <Text accessibilityRole="alert" style={styles.bannerErrorText}>{error}</Text>
           </View>
         ) : null}
         {notice ? (
           <View style={styles.bannerNotice}>
-            <Text accessibilityRole="status" style={styles.bannerNoticeText}>
-              {notice}
-            </Text>
+            <Text accessibilityRole="status" style={styles.bannerNoticeText}>{notice}</Text>
           </View>
         ) : null}
 
-        {/* Bottom composer or honest read-only bar */}
+        {/* Bottom Composer with DSH-style floating Model Picker pill */}
         {connected && selectedSession ? (
           isReadOnly ? (
             <View style={styles.readOnlyBar}>
               <Text style={styles.readOnlyText}>
-                {t('{0} 本地会话为只读浏览模式，可查看历史对话与文件改动。', {
-                  '0': activeAgent.displayName,
-                })}
+                {activeAgent.note || t('{0} 当前为只读浏览模式，可查看历史对话与文件改动。', { '0': activeAgent.displayName })}
               </Text>
               {sessionFileChanges.length ? (
                 <Pressable
@@ -821,40 +929,54 @@ export function HiveScreen() {
             </View>
           ) : (
             <View style={styles.composerWrap}>
-              {(quickOpen || sessionFileChanges.length > 0) ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.quickChips}
-                >
-                  {sessionFileChanges.length > 0 ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => openDiffViewer(sessionFileChanges, 0)}
-                      style={({ pressed }) => [styles.quickChipAccent, pressed && styles.pressed]}
-                    >
-                      <Text style={styles.quickChipAccentText}>
-                        {t('查看改动 ({0})', { '0': String(sessionFileChanges.length) })}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                  {quickOpen
-                    ? QUICK_PROMPTS.map(item => (
-                        <Pressable
-                          key={item.label}
-                          accessibilityRole="button"
-                          onPress={() => {
-                            setDraft(item.prompt);
-                            setQuickOpen(false);
-                          }}
-                          style={({ pressed }) => [styles.quickChip, pressed && styles.pressed]}
-                        >
-                          <Text style={styles.quickChipText}>{t(item.label)}</Text>
-                        </Pressable>
-                      ))
-                    : null}
-                </ScrollView>
-              ) : null}
+              {/* Floating Model Picker + Diff / Quick Prompt pills (like DSH Go Screenshot 2) */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.floatingChips}
+              >
+                {availableModels.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setModelPickerOpen(true)}
+                    style={({ pressed }) => [styles.modelPill, pressed && styles.pressed]}
+                  >
+                    <SparklesIcon size={13} color={C.text2} />
+                    <Text style={styles.modelPillText} numberOfLines={1}>
+                      {currentModel === 'default' ? t('默认模型') : currentModel}
+                    </Text>
+                    <Text style={styles.modelPillChevron}>›</Text>
+                  </Pressable>
+                ) : null}
+
+                {sessionFileChanges.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => openDiffViewer(sessionFileChanges, 0)}
+                    style={({ pressed }) => [styles.quickChipAccent, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.quickChipAccentText}>
+                      {t('查看改动 ({0})', { '0': String(sessionFileChanges.length) })}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {quickOpen
+                  ? QUICK_PROMPTS.map(item => (
+                      <Pressable
+                        key={item.label}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          setDraft(item.prompt);
+                          setQuickOpen(false);
+                        }}
+                        style={({ pressed }) => [styles.quickChip, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.quickChipText}>{t(item.label)}</Text>
+                      </Pressable>
+                    ))
+                  : null}
+              </ScrollView>
 
               <View style={styles.composerPill}>
                 <Pressable
@@ -875,6 +997,7 @@ export function HiveScreen() {
                   onChangeText={setDraft}
                   placeholder={t('给 {0} 发消息…', { '0': activeAgent.displayName })}
                   placeholderTextColor={C.text3}
+                  keyboardAppearance={scheme}
                   style={styles.composerInput}
                   multiline
                   maxLength={7800}
@@ -904,10 +1027,11 @@ export function HiveScreen() {
         ) : null}
       </KeyboardAvoidingView>
 
-      {/* Slide-over Agent & Session Drawer */}
+      {/* Left Session & Agent Drawer */}
       <HiveDrawer
         visible={drawerOpen}
         onClose={() => setDrawerOpen(false)}
+        onExitHive={() => navigation.goBack()}
         agents={agents}
         activeAgentId={activeAgentId}
         onSelectAgent={id => void handleSelectAgent(id)}
@@ -917,40 +1041,28 @@ export function HiveScreen() {
           setSelectedSession(session);
           setNotice('');
         }}
+        onNewChat={handleStartNewChat}
+        canNewChat={canStartNewChat}
         hasMore={activeAgentId === 'codex' && Boolean(codexCursor)}
         loadingMore={loadingMore}
         onLoadMore={() => void handleLoadMore()}
-        onRefresh={() => void bootstrap()}
         loading={loading}
         hostName={hostName}
         transportLabel={transportLabel}
         connected={connected}
-        onOpenHivePanel={() => {
-          setPanelTab('hive');
-          setPanelOpen(true);
-        }}
-        onOpenWorkgroups={() => navigation.navigate('Workgroups')}
-        onOpenSettings={() => {
-          setPanelTab('settings');
-          setPanelOpen(true);
-        }}
+        roomCount={desktopRooms.length}
+        onOpenHiveRooms={() => setRoomsOpen(true)}
+        onOpenConnection={() => setConnectionOpen(true)}
       />
 
-      {/* Hive Mode / Workgroups / Connection Settings Modal */}
-      <HivePanelModal
-        visible={panelOpen}
-        initialTab={panelTab}
-        onClose={() => setPanelOpen(false)}
+      {/* Dedicated Connection Settings Sheet */}
+      <HiveConnectionModal
+        visible={connectionOpen}
+        onClose={() => setConnectionOpen(false)}
         bridgeConnected={bridgeConnected}
         directStatus={directStatus}
         hostName={hostName}
         agents={agents}
-        selectedSession={selectedSession}
-        rooms={rooms}
-        busyRoomId={busyRoomId}
-        onDispatchTask={handleDispatchTrackedTask}
-        onRefreshRoom={handleRefreshRoom}
-        onOpenWorkgroups={() => navigation.navigate('Workgroups')}
         endpoint={endpoint}
         onChangeEndpoint={setEndpoint}
         token={token}
@@ -958,9 +1070,73 @@ export function HiveScreen() {
         connecting={connecting}
         onConnectDirect={handleConnectDirect}
         onDisconnectDirect={handleDisconnectDirect}
-        panelError={error}
-        panelNotice={notice}
+        error={error}
+        notice={notice}
       />
+
+      {/* Dedicated Computer-Agent Hive Rooms Sheet */}
+      <HiveRoomsModal
+        visible={roomsOpen}
+        onClose={() => setRoomsOpen(false)}
+        connected={connected}
+        agents={agents}
+        sessionsByAgent={sessionsByAgent}
+        onEnsureAgentSessions={ensureAgentSessionsForRoom}
+        rooms={desktopRooms}
+        onRefreshRooms={() => refreshDesktopRooms()}
+        onCreateRoom={handleCreateDesktopRoom}
+        onGetRoom={handleGetDesktopRoom}
+        onSayRoom={handleSayDesktopRoom}
+        onAddTask={handleAddDesktopRoomTask}
+        onDeleteRoom={handleDeleteDesktopRoom}
+        onOpenDiff={openDiffViewer}
+        bots={bots}
+      />
+
+      {/* Model Picker Bottom Sheet */}
+      <Modal
+        visible={modelPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModelPickerOpen(false)}
+      >
+        <Pressable style={styles.sheetScrim} onPress={() => setModelPickerOpen(false)}>
+          <Pressable style={styles.modelSheet} onPress={() => {}}>
+            <Text style={styles.modelSheetTitle}>
+              {t('选择 {0} 模型', { '0': activeAgent.displayName })}
+            </Text>
+            {activeAgent.agentId === 'codex' ? (
+              <Text style={styles.modelSheetHint}>
+                {t('Codex 桌面会话沿用桌面端与 Magpie 当前模型配置；切换后仅作参考标记。')}
+              </Text>
+            ) : (
+              <Text style={styles.modelSheetHint}>
+                {t('发送下一条消息时将使用所选模型，不会改动 Magpie 路由设置。')}
+              </Text>
+            )}
+            <View style={styles.modelList}>
+              {availableModels.map(m => {
+                const selected = m === currentModel;
+                return (
+                  <Pressable
+                    key={m}
+                    onPress={() => {
+                      setSelectedModels(prev => ({ ...prev, [activeAgentId]: m }));
+                      setModelPickerOpen(false);
+                    }}
+                    style={[styles.modelOption, selected && styles.modelOptionSelected]}
+                  >
+                    <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
+                      {m === 'default' ? t('默认模型') : m}
+                    </Text>
+                    {selected ? <CheckIcon size={16} color={C.green} /> : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* File Diff Viewer Sheet */}
       <DiffViewerModal
@@ -985,48 +1161,59 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 8,
-    gap: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: C.hairline,
+    gap: 10,
     backgroundColor: C.bg,
-  },
-  topLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
   },
   topRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   circleBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: C.hairline,
     alignItems: 'center',
     justifyContent: 'center',
+    ...T.shadow.card,
+  },
+  roomBadgeDot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: C.blue,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  roomBadgeText: {
+    color: '#ffffff',
+    fontSize: 9.5,
+    fontWeight: '700',
   },
   titleCapsule: {
     flex: 1,
     paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 20,
+    paddingVertical: 7,
+    borderRadius: 22,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: C.hairline,
     alignItems: 'center',
     justifyContent: 'center',
     ...T.shadow.card,
   },
   capsuleTitle: {
     color: C.text,
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '600',
   },
   capsuleSubRow: {
@@ -1042,7 +1229,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   capsuleSub: {
     color: C.text2,
-    fontSize: 10.5,
+    fontSize: 11,
   },
   emptyStage: {
     flex: 1,
@@ -1068,8 +1255,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   emptyDesc: {
     color: C.text2,
-    fontSize: 13,
-    lineHeight: 20,
+    fontSize: 13.5,
+    lineHeight: 21,
     textAlign: 'center',
   },
   emptyActions: {
@@ -1079,32 +1266,32 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     marginTop: 6,
   },
   primaryPill: {
-    paddingHorizontal: 18,
+    paddingHorizontal: 20,
     paddingVertical: 11,
     borderRadius: 22,
     backgroundColor: C.paper,
   },
   primaryPillText: {
     color: INK.onPaper,
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '600',
   },
   secondaryPill: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     paddingVertical: 11,
     borderRadius: 22,
     backgroundColor: C.field,
   },
   secondaryPillText: {
     color: C.text,
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '600',
   },
   chatContent: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     paddingTop: 14,
-    paddingBottom: 28,
-    gap: 14,
+    paddingBottom: 32,
+    gap: 18,
   },
   loadingRow: {
     flexDirection: 'row',
@@ -1115,10 +1302,10 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   loadingText: {
     color: C.text2,
-    fontSize: 12.5,
+    fontSize: 13,
   },
   emptySessionBox: {
-    paddingVertical: 36,
+    paddingVertical: 44,
     alignItems: 'center',
   },
   userRow: {
@@ -1127,26 +1314,24 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   userBubble: {
     maxWidth: '84%',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
+    paddingHorizontal: 15,
+    paddingVertical: 11,
+    borderRadius: 19,
     borderBottomRightRadius: 6,
     backgroundColor: C.bubble,
-    borderWidth: 1,
-    borderColor: C.hairline,
   },
   userText: {
     color: C.text,
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 15,
+    lineHeight: 22,
   },
   assistantBlock: {
-    gap: 6,
+    gap: 8,
   },
   assistantText: {
     color: C.text,
-    fontSize: 14,
-    lineHeight: 21,
+    fontSize: 15,
+    lineHeight: 23.5,
   },
   actionRow: {
     flexDirection: 'row',
@@ -1157,30 +1342,30 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   actionIcons: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   actionIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
   toolSummaryBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 99,
     backgroundColor: C.field,
   },
   toolSummaryText: {
     color: C.text2,
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '500',
   },
   toolsCard: {
     backgroundColor: C.field,
     borderRadius: 12,
-    padding: 10,
+    padding: 11,
     gap: 6,
   },
   toolItem: {
@@ -1197,29 +1382,29 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   toolName: {
     flex: 1,
     color: C.text2,
-    fontSize: 11.5,
-    lineHeight: 16,
+    fontSize: 12,
+    lineHeight: 17,
   },
   runningBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
     borderRadius: 12,
     backgroundColor: C.field,
   },
   runningText: {
     color: C.text2,
-    fontSize: 12,
+    fontSize: 12.5,
   },
   scrollBottomFab: {
     position: 'absolute',
-    right: 14,
+    right: 16,
     bottom: 14,
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.border,
@@ -1236,8 +1421,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   bannerErrorText: {
     color: C.red,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   bannerNotice: {
     paddingHorizontal: 14,
@@ -1248,8 +1433,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   bannerNoticeText: {
     color: C.green,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   readOnlyBar: {
     flexDirection: 'row',
@@ -1257,7 +1442,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     justifyContent: 'space-between',
     gap: 10,
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderTopWidth: 1,
     borderTopColor: C.hairline,
     backgroundColor: C.sheet2,
@@ -1269,31 +1454,52 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     lineHeight: 17,
   },
   diffChipBtn: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 99,
     backgroundColor: C.paper,
   },
   diffChipText: {
     color: INK.onPaper,
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   composerWrap: {
     paddingHorizontal: 12,
-    paddingTop: 8,
+    paddingTop: 6,
     paddingBottom: 10,
     gap: 8,
-    borderTopWidth: 1,
-    borderTopColor: C.hairline,
     backgroundColor: C.bg,
   },
-  quickChips: {
-    gap: 7,
-    paddingHorizontal: 2,
+  floatingChips: {
+    gap: 8,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+  },
+  modelPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    ...T.shadow.card,
+  },
+  modelPillText: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+    maxWidth: 140,
+  },
+  modelPillChevron: {
+    color: C.text2,
+    fontSize: 14,
   },
   quickChip: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 99,
     backgroundColor: C.field,
@@ -1306,7 +1512,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     fontWeight: '500',
   },
   quickChipAccent: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 99,
     backgroundColor: C.selected,
@@ -1324,16 +1530,16 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     gap: 8,
     paddingHorizontal: 8,
     paddingVertical: 6,
-    borderRadius: 26,
+    borderRadius: 28,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.border,
     ...T.shadow.card,
   },
   plusBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: C.field,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1344,22 +1550,69 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   composerInput: {
     flex: 1,
     color: C.text,
-    fontSize: 14,
-    lineHeight: 20,
-    maxHeight: 110,
-    paddingVertical: 6,
+    fontSize: 15,
+    lineHeight: 21,
+    maxHeight: 112,
+    paddingVertical: 7,
     paddingHorizontal: 4,
   },
   sendBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: C.paper,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sendBtnDisabled: {
     opacity: 0.35,
+  },
+  sheetScrim: {
+    flex: 1,
+    backgroundColor: C.scrim,
+    justifyContent: 'flex-end',
+  },
+  modelSheet: {
+    backgroundColor: C.sheet,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 32,
+    gap: 10,
+  },
+  modelSheetTitle: {
+    color: C.text,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  modelSheetHint: {
+    color: C.text2,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  modelList: {
+    gap: 6,
+    marginTop: 4,
+  },
+  modelOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderRadius: 13,
+    backgroundColor: C.field,
+  },
+  modelOptionSelected: {
+    backgroundColor: C.selected,
+    borderWidth: 1,
+    borderColor: C.selectedBorder,
+  },
+  modelOptionText: {
+    color: C.text,
+    fontSize: 14,
+    fontWeight: '500',
   },
   pressed: {
     opacity: 0.68,

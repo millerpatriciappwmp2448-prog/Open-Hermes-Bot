@@ -7,6 +7,8 @@ import type {
   CodexWatchSpec,
   CodexChat,
   CodexMessagesResponse,
+  DesktopHiveRoom,
+  DesktopHiveRoomSummary,
   HostAgentsResponse,
 } from './codexSupervisor';
 
@@ -478,6 +480,20 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/agent/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent }) }),
     codexAgentMessages: (agent: string, threadId: string): Promise<CodexMessagesResponse> =>
       request('/v1/codex/agent/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
+    codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string }): Promise<{ status: string; reply?: string; conversationId?: string }> =>
+      request('/v1/codex/agent/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+    codexHiveRooms: (): Promise<{ hostName: string; rooms: DesktopHiveRoomSummary[] }> =>
+      request('/v1/codex/hive/rooms'),
+    codexHiveRoomCreate: (input: { title: string; mode: 'collaborate' | 'each'; members: Array<{ agentId: string; sessionId?: string; sessionTitle?: string; label?: string; role?: string; model?: string }>; goal?: string }): Promise<{ room: DesktopHiveRoom }> =>
+      request('/v1/codex/hive/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+    codexHiveRoomGet: (roomId: string): Promise<{ room: DesktopHiveRoom }> =>
+      request('/v1/codex/hive/room/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) }),
+    codexHiveRoomSay: (roomId: string, text: string, toSeatIds?: string[]): Promise<{ room: DesktopHiveRoom }> =>
+      request('/v1/codex/hive/room/say', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId, text, ...(toSeatIds?.length ? { toSeatIds } : {}) }) }),
+    codexHiveRoomTask: (roomId: string, title: string, assigneeSeatId?: string, details?: string): Promise<{ room: DesktopHiveRoom }> =>
+      request('/v1/codex/hive/room/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId, title, ...(assigneeSeatId ? { assigneeSeatId } : {}), ...(details ? { details } : {}) }) }),
+    codexHiveRoomDelete: (roomId: string): Promise<{ deleted: boolean }> =>
+      request('/v1/codex/hive/room/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) }),
     codexSend: async (threadId: string, prompt: string): Promise<{ status: string }> =>
       request(`/v1/codex/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt }) }),
     startCodexWatch: (spec: CodexWatchSpec) => request<CodexSupervisorStatus>('/v1/codex/watch', {

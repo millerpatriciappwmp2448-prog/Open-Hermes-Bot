@@ -20,6 +20,8 @@ import type {
   CodexSidebar,
   CodexSupervisorStatus,
   CodexWatchSpec,
+  DesktopHiveRoom,
+  DesktopHiveRoomSummary,
   HostAgentsResponse,
 } from '../codexSupervisor';
 import type { Attachment, Bot, Message, MessageArtifact, MessageKind, Prefs, Thread } from '../data';
@@ -162,6 +164,13 @@ export type Store = {
   loadCodexAgents: () => Promise<HostAgentsResponse>;
   loadCodexAgentThreads: (agent: string) => Promise<{ agent: string; hostName: string; readOnly: boolean; threads: CodexChat[] }>;
   loadCodexAgentMessages: (agent: string, threadId: string) => Promise<CodexMessagesResponse>;
+  sendCodexAgentMessage: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string }) => Promise<{ status: string; reply?: string; conversationId?: string }>;
+  loadDesktopHiveRooms: () => Promise<{ hostName: string; rooms: DesktopHiveRoomSummary[] }>;
+  createDesktopHiveRoom: (input: { title: string; mode: 'collaborate' | 'each'; members: Array<{ agentId: string; sessionId?: string; sessionTitle?: string; label?: string; role?: string; model?: string }>; goal?: string }) => Promise<{ room: DesktopHiveRoom }>;
+  getDesktopHiveRoom: (roomId: string) => Promise<{ room: DesktopHiveRoom }>;
+  sayDesktopHiveRoom: (roomId: string, text: string, toSeatIds?: string[]) => Promise<{ room: DesktopHiveRoom }>;
+  addDesktopHiveRoomTask: (roomId: string, title: string, assigneeSeatId?: string, details?: string) => Promise<{ room: DesktopHiveRoom }>;
+  deleteDesktopHiveRoom: (roomId: string) => Promise<{ deleted: boolean }>;
   sendCodexMessage: (threadId: string, prompt: string) => Promise<{ status: string }>;
   startCodexWatch: (spec: CodexWatchSpec) => Promise<CodexSupervisorStatus>;
   pauseCodexWatch: () => Promise<CodexSupervisorStatus>;

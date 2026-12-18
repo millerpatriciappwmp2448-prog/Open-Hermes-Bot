@@ -1,7 +1,13 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { File, Paths } from 'expo-file-system';
-import type { CodexChat, CodexMessagesResponse, HostAgentsResponse } from './codexSupervisor';
+import type {
+  CodexChat,
+  CodexMessagesResponse,
+  DesktopHiveRoom,
+  DesktopHiveRoomSummary,
+  HostAgentsResponse,
+} from './codexSupervisor';
 
 const CONFIG_KEY = 'hermes.hive.companion';
 const ROOMS_FILE = 'hermes-hive-rooms-v1.json';
@@ -351,6 +357,78 @@ export async function readDirectAgentMessages(agent: string, threadId: string): 
   const config = await requireConfig();
   return request<CodexMessagesResponse>(config, '/agent/messages', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }),
+  });
+}
+
+export async function sendDirectAgentMessage(input: {
+  agent: string;
+  threadId?: string;
+  prompt: string;
+  model?: string;
+  cwd?: string;
+}): Promise<{ status: string; reply?: string; conversationId?: string }> {
+  const clean = input.prompt.trim();
+  if (!clean || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
+  const config = await requireConfig();
+  return request(config, '/agent/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      agent: input.agent,
+      prompt: clean,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(input.model && input.model !== 'default' ? { model: input.model } : {}),
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+    }),
+  }, 185000);
+}
+
+export async function listDirectDesktopHiveRooms(): Promise<{ hostName: string; rooms: DesktopHiveRoomSummary[] }> {
+  const config = await requireConfig();
+  return request(config, '/hive/rooms');
+}
+
+export async function createDirectDesktopHiveRoom(input: {
+  title: string;
+  mode: 'collaborate' | 'each';
+  members: Array<{ agentId: string; sessionId?: string; sessionTitle?: string; label?: string; role?: string; model?: string }>;
+  goal?: string;
+}): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/rooms', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+}
+
+export async function getDirectDesktopHiveRoom(roomId: string): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/get', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }),
+  });
+}
+
+export async function sayDirectDesktopHiveRoom(roomId: string, text: string, toSeatIds?: string[]): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/say', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roomId, text, ...(toSeatIds?.length ? { toSeatIds } : {}) }),
+  });
+}
+
+export async function addTaskDirectDesktopHiveRoom(roomId: string, title: string, assigneeSeatId?: string, details?: string): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/task', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roomId, title, ...(assigneeSeatId ? { assigneeSeatId } : {}), ...(details ? { details } : {}) }),
+  });
+}
+
+export async function deleteDirectDesktopHiveRoom(roomId: string): Promise<{ deleted: boolean }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }),
   });
 }
 
