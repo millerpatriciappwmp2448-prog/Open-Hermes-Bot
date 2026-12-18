@@ -35,7 +35,7 @@ export function VoiceScreen() {
       <ScrollView contentContainerStyle={styles.body}>
         <SectionLabel>{t('语音输入')}</SectionLabel>
         <Card>
-          <Row name={t('识别方式')} value={t('iPhone 语音识别')} line chevron={false} />
+          <Row name={t('识别方式')} value={t('iPhone 语音识别')} chevron={false} />
           <Row name={t('语言')} value={language === 'zh' ? '简体中文' : 'English'} line chevron={false} />
           <View style={styles.switchRow}>
             <View style={{ flex: 1, gap: 2 }}>
@@ -63,16 +63,16 @@ export function VoiceScreen() {
 }
 
 const useStyles = themedStyles(({ C, INK }) => ({
-  body: { paddingHorizontal: 12, paddingBottom: 24 },
+  body: { paddingHorizontal: 14, paddingTop: 6, paddingBottom: 28 },
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     borderTopWidth: 1,
     borderTopColor: C.hairline,
   },
-  switchTitle: { color: C.text, fontSize: 13.5, fontWeight: '500' },
+  switchTitle: { color: C.text, fontSize: 13, fontWeight: '500' },
   switchMeta: { color: INK.quiet, fontSize: 11, lineHeight: 15 },
 }));

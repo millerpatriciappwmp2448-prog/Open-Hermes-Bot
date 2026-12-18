@@ -12,10 +12,14 @@ const {
   discoverLocalAgents,
   hostName,
   listAgentSessions,
+  listClaudeSessions,
+  listDshSessions,
   readAgentMessages,
+  runSecondLook,
   sendAgentMessage,
 } = require('./localAgents.cjs');
 const { HiveRoomStore } = require('./hiveRooms.cjs');
+const { WorkspaceStore } = require('./workspaces.cjs');
 
 const MAX_BODY = 64 * 1024;
 const MAX_PROMPT = 8000;
@@ -27,8 +31,9 @@ const authorized = (actual, expected) => {
 };
 
 const LOCAL_AGENTS = new Set(['claude', 'dsh', 'antigravity']);
+const SENDABLE_AGENTS = new Set(['codex', 'claude', 'dsh', 'antigravity']);
 
-function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, hiveDirectory }) {
+function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, codexCli, hiveDirectory }) {
   if (!token) throw new Error('A companion authentication token is required.');
   const agentOpts = {
     ...(claudeDir !== undefined ? { claudeDir } : {}),
@@ -36,8 +41,31 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     ...(antigravityDir !== undefined ? { antigravityDir } : {}),
     ...(claudeCli !== undefined ? { claudeCli } : {}),
     ...(dshCli !== undefined ? { dshCli } : {}),
+    ...(codexCli !== undefined ? { codexCli } : {}),
   };
   const hiveRooms = new HiveRoomStore({ directory: hiveDirectory, desktop, agentOpts });
+  const workspaceStore = new WorkspaceStore({ directory: hiveDirectory });
+
+  async function collectDiscoveredCwds() {
+    const cwds = [];
+    for (const s of listClaudeSessions({ ...agentOpts, limit: 40 })) {
+      if (s.cwd) cwds.push(s.cwd);
+    }
+    for (const s of listDshSessions({ ...agentOpts, limit: 40 })) {
+      if (s.cwd) cwds.push(s.cwd);
+    }
+    if (desktop) {
+      try {
+        const sb = await desktop.sidebar();
+        for (const t of (sb?.threads || [])) {
+          if (t.cwd) cwds.push(t.cwd);
+        }
+      } catch {
+        // Desktop pipe may be momentarily busy; still return CLI/saved workspaces.
+      }
+    }
+    return cwds;
+  }
   return http.createServer(async (request, response) => {
     function json(status, value) {
       response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close' });
@@ -51,10 +79,17 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       if (route === 'GET /threads') { json(200, await desktop.sidebar()); return; }
       if (route === 'GET /agents') { json(200, discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts })); return; }
       if (route === 'GET /hive/rooms') { json(200, { hostName: hostName(), rooms: hiveRooms.list() }); return; }
+      if (route === 'GET /hive/workspaces') {
+        const cwds = await collectDiscoveredCwds();
+        json(200, { hostName: hostName(), homeDir: os.homedir(), workspaces: workspaceStore.list(cwds) });
+        return;
+      }
       if (![
         'POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send',
-        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/send',
-        'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task', 'POST /hive/room/delete',
+        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/send', 'POST /agent/second-look',
+        'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task',
+        'POST /hive/room/task-action', 'POST /hive/room/stop', 'POST /hive/room/seat', 'POST /hive/room/ask',
+        'POST /hive/room/delete', 'POST /hive/workspaces',
       ].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
       let raw = '';
       for await (const chunk of request) {
@@ -123,19 +158,38 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         const threadId = typeof body.threadId === 'string' ? body.threadId.trim() : '';
         const model = typeof body.model === 'string' ? body.model.trim() : '';
         const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
-        if (!LOCAL_AGENTS.has(body.agent) || !prompt || prompt.length > MAX_PROMPT ||
+        const permissionMode = typeof body.permissionMode === 'string' ? body.permissionMode.trim() : '';
+        if (!SENDABLE_AGENTS.has(body.agent) || !prompt || prompt.length > MAX_PROMPT ||
             (threadId && threadId !== '__new__' && !THREAD_ID.test(threadId)) ||
-            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd'].includes(key))) {
+            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
         }
         try {
-          const result = await sendAgentMessage(body.agent, { threadId, prompt, model, cwd }, agentOpts);
+          const result = await sendAgentMessage(body.agent, { threadId, prompt, model, cwd, permissionMode }, agentOpts);
           json(200, result);
         } catch (error) {
           if (error.ambiguous) { json(200, { status: 'ambiguous' }); return; }
           throw error;
         }
         return;
+      }
+      if (route === 'POST /hive/workspaces') {
+        const action = typeof body.action === 'string' ? body.action.trim() : '';
+        if (action === 'browse') {
+          json(200, { hostName: hostName(), ...workspaceStore.browse({ path: body.path }) });
+          return;
+        }
+        if (action === 'add') {
+          const cwds = await collectDiscoveredCwds();
+          json(200, { hostName: hostName(), ...workspaceStore.add({ path: body.path, name: body.name }, cwds) });
+          return;
+        }
+        if (action === 'remove') {
+          const cwds = await collectDiscoveredCwds();
+          json(200, { hostName: hostName(), ...workspaceStore.remove({ path: body.path }, cwds) });
+          return;
+        }
+        throw Object.assign(new Error('Choose browse, add, or remove for workspaces.'), { status: 400 });
       }
       if (route === 'POST /hive/rooms') {
         json(200, { room: hiveRooms.create(body) });
@@ -151,6 +205,27 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       }
       if (route === 'POST /hive/room/task') {
         json(200, { room: hiveRooms.addTask(body.roomId, body) });
+        return;
+      }
+      if (route === 'POST /agent/second-look') {
+        const result = await runSecondLook(body, agentOpts);
+        json(200, result);
+        return;
+      }
+      if (route === 'POST /hive/room/task-action') {
+        json(200, { room: hiveRooms.taskAction(body.roomId, body) });
+        return;
+      }
+      if (route === 'POST /hive/room/stop') {
+        json(200, { room: hiveRooms.stop(body.roomId) });
+        return;
+      }
+      if (route === 'POST /hive/room/seat') {
+        json(200, { room: hiveRooms.updateSeat(body.roomId, body) });
+        return;
+      }
+      if (route === 'POST /hive/room/ask') {
+        json(200, { room: hiveRooms.answerAsk(body.roomId, body) });
         return;
       }
       if (route === 'POST /hive/room/delete') {

@@ -17,12 +17,21 @@ from .hermes import HermesError
 
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {
-    ('GET', '/status'), ('GET', '/threads'), ('GET', '/agents'), ('GET', '/hive/rooms'),
+    ('GET', '/status'), ('GET', '/threads'), ('GET', '/agents'),
+    ('GET', '/hive/rooms'), ('GET', '/hive/workspaces'),
     ('POST', '/threads'), ('POST', '/watch'), ('POST', '/pause'), ('POST', '/read'),
     ('POST', '/messages'), ('POST', '/send'),
     ('POST', '/agent/threads'), ('POST', '/agent/messages'), ('POST', '/agent/send'),
+    ('POST', '/agent/second-look'),
+    ('POST', '/hive/workspaces'),
     ('POST', '/hive/rooms'), ('POST', '/hive/room/get'), ('POST', '/hive/room/say'),
-    ('POST', '/hive/room/task'), ('POST', '/hive/room/delete'),
+    ('POST', '/hive/room/task'), ('POST', '/hive/room/task-action'),
+    ('POST', '/hive/room/stop'), ('POST', '/hive/room/seat'),
+    ('POST', '/hive/room/ask'), ('POST', '/hive/room/delete'),
+}
+LONG_OPERATIONS = {
+    ('POST', '/agent/send'),
+    ('POST', '/agent/second-look'),
 }
 
 
@@ -78,16 +87,17 @@ class CodexCompanion:
                 pass
         if (not url and not unix_path) or not isinstance(token, str) or not token:
             raise HermesError(409, 'codex_not_configured', 'Configure the local Codex companion connection on the Hermes host.')
+        timeout = 190 if (method, path) in LONG_OPERATIONS else min(self.config.request_timeout, 25)
         if unix_path:
             if not isinstance(unix_path, str) or not unix_path.startswith('/') or '\x00' in unix_path:
                 raise HermesError(409, 'codex_not_configured', 'Configure an absolute private companion socket path.')
-            connection = UnixHTTPConnection(unix_path, timeout=min(self.config.request_timeout, 25))
+            connection = UnixHTTPConnection(unix_path, timeout=timeout)
             try:
                 connection.request(method, path, body=None if body is None else json.dumps(body).encode('utf-8'),
                     headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', 'Accept': 'application/json'})
                 response = connection.getresponse()
                 if response.status == 400:
-                    raise HermesError(400, 'bad_watch', 'Choose a Codex chat, a supervision goal and a Hermes agent.')
+                    raise HermesError(400, 'bad_watch', self._error_message(response.read(8192), 'Choose a Codex chat, a supervision goal and a Hermes agent.'))
                 if response.status < 200 or response.status >= 300:
                     raise HermesError(502, 'codex_unavailable', 'The Codex companion refused the request. Check its service and connection.')
                 raw = response.read(MAX_RESPONSE + 1)
@@ -108,15 +118,30 @@ class CodexCompanion:
                 return None
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         try:
-            with opener.open(request, timeout=min(self.config.request_timeout, 25)) as response:
+            with opener.open(request, timeout=timeout) as response:
                 raw = response.read(MAX_RESPONSE + 1)
         except urllib.error.HTTPError as exc:
             if exc.code == 400:
-                raise HermesError(400, 'bad_watch', 'Choose a Codex chat, a supervision goal and a Hermes agent.') from exc
+                detail = exc.read(8192) if hasattr(exc, 'read') else b''
+                raise HermesError(400, 'bad_watch', self._error_message(detail, 'Choose a Codex chat, a supervision goal and a Hermes agent.')) from exc
             raise HermesError(502, 'codex_unavailable', 'The Codex companion refused the request. Check its service and pairing token.') from exc
         except (OSError, urllib.error.URLError) as exc:
             raise HermesError(502, 'codex_unavailable', 'Cannot reach the companion on the Codex computer. Check its service and tunnel.') from exc
         return self._decode(raw)
+
+    @staticmethod
+    def _error_message(raw: bytes, fallback: str) -> str:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                err = data.get('error')
+                if isinstance(err, dict) and isinstance(err.get('message'), str) and err['message'].strip():
+                    return err['message'].strip()[:300]
+                if isinstance(err, str) and err.strip():
+                    return err.strip()[:300]
+        except (ValueError, UnicodeDecodeError):
+            pass
+        return fallback
 
     @staticmethod
     def _decode(raw: bytes) -> dict:

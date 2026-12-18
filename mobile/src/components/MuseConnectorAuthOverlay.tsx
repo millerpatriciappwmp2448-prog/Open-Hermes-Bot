@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Linking,
   Platform,
   Pressable,
@@ -108,6 +109,7 @@ export function MuseConnectorAuthOverlay({
 
   const hadExternalHostRef = useRef(!isMuseHost(url));
   const autoCheckRunningRef = useRef(false);
+  const openedExternalBrowserRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -176,6 +178,45 @@ export function MuseConnectorAuthOverlay({
       autoCheckRunningRef.current = false;
     }
   }, [accountId, connector.id, onConnected, sessionId]);
+
+  // Auto-sync connector status when returning from Safari / external browser app.
+  useEffect(() => {
+    const sub = AppState.addEventListener?.('change', state => {
+      if (state === 'active' && openedExternalBrowserRef.current) {
+        openedExternalBrowserRef.current = false;
+        void verifyConnectedLoop();
+      }
+    });
+    return () => sub?.remove?.();
+  }, [verifyConnectedLoop]);
+
+  const openSafariSso = useCallback(async () => {
+    const target = (currentUrl || url || '').trim();
+    if (!target) return;
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    setErrorMsg('');
+    if (Platform.OS === 'ios' && typeof museNative.presentSafariAuth === 'function') {
+      try {
+        await museNative.presentSafariAuth(target);
+        if (mountedRef.current) {
+          void verifyConnectedLoop();
+        }
+        return;
+      } catch {
+        // Fall through to system default browser if native SFSafariViewController is unavailable.
+      }
+    }
+    openedExternalBrowserRef.current = true;
+    await Linking.openURL(target).catch(() => undefined);
+  }, [currentUrl, url, verifyConnectedLoop]);
+
+  const openSystemBrowser = useCallback(async () => {
+    const target = (currentUrl || url || '').trim();
+    if (!target) return;
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    openedExternalBrowserRef.current = true;
+    await Linking.openURL(target).catch(() => undefined);
+  }, [currentUrl, url]);
 
   const handleNavigation = useCallback(
     (event: AccountWebNavEvent) => {
@@ -251,7 +292,7 @@ export function MuseConnectorAuthOverlay({
             testID="muse-connector-auth-safari"
             accessibilityRole="button"
             accessibilityLabel={t('在 Safari 打开')}
-            onPress={() => void Linking.openURL(currentUrl || url)}
+            onPress={() => void openSafariSso()}
             style={({ pressed }) => [styles.safariBtn, pressed && styles.pressed]}
           >
             <ExportIcon size={12} color={C.text} />
@@ -273,6 +314,34 @@ export function MuseConnectorAuthOverlay({
         </View>
       ) : null}
 
+      {/* Safari SSO Quick-Auth Bar: reuse iPhone Safari cookies, iCloud Keychain & Passkeys */}
+      <View style={styles.ssoBar}>
+        <View style={styles.ssoCopy}>
+          <Text style={styles.ssoTitle}>{t('免重复登录：复用手机 Safari 登录态')}</Text>
+          <Text style={styles.ssoSub}>
+            {t('使用系统 Safari 视图共享已有 Cookie 与面容通行密钥，授权后关闭即可自动同步。')}
+          </Text>
+        </View>
+        <View style={styles.ssoActions}>
+          <Pressable
+            testID="muse-connector-sso-safari"
+            accessibilityRole="button"
+            onPress={() => void openSafariSso()}
+            style={({ pressed }) => [styles.ssoPrimaryBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.ssoPrimaryText}>{t('Safari 授权')}</Text>
+          </Pressable>
+          <Pressable
+            testID="muse-connector-sso-external"
+            accessibilityRole="button"
+            onPress={() => void openSystemBrowser()}
+            style={({ pressed }) => [styles.ssoQuietBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.ssoQuietText}>{t('默认浏览器')}</Text>
+          </Pressable>
+        </View>
+      </View>
+
       {hintText || mode === 'web_setup' ? (
         <View style={styles.hintBanner}>
           <Text style={styles.hintText}>
@@ -285,7 +354,7 @@ export function MuseConnectorAuthOverlay({
         <View style={styles.errorBanner}>
           <Text numberOfLines={2} style={styles.errorText}>{errorMsg}</Text>
           <Pressable
-            onPress={() => void Linking.openURL(currentUrl || url)}
+            onPress={() => void openSafariSso()}
             style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
           >
             <Text style={styles.tinyBtnText}>{t('Safari 打开')}</Text>
@@ -478,6 +547,61 @@ const useStyles = themedStyles(({ C, INK }) => ({
   tinyBtnText: {
     color: C.text,
     fontSize: 11,
+    fontWeight: '600',
+  },
+  ssoBar: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: C.sheet2,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+    gap: 8,
+  },
+  ssoCopy: {
+    gap: 2,
+  },
+  ssoTitle: {
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  ssoSub: {
+    color: INK.quiet,
+    fontSize: 11,
+    lineHeight: 15.5,
+  },
+  ssoActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  ssoPrimaryBtn: {
+    flex: 1,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: C.paper,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  ssoPrimaryText: {
+    color: INK.onPaper,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  ssoQuietBtn: {
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  ssoQuietText: {
+    color: C.text,
+    fontSize: 12.5,
     fontWeight: '600',
   },
   webContainer: {

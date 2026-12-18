@@ -1,4 +1,4 @@
-import { ScrollView, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 import appConfig from '../../app.json';
 import { Page } from '../components/Page';
 import { Card, Hint, Row, SectionLabel } from '../components/UI';
@@ -11,6 +11,12 @@ export function UpdatesScreen() {
   return (
     <Page title={t('更新')}>
       <ScrollView contentContainerStyle={styles.body}>
+        <View style={styles.heroCard}>
+          <Text style={styles.heroTitle}>Hermes Bot</Text>
+          <View style={styles.versionPill}>
+            <Text style={styles.versionPillText}>v{appConfig.expo.version} · Build {appConfig.expo.ios.buildNumber}</Text>
+          </View>
+        </View>
         <SectionLabel>{t('当前应用')}</SectionLabel>
         <Card>
           <Row name={t('版本')} value={`${appConfig.expo.version} (${appConfig.expo.ios.buildNumber})`} chevron={false} />
@@ -23,7 +29,31 @@ export function UpdatesScreen() {
   );
 }
 
-const useStyles = themedStyles(({ C }) => ({
-  body: { paddingHorizontal: 12, paddingBottom: 24 },
+const useStyles = themedStyles(({ C, INK }) => ({
+  body: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 28 },
+  heroCard: {
+    borderRadius: 16,
+    paddingVertical: 18,
+    paddingHorizontal: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    gap: 8,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  heroTitle: { color: C.text, fontSize: 16, fontWeight: '700', letterSpacing: -0.2 },
+  versionPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  versionPillText: { color: INK.quiet, fontSize: 11, fontWeight: '600' },
   line: { height: 1, backgroundColor: C.hairline },
 }));

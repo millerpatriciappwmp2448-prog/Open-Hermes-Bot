@@ -122,7 +122,7 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
     }
 
     // Heading
-    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (headingMatch) {
       blocks.push({
         kind: 'heading',
@@ -194,7 +194,7 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
         nextTrim === '\\[' ||
         /^\$\$(.+)\$\$$/.test(nextTrim) ||
         /^\\\[(.+)\\\]$/.test(nextTrim) ||
-        /^#{1,3}\s+/.test(nextTrim) ||
+        /^#{1,6}\s+/.test(nextTrim) ||
         /^>\s?/.test(nextTrim) ||
         /^[-*•]\s+/.test(nextTrim) ||
         /^\d+[.)]\s+/.test(nextTrim) ||

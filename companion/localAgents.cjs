@@ -28,6 +28,67 @@ function defaultAntigravityDir() {
   return process.env.HERMES_ANTIGRAVITY_BRAIN_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
 }
 
+function defaultCodexSessionsDir() {
+  return process.env.HERMES_CODEX_SESSIONS_DIR || path.join(os.homedir(), '.codex', 'sessions');
+}
+
+function snapshotSessionFiles(rootDir, predicate) {
+  const map = new Map();
+  if (!rootDir || !fs.existsSync(rootDir)) return map;
+  for (const entry of walkFiles(rootDir, predicate, MAX_SCAN_FILES)) {
+    map.set(entry.file, entry.mtimeMs);
+  }
+  return map;
+}
+
+function detectCreatedSessionId(rootDir, predicate, beforeMap, extractId) {
+  if (!rootDir || !fs.existsSync(rootDir)) return '';
+  const after = walkFiles(rootDir, predicate, MAX_SCAN_FILES);
+  const created = [];
+  const updated = [];
+  for (const entry of after) {
+    const prev = beforeMap.get(entry.file);
+    if (prev === undefined) created.push(entry);
+    else if (entry.mtimeMs > prev) updated.push(entry);
+  }
+  const candidates = created.length ? created : updated;
+  for (const entry of candidates) {
+    const id = extractId(entry);
+    if (typeof id === 'string' && SESSION_ID.test(id)) return id;
+  }
+  return '';
+}
+
+function extractCodexSessionIdFromFile(entry) {
+  const base = path.basename(entry.file, '.jsonl');
+  const uuidMatch = base.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+  if (uuidMatch) return uuidMatch[1];
+  try {
+    const head = readBoundedText(entry.file, 8192);
+    for (const rawLine of head.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('{')) continue;
+      const obj = JSON.parse(line);
+      const id = obj?.payload?.id || obj?.id;
+      if (typeof id === 'string' && SESSION_ID.test(id)) return id;
+    }
+  } catch {
+    // Ignore parse failures.
+  }
+  return '';
+}
+
+function cleanUserNoise(text) {
+  return String(text || '')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
+    .replace(/<local-command-caveat>[\s\S]*?<\/local-command-caveat>/gi, '')
+    .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, '')
+    .replace(/<command-name>[\s\S]*?<\/command-name>/gi, '')
+    .replace(/^\s*\[hive-task:[a-zA-Z0-9_-]{1,160}\]\s*\n?/, '')
+    .replace(/\s*\[hermes-supervisor:[a-f0-9-]{36}\]\s*/g, ' ')
+    .trim();
+}
+
 function hostName() {
   return os.hostname() || 'local-host';
 }
@@ -69,16 +130,61 @@ function resolveCliBinary(name) {
   return null;
 }
 
-function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIMEOUT_MS } = {}) {
+function killProcessTree(child) {
+  if (!child) return;
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    }
+  } catch {}
+  try { child.kill('SIGTERM'); } catch {}
+}
+
+function resolveNpmPs1JsTarget(ps1Path) {
+  try {
+    const raw = fs.readFileSync(ps1Path, 'utf8');
+    const m = raw.match(/\$basedir\/(node_modules\/[^\s"']+\.(?:c?m?js))/i);
+    if (!m) return '';
+    const candidate = path.resolve(path.dirname(ps1Path), m[1]);
+    return fs.existsSync(candidate) ? candidate : '';
+  } catch {
+    return '';
+  }
+}
+
+function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIMEOUT_MS, signal, onProgress } = {}) {
   return new Promise((resolve, reject) => {
-    const isPs1 = process.platform === 'win32' && binPath.toLowerCase().endsWith('.ps1');
-    const isCmd = process.platform === 'win32' && binPath.toLowerCase().endsWith('.cmd');
-    const exe = isPs1 ? 'powershell.exe' : isCmd ? 'cmd.exe' : binPath;
-    const finalArgs = isPs1
-      ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binPath, ...args]
-      : isCmd
-        ? ['/d', '/s', '/c', binPath, ...args]
-        : args;
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('已中止当前任务'), { aborted: true }));
+      return;
+    }
+    const lower = binPath.toLowerCase();
+    const isJs = lower.endsWith('.js') || lower.endsWith('.cjs') || lower.endsWith('.mjs');
+    const isPs1 = process.platform === 'win32' && lower.endsWith('.ps1');
+    const isCmd = process.platform === 'win32' && lower.endsWith('.cmd');
+    const npmJsTarget = isPs1 ? resolveNpmPs1JsTarget(binPath) : '';
+    let exe;
+    let finalArgs;
+    if (isJs) {
+      exe = process.execPath;
+      finalArgs = [binPath, ...args];
+    } else if (npmJsTarget) {
+      exe = process.execPath;
+      finalArgs = [npmJsTarget, ...args];
+    } else if (isPs1) {
+      exe = 'powershell.exe';
+      finalArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binPath, ...args];
+    } else if (isCmd) {
+      exe = 'cmd.exe';
+      finalArgs = ['/d', '/s', '/c', binPath, ...args];
+    } else {
+      exe = binPath;
+      finalArgs = args;
+    }
 
     const validCwd = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
     const child = spawn(exe, finalArgs, {
@@ -92,29 +198,68 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
     let stdout = '';
     let stderr = '';
     let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort); } catch {}
+      }
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killProcessTree(child);
+      reject(Object.assign(new Error('已中止当前任务'), { aborted: true }));
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try { child.kill('SIGTERM'); } catch {}
+      cleanup();
+      killProcessTree(child);
       reject(Object.assign(new Error('Agent CLI timed out while processing the message.'), { ambiguous: true }));
     }, timeoutMs);
 
+    const emitProgress = (rawChunk, source) => {
+      if (typeof onProgress !== 'function') return;
+      const lines = rawChunk
+        .split(/\r?\n/)
+        .map(s => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim())
+        .filter(Boolean);
+      const lastLine = lines.at(-1) || '';
+      if (!lastLine) return;
+      try {
+        onProgress({
+          source,
+          lastLine: lastLine.slice(0, 140),
+          preview: stdout.trim().slice(-600),
+        });
+      } catch {}
+    };
+
     child.stdout.on('data', chunk => {
-      if (stdout.length < 256 * 1024) stdout += chunk.toString('utf8');
+      const str = chunk.toString('utf8');
+      if (stdout.length < 256 * 1024) stdout += str;
+      emitProgress(str, 'stdout');
     });
     child.stderr.on('data', chunk => {
-      if (stderr.length < 64 * 1024) stderr += chunk.toString('utf8');
+      const str = chunk.toString('utf8');
+      if (stderr.length < 64 * 1024) stderr += str;
+      emitProgress(str, 'stderr');
     });
     child.on('error', err => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(err);
     });
     child.on('close', code => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       if (code === 0) {
         resolve({ stdout: stdout.trim(), stderr: stderr.trim() });
       } else {
@@ -349,7 +494,7 @@ function readClaudeSession(sessionId, { claudeDir = defaultClaudeDir(), claudeCl
       if (typeof candidate === 'string' && candidate.trim()) title = candidate.trim();
     }
     if (obj.type === 'user' && obj.message) {
-      const content = extractTextFromClaudeContent(obj.message.content);
+      const content = cleanUserNoise(extractTextFromClaudeContent(obj.message.content));
       if (!content || content.startsWith('<command-')) continue;
       if (title === sessionId) title = content.replace(/\s+/g, ' ').slice(0, 120);
       messages.push({
@@ -381,9 +526,10 @@ function readClaudeSession(sessionId, { claudeDir = defaultClaudeDir(), claudeCl
       }
       const mergedTurn = mergeFileChanges(turnChanges, { maxFiles: 20 });
       if (text || mergedTurn.length) {
+        const hasToolFollowup = turnTools.length > 0 || mergedTurn.length > 0;
         const entryMsg = {
           role: 'assistant',
-          phase: 'final',
+          phase: hasToolFollowup && text.length < 360 ? 'progress' : 'final',
           content: text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}…` : text,
         };
         if (mergedTurn.length) entryMsg.fileChanges = mergedTurn;
@@ -407,26 +553,50 @@ function readClaudeSession(sessionId, { claudeDir = defaultClaudeDir(), claudeCl
   };
 }
 
-async function sendClaudeMessage({ threadId, prompt, model, cwd, claudeDir = defaultClaudeDir(), claudeCli } = {}) {
+async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode, signal, onProgress, claudeDir = defaultClaudeDir(), claudeCli } = {}) {
   const bin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
   if (!bin) throw Object.assign(new Error('Claude Code CLI is not installed on this computer.'), { status: 409 });
+  const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
   let resolvedCwd = cwd || '';
-  if (threadId && threadId !== '__new__') {
-    const entry = findClaudeSessionFile(threadId, claudeDir);
+  if (existingSessionId) {
+    const entry = findClaudeSessionFile(existingSessionId, claudeDir);
     if (entry) {
       const meta = summarizeClaudeFile(entry, true);
       if (meta?.cwd) resolvedCwd = meta.cwd;
     }
   }
+  const pred = name => name.endsWith('.jsonl') && !name.startsWith('.');
+  const beforeMap = existingSessionId ? null : snapshotSessionFiles(claudeDir, pred);
+
   const args = ['-p'];
-  if (threadId && threadId !== '__new__' && SESSION_ID.test(threadId)) {
-    args.push('--resume', threadId);
+  if (existingSessionId) {
+    args.push('--resume', existingSessionId);
   }
   if (model && model !== 'default' && MODEL_NAME.test(model)) {
     args.push('--model', model);
   }
-  const { stdout } = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd });
-  return { status: 'sent', reply: stdout.slice(0, 12000) };
+  if (permissionMode === 'autoEdit') {
+    args.push('--permission-mode', 'acceptEdits');
+  } else if (permissionMode === 'fullAuto') {
+    args.push('--permission-mode', 'bypassPermissions');
+  } else if (permissionMode === 'plan') {
+    args.push('--permission-mode', 'plan');
+  }
+  const { stdout } = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd, signal, onProgress });
+  let sessionId = existingSessionId;
+  if (!sessionId && beforeMap) {
+    sessionId = detectCreatedSessionId(
+      claudeDir,
+      pred,
+      beforeMap,
+      entry => summarizeClaudeFile(entry, true)?.id || path.basename(entry.file, '.jsonl'),
+    );
+  }
+  return {
+    status: 'sent',
+    reply: stdout.slice(0, 12000),
+    ...(sessionId ? { sessionId } : {}),
+  };
 }
 
 // 2. DeepSeek Harness (DSH) — ~/.dsh/sessions/.../session.v4.jsonl.zstd + dsh CLI
@@ -650,24 +820,105 @@ function readDshSession(sessionId, { dshDir = defaultDshDir(), dshCli, limit = 4
   };
 }
 
-async function sendDshMessage({ threadId, prompt, cwd, dshDir = defaultDshDir(), dshCli } = {}) {
+async function sendDshMessage({ threadId, prompt, cwd, permissionMode, signal, onProgress, dshDir = defaultDshDir(), dshCli } = {}) {
   const bin = dshCli === undefined ? resolveCliBinary('dsh') : dshCli;
   if (!bin) throw Object.assign(new Error('DSH CLI is not installed on this computer.'), { status: 409 });
+  const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
   let resolvedCwd = cwd || '';
-  if (threadId && threadId !== '__new__') {
-    const entry = findDshSessionFile(threadId, dshDir);
+  if (existingSessionId) {
+    const entry = findDshSessionFile(existingSessionId, dshDir);
     if (entry) {
       const meta = summarizeDshFile(entry, true);
       if (meta?.cwd) resolvedCwd = meta.cwd;
     }
   }
+  const pred = name => name.endsWith('.jsonl.zstd');
+  const beforeMap = existingSessionId ? null : snapshotSessionFiles(dshDir, pred);
+
   const args = ['--profile', 'headless'];
-  if (threadId && threadId !== '__new__' && SESSION_ID.test(threadId)) {
-    args.push('--session-id', threadId);
+  if (existingSessionId) {
+    args.push('--session-id', existingSessionId);
+  }
+  if (permissionMode === 'plan') {
+    args.push('--permission-mode', 'read-only', '--approval-policy', 'never');
+  } else if (permissionMode === 'autoEdit') {
+    args.push('--permission-mode', 'workspace-write', '--approval-policy', 'never');
+  } else if (permissionMode === 'ask') {
+    args.push('--permission-mode', 'workspace-write', '--approval-policy', 'ask');
+  } else if (permissionMode === 'fullAuto') {
+    args.push('--permission-mode', 'full-access', '--approval-policy', 'never');
   }
   args.push('-');
-  const { stdout } = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd });
-  return { status: 'sent', reply: stdout.slice(0, 12000) };
+  const { stdout } = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd, signal, onProgress });
+  let sessionId = existingSessionId;
+  if (!sessionId && beforeMap) {
+    sessionId = detectCreatedSessionId(
+      dshDir,
+      pred,
+      beforeMap,
+      entry => path.basename(path.dirname(entry.file)),
+    );
+  }
+  return {
+    status: 'sent',
+    reply: stdout.slice(0, 12000),
+    ...(sessionId ? { sessionId } : {}),
+  };
+}
+
+async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMode, signal, onProgress, codexCli, codexSessionsDir = defaultCodexSessionsDir() } = {}) {
+  const bin = codexCli === undefined ? resolveCliBinary('codex') : codexCli;
+  if (!bin) throw Object.assign(new Error('Codex CLI is not installed on this computer.'), { status: 409 });
+  const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
+  const resolvedCwd = cwd && fs.existsSync(cwd) ? cwd : '';
+  const pred = name => name.endsWith('.jsonl');
+  const beforeMap = existingSessionId ? null : snapshotSessionFiles(codexSessionsDir, pred);
+
+  let args;
+  if (existingSessionId) {
+    args = ['exec', 'resume', '--skip-git-repo-check'];
+    if (model && model !== 'default' && MODEL_NAME.test(model)) {
+      args.push('-m', model);
+    }
+    if (permissionMode === 'fullAuto') {
+      args.push('--dangerously-bypass-approvals-and-sandbox');
+    }
+    args.push(existingSessionId, '-');
+  } else {
+    args = ['exec', '--skip-git-repo-check'];
+    if (resolvedCwd) {
+      args.push('-C', resolvedCwd);
+    }
+    if (model && model !== 'default' && MODEL_NAME.test(model)) {
+      args.push('-m', model);
+    }
+    if (permissionMode === 'plan') {
+      args.push('-s', 'read-only');
+    } else if (permissionMode === 'autoEdit') {
+      args.push('-s', 'workspace-write');
+    } else if (permissionMode === 'fullAuto') {
+      args.push('--dangerously-bypass-approvals-and-sandbox');
+    } else if (permissionMode === 'ask') {
+      args.push('-s', 'workspace-write');
+    }
+    args.push('-');
+  }
+
+  const { stdout, stderr } = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd, signal, onProgress });
+  let sessionId = existingSessionId;
+  if (!sessionId) {
+    const idMatch = `${stderr}\n${stdout}`.match(/session id:\s*([a-zA-Z0-9_-]{8,160})/i);
+    if (idMatch && SESSION_ID.test(idMatch[1])) {
+      sessionId = idMatch[1];
+    } else if (beforeMap) {
+      sessionId = detectCreatedSessionId(codexSessionsDir, pred, beforeMap, extractCodexSessionIdFromFile);
+    }
+  }
+  return {
+    status: 'sent',
+    reply: stdout.slice(0, 12000),
+    ...(sessionId ? { sessionId } : {}),
+  };
 }
 
 /* ============================================================================
@@ -977,10 +1228,57 @@ function readAgentMessages(agentId, threadId, opts = {}) {
 }
 
 async function sendAgentMessage(agentId, input, opts = {}) {
+  if (agentId === 'codex') return sendCodexCliMessage({ ...input, ...opts });
   if (agentId === 'claude') return sendClaudeMessage({ ...input, ...opts });
   if (agentId === 'dsh') return sendDshMessage({ ...input, ...opts });
   if (agentId === 'antigravity') return sendAntigravityMessage(input);
   throw Object.assign(new Error('Choose a supported interactive local agent.'), { status: 400 });
+}
+
+async function runSecondLook({ selfAgent = 'codex', reviewers = [], contextSummary = '', focus = '', cwd = '' } = {}, opts = {}) {
+  const validReviewers = (Array.isArray(reviewers) ? reviewers : [])
+    .filter(id => typeof id === 'string' && ['codex', 'claude', 'dsh'].includes(id) && id !== selfAgent)
+    .slice(0, 3);
+  if (!validReviewers.length) {
+    throw Object.assign(new Error('Choose at least one other online agent to review.'), { status: 400 });
+  }
+  const cleanContext = String(contextSummary || '').trim().slice(0, 5000);
+  const cleanFocus = String(focus || '').trim().slice(0, 500);
+  const prompt = [
+    `[独立复核请求 · 来自 ${selfAgent} 对话]`,
+    cwd ? `工作目录：${cwd}` : '',
+    cleanFocus ? `用户指定重点检查：${cleanFocus}` : '',
+    cleanContext ? `最近上下文与产出：\n${cleanContext}` : '',
+    '',
+    '请以只读审查视角独立检查一遍：1) 最关键的问题或隐患；2) 遗漏的边界情况；3) 具体的修改建议（首行先给总体结论）。',
+  ].filter(Boolean).join('\n');
+
+  const results = await Promise.all(
+    validReviewers.map(async reviewerId => {
+      const displayName = reviewerId === 'codex' ? 'Codex' : reviewerId === 'claude' ? 'Claude' : 'DSH';
+      try {
+        const res = await sendAgentMessage(
+          reviewerId,
+          { threadId: '__new__', prompt, cwd, permissionMode: 'plan' },
+          opts,
+        );
+        return {
+          agentId: reviewerId,
+          displayName,
+          ok: true,
+          opinion: (res.reply || '（未返回审查意见）').slice(0, 6000),
+        };
+      } catch (err) {
+        return {
+          agentId: reviewerId,
+          displayName,
+          ok: false,
+          opinion: err instanceof Error ? err.message : '复核请求失败',
+        };
+      }
+    }),
+  );
+  return { hostName: hostName(), selfAgent, focus: cleanFocus, reviews: results };
 }
 
 module.exports = {
@@ -989,6 +1287,8 @@ module.exports = {
   listClaudeSessions,
   readClaudeSession,
   sendClaudeMessage,
+  sendCodexCliMessage,
+  runSecondLook,
   listDshSessions,
   readDshSession,
   sendDshMessage,

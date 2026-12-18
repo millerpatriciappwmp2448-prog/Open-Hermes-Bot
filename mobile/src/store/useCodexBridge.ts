@@ -24,13 +24,19 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     [bridgeCall],
   );
   const sendCodexAgentMessage = useCallback(
-    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string }) =>
+    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode }) =>
       bridgeCall(active => active.codexAgentSend(input)),
     [bridgeCall],
   );
   const loadDesktopHiveRooms = useCallback(() => bridgeCall(active => active.codexHiveRooms()), [bridgeCall]);
+  const loadDesktopHiveWorkspaces = useCallback(() => bridgeCall(active => active.codexHiveWorkspaces()), [bridgeCall]);
+  const desktopHiveWorkspacesAction = useCallback(
+    (input: { action: 'browse' | 'add' | 'remove'; path?: string; name?: string }) =>
+      bridgeCall(active => active.codexHiveWorkspacesAction(input)),
+    [bridgeCall],
+  );
   const createDesktopHiveRoom = useCallback(
-    (input: { title: string; mode: 'collaborate' | 'each'; members: Array<{ agentId: string; sessionId?: string; sessionTitle?: string; label?: string; role?: string; model?: string }>; goal?: string }) =>
+    (input: import('../codexSupervisor').CreateDesktopHiveRoomInput) =>
       bridgeCall(active => active.codexHiveRoomCreate(input)),
     [bridgeCall],
   );
@@ -42,6 +48,27 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
   const addDesktopHiveRoomTask = useCallback(
     (roomId: string, title: string, assigneeSeatId?: string, details?: string) =>
       bridgeCall(active => active.codexHiveRoomTask(roomId, title, assigneeSeatId, details)),
+    [bridgeCall],
+  );
+  const stopDesktopHiveRoom = useCallback((roomId: string) => bridgeCall(active => active.codexHiveRoomStop(roomId)), [bridgeCall]);
+  const updateDesktopHiveSeat = useCallback(
+    (input: { roomId: string; seatId: string; action: 'mode' | 'rebind' | 'swap' | 'remove'; permissionMode?: import('../codexSupervisor').HivePermissionMode; agentId?: string; label?: string }) =>
+      bridgeCall(active => active.codexHiveRoomSeat(input)),
+    [bridgeCall],
+  );
+  const taskActionDesktopHiveRoom = useCallback(
+    (input: { roomId: string; taskId: string; action: 'reassign' | 'note'; assigneeSeatId?: string; note?: string }) =>
+      bridgeCall(active => active.codexHiveRoomTaskAction(input)),
+    [bridgeCall],
+  );
+  const answerAskDesktopHiveRoom = useCallback(
+    (input: { roomId: string; askId?: string; decision: 'allow' | 'allow_room' | 'deny' | 'answer' | 'allow_all'; text?: string }) =>
+      bridgeCall(active => active.codexHiveRoomAsk(input)),
+    [bridgeCall],
+  );
+  const runDesktopSecondLook = useCallback(
+    (input: { selfAgent: string; reviewers: string[]; contextSummary: string; focus?: string; cwd?: string }) =>
+      bridgeCall(active => active.codexAgentSecondLook(input)),
     [bridgeCall],
   );
   const deleteDesktopHiveRoom = useCallback((roomId: string) => bridgeCall(active => active.codexHiveRoomDelete(roomId)), [bridgeCall]);
@@ -65,10 +92,17 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentMessages,
     sendCodexAgentMessage,
     loadDesktopHiveRooms,
+    loadDesktopHiveWorkspaces,
+    desktopHiveWorkspacesAction,
     createDesktopHiveRoom,
     getDesktopHiveRoom,
     sayDesktopHiveRoom,
     addDesktopHiveRoomTask,
+    stopDesktopHiveRoom,
+    updateDesktopHiveSeat,
+    taskActionDesktopHiveRoom,
+    answerAskDesktopHiveRoom,
+    runDesktopSecondLook,
     deleteDesktopHiveRoom,
     sendCodexMessage,
     startCodexWatch,
@@ -83,10 +117,17 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentMessages,
     sendCodexAgentMessage,
     loadDesktopHiveRooms,
+    loadDesktopHiveWorkspaces,
+    desktopHiveWorkspacesAction,
     createDesktopHiveRoom,
     getDesktopHiveRoom,
     sayDesktopHiveRoom,
     addDesktopHiveRoomTask,
+    stopDesktopHiveRoom,
+    updateDesktopHiveSeat,
+    taskActionDesktopHiveRoom,
+    answerAskDesktopHiveRoom,
+    runDesktopSecondLook,
     deleteDesktopHiveRoom,
     sendCodexMessage,
     startCodexWatch,

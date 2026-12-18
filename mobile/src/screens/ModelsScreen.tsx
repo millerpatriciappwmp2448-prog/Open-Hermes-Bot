@@ -20,9 +20,14 @@ export function ModelsScreen() {
   return (
     <Page title={t('模型')}>
       {connection.status !== 'connected' ? (
-        <View style={styles.body}>
-          <Hint>{t('连接服务器后，可为每个智能体选择模型。手机不需要填写模型 API Key。')}</Hint>
-          <PrimaryButton label={t('连接服务器')} onPress={() => navigation.navigate('Connection')} />
+        <View style={styles.emptyWrap}>
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyTitle}>{t('智能体的模型')}</Text>
+            <Hint>{t('连接服务器后，可为每个智能体选择模型。手机不需要填写模型 API Key。')}</Hint>
+            <View style={styles.emptyAction}>
+              <PrimaryButton label={t('连接服务器')} onPress={() => navigation.navigate('Connection')} />
+            </View>
+          </View>
         </View>
       ) : bot ? (
         <ServerModelPicker key={bot.id} botId={bot.id} onChangeBot={() => setSelected('')} />
@@ -47,14 +52,40 @@ export function ModelsScreen() {
   );
 }
 const useStyles = themedStyles(({ C }) => ({
-  body: { padding: 20, gap: 10 },
-  title: { color: C.text, fontSize: 20, fontWeight: '600', marginTop: 8 },
+  emptyWrap: { flex: 1, padding: 16, justifyContent: 'center' },
+  emptyCard: {
+    borderRadius: 18,
+    padding: 20,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 8,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  emptyTitle: { color: C.text, fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  emptyAction: { marginTop: 8 },
+  body: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32, gap: 10 },
+  title: { color: C.text, fontSize: 19, fontWeight: '700', letterSpacing: -0.3, marginTop: 4 },
   hint: { color: C.text2, fontSize: 13, lineHeight: 20 },
-  list: { backgroundColor: C.cardRaised, borderRadius: 18, marginVertical: 14, overflow: 'hidden' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
-  line: { borderTopWidth: 1, borderTopColor: C.line },
-  copy: { flex: 1, minWidth: 0, gap: 5 },
-  name: { color: C.text, fontSize: 16, fontWeight: '500' },
-  meta: { color: C.text2, fontSize: 12, lineHeight: 18 },
-  pressed: { opacity: 0.7 },
+  list: {
+    backgroundColor: C.cardRaised,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    marginVertical: 10,
+    overflow: 'hidden',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 15, paddingVertical: 13 },
+  line: { borderTopWidth: 1, borderTopColor: C.hairline },
+  copy: { flex: 1, minWidth: 0, gap: 3 },
+  name: { color: C.text, fontSize: 15, fontWeight: '600' },
+  meta: { color: C.text2, fontSize: 12.5, lineHeight: 18 },
+  pressed: { opacity: 0.72 },
 }), false);

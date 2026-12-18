@@ -1,7 +1,62 @@
 import ExpoModulesCore
 import Foundation
 import HermesCore
+import SafariServices
 import UIKit
+
+@MainActor
+private final class MuseSafariAuthPresenter: NSObject, SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+  static var active: MuseSafariAuthPresenter?
+  private var continuation: CheckedContinuation<[String: Any], Never>?
+
+  private func finish(_ dismissed: Bool) {
+    let cont = continuation
+    continuation = nil
+    if Self.active === self {
+      Self.active = nil
+    }
+    cont?.resume(returning: ["dismissed": dismissed])
+  }
+
+  func present(url: URL) async -> [String: Any] {
+    await withCheckedContinuation { cont in
+      self.continuation = cont
+      guard let root = Self.topViewController() else {
+        self.finish(false)
+        return
+      }
+      let config = SFSafariViewController.Configuration()
+      config.entersReaderIfAvailable = false
+      let safari = SFSafariViewController(url: url, configuration: config)
+      safari.dismissButtonStyle = .done
+      safari.delegate = self
+      safari.presentationController?.delegate = self
+      Self.active = self
+      root.present(safari, animated: true)
+    }
+  }
+
+  func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+    finish(true)
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    finish(true)
+  }
+
+  private static func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let window = scenes
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow }
+      ?? scenes.flatMap { $0.windows }.first
+    var top = window?.rootViewController
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+}
 
 public final class HermesMuseModule: Module {
   struct KnownMuseVm {
@@ -1115,6 +1170,18 @@ public final class HermesMuseModule: Module {
       } catch {
         return false
       }
+    }
+
+    AsyncFunction("presentSafariAuth") { (rawUrl: String) async throws -> [String: Any] in
+      let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let target = URL(string: clean),
+            let scheme = target.scheme?.lowercased(),
+            scheme == "https" || scheme == "http" else {
+        throw self.error("Invalid authorization URL for Safari.", 400)
+      }
+      return await MainActor.run {
+        MuseSafariAuthPresenter()
+      }.present(url: target)
     }
   }
 }

@@ -307,6 +307,15 @@ async function main() {
 
   const overlaySource = fs.readFileSync(path.resolve(__dirname, '../src/components/MuseConnectorAuthOverlay.tsx'), 'utf8');
   assert.equal(/<\s*Modal\b/.test(overlaySource), false, 'Must not nest <Modal> inside <Sheet>');
+  assert.ok(overlaySource.includes('museNative.presentSafariAuth'), 'Must support SFSafariViewController SSO via presentSafariAuth');
+  assert.ok(overlaySource.includes('muse-connector-sso-safari'), 'Must expose Safari SSO button');
+  assert.ok(overlaySource.includes('muse-connector-sso-external'), 'Must expose default browser SSO button');
+  assert.ok(overlaySource.includes('AppState.addEventListener'), 'Must auto-verify connector sync on foreground return');
+
+  const swiftModule = fs.readFileSync(path.resolve(__dirname, '../modules/hermes-muse/Sources/HermesMuseModule.swift'), 'utf8');
+  assert.ok(swiftModule.includes('import SafariServices'), 'HermesMuseModule must import SafariServices');
+  assert.ok(swiftModule.includes('AsyncFunction("presentSafariAuth")'), 'HermesMuseModule must expose presentSafariAuth');
+  assert.ok(swiftModule.includes('SFSafariViewController'), 'HermesMuseModule must present SFSafariViewController');
 
   harness.setStore({ listNativeBotTargets: async () => [] });
   museNative.gatewayServiceRequest = async (_acc, _svc, reqPath) => {

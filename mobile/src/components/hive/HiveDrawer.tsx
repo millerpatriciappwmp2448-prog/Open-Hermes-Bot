@@ -1,17 +1,19 @@
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { chatProject, type CodexChat, type HostAgentInfo } from '../../codexSupervisor';
+import { chatProject, type CodexChat, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import {
   BackIcon,
   CloseIcon,
+  FolderIcon,
   HiveIcon,
   MonitorIcon,
   PlusIcon,
   SearchIcon,
 } from '../Icons';
+import { AgentBrandBadge } from './HiveVisuals';
 
 function formatSessionTime(updatedAt?: number): string {
   if (!updatedAt || !Number.isFinite(updatedAt)) return '';
@@ -46,6 +48,9 @@ export function HiveDrawer({
   onSelectSession,
   onNewChat,
   canNewChat,
+  workspaces,
+  selectedWorkspacePath,
+  onOpenWorkspacePicker,
   hasMore,
   loadingMore,
   onLoadMore,
@@ -68,6 +73,9 @@ export function HiveDrawer({
   onSelectSession: (session: CodexChat) => void;
   onNewChat: () => void;
   canNewChat: boolean;
+  workspaces: HiveWorkspace[];
+  selectedWorkspacePath: string;
+  onOpenWorkspacePicker: () => void;
   hasMore: boolean;
   loadingMore: boolean;
   onLoadMore: () => void;
@@ -84,10 +92,25 @@ export function HiveDrawer({
 
   const activeAgent = agents.find(item => item.agentId === activeAgentId) || agents[0];
 
+  const activeWorkspaceName = useMemo(() => {
+    if (!selectedWorkspacePath) return t('全部对话');
+    const found = workspaces.find(w => w.path === selectedWorkspacePath);
+    if (found) return found.name;
+    const parts = selectedWorkspacePath.split(/[\\/]+/).filter(Boolean);
+    return parts[parts.length - 1] || selectedWorkspacePath;
+  }, [selectedWorkspacePath, workspaces]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return sessions;
+    const ws = selectedWorkspacePath.trim().toLowerCase();
     return sessions.filter(item => {
+      if (ws) {
+        const cwd = (item.cwd || '').trim().toLowerCase();
+        if (!cwd || (cwd !== ws && !cwd.startsWith(`${ws}\\`) && !cwd.startsWith(`${ws}/`))) {
+          return false;
+        }
+      }
+      if (!q) return true;
       const proj = chatProject(item).toLowerCase();
       return (
         (item.title || '').toLowerCase().includes(q) ||
@@ -95,7 +118,7 @@ export function HiveDrawer({
         (item.cwd || '').toLowerCase().includes(q)
       );
     });
-  }, [sessions, query]);
+  }, [sessions, query, selectedWorkspacePath]);
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -175,12 +198,7 @@ export function HiveDrawer({
                     pressed && styles.pressed,
                   ]}
                 >
-                  <View
-                    style={[
-                      styles.agentDot,
-                      { backgroundColor: agent.online ? C.green : C.text3 },
-                    ]}
-                  />
+                  <AgentBrandBadge agentId={agent.agentId} size={18} />
                   <Text style={[styles.agentPillText, selected && styles.agentPillTextActive]}>
                     {agent.displayName}
                   </Text>
@@ -212,6 +230,25 @@ export function HiveDrawer({
                   : t('拉起多 Agent 分工协作或各答各的')}
               </Text>
             </View>
+          </Pressable>
+
+          {/* Workspace filter row ("全部对话 ⌄" — matches DSH Go Sidebar & Screenshot 3) */}
+          <Pressable
+            testID="hive-drawer-workspace-filter"
+            accessibilityRole="button"
+            onPress={() => {
+              onClose();
+              onOpenWorkspacePicker();
+            }}
+            style={({ pressed }) => [styles.workspaceRow, pressed && styles.pressed]}
+          >
+            <FolderIcon size={15} color={C.text2} />
+            <Text style={styles.workspaceRowText} numberOfLines={1}>
+              {activeWorkspaceName}
+            </Text>
+            <Text style={styles.workspaceChevron}>⌄</Text>
+            <View style={styles.workspaceSpacer} />
+            <Text style={styles.workspaceCount}>{filtered.length}</Text>
           </Pressable>
 
           {/* Session list */}
@@ -505,6 +542,33 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   hiveRoomSub: {
     color: C.text2,
     fontSize: 11,
+  },
+  workspaceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    marginBottom: 2,
+  },
+  workspaceRowText: {
+    color: C.text,
+    fontSize: 14,
+    fontWeight: '600',
+    maxWidth: 185,
+  },
+  workspaceChevron: {
+    color: C.text2,
+    fontSize: 14,
+    marginTop: -2,
+  },
+  workspaceSpacer: {
+    flex: 1,
+  },
+  workspaceCount: {
+    color: C.text2,
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
   },
   sectionHeader: {
     paddingHorizontal: 16,

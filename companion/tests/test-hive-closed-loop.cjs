@@ -1,0 +1,295 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { WorkspaceStore } = require('../workspaces.cjs');
+const { HiveRoomStore, parseDelegations, detectPendingAsk } = require('../hiveRooms.cjs');
+
+test('WorkspaceStore browses real directories, validates on add, and persists add/remove', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ws-test-'));
+  const projectA = path.join(tmpDir, 'ProjectA');
+  fs.mkdirSync(projectA, { recursive: true });
+
+  try {
+    const store = new WorkspaceStore({ directory: tmpDir });
+
+    // Browse tmpDir should list ProjectA
+    const browsed = store.browse({ path: tmpDir });
+    assert.equal(browsed.currentPath, path.resolve(tmpDir));
+    assert.ok(browsed.entries.some(e => e.name === 'ProjectA' && e.path === projectA));
+
+    // Adding a non-existent folder must throw HTTP 400
+    assert.throws(
+      () => store.add({ path: path.join(tmpDir, 'DoesNotExist') }),
+      err => err && err.status === 400,
+    );
+
+    // Adding a real folder persists and appears in list()
+    const added = store.add({ path: projectA, name: 'My Project A' }, [projectA]);
+    assert.equal(added.workspace.name, 'My Project A');
+    assert.ok(added.workspaces.some(w => w.path === projectA && w.custom === true && w.count === 1));
+
+    // Reload from disk keeps custom workspace
+    const reloaded = new WorkspaceStore({ directory: tmpDir });
+    assert.ok(reloaded.list([]).some(w => w.path === projectA && w.name === 'My Project A'));
+
+    // Removing deletes it cleanly
+    const removed = reloaded.remove({ path: projectA }, []);
+    assert.equal(removed.removed, true);
+    assert.equal(reloaded.list([]).some(w => w.path === projectA), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseDelegations extracts @member and bracket subtasks for automatic dispatch', () => {
+  const room = {
+    members: [
+      { seatId: 's1', agentId: 'codex', label: 'Codex' },
+      { seatId: 's2', agentId: 'dsh', label: 'DSH' },
+      { seatId: 's3', agentId: 'claude', label: 'Claude' },
+    ],
+  };
+  const leaderReply = [
+    '我已经梳理完主干方案，接下来按下面分工并行推进：',
+    '- @DSH: 检查移动端单元测试覆盖并补充边界用例',
+    '【派发给 Claude】审查 companion/server.cjs 的输入校验与异常处理',
+    '@Codex: 这条是自己，应该忽略',
+  ].join('\n');
+
+  const parsed = parseDelegations(leaderReply, room, 's1');
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].member.seatId, 's2');
+  assert.match(parsed[0].title, /单元测试/);
+  assert.equal(parsed[1].member.seatId, 's3');
+  assert.match(parsed[1].title, /server\.cjs/);
+});
+
+test('detectPendingAsk identifies explicit questions and CLI permission denials', () => {
+  const q = detectPendingAsk('分析完毕。\n【等你决定】是否要覆盖旧配置文件？', false, 'ask');
+  assert.equal(q.kind, 'question');
+  assert.match(q.detail, /覆盖旧配置文件/);
+
+  const p = detectPendingAsk('Error: command requires approval in interactive mode', true, 'ask');
+  assert.equal(p.kind, 'permission');
+});
+
+test('HiveRoomStore supports stop, dynamic seat mode/rebind/swap/remove, and ask handling', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-room-test-'));
+  try {
+    const store = new HiveRoomStore({ directory: tmpDir });
+    const room = store.create({
+      title: '闭环测试群',
+      mode: 'collaborate',
+      members: [
+        { agentId: 'codex', label: 'Codex', permissionMode: 'autoEdit' },
+        { agentId: 'dsh', label: 'DSH', permissionMode: 'ask' },
+      ],
+    });
+    assert.equal(room.members.length, 2);
+    const [seatA, seatB] = room.members;
+
+    // Dynamic permission update
+    const moded = store.updateSeat(room.id, { seatId: seatB.seatId, action: 'mode', permissionMode: 'plan' });
+    assert.equal(moded.members[1].permissionMode, 'plan');
+
+    // Rebind session clears old sessionId
+    const rebound = store.updateSeat(room.id, { seatId: seatA.seatId, action: 'rebind' });
+    assert.equal(rebound.members[0].sessionId, '');
+
+    // Swap agent preserves seatId
+    const swapped = store.updateSeat(room.id, { seatId: seatB.seatId, action: 'swap', agentId: 'claude', label: 'Claude' });
+    assert.equal(swapped.members[1].seatId, seatB.seatId);
+    assert.equal(swapped.members[1].agentId, 'claude');
+
+    // Stop marks room paused
+    const stopped = store.stop(room.id);
+    assert.equal(stopped.paused, true);
+
+    // Removing seat keeps >= 1 member and rejects removing the last one
+    const removed = store.updateSeat(room.id, { seatId: seatB.seatId, action: 'remove' });
+    assert.equal(removed.members.length, 1);
+    assert.throws(
+      () => store.updateSeat(room.id, { seatId: seatA.seatId, action: 'remove' }),
+      err => err && err.status === 400,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function makeFakeCli(tmpDir, name, jsBody) {
+  const jsPath = path.join(tmpDir, `${name}.cjs`);
+  fs.writeFileSync(jsPath, jsBody, 'utf8');
+  return jsPath;
+}
+
+async function waitUntil(pred, timeoutMs = 6000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (pred()) return true;
+    await new Promise(r => setTimeout(r, 40));
+  }
+  return false;
+}
+
+test('Claude room member persists created sessionId, extracts Diff, queues follow-ups without abort, and triggers 1-task final review', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-hive-persist-'));
+  const claudeDir = path.join(tmpDir, 'claude-projects', 'projA');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  const callLog = path.join(tmpDir, 'calls.log');
+
+  const fakeClaude = makeFakeCli(
+    tmpDir,
+    'fake-claude',
+    `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const stdin = fs.readFileSync(0, 'utf8');
+fs.appendFileSync(${JSON.stringify(callLog)}, JSON.stringify({ args, stdin }) + '\\n');
+const resumeIdx = args.indexOf('--resume');
+const sid = resumeIdx >= 0 ? args[resumeIdx + 1] : 'claude-sess-persisted-1';
+const jsonl = path.join(${JSON.stringify(claudeDir)}, sid + '.jsonl');
+const lines = [
+  JSON.stringify({ type: 'user', sessionId: sid, cwd: ${JSON.stringify(tmpDir)}, message: { content: 'task' } }),
+  JSON.stringify({
+    type: 'assistant',
+    sessionId: sid,
+    message: {
+      content: [
+        { type: 'tool_use', name: 'Edit', input: { file_path: 'src/demo.ts', old_string: 'a', new_string: 'b' } },
+        { type: 'text', text: 'Done edit.' }
+      ]
+    }
+  }),
+];
+fs.writeFileSync(jsonl, lines.join('\\n') + '\\n', 'utf8');
+setTimeout(() => {
+  if (stdin.includes('全部完成复核')) {
+    console.log('全部完成 · 复核总结：无冲突，已通过。');
+  } else if (stdin.includes('再补第二件')) {
+    console.log('第二件也完成。');
+  } else if (stdin.includes('先做第一件')) {
+    console.log('第一件完成。');
+  } else {
+    console.log('已处理。');
+  }
+  process.exit(0);
+}, 140);
+`,
+  );
+
+  try {
+    const store = new HiveRoomStore({
+      directory: tmpDir,
+      agentOpts: { claudeDir, claudeCli: fakeClaude },
+    });
+    const room = store.create({
+      title: '持久化与排队测试',
+      mode: 'collaborate',
+      members: [
+        { agentId: 'claude', label: 'ClaudeA', permissionMode: 'autoEdit' },
+        { agentId: 'claude', label: 'ClaudeB', permissionMode: 'autoEdit' },
+      ],
+    });
+    const [seatA, seatB] = room.members;
+
+    // Dispatch 1 task to seatB, then immediately send a follow-up to seatB while busy (must queue, not abort!)
+    store.addTask(room.id, { title: '先做第一件', assigneeSeatId: seatB.seatId });
+    store.say(room.id, { text: '再补第二件', toSeatIds: [seatB.seatId] });
+
+    const finished = await waitUntil(() => {
+      const r = store.get(room.id);
+      const hasFirst = r.messages.some(m => m.text.includes('第一件完成'));
+      const hasSecond = r.messages.some(m => m.text.includes('第二件也完成'));
+      const hasReview = r.messages.some(m => m.senderName.includes('复核总结'));
+      return hasFirst && hasSecond && hasReview;
+    }, 8000);
+    assert.equal(finished, true, 'expected queued messages and 1-task auto final review to complete');
+
+    const finalRoom = store.get(room.id);
+    const updatedB = finalRoom.members.find(m => m.seatId === seatB.seatId);
+    assert.equal(updatedB.sessionId, 'claude-sess-persisted-1', 'sessionId must be persisted onto seat');
+    assert.equal(finalRoom.tasks[0].status, 'done');
+    assert.deepEqual(finalRoom.tasks[0].madeFiles, ['src/demo.ts'], 'madeFiles must be extracted from persisted session');
+
+    // Verify second call to seatB used --resume with the persisted sessionId
+    const calls = fs.readFileSync(callLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const resumedCall = calls.find(c => c.stdin.includes('再补第二件'));
+    assert.ok(resumedCall, 'expected follow-up call to run');
+    assert.ok(resumedCall.args.includes('--resume'), 'follow-up must pass --resume');
+    assert.ok(resumedCall.args.includes('claude-sess-persisted-1'), 'follow-up must reuse persisted sessionId');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Codex desktop polling timeout does NOT falsely mark task/member done or trigger final review', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-codex-timeout-'));
+  const fakeDesktop = {
+    async send() { return { ok: true }; },
+    async read() { return { thread: { id: 'thread-desktop-1', title: 'Test', status: { type: 'active' } }, turns: [] }; },
+  };
+  try {
+    const store = new HiveRoomStore({
+      directory: tmpDir,
+      desktop: fakeDesktop,
+      agentOpts: { codexDesktopPollTimeoutMs: 120, codexDesktopPollIntervalMs: 30 },
+    });
+    const room = store.create({
+      title: 'Codex超时测试',
+      mode: 'collaborate',
+      members: [
+        { agentId: 'codex', label: 'Codex', sessionId: 'thread-desktop-1' },
+        { agentId: 'claude', label: 'Claude' },
+      ],
+    });
+    store.addTask(room.id, { title: '耗时编译任务', assigneeSeatId: room.members[0].seatId });
+
+    const donePolling = await waitUntil(() => {
+      const r = store.get(room.id);
+      return r.messages.some(m => m.text.includes('仍在后台执行中'));
+    }, 3000);
+    assert.equal(donePolling, true);
+
+    const after = store.get(room.id);
+    assert.notEqual(after.members[0].status, 'done', 'timed out member must not be marked done');
+    assert.equal(after.tasks[0].status, 'doing', 'timed out task must stay doing');
+    assert.equal(after.finalReviewedCount, 0, 'final review must not fire on timed out task');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Each mode persists activeEachRound and creates real per-member tasks on the room board', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-each-persist-'));
+  const slowCli = makeFakeCli(tmpDir, 'slow', 'setTimeout(() => { console.log("ok"); process.exit(0); }, 2000);');
+  try {
+    const store = new HiveRoomStore({
+      directory: tmpDir,
+      agentOpts: { claudeCli: slowCli },
+    });
+    const room = store.create({
+      title: '各想各的持久化测试',
+      mode: 'each',
+      members: [
+        { agentId: 'claude', label: 'Claude1' },
+        { agentId: 'claude', label: 'Claude2' },
+      ],
+      goal: '对比两种架构方案的优缺点',
+    });
+
+    const reloaded = new HiveRoomStore({ directory: tmpDir });
+    const persisted = reloaded.get(room.id);
+    assert.ok(persisted.activeEachRound, 'activeEachRound must be persisted to disk');
+    assert.equal(persisted.activeEachRound.pendingSeatIds.length, 2);
+    assert.equal(persisted.tasks.length, 2, 'each mode should create per-member tasks on board');
+    store.stop(room.id);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

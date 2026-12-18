@@ -53,7 +53,12 @@ export function SessionTranscriptScreen({ route }: NativeStackScreenProps<RootSt
   }, [botId, sessionId, connection.url, connection.status, loadTranscript]);
 
   return <Page title={t('会话记录')}>
-    <View style={styles.heading}><Text style={styles.title} numberOfLines={2}>{title}</Text><Text style={styles.meta}>{t('只读记录')}</Text></View>
+    <View style={styles.heading}>
+      <Text style={styles.title} numberOfLines={2}>{title}</Text>
+      <View style={styles.readonlyPill}>
+        <Text style={styles.readonlyText}>{t('只读记录')}</Text>
+      </View>
+    </View>
     <FlatList testID="session-transcript" data={messages} keyExtractor={(row, index) => row.id || `${sessionId}:${index}`} contentContainerStyle={styles.body}
       renderItem={({ item }) => {
         const mine = item.role === 'user';
@@ -74,19 +79,49 @@ export function SessionTranscriptScreen({ route }: NativeStackScreenProps<RootSt
   </Page>;
 }
 
-const useStyles = themedStyles(({ C }) => ({
-  heading: { padding: 16, gap: 5 },
-  title: { fontSize: 15, lineHeight: 21, color: C.text, fontWeight: '500' },
-  body: { paddingHorizontal: 16, paddingBottom: 32, gap: 14 },
-  meta: { color: C.text2, fontSize: 11, lineHeight: 17 },
-  message: { maxWidth: '94%', alignSelf: 'flex-start', gap: 4 },
+const useStyles = themedStyles(({ C, INK }) => ({
+  heading: {
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    gap: 6,
+    backgroundColor: C.cardRaised,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+  },
+  title: { fontSize: 15.5, lineHeight: 21, color: C.text, fontWeight: '600' },
+  readonlyPill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 99,
+    backgroundColor: C.field,
+  },
+  readonlyText: { color: C.text2, fontSize: 11, fontWeight: '600' },
+  body: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32, gap: 14 },
+  meta: { color: C.text2, fontSize: 11.5, lineHeight: 17, fontWeight: '500' },
+  message: { maxWidth: '92%', alignSelf: 'flex-start', gap: 4 },
   mine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
-  bubble: { borderRadius: 14, backgroundColor: C.bubble, padding: 12 },
-  userBubble: { backgroundColor: C.paper },
+  bubble: {
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  userBubble: { backgroundColor: C.paper, borderColor: C.paper },
   text: { color: C.text, fontSize: 14, lineHeight: 21 },
-  userText: { color: C.bg },
-  footer: { alignItems: 'center', gap: 8, paddingVertical: 12 },
-  more: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
-  link: { color: C.green, fontSize: 13 },
+  userText: { color: INK.onPaper },
+  footer: { alignItems: 'center', gap: 10, paddingVertical: 14 },
+  more: {
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  link: { color: C.green, fontSize: 13, fontWeight: '600' },
   error: { color: C.red, fontSize: 12, lineHeight: 18 },
 }), false);

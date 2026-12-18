@@ -65,7 +65,17 @@ export function SessionHistoryScreen({ route, navigation }: Props) {
     accessibilityLabel={t('刷新会话')} disabled={loading} onPress={() => void load(true)} style={styles.navAction}>
     <Text style={styles.link}>{t('刷新')}</Text>
   </Pressable> : null}>
-    {!online ? <><Hint>{t('请先连接服务器。')}</Hint><PrimaryButton label={t('连接服务器')} onPress={() => navigation.navigate('Connection')} /></> : <>
+    {!online ? (
+      <View style={styles.emptyWrap}>
+        <View style={styles.emptyCard}>
+          <Text style={styles.emptyTitle}>{t('服务器会话')}</Text>
+          <Hint>{t('请先连接服务器。')}</Hint>
+          <View style={styles.emptyAction}>
+            <PrimaryButton label={t('连接服务器')} onPress={() => navigation.navigate('Connection')} />
+          </View>
+        </View>
+      </View>
+    ) : <>
       <View style={styles.controls}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
           {bots.map(bot => <Pressable key={bot.id} accessibilityRole="button" accessibilityState={{ selected: bot.id === botId }}
@@ -112,26 +122,85 @@ export function SessionHistoryScreen({ route, navigation }: Props) {
 }
 
 const useStyles = themedStyles(({ C }) => ({
+  emptyWrap: { flex: 1, padding: 16, justifyContent: 'center' },
+  emptyCard: {
+    borderRadius: 18,
+    padding: 20,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 8,
+  },
+  emptyTitle: { color: C.text, fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  emptyAction: { marginTop: 8 },
   controls: { paddingHorizontal: 16, paddingTop: 12, gap: 10 },
   chips: { gap: 8 },
-  chip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 12, backgroundColor: C.field },
-  chipOn: { backgroundColor: C.selected, borderWidth: 1, borderColor: C.selectedBorder },
-  chipText: { fontSize: 12, lineHeight: 17, color: C.text2 },
+  chip: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  chipOn: { backgroundColor: C.selected, borderColor: C.selectedBorder },
+  chipText: { fontSize: 12.5, lineHeight: 17, color: C.text2, fontWeight: '500' },
   chipTextOn: { color: C.green, fontWeight: '600' },
-  search: { minHeight: 44, borderRadius: 12, paddingHorizontal: 12, color: C.text, backgroundColor: C.field, fontSize: 14 },
-  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-  filter: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center', borderRadius: 10 },
-  filterOn: { backgroundColor: C.selected },
-  list: { padding: 16, paddingTop: 8, gap: 8, paddingBottom: 32 },
-  card: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 14, backgroundColor: C.field, padding: 14 },
+  search: {
+    minHeight: 44,
+    borderRadius: 13,
+    paddingHorizontal: 14,
+    color: C.text,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    fontSize: 14,
+  },
+  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  filter: { minHeight: 34, paddingHorizontal: 12, justifyContent: 'center', borderRadius: 99, backgroundColor: C.field },
+  filterOn: { backgroundColor: C.selected, borderWidth: 1, borderColor: C.selectedBorder },
+  list: { padding: 16, paddingTop: 8, gap: 10, paddingBottom: 32 },
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 14,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
   flex: { flex: 1, minWidth: 0, gap: 5 },
-  name: { color: C.text, fontSize: 15, lineHeight: 21 },
-  meta: { color: C.text2, fontSize: 11, lineHeight: 17 },
-  link: { color: C.green, fontSize: 13 },
+  name: { color: C.text, fontSize: 15, fontWeight: '600', lineHeight: 21 },
+  meta: { color: C.text2, fontSize: 11.5, lineHeight: 17 },
+  link: { color: C.green, fontSize: 12.5, fontWeight: '600' },
   error: { color: C.red, fontSize: 12, lineHeight: 18 },
-  navAction: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
-  footer: { paddingVertical: 12, alignItems: 'center' },
-  more: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
-  empty: { color: C.text2, paddingVertical: 20, fontSize: 13, textAlign: 'center' },
-  pressed: { opacity: 0.65 },
+  navAction: {
+    minHeight: 32,
+    minWidth: 48,
+    paddingHorizontal: 12,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  footer: { paddingVertical: 14, alignItems: 'center' },
+  more: {
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  empty: { color: C.text2, paddingVertical: 24, fontSize: 13, textAlign: 'center' },
+  pressed: { opacity: 0.72 },
 }), false);

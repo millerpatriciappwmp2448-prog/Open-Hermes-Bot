@@ -79,6 +79,17 @@ export type HostAgentsResponse = {
   agents: HostAgentInfo[];
 };
 
+export type HivePermissionMode = 'default' | 'autoEdit' | 'ask' | 'fullAuto' | 'plan';
+
+export type HiveWorkspace = {
+  id: string;
+  name: string;
+  path: string;
+  count: number;
+  isDefault?: boolean;
+  custom?: boolean;
+};
+
 export type HiveRoomMember = {
   seatId: string;
   agentId: string;
@@ -86,9 +97,12 @@ export type HiveRoomMember = {
   sessionId: string;
   sessionTitle?: string;
   model?: string;
+  permissionMode?: HivePermissionMode;
   role: string;
-  status: 'idle' | 'working' | 'done' | 'error';
+  status: 'idle' | 'working' | 'waiting' | 'done' | 'error';
   doing?: string;
+  liveText?: string;
+  queuedCount?: number;
   lastError?: string;
 };
 
@@ -100,8 +114,36 @@ export type HiveRoomTask = {
   assigneeLabel: string;
   status: 'open' | 'doing' | 'done' | 'failed';
   result?: string;
+  madeFiles?: string[];
+  notes?: string[];
+  startedAt?: number;
+  finishedAt?: number;
   createdAt: number;
   updatedAt: number;
+};
+
+export type HiveRoomAsk = {
+  id: string;
+  seatId: string;
+  agentId: string;
+  agentLabel: string;
+  kind: 'permission' | 'question';
+  title: string;
+  detail: string;
+  taskId?: string;
+  createdAt: number;
+};
+
+export type SecondLookResult = {
+  hostName: string;
+  selfAgent: string;
+  focus: string;
+  reviews: Array<{
+    agentId: string;
+    displayName: string;
+    ok: boolean;
+    opinion: string;
+  }>;
 };
 
 export type HiveRoomMessage = {
@@ -109,6 +151,7 @@ export type HiveRoomMessage = {
   senderType: 'user' | 'agent' | 'system';
   senderSeatId?: string;
   senderName: string;
+  replyToName?: string;
   agentId?: string;
   toSeatIds?: string[];
   text: string;
@@ -120,8 +163,13 @@ export type DesktopHiveRoom = {
   id: string;
   title: string;
   mode: 'collaborate' | 'each';
+  cwd?: string;
+  paused?: boolean;
+  leaderSeatId?: string;
+  finalReviewedCount?: number;
   members: HiveRoomMember[];
   tasks: HiveRoomTask[];
+  pendingAsks?: HiveRoomAsk[];
   messages: HiveRoomMessage[];
   createdAt: number;
   updatedAt: number;
@@ -131,21 +179,74 @@ export type DesktopHiveRoomSummary = {
   id: string;
   title: string;
   mode: 'collaborate' | 'each';
+  cwd?: string;
+  paused?: boolean;
+  leaderSeatId?: string;
   members: HiveRoomMember[];
   taskCount: number;
   doneTaskCount: number;
+  pendingAskCount?: number;
   messageCount: number;
   lastMessage: string;
   createdAt: number;
   updatedAt: number;
 };
 
-/** Remove Codex internal annotation markers before rendering Markdown on mobile. */
+export type CreateDesktopHiveRoomInput = {
+  title?: string;
+  mode: 'collaborate' | 'each';
+  cwd?: string;
+  leaderIndex?: number;
+  members: Array<{
+    agentId: string;
+    sessionId?: string;
+    sessionTitle?: string;
+    label?: string;
+    role?: string;
+    model?: string;
+    permissionMode?: HivePermissionMode;
+  }>;
+  goal?: string;
+};
+
+/** Remove Codex/Claude/Hive internal markers and normalize local file links before rendering Markdown on mobile. */
 export function cleanCodexDisplayText(text: string): string {
-  return (text || '')
+  let cleaned = (text || '')
+    .replace(/\r\n/g, '\n')
     .replace(/\s*:codex-annotation\{[^}]*\}/g, '')
     .replace(/^\s*\[hive-task:[a-zA-Z0-9_-]{1,160}\]\s*\n?/, '')
+    .replace(/\s*\[hermes-supervisor:[a-f0-9-]{36}\]\s*/g, ' ')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
+    .replace(/<local-command-caveat>[\s\S]*?<\/local-command-caveat>/gi, '')
+    .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, '')
+    .replace(/<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>/gi, '')
+    .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/gi, '')
+    // Render desktop local file markdown citations like [file.ts](/D:/AI Projects/.../file.ts#L10) as clean inline code.
+    .replace(/\[([^\]\n]+)\]\((?:file:\/\/\/|[a-zA-Z]:[\\/]|\/(?:[a-zA-Z]:\/|Users\/|home\/|var\/|tmp\/|opt\/))[^)\n]+\)/g, '`$1`')
     .trim();
+
+  // When inspecting a room member's own transcript, distill the Hive room wrapper down to the actual instruction.
+  const roomTitleMatch = cleaned.match(/^\[\u8702\u5de2\u7fa4\u300c([^\u300d]+)\u300d/);
+  if (roomTitleMatch) {
+    const tag = `[${roomTitleMatch[1]}] `;
+    const markerPatterns = [
+      /\u6700\u65b0\u6307\u4ee4\uff08[^\n]*\uff09\uff1a\n/,
+      /\u8bf7\u72ec\u7acb\u5b8c\u6210\u4ee5\u4e0b\u8bf7\u6c42[^\n]*\uff1a\n\n/,
+      /\u6240\u6709\u5206\u5de5\u5b50\u4efb\u52a1\u5df2\u7ecf\u5168\u90e8\u5b8c\u6210[^\n]*\uff1a\n/,
+    ];
+    for (const pattern of markerPatterns) {
+      const m = pattern.exec(cleaned);
+      if (m) {
+        const inner = cleaned.slice(m.index + m[0].length).trim();
+        if (inner) {
+          cleaned = `${tag}${inner}`;
+          break;
+        }
+      }
+    }
+  }
+
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** Short human-readable path for modified file rows (e.g. mobile/src/App.tsx). */

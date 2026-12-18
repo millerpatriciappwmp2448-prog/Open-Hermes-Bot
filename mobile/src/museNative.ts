@@ -172,6 +172,7 @@ type MuseModule = {
   startChatSubscription(accountId: string, subscriptionId: string): Promise<void>;
   stopChatSubscription(subscriptionId: string): Promise<void>;
   prepareAccountStore(accountId: string): Promise<string>;
+  presentSafariAuth?(url: string): Promise<{ dismissed?: boolean }>;
   captureAccount(accountId: string, storeId: string): Promise<void>;
   commitStagedAccount(accountId: string, storeId: string): Promise<void>;
   discardStagedAccount(accountId: string): Promise<void>;

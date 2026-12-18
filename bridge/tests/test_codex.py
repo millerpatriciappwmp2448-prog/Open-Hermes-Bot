@@ -123,3 +123,24 @@ class CodexTest(unittest.TestCase):
                     require_analysis_profile(config, 'default')
             target.write_text(yaml.safe_dump({'platform_toolsets': {'api_server': ['no_mcp']}}), encoding='utf-8')
             require_analysis_profile(config, 'default')
+
+    def test_hive_operations_whitelist_and_long_timeouts(self):
+        with patch.dict('os.environ', {'HERMES_CODEX_SOCKET': '/private/codex.sock', 'HERMES_CODEX_TOKEN': 'private'}, clear=True):
+            for method, path in (
+                ('GET', '/hive/workspaces'),
+                ('POST', '/hive/workspaces'),
+                ('POST', '/agent/second-look'),
+                ('POST', '/hive/room/task-action'),
+                ('POST', '/hive/room/stop'),
+                ('POST', '/hive/room/seat'),
+                ('POST', '/hive/room/ask'),
+                ('POST', '/agent/send'),
+            ):
+                with self.subTest(method=method, path=path):
+                    with patch('hermes_bridge.codex.UnixHTTPConnection') as connection:
+                        connection.return_value.getresponse.return_value.status = 200
+                        connection.return_value.getresponse.return_value.read.return_value = b'{"ok":true}'
+                        result = CodexCompanion(Config()).call(method, path, None if method == 'GET' else {})
+                        self.assertEqual(result, {'ok': True})
+                        expected_timeout = 190 if path in ('/agent/send', '/agent/second-look') else 25
+                        connection.assert_called_once_with('/private/codex.sock', timeout=expected_timeout)

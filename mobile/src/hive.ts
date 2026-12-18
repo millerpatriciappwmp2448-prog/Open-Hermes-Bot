@@ -4,13 +4,18 @@ import { File, Paths } from 'expo-file-system';
 import type {
   CodexChat,
   CodexMessagesResponse,
+  CreateDesktopHiveRoomInput,
   DesktopHiveRoom,
   DesktopHiveRoomSummary,
+  HivePermissionMode,
+  HiveWorkspace,
   HostAgentsResponse,
+  SecondLookResult,
 } from './codexSupervisor';
 
 const CONFIG_KEY = 'hermes.hive.companion';
 const ROOMS_FILE = 'hermes-hive-rooms-v1.json';
+const WORKSPACES_FILE = 'hermes-hive-workspaces-v1.json';
 const THREAD_ID = /^[a-zA-Z0-9_-]{1,160}$/;
 const MAX_PROMPT = 8000;
 const MAX_MARKER_PREFIX = 48;
@@ -360,13 +365,38 @@ export async function readDirectAgentMessages(agent: string, threadId: string): 
   });
 }
 
+export async function readCustomHiveWorkspaces(): Promise<HiveWorkspace[]> {
+  try {
+    const target = new File(Paths.document, WORKSPACES_FILE);
+    if (!target.exists) return [];
+    const rows = JSON.parse(await target.text());
+    return Array.isArray(rows)
+      ? rows.filter((row): row is HiveWorkspace => Boolean(row && typeof row.path === 'string' && row.path.trim()))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomHiveWorkspaces(rows: HiveWorkspace[]): Promise<void> {
+  try {
+    const destination = new File(Paths.document, WORKSPACES_FILE);
+    const temporary = new File(Paths.document, `${WORKSPACES_FILE}.${Date.now()}.tmp`);
+    await temporary.write(JSON.stringify(rows.slice(0, 40)));
+    await temporary.move(destination, { overwrite: true });
+  } catch {
+    // Ignore storage write errors on web preview.
+  }
+}
+
 export async function sendDirectAgentMessage(input: {
   agent: string;
   threadId?: string;
   prompt: string;
   model?: string;
   cwd?: string;
-}): Promise<{ status: string; reply?: string; conversationId?: string }> {
+  permissionMode?: HivePermissionMode;
+}): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string }> {
   const clean = input.prompt.trim();
   if (!clean || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
   const config = await requireConfig();
@@ -379,8 +409,54 @@ export async function sendDirectAgentMessage(input: {
       ...(input.threadId ? { threadId: input.threadId } : {}),
       ...(input.model && input.model !== 'default' ? { model: input.model } : {}),
       ...(input.cwd ? { cwd: input.cwd } : {}),
+      ...(input.permissionMode && input.permissionMode !== 'default' ? { permissionMode: input.permissionMode } : {}),
     }),
   }, 185000);
+}
+
+export async function listDirectHiveWorkspaces(): Promise<{ hostName: string; homeDir?: string; workspaces: HiveWorkspace[] }> {
+  const config = await requireConfig();
+  return request(config, '/hive/workspaces');
+}
+
+export async function browseDirectHiveWorkspaces(dirPath = ''): Promise<{
+  hostName: string;
+  currentPath: string;
+  parentPath: string;
+  entries: Array<{ name: string; path: string }>;
+}> {
+  const config = await requireConfig();
+  return request(config, '/hive/workspaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'browse', path: dirPath }),
+  });
+}
+
+export async function addDirectHiveWorkspace(input: { path: string; name?: string }): Promise<{
+  hostName: string;
+  workspace: HiveWorkspace;
+  workspaces: HiveWorkspace[];
+}> {
+  const config = await requireConfig();
+  return request(config, '/hive/workspaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'add', path: input.path, ...(input.name ? { name: input.name } : {}) }),
+  });
+}
+
+export async function removeDirectHiveWorkspace(dirPath: string): Promise<{
+  hostName: string;
+  removed: boolean;
+  workspaces: HiveWorkspace[];
+}> {
+  const config = await requireConfig();
+  return request(config, '/hive/workspaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'remove', path: dirPath }),
+  });
 }
 
 export async function listDirectDesktopHiveRooms(): Promise<{ hostName: string; rooms: DesktopHiveRoomSummary[] }> {
@@ -388,12 +464,7 @@ export async function listDirectDesktopHiveRooms(): Promise<{ hostName: string; 
   return request(config, '/hive/rooms');
 }
 
-export async function createDirectDesktopHiveRoom(input: {
-  title: string;
-  mode: 'collaborate' | 'each';
-  members: Array<{ agentId: string; sessionId?: string; sessionTitle?: string; label?: string; role?: string; model?: string }>;
-  goal?: string;
-}): Promise<{ room: DesktopHiveRoom }> {
+export async function createDirectDesktopHiveRoom(input: CreateDesktopHiveRoomInput): Promise<{ room: DesktopHiveRoom }> {
   const config = await requireConfig();
   return request(config, '/hive/rooms', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
@@ -423,6 +494,65 @@ export async function addTaskDirectDesktopHiveRoom(roomId: string, title: string
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ roomId, title, ...(assigneeSeatId ? { assigneeSeatId } : {}), ...(details ? { details } : {}) }),
   });
+}
+
+export async function stopDirectDesktopHiveRoom(roomId: string): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/stop', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }),
+  });
+}
+
+export async function updateDirectDesktopHiveSeat(input: {
+  roomId: string;
+  seatId: string;
+  action: 'mode' | 'rebind' | 'swap' | 'remove';
+  permissionMode?: HivePermissionMode;
+  agentId?: string;
+  label?: string;
+}): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/seat', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+}
+
+export async function taskActionDirectDesktopHiveRoom(input: {
+  roomId: string;
+  taskId: string;
+  action: 'reassign' | 'note';
+  assigneeSeatId?: string;
+  note?: string;
+}): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/task-action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+}
+
+export async function answerAskDirectDesktopHiveRoom(input: {
+  roomId: string;
+  askId?: string;
+  decision: 'allow' | 'allow_room' | 'deny' | 'answer' | 'allow_all';
+  text?: string;
+}): Promise<{ room: DesktopHiveRoom }> {
+  const config = await requireConfig();
+  return request(config, '/hive/room/ask', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+}
+
+export async function runDirectSecondLook(input: {
+  selfAgent: string;
+  reviewers: string[];
+  contextSummary: string;
+  focus?: string;
+  cwd?: string;
+}): Promise<SecondLookResult> {
+  const config = await requireConfig();
+  return request(config, '/agent/second-look', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  }, 185000);
 }
 
 export async function deleteDirectDesktopHiveRoom(roomId: string): Promise<{ deleted: boolean }> {

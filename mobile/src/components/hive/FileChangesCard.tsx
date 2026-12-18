@@ -41,8 +41,16 @@ export function FileChangesCard({
           <Text style={styles.title}>{t('改动了 {0} 个文件', { '0': String(changes.length) })}</Text>
         </View>
         <View style={styles.stats}>
-          {totalAdded > 0 ? <Text style={styles.added}>+{totalAdded}</Text> : null}
-          {totalRemoved > 0 ? <Text style={styles.removed}>-{totalRemoved}</Text> : null}
+          {totalAdded > 0 ? (
+            <View style={styles.addedBadge}>
+              <Text style={styles.added}>+{totalAdded}</Text>
+            </View>
+          ) : null}
+          {totalRemoved > 0 ? (
+            <View style={styles.removedBadge}>
+              <Text style={styles.removed}>-{totalRemoved}</Text>
+            </View>
+          ) : null}
         </View>
       </View>
 
@@ -117,15 +125,27 @@ const useStyles = themedStyles(({ C, T }) => ({
     alignItems: 'center',
     gap: 6,
   },
+  addedBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: '#10b9811a',
+  },
+  removedBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: '#ef44441a',
+  },
   added: {
     color: C.green,
-    fontSize: 12.5,
-    fontWeight: '600',
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   removed: {
     color: C.red,
-    fontSize: 12.5,
-    fontWeight: '600',
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   list: {
     paddingHorizontal: 14,

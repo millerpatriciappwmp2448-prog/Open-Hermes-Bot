@@ -67,11 +67,25 @@ export function ServerStatusScreen() {
     accessibilityLabel={t('刷新')} disabled={loading} onPress={() => void refresh()} style={styles.refresh}>
     <Text style={styles.link}>{loading ? t('读取中') : t('刷新')}</Text>
   </Pressable> : null}>
-    {!online ? <><Hint>{t('请先连接服务器。')}</Hint><PrimaryButton label={t('连接服务器')} onPress={() => navigation.navigate('Connection')} /></> : (
+    {!online ? (
+      <View style={styles.emptyWrap}>
+        <View style={styles.emptyCard}>
+          <Text style={styles.emptyTitle}>{t('尚未连接服务器')}</Text>
+          <Hint>{t('请先连接服务器。')}</Hint>
+          <View style={styles.emptyAction}>
+            <PrimaryButton label={t('连接服务器')} onPress={() => navigation.navigate('Connection')} />
+          </View>
+        </View>
+      </View>
+    ) : (
       <ScrollView contentContainerStyle={styles.body}>
-        {error ? <Text accessibilityRole="alert" style={styles.error}>{error === 'old'
-          ? t('请更新服务器桥接服务以查看状态。')
-          : snapshot ? t('刷新失败，以下为上次读取的数据。') : t('无法读取服务器状态，请重试。')}</Text> : null}
+        {error ? (
+          <View style={styles.errorBanner}>
+            <Text accessibilityRole="alert" style={styles.error}>{error === 'old'
+              ? t('请更新服务器桥接服务以查看状态。')
+              : snapshot ? t('刷新失败，以下为上次读取的数据。') : t('无法读取服务器状态，请重试。')}</Text>
+          </View>
+        ) : null}
         {resources ? <Text style={styles.caption}>{t('采样时间：{0}', { 0: new Date(resources.sampledAt * 1000).toLocaleTimeString(localeTag()) })}</Text> : null}
         <Text style={styles.heading}>{t('主机资源')}</Text>
         <View style={styles.card}>
@@ -112,12 +126,15 @@ function Resource({ label, percent, capacity, last }: {
   label: string; percent: number | null | undefined;
   capacity?: { totalBytes: number; usedBytes: number } | null; last?: boolean;
 }) {
-  const { styles } = useStyles();
+  const { styles, C } = useStyles();
+  const fillColor = validNumber(percent)
+    ? (percent >= 85 ? C.red : percent >= 70 ? C.warning : C.green)
+    : C.green;
   return <View style={[styles.resource, !last && styles.line]}>
     <View style={styles.resourceHeader}><Text style={styles.label}>{label}</Text><Text style={styles.value}>{percentText(percent)}</Text></View>
     {validNumber(percent) && percent <= 100 ? <View accessibilityRole="progressbar" accessibilityLabel={label}
       accessibilityValue={{ min: 0, max: 100, now: percent }} style={styles.track}>
-      <View style={[styles.fill, { width: `${percent}%` }]} />
+      <View style={[styles.fill, { width: `${percent}%`, backgroundColor: fillColor }]} />
     </View> : null}
     {capacity && validNumber(capacity.usedBytes) && validNumber(capacity.totalBytes)
       ? <Text style={styles.caption}>{bytes(capacity.usedBytes)} / {bytes(capacity.totalBytes)}</Text> : null}
@@ -125,19 +142,62 @@ function Resource({ label, percent, capacity, last }: {
 }
 
 const useStyles = themedStyles(({ C }) => ({
-  body: { padding: 20, paddingBottom: 36, gap: 10 },
-  heading: { fontSize: 14, fontWeight: '500', color: C.text2, marginTop: 8 },
-  card: { backgroundColor: C.field, borderRadius: 14, overflow: 'hidden' },
-  row: { minHeight: 46, paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { fontSize: 14, color: C.text, flexShrink: 0 },
-  value: { fontSize: 14, fontWeight: '500', color: C.text, marginLeft: 'auto', flexShrink: 1, textAlign: 'right', fontVariant: ['tabular-nums'] },
-  resource: { padding: 14, gap: 8 },
-  resourceHeader: { flexDirection: 'row', gap: 12 },
+  emptyWrap: { flex: 1, padding: 16, justifyContent: 'center' },
+  emptyCard: {
+    borderRadius: 18,
+    padding: 20,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 8,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  emptyTitle: { fontSize: 16, fontWeight: '700', color: C.text, textAlign: 'center' },
+  emptyAction: { marginTop: 8 },
+  body: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 36, gap: 10 },
+  heading: { fontSize: 12, fontWeight: '700', letterSpacing: 0.4, color: C.text2, marginTop: 10, paddingHorizontal: 4, textTransform: 'uppercase' },
+  card: {
+    backgroundColor: C.cardRaised,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    overflow: 'hidden',
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  row: { minHeight: 48, paddingHorizontal: 15, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  label: { fontSize: 14, fontWeight: '500', color: C.text, flexShrink: 0 },
+  value: { fontSize: 14, fontWeight: '600', color: C.text, marginLeft: 'auto', flexShrink: 1, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  resource: { paddingHorizontal: 15, paddingVertical: 14, gap: 8 },
+  resourceHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   line: { borderBottomWidth: 1, borderBottomColor: C.hairline },
-  track: { height: 4, borderRadius: 2, backgroundColor: C.line, overflow: 'hidden' },
-  fill: { height: '100%', borderRadius: 2, backgroundColor: C.green },
-  caption: { color: C.text2, fontSize: 11, lineHeight: 17 },
-  error: { color: C.red, fontSize: 12, lineHeight: 18 },
-  refresh: { minWidth: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  link: { color: C.text, fontSize: 12 },
+  track: { height: 6, borderRadius: 3, backgroundColor: C.field, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 3, backgroundColor: C.green },
+  caption: { color: C.text2, fontSize: 12, lineHeight: 18, paddingHorizontal: 2 },
+  errorBanner: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: C.recording,
+    borderWidth: 1,
+    borderColor: C.red,
+  },
+  error: { color: C.red, fontSize: 12.5, lineHeight: 18 },
+  refresh: {
+    minWidth: 48,
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  link: { color: C.text, fontSize: 12.5, fontWeight: '600' },
 }), false);

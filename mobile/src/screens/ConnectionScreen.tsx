@@ -50,14 +50,30 @@ export function ConnectionScreen() {
   return (
     <Page title={t("连接")}>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-        <View style={styles.status}>
-          <View
-            style={[
-              styles.dot,
-              connection.status === 'error' && styles.dotBad,
-              !online && connection.status !== 'error' && styles.dotOff,
-            ]}
-          />
+        <View style={[styles.statusCard, online && styles.statusCardOnline, connection.status === 'error' && styles.statusCardError]}>
+          <View style={styles.statusRow}>
+            <View
+              style={[
+                styles.dot,
+                connection.status === 'error' && styles.dotBad,
+                !online && connection.status !== 'error' && styles.dotOff,
+              ]}
+            />
+            <Text style={styles.statusTitle}>
+              {online
+                ? (connection.device || t("本机"))
+                : connection.status === 'connecting'
+                  ? t("正在连接…")
+                  : connection.status === 'error'
+                    ? t("连接异常")
+                    : t("等待配对")}
+            </Text>
+            <View style={[styles.statusPill, online && styles.statusPillOnline, connection.status === 'error' && styles.statusPillError]}>
+              <Text style={[styles.statusPillText, online && styles.statusPillTextOnline, connection.status === 'error' && styles.statusPillTextError]}>
+                {online ? t("已连接") : connection.status === 'connecting' ? t("连接中") : t("未连接")}
+              </Text>
+            </View>
+          </View>
           <Text style={styles.statusText}>
             {online
               ? t("已连接 · {0}{1}", {"0": connection.device || t("本机"), "1": connection.health ? t(" · 桥接服务 {0}", {"0": connection.health.version}) : ''})
@@ -120,7 +136,11 @@ export function ConnectionScreen() {
                     meta={device.id}
                     line={index > 0}
                     right={
-                      <Pressable onPress={() => void revokeDevice(device.id)} accessibilityLabel={t("撤销 {0} 的授权", {"0": device.name})}>
+                      <Pressable
+                        style={({ pressed }) => [styles.revokeBtn, pressed && { opacity: 0.7 }]}
+                        onPress={() => void revokeDevice(device.id)}
+                        accessibilityLabel={t("撤销 {0} 的授权", {"0": device.name})}
+                      >
                         <Text style={styles.revoke}>{t("撤销授权")}</Text>
                       </Pressable>
                     }
@@ -166,9 +186,9 @@ export function ConnectionScreen() {
               ) : null}
             </View>
 
-            {error ? <Text style={styles.error}>{error}</Text> : null}
-            {connection.error && !error ? <Text style={styles.error}>{connection.error}</Text> : null}
-            {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+            {error ? <View style={styles.errorBanner}><Text style={styles.error}>{error}</Text></View> : null}
+            {connection.error && !error ? <View style={styles.errorBanner}><Text style={styles.error}>{connection.error}</Text></View> : null}
+            {notice ? <View style={styles.noticeBanner}><Text style={styles.notice}>{notice}</Text></View> : null}
 
             <Hint>
               {t("填写服务器通过 Tailscale 提供的 HTTPS 根地址，例如 https://host.tailnet.ts.net。手机与服务器需登录同一 Tailscale 网络。在服务器的 ~/hermes-bridge 目录运行 python3 -m hermes_bridge pair 生成配对码；有效期为 20 分钟，仅能使用一次。")}
@@ -192,17 +212,70 @@ export function ConnectionScreen() {
 }
 
 const useStyles = themedStyles(({ C, INK }) => ({
-  body: { paddingHorizontal: 12, paddingBottom: 24 },
-  status: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 13, paddingHorizontal: 4 },
-  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.green },
+  body: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 32 },
+  statusCard: {
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 6,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  statusCardOnline: { borderColor: C.selectedBorder },
+  statusCardError: { borderColor: C.warning },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.green },
   dotOff: { backgroundColor: INK.label },
   dotBad: { backgroundColor: C.warning },
-  statusText: { flex: 1, color: INK.quiet, fontSize: 11 },
-  card: { padding: 12, gap: 2 },
-  buttons: { marginTop: 16 },
+  statusTitle: { flex: 1, color: C.text, fontSize: 13.5, fontWeight: '700' },
+  statusPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 99,
+    backgroundColor: C.field,
+  },
+  statusPillOnline: { backgroundColor: C.selected },
+  statusPillError: { backgroundColor: C.recording },
+  statusPillText: { color: INK.quiet, fontSize: 10, fontWeight: '600' },
+  statusPillTextOnline: { color: C.green },
+  statusPillTextError: { color: C.warning },
+  statusText: { color: INK.quiet, fontSize: 11, lineHeight: 15 },
+  card: { padding: 14, gap: 4 },
+  buttons: { marginTop: 14 },
   gap: { height: 8 },
   line: { height: 1, backgroundColor: C.hairline },
-  error: { marginTop: 10, color: C.warning, fontSize: 11, lineHeight: 16 },
-  notice: { marginTop: 10, color: C.green, fontSize: 11, lineHeight: 16 },
-  revoke: { color: C.warning, fontSize: 11 },
+  errorBanner: {
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: C.recording,
+    borderWidth: 1,
+    borderColor: C.warning,
+  },
+  noticeBanner: {
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: C.selected,
+    borderWidth: 1,
+    borderColor: C.selectedBorder,
+  },
+  error: { color: C.warning, fontSize: 11.5, lineHeight: 16 },
+  notice: { color: C.green, fontSize: 11.5, lineHeight: 16 },
+  revokeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  revoke: { color: C.warning, fontSize: 10.5, fontWeight: '600' },
 }));
