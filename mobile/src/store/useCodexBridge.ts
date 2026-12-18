@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { BridgeClient } from '../api';
 import type { CodexWatchSpec } from '../codexSupervisor';
 
@@ -33,7 +33,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
   );
   const pauseCodexWatch = useCallback(() => bridgeCall(active => active.pauseCodexWatch()), [bridgeCall]);
 
-  return {
+  return useMemo(() => ({
     withLinkedAccounts,
     loadCodexStatus,
     loadCodexChats,
@@ -44,5 +44,16 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     sendCodexMessage,
     startCodexWatch,
     pauseCodexWatch,
-  };
+  }), [
+    withLinkedAccounts,
+    loadCodexStatus,
+    loadCodexChats,
+    loadCodexMessages,
+    loadCodexAgents,
+    loadCodexAgentThreads,
+    loadCodexAgentMessages,
+    sendCodexMessage,
+    startCodexWatch,
+    pauseCodexWatch,
+  ]);
 }

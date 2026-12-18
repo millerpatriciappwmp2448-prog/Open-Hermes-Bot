@@ -187,11 +187,8 @@ export async function loadMuseThreadHistory(
     const role = String(payload.role || payload.author_role || '').trim().toLowerCase();
     for (const prompt of museEventInteractivePrompts(event, binding.accountId, museSessionId)) {
       if ('widgetId' in prompt && prompt.widgetId && completedWidgetIds.has(prompt.widgetId)) continue;
-      // Prompts before or at the latest user turn (or outside trailing window) are historical and already superseded.
-      if (
-        (prompt.kind === 'options' || prompt.kind === 'credentials' || prompt.kind === 'api_key') &&
-        (index < trailingStart || index <= lastUserIndex)
-      ) continue;
+      // Options prompts before or at the latest user turn (or outside trailing window) have already been answered/superseded.
+      if (prompt.kind === 'options' && (index < trailingStart || index <= lastUserIndex)) continue;
       if (prompt.kind === 'credentials' || prompt.kind === 'api_key') {
         extractedById.set(prompt.id, { ...prompt, fromHistory: true });
       } else {

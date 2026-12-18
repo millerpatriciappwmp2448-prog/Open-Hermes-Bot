@@ -1863,18 +1863,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return result;
   }, []);
 
-  const {
-    withLinkedAccounts,
-    loadCodexStatus,
-    loadCodexChats,
-    loadCodexMessages,
-    loadCodexAgents,
-    loadCodexAgentThreads,
-    loadCodexAgentMessages,
-    sendCodexMessage,
-    startCodexWatch,
-    pauseCodexWatch,
-  } = useCodexBridge(bridgeCall);
+  const codexBridge = useCodexBridge(bridgeCall);
 
   const {
     loadSessions,
@@ -4033,16 +4022,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       loadHistory,
       loadTranscript,
       loadMonitor,
-      loadCodexStatus,
-      withLinkedAccounts,
-      loadCodexChats,
-      loadCodexMessages,
-      loadCodexAgents,
-      loadCodexAgentThreads,
-      loadCodexAgentMessages,
-      sendCodexMessage,
-      startCodexWatch,
-      pauseCodexWatch,
+      ...codexBridge,
       loadTodos,
       botById,
       threadById,
@@ -4153,16 +4133,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       listNativeBotTargets,
       loadTranscript,
       loadMonitor,
-      loadCodexStatus,
-      withLinkedAccounts,
-      loadCodexChats,
-      loadCodexMessages,
-      loadCodexAgents,
-      loadCodexAgentThreads,
-      loadCodexAgentMessages,
-      sendCodexMessage,
-      startCodexWatch,
-      pauseCodexWatch,
+      codexBridge,
       loadTodos,
       saveDescription,
       setBotPermissions,

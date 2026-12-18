@@ -455,7 +455,7 @@ test('Historical Muse credential/API-key cards never auto-popup on chat reopen',
 
   const binding = { id: 'bot-muse', provider: 'muse', accountId: 'acc-cred', sessionId: 'sess-cred', name: 'Muse' };
 
-  // Case 1: Example card #6 from an earlier turn (followed by a later user message) is skipped from extractedPrompts
+  // Case 1: Example card #6 from an earlier turn (followed by a later user message) is tagged fromHistory=true so ChatScreen never auto-pops it
   const staleRes = await loadMuseThreadHistory(
     {
       ensureSubscription: async () => 'sub-1',
@@ -476,7 +476,11 @@ test('Historical Muse credential/API-key cards never auto-popup on chat reopen',
     },
     binding,
   );
-  assert.equal(staleRes.extractedPrompts.length, 0, 'Historical credential card before latest user turn must not become active prompt');
+  assert.ok(staleRes.extractedPrompts.every(p => p.fromHistory === true), 'Historical credential cards must be tagged fromHistory=true so they never auto-popup');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /if \(item\.fromHistory\) return false;/);
 
   // Case 2: Credential card on the very last turn during history replay is marked fromHistory=true so ChatScreen will not auto-popup
   const trailingRes = await loadMuseThreadHistory(
