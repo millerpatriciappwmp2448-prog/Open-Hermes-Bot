@@ -187,9 +187,16 @@ export async function loadMuseThreadHistory(
     const role = String(payload.role || payload.author_role || '').trim().toLowerCase();
     for (const prompt of museEventInteractivePrompts(event, binding.accountId, museSessionId)) {
       if ('widgetId' in prompt && prompt.widgetId && completedWidgetIds.has(prompt.widgetId)) continue;
-      // Options prompts before or at the latest user turn (or outside trailing window) have already been answered/superseded.
-      if (prompt.kind === 'options' && (index < trailingStart || index <= lastUserIndex)) continue;
-      extractedById.set(prompt.id, prompt);
+      // Prompts before or at the latest user turn (or outside trailing window) are historical and already superseded.
+      if (
+        (prompt.kind === 'options' || prompt.kind === 'credentials' || prompt.kind === 'api_key') &&
+        (index < trailingStart || index <= lastUserIndex)
+      ) continue;
+      if (prompt.kind === 'credentials' || prompt.kind === 'api_key') {
+        extractedById.set(prompt.id, { ...prompt, fromHistory: true });
+      } else {
+        extractedById.set(prompt.id, prompt);
+      }
     }
     if (rawType === 'delta.presentation' || rawType === 'presentation.created' || rawType === 'widget.created') {
       const presArtifacts = museEventArtifacts({ ...event, ...payload });
@@ -290,15 +297,7 @@ export async function loadMuseThreadHistory(
           const nextVer = widgetVersionByWidgetId.get(art.widgetId);
           const done = completedWidgetIds.has(art.widgetId);
           if (!selText && nextVer === undefined && !done) return art;
-          if (
-    history.length > 0
-    && history[history.length - 1]?.from === 'user'
-    && !isMuseLazySessionId(museSessionId)
-    && typeof deps.museNative.gatewayRequest === 'function'
-  ) {
-    void resumeMuseChat(binding.accountId, museSessionId, undefined, deps.museNative.gatewayRequest);
-  }
-  return {
+          return {
             ...art,
             ...(selText ? { selectedText: selText } : {}),
             ...(nextVer !== undefined ? { stateVersion: nextVer } : {}),
@@ -335,14 +334,6 @@ export async function loadMuseThreadHistory(
         }
       }
     }
-  }
-  if (
-    history.length > 0
-    && history[history.length - 1]?.from === 'user'
-    && !isMuseLazySessionId(museSessionId)
-    && typeof deps.museNative.gatewayRequest === 'function'
-  ) {
-    void resumeMuseChat(binding.accountId, museSessionId, undefined, deps.museNative.gatewayRequest);
   }
   if (
     history.length > 0

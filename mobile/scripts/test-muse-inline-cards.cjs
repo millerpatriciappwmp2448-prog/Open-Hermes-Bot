@@ -435,3 +435,68 @@ test('Sentinel HTTP 500 regression: message_revision null stays undefined, objec
     /HTTP 500.*sentinel internal boom/,
   );
 });
+
+test('Historical Muse credential/API-key cards never auto-popup on chat reopen', async () => {
+  const { loadMuseThreadHistory } = require('../src/providers/museProvider.ts');
+  const makeCardEvent = (widgetId, actionType, title, state = {}) => ({
+    type: 'presentation.created',
+    payload: {
+      presentation: {
+        widget_id: widgetId,
+        kind: 'internal_link_action_card',
+        data: {
+          title,
+          action: { type: actionType, capture: 'sign_in', page_url: 'https://example.com/login' },
+        },
+        state,
+      },
+    },
+  });
+
+  const binding = { id: 'bot-muse', provider: 'muse', accountId: 'acc-cred', sessionId: 'sess-cred', name: 'Muse' };
+
+  // Case 1: Example card #6 from an earlier turn (followed by a later user message) is skipped from extractedPrompts
+  const staleRes = await loadMuseThreadHistory(
+    {
+      ensureSubscription: async () => 'sub-1',
+      reloadBindings: async () => undefined,
+      museNative: {
+        gatewayRequest: async () => ({
+          status: 200,
+          body: JSON.stringify({
+            events: [
+              { type: 'event', event: 'message.user', payload: { text: '发几个示例卡片' } },
+              makeCardEvent('w-card-6', 'credentials_vault', '示例卡片 6 安全输入账号密码'),
+              { type: 'event', event: 'message.user', payload: { text: '好的，继续聊别的' } },
+              { type: 'event', event: 'message.assistant', payload: { text: '没问题！' } },
+            ],
+          }),
+        }),
+      },
+    },
+    binding,
+  );
+  assert.equal(staleRes.extractedPrompts.length, 0, 'Historical credential card before latest user turn must not become active prompt');
+
+  // Case 2: Credential card on the very last turn during history replay is marked fromHistory=true so ChatScreen will not auto-popup
+  const trailingRes = await loadMuseThreadHistory(
+    {
+      ensureSubscription: async () => 'sub-1',
+      reloadBindings: async () => undefined,
+      museNative: {
+        gatewayRequest: async () => ({
+          status: 200,
+          body: JSON.stringify({
+            events: [
+              { type: 'event', event: 'message.user', payload: { text: '发示例卡片 6' } },
+              makeCardEvent('w-card-6-last', 'credentials_vault', '示例卡片 6 安全输入账号密码'),
+            ],
+          }),
+        }),
+      },
+    },
+    binding,
+  );
+  assert.equal(trailingRes.extractedPrompts.length, 1);
+  assert.equal(trailingRes.extractedPrompts[0].fromHistory, true);
+});

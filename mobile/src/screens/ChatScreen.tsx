@@ -654,14 +654,21 @@ export function ChatScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     if (!focused || !activeMusePrompts.length) return;
-    const autoCandidate = activeMusePrompts.find(
-      item => (item.kind === 'credentials' || item.kind === 'api_key' || (item.kind === 'approval' && item.credentialSelectionRequired)) && !seenMusePromptIdsRef.current.has(item.id),
-    );
+    const autoCandidate = activeMusePrompts.find(item => {
+      if (seenMusePromptIdsRef.current.has(item.id)) return false;
+      if (item.kind === 'approval') return Boolean(item.credentialSelectionRequired);
+      if (item.kind === 'credentials' || item.kind === 'api_key') {
+        // Never auto-popup historical replay cards on chat entry; users can tap the inline card directly.
+        if (item.fromHistory) return false;
+        return bannerMusePrompt?.id === item.id;
+      }
+      return false;
+    });
     if (autoCandidate) {
       seenMusePromptIdsRef.current.add(autoCandidate.id);
       setMusePromptModalId(autoCandidate.id);
     }
-  }, [activeMusePrompts, focused]);
+  }, [activeMusePrompts, bannerMusePrompt, focused]);
 
   useEffect(() => {
     if (!focused || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || typeof refreshMusePrompts !== 'function') return;
@@ -2617,8 +2624,20 @@ export function ChatScreen({ route, navigation }: Props) {
           visible={Boolean(openMusePrompt)}
           prompt={openMusePrompt}
           onClose={() => {
+            const closingPrompt = openMusePrompt;
+            const wasAdHoc = Boolean(adHocMusePrompt && closingPrompt && adHocMusePrompt.id === closingPrompt.id);
             setMusePromptModalId(null);
             setAdHocMusePrompt(null);
+            if (!wasAdHoc && closingPrompt && (closingPrompt.kind === 'credentials' || closingPrompt.kind === 'api_key')) {
+              const modalAccountId = closingPrompt.accountId || nativeBinding?.accountId || '';
+              if (modalAccountId) {
+                dismissMusePrompt?.(
+                  modalAccountId,
+                  closingPrompt.id,
+                  musePromptDismissAliases(closingPrompt),
+                );
+              }
+            }
           }}
           onCompleted={promptId => {
             const isOptionsPrompt = openMusePrompt?.id === promptId && openMusePrompt.kind === 'options';

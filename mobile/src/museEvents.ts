@@ -519,6 +519,7 @@ export type MuseApiKeyLinkSpec = {
   specVersion?: 1 | 2;
   connectorSpec?: Record<string, unknown>;
   dynamicCredentialSpec?: Record<string, unknown>;
+  fromHistory?: boolean;
 };
 
 export function parseMuseApiKeyLinkUrl(rawUrl: string): MuseApiKeyLinkSpec | null {
@@ -2138,6 +2139,7 @@ export type MuseCredentialPrompt = {
   authProviders?: string[];
   candidates?: Array<{ credentialId: string; label: string }>;
   completed?: boolean;
+  fromHistory?: boolean;
 };
 
 export type MuseApprovalDecisionOption = {
@@ -2202,6 +2204,7 @@ export type MuseApiKeyPrompt = {
   url?: string;
   connectorSpec?: Record<string, unknown>;
   dynamicCredentialSpec?: Record<string, unknown>;
+  fromHistory?: boolean;
 };
 
 export type MuseInteractivePrompt =
@@ -2507,7 +2510,12 @@ export function museEventInteractivePrompts(
         (Boolean(apiKeySpec) || actionType === 'api_key');
 
       if (actionType === 'credentials_vault') {
-        if (stateData.credential_capture_completed === true) continue;
+        if (
+          stateData.credential_capture_completed === true ||
+          stateData.completed === true ||
+          state.credential_capture_completed === true ||
+          state.completed === true
+        ) continue;
         const captureRaw = String(action.capture || 'sign_in').trim();
         const capture: 'sign_in' | 'verification_code' = captureRaw === 'verification_code' ? 'verification_code' : 'sign_in';
         const authMethodRaw = String(action.auth_method || action.authMethod || (capture === 'verification_code' ? 'otp' : 'login')).trim();

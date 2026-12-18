@@ -21,6 +21,7 @@ export function musePromptDismissAliases(item: MuseInteractivePrompt): string[] 
   } else if (item.kind === 'credentials') {
     if (item.hostMessageId) aliases.push(`hostmsg:${item.hostMessageId}:creds`);
     if (item.pageUrl) aliases.push(`creds:${item.pageUrl}`);
+    if (item.title) aliases.push(`creds-title:${item.sessionId || ''}:${item.title}`);
   }
   return Array.from(new Set(aliases.map(v => String(v || '').trim()).filter(Boolean)));
 }
