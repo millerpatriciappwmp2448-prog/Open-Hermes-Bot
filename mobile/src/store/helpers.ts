@@ -356,11 +356,19 @@ export function reconcileGroupThreadPreview(thread: Thread, rows: Message[]): Th
     if (thread.preview === initialLocal || thread.preview === emptyLabel) return thread;
     return { ...thread, preview: emptyLabel, lastActivityAt: undefined, time: '' };
   }
-  if (thread.preview === emptyLabel) return thread;
-  const cur = clipPreviewText(thread.preview);
-  const stillPresent = cur && rows.some(row => clipPreviewText(row.text) === cur);
-  if (stillPresent) return thread;
-  return { ...thread, preview: previewOf(rows, emptyLabel) };
+  const latestPreview = previewOf(rows, emptyLabel);
+  const latestActivity = latestActivityFromMessages(rows);
+  if (
+    clipPreviewText(thread.preview) === clipPreviewText(latestPreview) &&
+    (!latestActivity.lastActivityAt || thread.lastActivityAt === latestActivity.lastActivityAt)
+  ) {
+    return thread;
+  }
+  return {
+    ...thread,
+    preview: latestPreview,
+    ...(latestActivity.lastActivityAt ? { lastActivityAt: latestActivity.lastActivityAt, time: latestActivity.time } : {}),
+  };
 }
 
 export function groupThread(group: BridgeGroup, rows: Message[], existingPinned = false): Thread {

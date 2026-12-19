@@ -480,8 +480,10 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/agent/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent }) }),
     codexAgentMessages: (agent: string, threadId: string): Promise<CodexMessagesResponse> =>
       request('/v1/codex/agent/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
-    codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('./codexSupervisor').HivePermissionMode }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string }> =>
-      request('/v1/codex/agent/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 195000),
+    codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('./codexSupervisor').HivePermissionMode }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> =>
+      request('/v1/codex/agent/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
+    codexAgentJob: (jobId: string): Promise<{ jobId: string; status: 'running' | 'done' | 'error'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string }> =>
+      request('/v1/codex/agent/job', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId }) }, 20000),
     codexHiveRooms: (): Promise<{ hostName: string; rooms: DesktopHiveRoomSummary[] }> =>
       request('/v1/codex/hive/rooms'),
     codexHiveWorkspaces: (): Promise<{ hostName: string; homeDir?: string; workspaces: import('./codexSupervisor').HiveWorkspace[] }> =>
@@ -516,8 +518,8 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/agent/second-look', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 195000),
     codexHiveRoomDelete: (roomId: string): Promise<{ deleted: boolean }> =>
       request('/v1/codex/hive/room/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) }),
-    codexSend: async (threadId: string, prompt: string): Promise<{ status: string }> =>
-      request(`/v1/codex/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt }) }),
+    codexSend: async (threadId: string, prompt: string): Promise<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }> =>
+      request(`/v1/codex/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt }) }, 60000),
     startCodexWatch: (spec: CodexWatchSpec) => request<CodexSupervisorStatus>('/v1/codex/watch', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(spec),
     }),

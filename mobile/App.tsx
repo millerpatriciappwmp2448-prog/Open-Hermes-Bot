@@ -43,6 +43,7 @@ import { useInitializeAppearance } from './src/appearance';
 import { useInitializeLanguage } from './src/i18n';
 import { AvatarMotionProvider } from './src/components/AvatarMotion';
 import { PhonePilotOverlay } from './src/components/PhonePilotOverlay';
+import { ForegroundReplyBanner } from './src/components/ForegroundReplyBanner';
 import { ReplyNotificationRouter } from './src/components/ReplyNotificationRouter';
 import { VoiceCallOverlay } from './src/components/VoiceCallOverlay';
 import { ShareLinkRouter } from './src/components/ShareLinkRouter';
@@ -126,6 +127,7 @@ function AppRoot() {
           </NavigationContainer>
           <VoiceCallOverlay navigation={navigation} ready={navigationReady} />
           <PhonePilotOverlay navigation={navigation} ready={navigationReady} />
+          <ForegroundReplyBanner navigation={navigation} ready={navigationReady} />
           <ShareLinkRouter navigation={navigation} ready={navigationReady} />
         </AvatarMotionProvider>
       </StoreProvider>

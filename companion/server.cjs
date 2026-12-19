@@ -9,12 +9,16 @@ const { JsonStore } = require('./store.cjs');
 const { createReviewer } = require('./reviewer.cjs');
 const { extractMessages, extractRichMessages } = require('./messages.cjs');
 const {
+  buildCodexDiskSidebar,
   discoverLocalAgents,
   hostName,
   listAgentSessions,
+  listAntigravitySessions,
   listClaudeSessions,
+  listCodexDiskSessions,
   listDshSessions,
   readAgentMessages,
+  readCodexDiskSession,
   runSecondLook,
   sendAgentMessage,
 } = require('./localAgents.cjs');
@@ -45,6 +49,89 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
   };
   const hiveRooms = new HiveRoomStore({ directory: hiveDirectory, desktop, agentOpts });
   const workspaceStore = new WorkspaceStore({ directory: hiveDirectory });
+  const agentJobs = new Map();
+
+  function pruneAgentJobs() {
+    if (agentJobs.size <= 80) return;
+    const cutoff = Date.now() - 30 * 60_000;
+    for (const [id, job] of agentJobs.entries()) {
+      if ((job.updatedAt || 0) < cutoff && job.status !== 'running') agentJobs.delete(id);
+    }
+    while (agentJobs.size > 80) {
+      const oldest = agentJobs.keys().next().value;
+      if (!oldest) break;
+      agentJobs.delete(oldest);
+    }
+  }
+
+  async function runAgentWithAsyncFallback(agent, input, waitMs = 20_000) {
+    pruneAgentJobs();
+    const jobId = `job-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+    const job = {
+      id: jobId,
+      agent,
+      status: 'running',
+      doing: '正在电脑端执行…',
+      liveText: '',
+      reply: '',
+      sessionId: input.threadId && input.threadId !== '__new__' ? input.threadId : '',
+      conversationId: '',
+      error: '',
+      updatedAt: Date.now(),
+    };
+    agentJobs.set(jobId, job);
+
+    const execPromise = sendAgentMessage(
+      agent,
+      {
+        ...input,
+        onProgress: ({ lastLine, preview }) => {
+          if (lastLine) job.doing = lastLine.slice(0, 80);
+          if (preview) job.liveText = preview.slice(-400);
+          job.updatedAt = Date.now();
+        },
+      },
+      agentOpts,
+    ).then(
+      res => {
+        job.status = 'done';
+        job.reply = res?.reply || '';
+        if (res?.sessionId) job.sessionId = res.sessionId;
+        if (res?.conversationId) job.conversationId = res.conversationId;
+        job.doing = '';
+        job.updatedAt = Date.now();
+        return { ok: true, res };
+      },
+      err => {
+        job.status = 'error';
+        job.error = err instanceof Error ? err.message.slice(0, 360) : 'Agent execution failed.';
+        job.doing = '';
+        job.updatedAt = Date.now();
+        return { ok: false, err };
+      },
+    );
+
+    const outcome = await Promise.race([
+      execPromise,
+      new Promise(resolve => setTimeout(() => resolve({ pending: true }), waitMs)),
+    ]);
+
+    if (outcome?.pending) {
+      return {
+        status: 'pending',
+        jobId,
+        doing: job.doing,
+        liveText: job.liveText,
+      };
+    }
+    if (!outcome.ok) {
+      if (outcome.err?.ambiguous) return { status: 'ambiguous' };
+      throw Object.assign(new Error(job.error || 'Agent execution failed.'), {
+        status: outcome.err?.status || 422,
+      });
+    }
+    return outcome.res;
+  }
 
   async function collectDiscoveredCwds() {
     const cwds = [];
@@ -54,6 +141,9 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     for (const s of listDshSessions({ ...agentOpts, limit: 40 })) {
       if (s.cwd) cwds.push(s.cwd);
     }
+    for (const s of listAntigravitySessions({ ...agentOpts, limit: 40 })) {
+      if (s.cwd) cwds.push(s.cwd);
+    }
     if (desktop) {
       try {
         const sb = await desktop.sidebar();
@@ -61,7 +151,13 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           if (t.cwd) cwds.push(t.cwd);
         }
       } catch {
-        // Desktop pipe may be momentarily busy; still return CLI/saved workspaces.
+        for (const t of listCodexDiskSessions({ ...agentOpts, limit: 40 })) {
+          if (t.cwd) cwds.push(t.cwd);
+        }
+      }
+    } else {
+      for (const t of listCodexDiskSessions({ ...agentOpts, limit: 40 })) {
+        if (t.cwd) cwds.push(t.cwd);
       }
     }
     return cwds;
@@ -76,7 +172,15 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       if (request.headers.origin) { json(403, { error: { code: 'origin', message: 'Use the paired Hermes bridge.' } }); return; }
       const route = `${request.method} ${request.url}`;
       if (route === 'GET /status') { json(200, supervisor.status()); return; }
-      if (route === 'GET /threads') { json(200, await desktop.sidebar()); return; }
+      if (route === 'GET /threads') {
+        try {
+          if (!desktop) throw new Error('Codex desktop unavailable');
+          json(200, await desktop.sidebar());
+        } catch {
+          json(200, buildCodexDiskSidebar(agentOpts));
+        }
+        return;
+      }
       if (route === 'GET /agents') { json(200, discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts })); return; }
       if (route === 'GET /hive/rooms') { json(200, { hostName: hostName(), rooms: hiveRooms.list() }); return; }
       if (route === 'GET /hive/workspaces') {
@@ -86,7 +190,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       }
       if (![
         'POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send',
-        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/send', 'POST /agent/second-look',
+        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/send', 'POST /agent/job', 'POST /agent/second-look',
         'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task',
         'POST /hive/room/task-action', 'POST /hive/room/stop', 'POST /hive/room/seat', 'POST /hive/room/ask',
         'POST /hive/room/delete', 'POST /hive/workspaces',
@@ -102,7 +206,13 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       if (route === 'POST /threads') {
         if (typeof body.cursor !== 'string' || !body.cursor || body.cursor.length > 16000 ||
             Object.keys(body).some(key => key !== 'cursor')) throw Object.assign(new Error('Use the next cursor returned by the chat list.'), { status: 400 });
-        json(200, await desktop.sidebar(body.cursor)); return;
+        try {
+          if (!desktop) throw new Error('Codex desktop unavailable');
+          json(200, await desktop.sidebar(body.cursor));
+        } catch {
+          json(200, { threads: [], projects: [], sections: [], nextCursor: null, fallback: 'disk' });
+        }
+        return;
       }
       if (route === 'POST /read') {
         if (typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||
@@ -115,7 +225,27 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             (body.includeDetails !== undefined && typeof body.includeDetails !== 'boolean') ||
             Object.keys(body).some(key => key !== 'threadId' && key !== 'includeDetails')) throw Object.assign(new Error('Choose one local Codex chat.'), { status: 400 });
         const includeDetails = body.includeDetails === true;
-        const full = await desktop.read(body.threadId, 'local', includeDetails ? 12 : 6);
+        let full = null;
+        if (desktop) {
+          try {
+            full = await desktop.read(body.threadId, 'local', includeDetails ? 12 : 6);
+          } catch {
+            full = null;
+          }
+        }
+        if (!full) {
+          const disk = readCodexDiskSession(body.threadId, { ...agentOpts, limit: includeDetails ? 40 : 30 });
+          if (!includeDetails) {
+            json(200, {
+              messages: disk.messages,
+              status: disk.status,
+              turnStatus: disk.turnStatus,
+            });
+            return;
+          }
+          json(200, disk);
+          return;
+        }
         const status = full?.thread?.status;
         if (!includeDetails) {
           json(200, {
@@ -164,13 +294,29 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
         }
-        try {
-          const result = await sendAgentMessage(body.agent, { threadId, prompt, model, cwd, permissionMode }, agentOpts);
-          json(200, result);
-        } catch (error) {
-          if (error.ambiguous) { json(200, { status: 'ambiguous' }); return; }
-          throw error;
+        const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode });
+        json(200, result);
+        return;
+      }
+      if (route === 'POST /agent/job') {
+        const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
+        if (!jobId || !THREAD_ID.test(jobId)) {
+          throw Object.assign(new Error('Provide a valid agent job id.'), { status: 400 });
         }
+        const job = agentJobs.get(jobId);
+        if (!job) {
+          throw Object.assign(new Error('Agent job not found or expired.'), { status: 404 });
+        }
+        json(200, {
+          jobId: job.id,
+          status: job.status,
+          doing: job.doing,
+          liveText: job.liveText,
+          ...(job.reply ? { reply: job.reply } : {}),
+          ...(job.sessionId ? { sessionId: job.sessionId } : {}),
+          ...(job.conversationId ? { conversationId: job.conversationId } : {}),
+          ...(job.error ? { error: job.error } : {}),
+        });
         return;
       }
       if (route === 'POST /hive/workspaces') {
@@ -237,13 +383,22 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         if (typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) || !prompt || prompt.length > MAX_PROMPT ||
             Object.keys(body).some(key => key !== 'threadId' && key !== 'prompt')) throw Object.assign(new Error('Write a message for one local Codex chat.'), { status: 400 });
         try {
+          if (!desktop) throw new Error('Codex desktop unavailable');
           await desktop.send(body.threadId, prompt, 'local');
           json(200, { status: 'sent' });
         } catch (error) {
           // The desktop may have received the message before the reply was lost.
           // Report it so the phone does not resend and duplicate the instruction.
           if (error.ambiguous) { json(200, { status: 'ambiguous' }); return; }
-          throw error;
+          try {
+            const diskSession = readCodexDiskSession(body.threadId, { ...agentOpts, limit: 2 });
+            const res = await runAgentWithAsyncFallback('codex', { threadId: body.threadId, prompt, cwd: diskSession.cwd || '' });
+            json(200, res);
+            return;
+          } catch (fallbackErr) {
+            if (fallbackErr?.ambiguous) { json(200, { status: 'ambiguous' }); return; }
+            throw fallbackErr;
+          }
         }
         return;
       }

@@ -104,7 +104,7 @@ export function shouldNotifyFreshIdleReply(params: {
   existingRows: Array<{ id: string; from: string; text: string; createdAt?: number }>;
 }): boolean {
   if ((params.eventName !== 'delta.message_done' && params.eventName !== 'message.assistant') || !params.previewText) return false;
-  if (params.eventTsMs && Math.abs(Date.now() - params.eventTsMs) >= 60_000) return false;
+  if (params.eventTsMs && Math.abs(Date.now() - params.eventTsMs) >= 5 * 60_000) return false;
   const latestTs = params.existingRows.reduce(
     (max, r) => (typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > max ? r.createdAt : max),
     0,
@@ -115,6 +115,108 @@ export function shouldNotifyFreshIdleReply(params: {
   const norm = params.displayText.replace(/\s+/g, ' ').trim();
   if (last && last.from === params.botId && norm && last.text.replace(/\s+/g, ' ').trim() === norm && !params.hasArtifacts) return false;
   return true;
+}
+
+function normalizeTsMs(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return value < 1e12 ? value * 1000 : value;
+}
+
+/**
+ * Detect a genuinely new assistant reply discovered during background/foreground
+ * cloud history sync (e.g. a Muse scheduled task that ran while the user wasn't
+ * viewing that chat). Never alerts on initial cold hydration when existingRows is empty.
+ */
+export function detectNewNativeAssistantReply(params: {
+  existingRows: ReadonlyArray<{
+    id: string;
+    from: string;
+    text: string;
+    createdAt?: number;
+    notice?: boolean;
+    failed?: boolean;
+    artifacts?: ReadonlyArray<{ kind?: string; name?: string }>;
+  }>;
+  mergedRows: ReadonlyArray<{
+    id: string;
+    from: string;
+    text: string;
+    createdAt?: number;
+    notice?: boolean;
+    failed?: boolean;
+    artifacts?: ReadonlyArray<{ kind?: string; name?: string }>;
+  }>;
+  botId: string;
+  isIgnoredText?: (text: string) => boolean;
+}): { id: string; text: string; preview: string; createdAt?: number } | null {
+  if (!params.existingRows.length || !params.mergedRows.length) return null;
+  const existingIds = new Set(params.existingRows.map(r => r.id));
+  const existingBotTexts = new Set(
+    params.existingRows
+      .filter(r => r.from === params.botId && !r.notice && !r.failed)
+      .map(r => r.text.replace(/\s+/g, ' ').trim())
+      .filter(Boolean),
+  );
+  const latestExistingTs = params.existingRows.reduce(
+    (max, r) => Math.max(max, normalizeTsMs(r.createdAt)),
+    0,
+  );
+  let lastKnownIndex = -1;
+  for (let i = params.mergedRows.length - 1; i >= 0; i -= 1) {
+    if (existingIds.has(params.mergedRows[i].id)) {
+      lastKnownIndex = i;
+      break;
+    }
+  }
+  for (let i = params.mergedRows.length - 1; i >= 0; i -= 1) {
+    const row = params.mergedRows[i];
+    if (row.from !== params.botId || row.notice || row.failed) continue;
+    if (existingIds.has(row.id)) continue;
+    const norm = (row.text || '').replace(/\s+/g, ' ').trim();
+    const artifacts = Array.isArray(row.artifacts) ? row.artifacts : [];
+    if (!norm && !artifacts.length) continue;
+    if (norm && params.isIgnoredText?.(norm)) continue;
+    if (norm && existingBotTexts.has(norm) && !artifacts.length) continue;
+    const rowTs = normalizeTsMs(row.createdAt);
+    if (latestExistingTs > 0 && rowTs > 0 && rowTs < latestExistingTs - 2000) continue;
+    if (rowTs === 0 && lastKnownIndex >= 0 && i <= lastKnownIndex) continue;
+    const preview = norm
+      || (artifacts.some(a => a.kind === 'image')
+        ? '[图片]'
+        : artifacts.some(a => a.kind === 'audio')
+          ? '[语音]'
+          : artifacts[0]?.name || '');
+    if (!preview) continue;
+    return { id: row.id, text: norm, preview, createdAt: row.createdAt };
+  }
+  return null;
+}
+
+type ForegroundBannerListener = (notice: ReplyNotice) => void;
+const foregroundBannerListeners = new Set<ForegroundBannerListener>();
+const foregroundBannerSeen = new Set<string>();
+
+export function emitForegroundReplyBanner(notice: ReplyNotice): void {
+  const key = JSON.stringify([notice.host, notice.botId, notice.threadId, notice.sessionId, notice.requestId]);
+  if (foregroundBannerSeen.has(key)) return;
+  foregroundBannerSeen.add(key);
+  if (foregroundBannerSeen.size > 256) {
+    foregroundBannerSeen.delete(foregroundBannerSeen.values().next().value!);
+  }
+  for (const listener of foregroundBannerListeners) {
+    try {
+      listener(notice);
+    } catch {
+      // Never let a UI banner listener break store state updates.
+    }
+  }
+}
+
+export function subscribeForegroundReplyBanner(listener: ForegroundBannerListener): () => void {
+  foregroundBannerListeners.add(listener);
+  return () => {
+    foregroundBannerListeners.delete(listener);
+  };
 }
 
 type ReplyAvatarBot = {

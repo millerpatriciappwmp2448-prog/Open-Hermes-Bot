@@ -5,7 +5,15 @@ const ts = require('typescript');
 require.extensions['.ts'] = (mod, filename) => mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText, filename);
-const { attachReplyNotificationAvatar, createReplyNotifier, formatReplyNotificationPreview, notificationTarget } = require('../src/replyNotifications.ts');
+const {
+  attachReplyNotificationAvatar,
+  createReplyNotifier,
+  detectNewNativeAssistantReply,
+  emitForegroundReplyBanner,
+  formatReplyNotificationPreview,
+  notificationTarget,
+  subscribeForegroundReplyBanner,
+} = require('../src/replyNotifications.ts');
 
 const run = { host: 'https://host.test', botId: 'atlas', threadId: 'bot:atlas', sessionId: 's1', requestId: 'r1', name: 'Atlas' };
 function fixture() {
@@ -184,4 +192,61 @@ test('bot reply notifications resolve per-bot avatar specs and configure iOS com
   const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
   assert.match(chatSrc, /chat-back-unread-dot/);
   assert.match(chatSrc, /#22c55e/);
+});
+
+test('detectNewNativeAssistantReply alerts on newly arrived Muse scheduled messages without spamming cold hydration', () => {
+  const existing = [
+    { id: 'muse-history:m1', from: 'user', text: '每天早上9点发早报', createdAt: 1700000000000 },
+    { id: 'muse-history:m2', from: 'native:muse:acc1', text: '好的，已设置定时任务。', createdAt: 1700000010000 },
+  ];
+  // Cold start (empty existingRows) must never notify on historical rows.
+  assert.equal(
+    detectNewNativeAssistantReply({ existingRows: [], mergedRows: existing, botId: 'native:muse:acc1' }),
+    null,
+  );
+  // Older backfilled rows must never notify.
+  assert.equal(
+    detectNewNativeAssistantReply({
+      existingRows: existing,
+      mergedRows: [{ id: 'muse-history:m0', from: 'native:muse:acc1', text: '更早的历史消息', createdAt: 1699999000000 }, ...existing],
+      botId: 'native:muse:acc1',
+    }),
+    null,
+  );
+  // Newly arrived scheduled task reply from Muse cloud MUST be detected.
+  const scheduled = {
+    id: 'muse-history:m3',
+    from: 'native:muse:acc1',
+    text: '早安！今日 AI 要闻整理完毕。',
+    createdAt: 1700086400000,
+  };
+  const detected = detectNewNativeAssistantReply({
+    existingRows: existing,
+    mergedRows: [...existing, scheduled],
+    botId: 'native:muse:acc1',
+  });
+  assert.ok(detected);
+  assert.equal(detected.id, 'muse-history:m3');
+  assert.equal(detected.preview, '早安！今日 AI 要闻整理完毕。');
+
+  // Foreground banner pub/sub deduplicates identical reply notices.
+  const seen = [];
+  const unsub = subscribeForegroundReplyBanner(item => seen.push(item));
+  try {
+    const notice = {
+      host: 'native:muse',
+      botId: 'native:muse:acc1',
+      threadId: 'bot:native:muse:acc1',
+      sessionId: 'sess-1',
+      requestId: 'history:muse-history:m3',
+      name: 'Muse',
+      preview: detected.preview,
+    };
+    emitForegroundReplyBanner(notice);
+    emitForegroundReplyBanner(notice);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].preview, '早安！今日 AI 要闻整理完毕。');
+  } finally {
+    unsub();
+  }
 });

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { chatProject, type CodexChat, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
+import { chatProject, groupChatsByProject, type CodexChat, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import {
@@ -89,6 +89,8 @@ export function HiveDrawer({
 }) {
   const { styles, C, INK } = useStyles();
   const [query, setQuery] = useState('');
+  const [groupByProject, setGroupByProject] = useState(true);
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
 
   const activeAgent = agents.find(item => item.agentId === activeAgentId) || agents[0];
 
@@ -119,6 +121,76 @@ export function HiveDrawer({
       );
     });
   }, [sessions, query, selectedWorkspacePath]);
+
+  const projectGroups = useMemo(() => {
+    const groups = groupChatsByProject(filtered);
+    return groups.map(group => ({
+      ...group,
+      key: group.id || '__unassigned__',
+      label: group.name || t('未指定项目'),
+    }));
+  }, [filtered]);
+
+  const showGrouped = groupByProject && !query.trim() && !selectedWorkspacePath && projectGroups.length > 0;
+
+  function renderSessionRow(item: CodexChat, showProjectBadge: boolean) {
+    const active = item.id === selectedSessionId;
+    const proj = chatProject(item);
+    const when = formatSessionTime(item.updatedAt);
+    const isRunning = item.status?.type === 'active';
+    const needsAttention = item.status?.type === 'needsAttention';
+    return (
+      <Pressable
+        key={item.id}
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        onPress={() => {
+          onSelectSession(item);
+          onClose();
+        }}
+        style={({ pressed }) => [
+          styles.sessionRow,
+          active && styles.sessionRowActive,
+          pressed && styles.pressed,
+        ]}
+      >
+        <View style={styles.sessionCopy}>
+          <Text
+            style={[styles.sessionTitle, active && styles.sessionTitleActive]}
+            numberOfLines={2}
+          >
+            {item.title || item.id}
+          </Text>
+          <View style={styles.sessionMetaRow}>
+            {showProjectBadge && proj ? (
+              <View style={[styles.projectBadge, active && styles.projectBadgeActive]}>
+                <FolderIcon size={10} color={active ? C.blue : C.text2} />
+                <Text
+                  style={[styles.projectBadgeText, active && styles.projectBadgeTextActive]}
+                  numberOfLines={1}
+                >
+                  {proj}
+                </Text>
+              </View>
+            ) : null}
+            {when ? (
+              <Text style={styles.sessionMeta} numberOfLines={1}>
+                {when}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+        {isRunning || needsAttention ? (
+          <View
+            style={[
+              styles.statusDot,
+              { backgroundColor: needsAttention ? C.warning : C.green },
+            ]}
+          />
+        ) : null}
+      </Pressable>
+    );
+  }
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -251,13 +323,33 @@ export function HiveDrawer({
             <Text style={styles.workspaceCount}>{filtered.length}</Text>
           </Pressable>
 
-          {/* Session list */}
+          {/* Session list header with By-Project / By-Time toggle */}
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>
+            <Text style={styles.sectionTitle} numberOfLines={1}>
               {activeAgent?.readOnly
                 ? t('{0} 的历史会话（只读）', { '0': activeAgent.displayName })
                 : t('{0} 的历史会话', { '0': activeAgent?.displayName || 'Codex' })}
             </Text>
+            <View style={styles.groupToggle}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setGroupByProject(true)}
+                style={[styles.groupToggleBtn, groupByProject && styles.groupToggleBtnActive]}
+              >
+                <Text style={[styles.groupToggleText, groupByProject && styles.groupToggleTextActive]}>
+                  {t('按项目')}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setGroupByProject(false)}
+                style={[styles.groupToggleBtn, !groupByProject && styles.groupToggleBtnActive]}
+              >
+                <Text style={[styles.groupToggleText, !groupByProject && styles.groupToggleTextActive]}>
+                  {t('按时间')}
+                </Text>
+              </Pressable>
+            </View>
           </View>
 
           <ScrollView
@@ -271,52 +363,33 @@ export function HiveDrawer({
               </View>
             ) : filtered.length ? (
               <>
-                {filtered.map(item => {
-                  const active = item.id === selectedSessionId;
-                  const proj = chatProject(item);
-                  const when = formatSessionTime(item.updatedAt);
-                  const meta = [when, proj].filter(Boolean).join(' · ');
-                  const isRunning = item.status?.type === 'active';
-                  const needsAttention = item.status?.type === 'needsAttention';
-                  return (
-                    <Pressable
-                      key={item.id}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      onPress={() => {
-                        onSelectSession(item);
-                        onClose();
-                      }}
-                      style={({ pressed }) => [
-                        styles.sessionRow,
-                        active && styles.sessionRowActive,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <View style={styles.sessionCopy}>
-                        <Text
-                          style={[styles.sessionTitle, active && styles.sessionTitleActive]}
-                          numberOfLines={2}
-                        >
-                          {item.title || item.id}
-                        </Text>
-                        {meta ? (
-                          <Text style={styles.sessionMeta} numberOfLines={1}>
-                            {meta}
-                          </Text>
-                        ) : null}
-                      </View>
-                      {isRunning || needsAttention ? (
-                        <View
-                          style={[
-                            styles.statusDot,
-                            { backgroundColor: needsAttention ? C.warning : C.green },
-                          ]}
-                        />
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
+                {showGrouped
+                  ? projectGroups.map(group => {
+                      const collapsed = Boolean(collapsedProjects[group.key]);
+                      return (
+                        <View key={group.key} style={styles.projectGroup}>
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() =>
+                              setCollapsedProjects(prev => ({
+                                ...prev,
+                                [group.key]: !prev[group.key],
+                              }))
+                            }
+                            style={({ pressed }) => [styles.projectGroupHeader, pressed && styles.pressed]}
+                          >
+                            <FolderIcon size={13} color={C.blue} />
+                            <Text style={styles.projectGroupName} numberOfLines={1}>
+                              {group.label}
+                            </Text>
+                            <Text style={styles.projectGroupCount}>{group.chats.length}</Text>
+                            <Text style={styles.projectGroupChevron}>{collapsed ? '›' : '⌄'}</Text>
+                          </Pressable>
+                          {!collapsed ? group.chats.map(item => renderSessionRow(item, false)) : null}
+                        </View>
+                      );
+                    })
+                  : filtered.map(item => renderSessionRow(item, true))}
                 {hasMore ? (
                   <Pressable
                     accessibilityRole="button"
@@ -571,14 +644,100 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     fontVariant: ['tabular-nums'],
   },
   sectionHeader: {
-    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 14,
     paddingTop: 2,
     paddingBottom: 6,
   },
   sectionTitle: {
+    flex: 1,
     color: C.text2,
     fontSize: 11.5,
     fontWeight: '600',
+  },
+  groupToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: C.field,
+    borderRadius: 10,
+    padding: 2,
+  },
+  groupToggleBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  groupToggleBtnActive: {
+    backgroundColor: C.cardRaised,
+  },
+  groupToggleText: {
+    color: C.text2,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  groupToggleTextActive: {
+    color: C.text,
+  },
+  projectGroup: {
+    marginBottom: 6,
+    gap: 2,
+  },
+  projectGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: C.field,
+  },
+  projectGroupName: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  projectGroupCount: {
+    color: C.text2,
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  projectGroupChevron: {
+    color: C.text2,
+    fontSize: 13,
+    marginLeft: 2,
+  },
+  sessionMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 1,
+  },
+  projectBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: 160,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: C.field,
+  },
+  projectBadgeActive: {
+    backgroundColor: C.cardRaised,
+  },
+  projectBadgeText: {
+    color: C.text2,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  projectBadgeTextActive: {
+    color: C.blue,
   },
   listScroll: {
     flex: 1,

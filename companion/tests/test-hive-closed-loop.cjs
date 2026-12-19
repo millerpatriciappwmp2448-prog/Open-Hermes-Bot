@@ -283,12 +283,223 @@ test('Each mode persists activeEachRound and creates real per-member tasks on th
       goal: '对比两种架构方案的优缺点',
     });
 
-    const reloaded = new HiveRoomStore({ directory: tmpDir });
-    const persisted = reloaded.get(room.id);
-    assert.ok(persisted.activeEachRound, 'activeEachRound must be persisted to disk');
-    assert.equal(persisted.activeEachRound.pendingSeatIds.length, 2);
-    assert.equal(persisted.tasks.length, 2, 'each mode should create per-member tasks on board');
+    const onDisk = JSON.parse(fs.readFileSync(path.join(tmpDir, 'hive-rooms.json'), 'utf8')).find(r => r.id === room.id);
+    assert.ok(onDisk.activeEachRound, 'activeEachRound must be persisted to disk');
+    assert.equal(onDisk.activeEachRound.pendingSeatIds.length, 2);
+    assert.equal(onDisk.tasks.length, 2, 'each mode should create per-member tasks on board');
     store.stop(room.id);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Each mode keeps individual answers on the board and posts only one unified synthesis message to room chat', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-each-blind-'));
+  const fakeCli = makeFakeCli(
+    tmpDir,
+    'each-cli',
+    `
+const fs = require('node:fs');
+const stdin = fs.readFileSync(0, 'utf8');
+setTimeout(() => {
+  if (stdin.includes('自动合成结论')) {
+    console.log('统一最终合成结论：综合两份方案，推荐方案A。');
+  } else if (stdin.includes('你是 Claude1')) {
+    console.log('Claude1 独立方案：推荐方案A。');
+  } else {
+    console.log('Claude2 独立方案：补充风险点B。');
+  }
+  process.exit(0);
+}, 60);
+`,
+  );
+  try {
+    const store = new HiveRoomStore({
+      directory: tmpDir,
+      agentOpts: { claudeCli: fakeCli },
+    });
+    const room = store.create({
+      title: '盲评合成测试',
+      mode: 'each',
+      members: [
+        { agentId: 'claude', label: 'Claude1' },
+        { agentId: 'claude', label: 'Claude2' },
+      ],
+      goal: '评估方案A与方案B',
+    });
+
+    const done = await waitUntil(() => {
+      const r = store.get(room.id);
+      return r.messages.some(m => m.senderType === 'agent' && m.senderName.includes('合成结论'));
+    }, 5000);
+    assert.equal(done, true, 'expected unified synthesis message to be posted');
+
+    const finalRoom = store.get(room.id);
+    const agentMsgs = finalRoom.messages.filter(m => m.senderType === 'agent');
+    assert.equal(agentMsgs.length, 1, 'only the unified synthesis should be posted as an agent message in each mode');
+    assert.match(agentMsgs[0].text, /统一最终合成结论/);
+    assert.equal(finalRoom.tasks.length, 2);
+    assert.ok(finalRoom.tasks.every(t => t.status === 'done' && t.result.length > 0), 'each member result must be stored on board tasks');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HiveRoomStore restart recovery clears stale working/doing/activeEachRound state', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-restart-rec-'));
+  try {
+    const staleRoom = [{
+      id: 'hive-stale-1',
+      title: '重启前运行中',
+      mode: 'each',
+      paused: false,
+      leaderSeatId: 's1',
+      activeEachRound: { id: 'r1', prompt: 'q', pendingSeatIds: ['s1', 's2'], replies: [] },
+      members: [
+        { seatId: 's1', agentId: 'claude', label: 'Claude', sessionId: '', status: 'working', doing: 'running', liveText: '...', queuedCount: 2 },
+        { seatId: 's2', agentId: 'dsh', label: 'DSH', sessionId: '', status: 'idle', doing: '', liveText: '', queuedCount: 0 },
+      ],
+      tasks: [
+        { id: 't1', title: '任务1', assigneeSeatId: 's1', assigneeLabel: 'Claude', status: 'doing', createdAt: 1, updatedAt: 1 },
+      ],
+      pendingAsks: [],
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+    }];
+    fs.writeFileSync(path.join(tmpDir, 'hive-rooms.json'), JSON.stringify(staleRoom), 'utf8');
+
+    const store = new HiveRoomStore({ directory: tmpDir });
+    const recovered = store.get('hive-stale-1');
+    assert.equal(recovered.paused, true);
+    assert.equal(recovered.activeEachRound, null);
+    assert.equal(recovered.members[0].status, 'idle');
+    assert.equal(recovered.members[0].queuedCount, 0);
+    assert.equal(recovered.tasks[0].status, 'open');
+    assert.ok(recovered.messages.some(m => m.text.includes('已重启')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Each mode member timeout still settles pendingSeatIds and allows remaining answer to surface', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-each-timeout-'));
+  const fastClaude = makeFakeCli(tmpDir, 'fast-claude', 'console.log("Claude 独立结论完成");');
+  const slowDesktop = {
+    async send() { return { ok: true }; },
+    async read() { return { thread: { id: 'codex-t1', title: 'T', status: { type: 'active' } }, turns: [] }; },
+  };
+  try {
+    const store = new HiveRoomStore({
+      directory: tmpDir,
+      desktop: slowDesktop,
+      agentOpts: { claudeCli: fastClaude, codexDesktopPollTimeoutMs: 120, codexDesktopPollIntervalMs: 30 },
+    });
+    const room = store.create({
+      title: '超时不卡死测试',
+      mode: 'each',
+      members: [
+        { agentId: 'codex', label: 'Codex', sessionId: 'codex-t1' },
+        { agentId: 'claude', label: 'Claude' },
+      ],
+      goal: '测试一员超时',
+    });
+
+    const settled = await waitUntil(() => {
+      const r = store.get(room.id);
+      return r.activeEachRound === null && r.messages.some(m => m.text.includes('Claude 独立结论完成'));
+    }, 4000);
+    assert.equal(settled, true, 'each round must settle even if one member times out');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('listCodexDiskSessions filters out internal subagent thread_spawn rollouts', () => {
+  const { listCodexDiskSessions } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-codex-sub-'));
+  const sessDir = path.join(tmpDir, 'sessions', '2026', '12', '19');
+  fs.mkdirSync(sessDir, { recursive: true });
+  try {
+    fs.writeFileSync(
+      path.join(sessDir, 'rollout-2026-12-19T00-00-00-11111111-1111-1111-1111-111111111111.jsonl'),
+      JSON.stringify({ type: 'session_meta', payload: { id: '11111111-1111-1111-1111-111111111111', cwd: tmpDir, source: 'vscode', originator: 'Codex Desktop' } }) + '\n' +
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '真实主会话' }] } }) + '\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(sessDir, 'rollout-2026-12-19T00-00-01-22222222-2222-2222-2222-222222222222.jsonl'),
+      JSON.stringify({ type: 'session_meta', payload: { id: '22222222-2222-2222-2222-222222222222', cwd: tmpDir, source: { subagent: { thread_spawn: { parent_thread_id: '11111111-1111-1111-1111-111111111111' } } }, agent_nickname: 'Plato' } }) + '\n',
+      'utf8',
+    );
+    const list = listCodexDiskSessions({ codexSessionsDir: path.join(tmpDir, 'sessions') });
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, '11111111-1111-1111-1111-111111111111');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity transcript parsing strips ADDITIONAL_METADATA, extracts real project, and folds tool steps', () => {
+  const { listAntigravitySessions, readAntigravitySession, readCodexDiskSession } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-agy-clean-'));
+  const projDir = path.join(tmpDir, 'MyCoolApp');
+  fs.mkdirSync(path.join(projDir, '.git'), { recursive: true });
+  const brainDir = path.join(tmpDir, 'brain');
+  const convId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+  const codexDir = path.join(tmpDir, 'codex-sessions', '2026', '12', '19');
+  fs.mkdirSync(codexDir, { recursive: true });
+  try {
+    const fileInProj = path.join(projDir, 'src', 'index.ts');
+    const transcript = [
+      JSON.stringify({
+        type: 'USER_INPUT',
+        source: 'USER_EXPLICIT',
+        content: '<USER_REQUEST>\n帮我修复首页样式\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-19T12:00:00+08:00.\n</ADDITIONAL_METADATA>',
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        model: 'gemini-4-neon-high',
+        content: '正在查看首页文件。',
+        tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(fileInProj) } }],
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        model: 'gemini-4-neon-high',
+        content: '首页样式已修复完成！',
+      }),
+    ].join('\n');
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), transcript, 'utf8');
+
+    const sessions = listAntigravitySessions({ antigravityDir: brainDir });
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].title, '帮我修复首页样式');
+    assert.ok(!sessions[0].title.includes('The current local time'), 'title must not leak ADDITIONAL_METADATA');
+    assert.equal(sessions[0].project, 'MyCoolApp');
+    assert.equal(sessions[0].cwd, projDir);
+
+    const detail = readAntigravitySession(convId, { antigravityDir: brainDir });
+    assert.equal(detail.cwd, projDir);
+    assert.equal(detail.messages[0].content, '帮我修复首页样式');
+    assert.equal(detail.messages[1].phase, 'progress');
+    assert.equal(detail.messages[2].phase, 'final');
+
+    // Verify readCodexDiskSession strips AGENTS.md injected user header
+    const codexId = '33333333-3333-3333-3333-333333333333';
+    fs.writeFileSync(
+      path.join(codexDir, `rollout-2026-12-19T00-00-00-${codexId}.jsonl`),
+      JSON.stringify({ type: 'session_meta', payload: { id: codexId, cwd: projDir, source: 'vscode' } }) + '\n' +
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '# AGENTS.md instructions for repo\n<INSTRUCTIONS>big</INSTRUCTIONS>' }] } }) + '\n' +
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '真实用户问题' }] } }) + '\n',
+      'utf8',
+    );
+    const codexDetail = readCodexDiskSession(codexId, { codexSessionsDir: path.join(tmpDir, 'codex-sessions') });
+    assert.equal(codexDetail.messages.length, 1);
+    assert.equal(codexDetail.messages[0].content, '真实用户问题');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

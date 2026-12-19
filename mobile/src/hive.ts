@@ -335,14 +335,14 @@ export async function readDirectHiveMessages(threadId: string, includeDetails = 
   }
 }
 
-export async function sendDirectHiveMessage(threadId: string, prompt: string): Promise<{ status: string }> {
+export async function sendDirectHiveMessage(threadId: string, prompt: string): Promise<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }> {
   if (!THREAD_ID.test(threadId)) throw new Error('请选择有效的 Codex 会话。');
   const clean = prompt.trim();
   if (!clean || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
   const config = await requireConfig();
-  return request<{ status: string }>(config, '/send', {
+  return request<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }>(config, '/send', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt: clean }),
-  });
+  }, 60000);
 }
 
 export async function listDirectHiveAgents(): Promise<HostAgentsResponse> {
@@ -396,7 +396,7 @@ export async function sendDirectAgentMessage(input: {
   model?: string;
   cwd?: string;
   permissionMode?: HivePermissionMode;
-}): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string }> {
+}): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> {
   const clean = input.prompt.trim();
   if (!clean || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
   const config = await requireConfig();
@@ -411,7 +411,25 @@ export async function sendDirectAgentMessage(input: {
       ...(input.cwd ? { cwd: input.cwd } : {}),
       ...(input.permissionMode && input.permissionMode !== 'default' ? { permissionMode: input.permissionMode } : {}),
     }),
-  }, 185000);
+  }, 60000);
+}
+
+export async function pollDirectAgentJob(jobId: string): Promise<{
+  jobId: string;
+  status: 'running' | 'done' | 'error';
+  doing?: string;
+  liveText?: string;
+  reply?: string;
+  sessionId?: string;
+  conversationId?: string;
+  error?: string;
+}> {
+  const config = await requireConfig();
+  return request(config, '/agent/job', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId }),
+  }, 20000);
 }
 
 export async function listDirectHiveWorkspaces(): Promise<{ hostName: string; homeDir?: string; workspaces: HiveWorkspace[] }> {

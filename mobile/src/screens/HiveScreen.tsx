@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  FlatList,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -10,6 +11,7 @@ import {
   RefreshControl,
   ScrollView,
   Share,
+  StyleSheet,
   Text,
   TextInput,
   View,
@@ -23,6 +25,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import {
+  chatProject,
   cleanCodexDisplayText,
   type CodexChat,
   type CodexChatMessage,
@@ -85,6 +88,7 @@ import {
   listDirectHiveAgents,
   listDirectHiveWorkspaces,
   listHiveThreads,
+  pollDirectAgentJob,
   readCustomHiveWorkspaces,
   readDirectAgentMessages,
   readDirectHiveMessages,
@@ -179,6 +183,7 @@ export function HiveScreen() {
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,
+    pollCodexAgentJob,
     loadDesktopHiveRooms,
     loadDesktopHiveWorkspaces,
     desktopHiveWorkspacesAction,
@@ -237,6 +242,7 @@ export function HiveScreen() {
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [roomsOpen, setRoomsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState('');
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [permPickerOpen, setPermPickerOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
@@ -248,6 +254,7 @@ export function HiveScreen() {
   const [quickOpen, setQuickOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [liveJobDoing, setLiveJobDoing] = useState('');
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
   const [expandedProcess, setExpandedProcess] = useState<Record<number, boolean>>({});
@@ -264,9 +271,16 @@ export function HiveScreen() {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const loadTokenRef = useRef(0);
   const msgPendingRef = useRef(false);
+  const msgSigRef = useRef('');
+  const bootstrapAtRef = useRef(0);
+  const modalActiveRef = useRef(false);
   const sendLockRef = useRef(false);
   const activeAgentIdRef = useRef(activeAgentId);
   activeAgentIdRef.current = activeAgentId;
+  modalActiveRef.current = Boolean(
+    drawerOpen || connectionOpen || roomsOpen || secondLookOpen || workspacePickerOpen ||
+    overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || diffModal.visible,
+  );
 
   const directConnected = directStatus?.connected === true;
   const transport: 'bridge' | 'direct' | 'none' = directConnected
@@ -290,6 +304,13 @@ export function HiveScreen() {
     const base = Array.isArray(activeAgent.models) && activeAgent.models.length ? activeAgent.models : [];
     return base.includes('default') ? base : ['default', ...base];
   }, [activeAgent.models]);
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return availableModels;
+    return availableModels.filter(m =>
+      m.toLowerCase().includes(q) || (m === 'default' && t('默认模型').toLowerCase().includes(q)),
+    );
+  }, [availableModels, modelQuery]);
   const currentModel = selectedModels[activeAgentId] || activeAgent.activeModel || 'default';
 
   const workspaces = useMemo<HiveWorkspace[]>(() => {
@@ -582,11 +603,23 @@ export function HiveScreen() {
               ? await loadCodexAgentMessages(agentId, session.id)
               : await readDirectAgentMessages(agentId, session.id);
         if (loadTokenRef.current !== tokenId) return;
-        setMessages(Array.isArray(res.messages) ? res.messages : []);
-        setSessionFileChanges(Array.isArray(res.fileChanges) ? res.fileChanges : []);
-        setSessionTools(Array.isArray(res.tools) ? res.tools : []);
-        setTurnStatus(res.turnStatus ?? null);
+        const nextMessages = Array.isArray(res.messages) ? res.messages : [];
+        const nextChanges = Array.isArray(res.fileChanges) ? res.fileChanges : [];
+        const nextTools = Array.isArray(res.tools) ? res.tools : [];
+        const nextTurn = res.turnStatus ?? null;
+        const lastMsg = nextMessages[nextMessages.length - 1];
+        const sig = `${session.id}|${nextMessages.length}|${lastMsg?.role || ''}|${lastMsg?.phase || ''}|${lastMsg?.content?.length || 0}|${(lastMsg?.content || '').slice(-48)}|${nextChanges.length}|${nextTools.length}|${nextTurn || ''}`;
+        if (!silent || sig !== msgSigRef.current) {
+          msgSigRef.current = sig;
+          setMessages(nextMessages);
+          setSessionFileChanges(nextChanges);
+          setSessionTools(nextTools);
+          setTurnStatus(nextTurn);
+        }
         if (res.hostName) setHostName(res.hostName);
+        if (typeof res.cwd === 'string' && res.cwd.trim() && !session.cwd) {
+          setSelectedSession(prev => (prev && prev.id === session.id && !prev.cwd ? { ...prev, cwd: res.cwd } : prev));
+        }
         setError('');
       } catch (err) {
         if (loadTokenRef.current === tokenId && !silent) {
@@ -600,7 +633,10 @@ export function HiveScreen() {
     [loadCodexMessages, loadCodexAgentMessages],
   );
 
-  const bootstrap = useCallback(async () => {
+  const bootstrap = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && now - bootstrapAtRef.current < 2500) return;
+    bootstrapAtRef.current = now;
     setLoading(true);
     setError('');
     try {
@@ -659,11 +695,13 @@ export function HiveScreen() {
 
   useEffect(() => {
     loadTokenRef.current += 1;
+    msgSigRef.current = '';
     setExpandedTools({});
     setExpandedProcess({});
     setCopiedIndex(null);
     if (!focused || transport === 'none' || !selectedSession?.id || selectedSession.id === '__new__') {
-      if (!selectedSession?.id || selectedSession.id === '__new__') {
+      // Never wipe optimistic messages while a brand-new prompt is in flight or just completed!
+      if (!selectedSession?.id && !sendLockRef.current) {
         setMessages([]);
         setSessionFileChanges([]);
         setSessionTools([]);
@@ -672,11 +710,13 @@ export function HiveScreen() {
     }
     void loadMessagesFor(selectedSession, transport, false);
     if (selectedSession.readOnly || (selectedSession.agentId && selectedSession.agentId !== 'codex')) return;
+    const pollMs = turnStatus === 'inProgress' || selectedSession.status?.type === 'active' || sending ? 6000 : 25000;
     const timer = setInterval(() => {
+      if (modalActiveRef.current) return;
       void loadMessagesFor(selectedSession, transport, true);
-    }, 8000);
+    }, pollMs);
     return () => clearInterval(timer);
-  }, [focused, transport, selectedSession?.id, selectedSession?.agentId, loadMessagesFor]);
+  }, [focused, transport, selectedSession?.id, selectedSession?.agentId, turnStatus, sending, loadMessagesFor]);
 
   async function handleSelectAgent(agentId: string, keepWelcome = false) {
     setActiveAgentId(agentId);
@@ -724,7 +764,7 @@ export function HiveScreen() {
       if (selectedSession && selectedSession.id !== '__new__') {
         await loadMessagesFor(selectedSession, transport, false);
       } else {
-        await bootstrap();
+        await bootstrap(true);
       }
     } finally {
       setRefreshing(false);
@@ -748,26 +788,66 @@ export function HiveScreen() {
     if (!prompt || isReadOnly || transport === 'none' || sendLockRef.current) return;
     sendLockRef.current = true;
     setSending(true);
+    setLiveJobDoing('');
     setError('');
     setNotice('');
     Keyboard.dismiss();
     void Haptics.selectionAsync?.().catch(() => undefined);
     const agentId = selectedSession?.agentId || activeAgentId;
+
+    const waitForPendingJob = async (
+      jobId: string,
+      mode: 'bridge' | 'direct',
+    ): Promise<{ reply?: string; sessionId?: string }> => {
+      const deadline = Date.now() + 330_000;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const polled = mode === 'bridge'
+          ? await pollCodexAgentJob(jobId)
+          : await pollDirectAgentJob(jobId);
+        if (polled.doing) setLiveJobDoing(polled.doing);
+        if (polled.status === 'done') {
+          return { reply: polled.reply, sessionId: polled.sessionId };
+        }
+        if (polled.status === 'error') {
+          throw new Error(polled.error || t('消息发送失败，请重试。'));
+        }
+      }
+      throw new Error(t('指令执行超时，请下拉刷新核对结果，勿重复发送。'));
+    };
+
     try {
       if (agentId === 'codex' && selectedSession && selectedSession.id !== '__new__') {
         const targetSession = selectedSession;
-        const res = transport === 'bridge'
-          ? await sendCodexMessage(targetSession.id, prompt)
-          : await sendDirectHiveMessage(targetSession.id, prompt);
-        if (res?.status === 'ambiguous') {
-          setError(t('消息可能已经送达，请刷新确认，不要重复发送。'));
-          await loadMessagesFor(targetSession, transport, false);
-          return;
-        }
+        const prevCount = messages.length;
+        setMessages(prev => [...prev, { role: 'user', phase: 'prompt', content: prompt }]);
         if (clearDraft) setDraft('');
         setQuickOpen(false);
-        setNotice(t('已发送到电脑 Codex，正在等待回复…'));
-        await loadMessagesFor(targetSession, transport, false);
+        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+
+        let res = transport === 'bridge'
+          ? await sendCodexMessage(targetSession.id, prompt)
+          : await sendDirectHiveMessage(targetSession.id, prompt);
+        if (res?.status === 'pending' && res.jobId) {
+          if (res.doing) setLiveJobDoing(res.doing);
+          const done = await waitForPendingJob(res.jobId, transport);
+          res = { status: 'sent', ...done };
+        }
+        if (res?.status === 'ambiguous') {
+          setError(t('消息可能已经送达，请刷新确认，不要重复发送。'));
+          return;
+        }
+        if (res?.reply) {
+          setMessages(prev => [...prev, { role: 'assistant', phase: 'final', content: res.reply! }]);
+          setTimeout(() => {
+            void loadMessagesFor(targetSession, transport, true);
+          }, 800);
+        } else {
+          setNotice(t('已发送到电脑 Codex，正在等待回复…'));
+          setTimeout(() => {
+            void loadMessagesFor(targetSession, transport, true);
+          }, prevCount >= 0 ? 1800 : 1200);
+        }
       } else {
         const activeSess: CodexChat = selectedSession || {
           id: '__new__',
@@ -793,9 +873,14 @@ export function HiveScreen() {
           ...(activeSess.cwd || selectedWorkspacePath ? { cwd: activeSess.cwd || selectedWorkspacePath } : {}),
           ...(permissionMode !== 'default' ? { permissionMode } : {}),
         };
-        const res = transport === 'bridge'
+        let res = transport === 'bridge'
           ? await sendCodexAgentMessage(payload)
           : await sendDirectAgentMessage(payload);
+        if (res?.status === 'pending' && res.jobId) {
+          if (res.doing) setLiveJobDoing(res.doing);
+          const done = await waitForPendingJob(res.jobId, transport);
+          res = { status: 'sent', ...done };
+        }
         if (res?.status === 'ambiguous') {
           setError(t('指令执行超时，请下拉刷新核对结果，勿重复发送。'));
           return;
@@ -817,16 +902,30 @@ export function HiveScreen() {
           } else if (rows[0]) {
             setSelectedSession(rows[0]);
           }
+        } else if (res.sessionId && res.sessionId !== activeSess.id) {
+          const matched = rows.find(item => item.id === res.sessionId);
+          setSelectedSession(
+            matched || {
+              ...activeSess,
+              id: res.sessionId,
+              title: `${activeSess.title}（续）`,
+            },
+          );
+          if (agentId === 'antigravity') {
+            setNotice(t('Antigravity 官方接口暂不支持直接写入旧对话，已携带上下文创建续聊会话。'));
+          }
         } else {
           await loadMessagesFor(activeSess, transport, true);
         }
       }
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
+      if (clearDraft) setDraft(prompt);
       setError(err instanceof Error ? err.message : t('消息发送失败，请重试。'));
     } finally {
       sendLockRef.current = false;
       setSending(false);
+      setLiveJobDoing('');
     }
   }
 
@@ -840,7 +939,7 @@ export function HiveScreen() {
       if (next.ok) {
         setToken('');
         setNotice(t('电脑 Companion 已连接。'));
-        await bootstrap();
+        await bootstrap(true);
       } else {
         setError(next.error || t('Companion 暂不可用。'));
       }
@@ -857,7 +956,7 @@ export function HiveScreen() {
     setEndpoint('');
     setToken('');
     setNotice(t('蜂巢直连已断开。'));
-    await bootstrap();
+    await bootstrap(true);
   }
 
   const ensureAgentSessionsForRoom = useCallback(async (agentId: string) => {
@@ -1063,9 +1162,19 @@ export function HiveScreen() {
       ? t('已连接 · 经由桥接')
       : t('未连接');
 
+  const activeSessionProject = useMemo(() => {
+    if (selectedSession && selectedSession.id !== '__new__') {
+      return chatProject(selectedSession);
+    }
+    if (selectedWorkspacePath) {
+      return selectedWorkspaceLabel;
+    }
+    return '';
+  }, [selectedSession, selectedWorkspacePath, selectedWorkspaceLabel]);
+
   const centerSubtitle = [
     activeAgent.displayName,
-    hostName || (connected ? t('电脑端') : t('未连接')),
+    activeSessionProject || hostName || (connected ? t('电脑端') : t('未连接')),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -1116,7 +1225,7 @@ export function HiveScreen() {
             style={({ pressed }) => [styles.topModelPill, pressed && styles.pressed]}
           >
             <Text style={styles.topModelText} numberOfLines={1}>
-              {currentModel === 'default' ? t('默认模型') : currentModel}
+              {currentModel === 'default' ? t('默认模型') : currentModel.replace(/^auto\//, '')}
             </Text>
             <Text style={styles.topModelChevron}>⌄</Text>
           </Pressable>
@@ -1172,7 +1281,7 @@ export function HiveScreen() {
               </View>
               <Text style={styles.emptyHeading}>{t('连接电脑端 Agent 蜂巢')}</Text>
               <Text style={styles.emptyDesc}>
-                {t('连接电脑 Companion 后，可直接在手机操控 Codex、Claude、DSH 与反重力，浏览文件改动 Diff 并拉起多 Agent 分工蜂巢群。')}
+                {t('连接电脑 Companion 后，可直接在手机操控 Codex、Claude、DSH 与 Antigravity，浏览文件改动 Diff 并拉起多 Agent 分工蜂巢群。')}
               </Text>
               <View style={styles.emptyActions}>
                 <Pressable
@@ -1184,7 +1293,7 @@ export function HiveScreen() {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => void bootstrap()}
+                  onPress={() => void bootstrap(true)}
                   style={({ pressed }) => [styles.secondaryPill, pressed && styles.pressed]}
                 >
                   <Text style={styles.secondaryPillText}>{t('重试连接')}</Text>
@@ -1513,8 +1622,8 @@ export function HiveScreen() {
               {(isRunningTurn || sending) ? (
                 <View style={styles.runningBanner}>
                   <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.runningText}>
-                    {t('{0} 正在电脑端执行中…', { '0': activeAgent.displayName })}
+                  <Text style={styles.runningText} numberOfLines={2}>
+                    {liveJobDoing || t('{0} 正在电脑端执行中…', { '0': activeAgent.displayName })}
                   </Text>
                 </View>
               ) : null}
@@ -1672,267 +1781,329 @@ export function HiveScreen() {
       </KeyboardAvoidingView>
 
       {/* Left Session & Agent Drawer with Workspace Filter */}
-      <HiveDrawer
-        visible={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        onExitHive={() => navigation.goBack()}
-        agents={agents}
-        activeAgentId={activeAgentId}
-        onSelectAgent={id => void handleSelectAgent(id)}
-        sessions={currentSessions}
-        selectedSessionId={selectedSession?.id || ''}
-        onSelectSession={session => {
-          setSelectedSession(session);
-          setNotice('');
-        }}
-        onNewChat={handleStartNewChat}
-        canNewChat
-        workspaces={workspaces}
-        selectedWorkspacePath={selectedWorkspacePath}
-        onOpenWorkspacePicker={() => {
-          setWorkspacePickerMode('filter');
-          setWorkspacePickerOpen(true);
-        }}
-        hasMore={activeAgentId === 'codex' && Boolean(codexCursor)}
-        loadingMore={loadingMore}
-        onLoadMore={() => void handleLoadMore()}
-        loading={loading}
-        hostName={hostName}
-        transportLabel={transportLabel}
-        connected={connected}
-        roomCount={desktopRooms.length}
-        onOpenHiveRooms={() => setRoomsOpen(true)}
-        onOpenConnection={() => setConnectionOpen(true)}
-      />
+      {drawerOpen ? (
+        <HiveDrawer
+          visible={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          onExitHive={() => navigation.goBack()}
+          agents={agents}
+          activeAgentId={activeAgentId}
+          onSelectAgent={id => void handleSelectAgent(id)}
+          sessions={currentSessions}
+          selectedSessionId={selectedSession?.id || ''}
+          onSelectSession={session => {
+            setSelectedSession(session);
+            setNotice('');
+          }}
+          onNewChat={handleStartNewChat}
+          canNewChat
+          workspaces={workspaces}
+          selectedWorkspacePath={selectedWorkspacePath}
+          onOpenWorkspacePicker={() => {
+            setWorkspacePickerMode('filter');
+            setWorkspacePickerOpen(true);
+          }}
+          hasMore={activeAgentId === 'codex' && Boolean(codexCursor)}
+          loadingMore={loadingMore}
+          onLoadMore={() => void handleLoadMore()}
+          loading={loading}
+          hostName={hostName}
+          transportLabel={transportLabel}
+          connected={connected}
+          roomCount={desktopRooms.length}
+          onOpenHiveRooms={() => setRoomsOpen(true)}
+          onOpenConnection={() => setConnectionOpen(true)}
+        />
+      ) : null}
 
       {/* Dedicated Connection Settings Sheet */}
-      <HiveConnectionModal
-        visible={connectionOpen}
-        onClose={() => setConnectionOpen(false)}
-        bridgeConnected={bridgeConnected}
-        directStatus={directStatus}
-        hostName={hostName}
-        agents={agents}
-        endpoint={endpoint}
-        onChangeEndpoint={setEndpoint}
-        token={token}
-        onChangeToken={setToken}
-        connecting={connecting}
-        onConnectDirect={handleConnectDirect}
-        onDisconnectDirect={handleDisconnectDirect}
-        error={error}
-        notice={notice}
-      />
+      {connectionOpen ? (
+        <HiveConnectionModal
+          visible={connectionOpen}
+          onClose={() => setConnectionOpen(false)}
+          bridgeConnected={bridgeConnected}
+          directStatus={directStatus}
+          hostName={hostName}
+          agents={agents}
+          endpoint={endpoint}
+          onChangeEndpoint={setEndpoint}
+          token={token}
+          onChangeToken={setToken}
+          connecting={connecting}
+          onConnectDirect={handleConnectDirect}
+          onDisconnectDirect={handleDisconnectDirect}
+          error={error}
+          notice={notice}
+        />
+      ) : null}
 
       {/* Dedicated Computer-Agent Hive Rooms ("拉一个群") Sheet */}
-      <HiveRoomsModal
-        visible={roomsOpen}
-        onClose={() => setRoomsOpen(false)}
-        connected={connected}
-        hostName={hostName}
-        initialRoomId={reopenRoomId}
-        onClearInitialRoom={() => setReopenRoomId('')}
-        agents={agents}
-        sessionsByAgent={sessionsByAgent}
-        onEnsureAgentSessions={ensureAgentSessionsForRoom}
-        workspaces={workspaces}
-        onAddWorkspace={handleAddWorkspace}
-        onDeleteWorkspace={handleDeleteWorkspace}
-        onBrowseWorkspace={handleBrowseWorkspace}
-        rooms={desktopRooms}
-        onRefreshRooms={() => refreshDesktopRooms()}
-        onCreateRoom={handleCreateDesktopRoom}
-        onGetRoom={handleGetDesktopRoom}
-        onSayRoom={handleSayDesktopRoom}
-        onAddTask={handleAddDesktopRoomTask}
-        onStopRoom={handleStopDesktopRoom}
-        onUpdateSeat={handleUpdateDesktopSeat}
-        onTaskAction={handleTaskActionDesktopRoom}
-        onAnswerAsk={handleAnswerAskDesktopRoom}
-        onDeleteRoom={handleDeleteDesktopRoom}
-        onOpenMemberChat={handleOpenMemberChat}
-        onOpenDiff={openDiffViewer}
-        bots={bots}
-      />
+      {roomsOpen ? (
+        <HiveRoomsModal
+          visible={roomsOpen}
+          onClose={() => setRoomsOpen(false)}
+          connected={connected}
+          hostName={hostName}
+          initialRoomId={reopenRoomId}
+          onClearInitialRoom={() => setReopenRoomId('')}
+          agents={agents}
+          sessionsByAgent={sessionsByAgent}
+          onEnsureAgentSessions={ensureAgentSessionsForRoom}
+          workspaces={workspaces}
+          onAddWorkspace={handleAddWorkspace}
+          onDeleteWorkspace={handleDeleteWorkspace}
+          onBrowseWorkspace={handleBrowseWorkspace}
+          rooms={desktopRooms}
+          onRefreshRooms={() => refreshDesktopRooms()}
+          onCreateRoom={handleCreateDesktopRoom}
+          onGetRoom={handleGetDesktopRoom}
+          onSayRoom={handleSayDesktopRoom}
+          onAddTask={handleAddDesktopRoomTask}
+          onStopRoom={handleStopDesktopRoom}
+          onUpdateSeat={handleUpdateDesktopSeat}
+          onTaskAction={handleTaskActionDesktopRoom}
+          onAnswerAsk={handleAnswerAskDesktopRoom}
+          onDeleteRoom={handleDeleteDesktopRoom}
+          onOpenMemberChat={handleOpenMemberChat}
+          onOpenDiff={openDiffViewer}
+          bots={bots}
+        />
+      ) : null}
 
       {/* Second Look Sheet ("叫别的 Agent 看看") */}
-      <SecondLookModal
-        visible={secondLookOpen}
-        onClose={() => setSecondLookOpen(false)}
-        selfAgentId={activeAgent.agentId}
-        agents={agents}
-        busy={secondLookBusy}
-        onSubmit={input => void handleRunSecondLook(input)}
-      />
+      {secondLookOpen ? (
+        <SecondLookModal
+          visible={secondLookOpen}
+          onClose={() => setSecondLookOpen(false)}
+          selfAgentId={activeAgent.agentId}
+          agents={agents}
+          busy={secondLookBusy}
+          onSubmit={input => void handleRunSecondLook(input)}
+        />
+      ) : null}
 
       {/* Workspace Picker Bottom Sheet (DSH Go Screenshot 3) */}
-      <WorkspacePickerModal
-        visible={workspacePickerOpen}
-        onClose={() => setWorkspacePickerOpen(false)}
-        mode={workspacePickerMode}
-        workspaces={workspaces}
-        selectedPath={selectedWorkspacePath}
-        totalSessions={totalSessionsCount}
-        onSelectPath={setSelectedWorkspacePath}
-        onAddWorkspace={handleAddWorkspace}
-        onDeleteWorkspace={handleDeleteWorkspace}
-        onBrowsePath={handleBrowseWorkspace}
-      />
+      {workspacePickerOpen ? (
+        <WorkspacePickerModal
+          visible={workspacePickerOpen}
+          onClose={() => setWorkspacePickerOpen(false)}
+          mode={workspacePickerMode}
+          workspaces={workspaces}
+          selectedPath={selectedWorkspacePath}
+          totalSessions={totalSessionsCount}
+          onSelectPath={setSelectedWorkspacePath}
+          onAddWorkspace={handleAddWorkspace}
+          onDeleteWorkspace={handleDeleteWorkspace}
+          onBrowsePath={handleBrowseWorkspace}
+        />
+      ) : null}
 
       {/* Session Progress, Subagents & Diffs Overview Sheet */}
-      <SessionOverviewModal
-        visible={overviewOpen}
-        onClose={() => setOverviewOpen(false)}
-        agent={activeAgent}
-        session={selectedSession}
-        hostName={hostName}
-        model={currentModel}
-        permissionMode={permissionMode}
-        workspacePath={selectedWorkspacePath}
-        turnStatus={turnStatus}
-        messageCount={messages.length}
-        tools={combinedTools}
-        fileChanges={sessionFileChanges}
-        onOpenDiff={openDiffViewer}
-        onRefresh={() => void handlePullRefresh()}
-        onNewChat={handleStartNewChat}
-      />
+      {overviewOpen ? (
+        <SessionOverviewModal
+          visible={overviewOpen}
+          onClose={() => setOverviewOpen(false)}
+          agent={activeAgent}
+          session={selectedSession}
+          hostName={hostName}
+          model={currentModel}
+          permissionMode={permissionMode}
+          workspacePath={selectedWorkspacePath}
+          turnStatus={turnStatus}
+          messageCount={messages.length}
+          tools={combinedTools}
+          fileChanges={sessionFileChanges}
+          onOpenDiff={openDiffViewer}
+          onRefresh={() => void handlePullRefresh()}
+          onNewChat={handleStartNewChat}
+        />
+      ) : null}
 
-      {/* Model Picker Bottom Sheet */}
-      <Modal
-        visible={modelPickerOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setModelPickerOpen(false)}
-      >
-        <Pressable style={styles.sheetScrim} onPress={() => setModelPickerOpen(false)}>
-          <Pressable style={styles.modelSheet} onPress={() => {}}>
-            <View style={styles.sheetHandle} />
-            <Text style={styles.modelSheetTitle}>
-              {t('选择 {0} 模型', { '0': activeAgent.displayName })}
-            </Text>
-            {activeAgent.agentId === 'codex' ? (
-              <Text style={styles.modelSheetHint}>
-                {t('Codex 桌面会话沿用桌面端与 Magpie 当前模型配置；切换后仅作参考标记。')}
+      {/* Model Picker Bottom Sheet (virtualized FlatList + sibling backdrop to avoid iOS scroll deadlock) */}
+      {modelPickerOpen ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            setModelPickerOpen(false);
+            setModelQuery('');
+          }}
+        >
+          <View style={styles.sheetScrim}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => {
+                setModelPickerOpen(false);
+                setModelQuery('');
+              }}
+            />
+            <View style={styles.modelSheet}>
+              <View style={styles.sheetHandle} />
+              <Text style={styles.modelSheetTitle}>
+                {t('选择 {0} 模型', { '0': activeAgent.displayName })}
               </Text>
-            ) : (
-              <Text style={styles.modelSheetHint}>
-                {t('发送下一条消息时将使用所选模型，不会改动 Magpie 路由设置。')}
-              </Text>
-            )}
-            <View style={styles.modelList}>
-              {availableModels.map(m => {
-                const selected = m === currentModel;
-                return (
-                  <Pressable
-                    key={m}
-                    onPress={() => {
-                      setSelectedModels(prev => ({ ...prev, [activeAgentId]: m }));
-                      setModelPickerOpen(false);
-                    }}
-                    style={[styles.modelOption, selected && styles.modelOptionSelected]}
-                  >
-                    <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
-                      {m === 'default' ? t('默认模型') : m}
-                    </Text>
-                    {selected ? <CheckIcon size={16} color={C.green} /> : null}
-                  </Pressable>
-                );
-              })}
+              {activeAgent.agentId === 'codex' ? (
+                <Text style={styles.modelSheetHint}>
+                  {t('Codex 桌面会话沿用桌面端与 Magpie 当前模型配置；切换后仅作参考标记。')}
+                </Text>
+              ) : (
+                <Text style={styles.modelSheetHint}>
+                  {t('发送下一条消息时将使用所选模型，不会改动 Magpie 路由设置。')}
+                </Text>
+              )}
+              {availableModels.length > 8 ? (
+                <View style={styles.modelSearchWrap}>
+                  <TextInput
+                    value={modelQuery}
+                    onChangeText={setModelQuery}
+                    placeholder={t('搜索模型…')}
+                    placeholderTextColor={C.text3}
+                    style={styles.modelSearchInput}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    clearButtonMode="while-editing"
+                  />
+                </View>
+              ) : null}
+              <FlatList
+                data={filteredModels}
+                keyExtractor={item => item}
+                style={styles.modelListScroll}
+                contentContainerStyle={styles.modelList}
+                keyboardShouldPersistTaps="handled"
+                initialNumToRender={16}
+                maxToRenderPerBatch={16}
+                windowSize={5}
+                removeClippedSubviews={Platform.OS === 'android'}
+                ListEmptyComponent={
+                  <Text style={styles.modelEmptyText}>{t('没有匹配的模型')}</Text>
+                }
+                renderItem={({ item: m }) => {
+                  const selected = m === currentModel;
+                  return (
+                    <Pressable
+                      onPress={() => {
+                        setSelectedModels(prev => ({ ...prev, [activeAgentId]: m }));
+                        setModelPickerOpen(false);
+                        setModelQuery('');
+                      }}
+                      style={({ pressed }) => [
+                        styles.modelOption,
+                        selected && styles.modelOptionSelected,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]} numberOfLines={1}>
+                        {m === 'default' ? t('默认模型') : m}
+                      </Text>
+                      {selected ? <CheckIcon size={16} color={C.green} /> : null}
+                    </Pressable>
+                  );
+                }}
+              />
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </View>
+        </Modal>
+      ) : null}
 
       {/* Quick Agent Picker Sheet (Welcome inline selector) */}
-      <Modal
-        visible={agentPickerOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAgentPickerOpen(false)}
-      >
-        <Pressable style={styles.sheetScrim} onPress={() => setAgentPickerOpen(false)}>
-          <Pressable style={styles.modelSheet} onPress={() => {}}>
-            <View style={styles.sheetHandle} />
-            <Text style={styles.modelSheetTitle}>{t('切换电脑端 Agent')}</Text>
-            <View style={styles.modelList}>
-              {agents.map(agent => {
-                const selected = agent.agentId === activeAgentId;
-                return (
-                  <Pressable
-                    key={agent.agentId}
-                    onPress={() => {
-                      setAgentPickerOpen(false);
-                      void handleSelectAgent(agent.agentId, true);
-                    }}
-                    style={[styles.modelOption, selected && styles.modelOptionSelected]}
-                  >
-                    <View style={styles.pickerRowLeft}>
-                      <AgentBrandBadge agentId={agent.agentId} size={26} />
-                      <View>
-                        <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
-                          {agent.displayName}
-                        </Text>
-                        <Text style={styles.modelOptionSub}>{agentSubtitle(agent.agentId)}</Text>
+      {agentPickerOpen ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setAgentPickerOpen(false)}
+        >
+          <View style={styles.sheetScrim}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setAgentPickerOpen(false)} />
+            <View style={styles.modelSheet}>
+              <View style={styles.sheetHandle} />
+              <Text style={styles.modelSheetTitle}>{t('切换电脑端 Agent')}</Text>
+              <View style={styles.modelList}>
+                {agents.map(agent => {
+                  const selected = agent.agentId === activeAgentId;
+                  return (
+                    <Pressable
+                      key={agent.agentId}
+                      onPress={() => {
+                        setAgentPickerOpen(false);
+                        void handleSelectAgent(agent.agentId, true);
+                      }}
+                      style={({ pressed }) => [styles.modelOption, selected && styles.modelOptionSelected, pressed && styles.pressed]}
+                    >
+                      <View style={styles.pickerRowLeft}>
+                        <AgentBrandBadge agentId={agent.agentId} size={26} />
+                        <View>
+                          <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
+                            {agent.displayName}
+                          </Text>
+                          <Text style={styles.modelOptionSub}>{agentSubtitle(agent.agentId)}</Text>
+                        </View>
                       </View>
-                    </View>
-                    {selected ? <CheckIcon size={16} color={C.green} /> : null}
-                  </Pressable>
-                );
-              })}
+                      {selected ? <CheckIcon size={16} color={C.green} /> : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </View>
+        </Modal>
+      ) : null}
 
       {/* Permission Mode Picker Sheet (DSH Go Screenshot 4) */}
-      <Modal
-        visible={permPickerOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPermPickerOpen(false)}
-      >
-        <Pressable style={styles.sheetScrim} onPress={() => setPermPickerOpen(false)}>
-          <Pressable style={styles.modelSheet} onPress={() => {}}>
-            <View style={styles.sheetHandle} />
-            <Text style={styles.modelSheetTitle}>{t('执行权限模式')}</Text>
-            <View style={styles.modelList}>
-              {HIVE_PERMISSION_OPTIONS.map(opt => {
-                const selected = opt.id === permissionMode;
-                return (
-                  <Pressable
-                    key={opt.id}
-                    onPress={() => {
-                      setPermissionMode(opt.id);
-                      setPermPickerOpen(false);
-                    }}
-                    style={[styles.modelOption, selected && styles.modelOptionSelected]}
-                  >
-                    <View style={styles.pickerRowLeft}>
-                      <Text style={styles.permOptionGlyph}>{opt.badge}</Text>
-                      <View style={styles.permOptionCopy}>
-                        <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
-                          {t(opt.labelKey)}
-                        </Text>
-                        <Text style={styles.modelOptionSub}>{t(opt.descKey)}</Text>
+      {permPickerOpen ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPermPickerOpen(false)}
+        >
+          <View style={styles.sheetScrim}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setPermPickerOpen(false)} />
+            <View style={styles.modelSheet}>
+              <View style={styles.sheetHandle} />
+              <Text style={styles.modelSheetTitle}>{t('执行权限模式')}</Text>
+              <View style={styles.modelList}>
+                {HIVE_PERMISSION_OPTIONS.map(opt => {
+                  const selected = opt.id === permissionMode;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      onPress={() => {
+                        setPermissionMode(opt.id);
+                        setPermPickerOpen(false);
+                      }}
+                      style={({ pressed }) => [styles.modelOption, selected && styles.modelOptionSelected, pressed && styles.pressed]}
+                    >
+                      <View style={styles.pickerRowLeft}>
+                        <Text style={styles.permOptionGlyph}>{opt.badge}</Text>
+                        <View style={styles.permOptionCopy}>
+                          <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
+                            {t(opt.labelKey)}
+                          </Text>
+                          <Text style={styles.modelOptionSub}>{t(opt.descKey)}</Text>
+                        </View>
                       </View>
-                    </View>
-                    {selected ? <CheckIcon size={16} color={C.green} /> : null}
-                  </Pressable>
-                );
-              })}
+                      {selected ? <CheckIcon size={16} color={C.green} /> : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </View>
+        </Modal>
+      ) : null}
 
       {/* File Diff Viewer Sheet */}
-      <DiffViewerModal
-        visible={diffModal.visible}
-        changes={diffModal.changes}
-        initialIndex={diffModal.index}
-        onClose={() => setDiffModal(prev => ({ ...prev, visible: false }))}
-      />
+      {diffModal.visible ? (
+        <DiffViewerModal
+          visible={diffModal.visible}
+          changes={diffModal.changes}
+          initialIndex={diffModal.index}
+          onClose={() => setDiffModal(prev => ({ ...prev, visible: false }))}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -2611,9 +2782,31 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     fontSize: 12,
     lineHeight: 17,
   },
+  modelSearchWrap: {
+    backgroundColor: C.field,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 38,
+    justifyContent: 'center',
+  },
+  modelSearchInput: {
+    color: C.text,
+    fontSize: 13.5,
+    paddingVertical: 0,
+  },
+  modelEmptyText: {
+    color: C.text2,
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 20,
+  },
+  modelListScroll: {
+    maxHeight: 380,
+    marginTop: 4,
+  },
   modelList: {
     gap: 7,
-    marginTop: 4,
+    paddingBottom: 6,
   },
   modelOption: {
     flexDirection: 'row',

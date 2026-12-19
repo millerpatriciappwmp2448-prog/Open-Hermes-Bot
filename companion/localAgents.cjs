@@ -5,16 +5,31 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
-const { buildSimpleDiff, mergeFileChanges, projectName } = require('./messages.cjs');
+const { buildSimpleDiff, mergeFileChanges, parseApplyPatch, projectName } = require('./messages.cjs');
 
 const SESSION_ID = /^[a-zA-Z0-9_-]{1,160}$/;
-const MODEL_NAME = /^[a-zA-Z0-9._:/-]{1,120}$/;
+const MODEL_NAME = /^[a-zA-Z0-9._:/[\]-]{1,120}$/;
 const MAX_SCAN_FILES = 120;
 const MAX_SESSION_BYTES = 2 * 1024 * 1024;
 const MAX_META_READ_BYTES = 128 * 1024;
 const MAX_MESSAGE_CHARS = 4000;
-const CLI_TIMEOUT_MS = 180_000;
+const CLI_TIMEOUT_MS = 300_000;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+const SESSION_SUMMARY_CACHE = new Map();
+const MAX_SUMMARY_CACHE_ENTRIES = 500;
+
+function readCachedSummary(cacheKey, mtimeMs, size, compute) {
+  const hit = SESSION_SUMMARY_CACHE.get(cacheKey);
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+    return hit.value ? { ...hit.value } : null;
+  }
+  const value = compute();
+  if (SESSION_SUMMARY_CACHE.size >= MAX_SUMMARY_CACHE_ENTRIES) {
+    SESSION_SUMMARY_CACHE.delete(SESSION_SUMMARY_CACHE.keys().next().value);
+  }
+  SESSION_SUMMARY_CACHE.set(cacheKey, { mtimeMs, size, value: value ? { ...value } : null });
+  return value ? { ...value } : null;
+}
 
 function defaultClaudeDir() {
   return process.env.HERMES_CLAUDE_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
@@ -99,11 +114,23 @@ function resolveCliBinary(name) {
   const candidates = [];
   if (process.platform === 'win32') {
     const home = os.homedir();
+    const pathDirs = (process.env.PATH || '').split(';').filter(Boolean);
     if (name === 'claude') {
+      // Prefer real npm / native Claude binaries over ~/.claude/bin zh-cn PowerShell wrappers
+      // whose param($PassThruArgs) collides with short flags like -p.
       candidates.push(
-        path.join(home, '.claude', 'bin', 'claude.ps1'),
-        path.join(home, '.claude', 'bin', 'claude.cmd'),
         path.join('D:\\npm-global', 'claude.ps1'),
+        path.join('D:\\npm-global', 'claude.cmd'),
+        path.join(home, 'AppData', 'Roaming', 'npm', 'claude.ps1'),
+        path.join(home, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
+      );
+      for (const dir of pathDirs) {
+        if (dir.toLowerCase().includes('\\.claude\\bin')) continue;
+        candidates.push(path.join(dir, 'claude.ps1'), path.join(dir, 'claude.exe'), path.join(dir, 'claude.cmd'));
+      }
+      candidates.push(
+        path.join(home, '.claude', 'bin', 'claude.cmd'),
+        path.join(home, '.claude', 'bin', 'claude.ps1'),
       );
     } else if (name === 'dsh') {
       candidates.push(
@@ -111,10 +138,13 @@ function resolveCliBinary(name) {
         path.join('D:\\npm-global', 'dsh.cmd'),
         path.join(home, 'AppData', 'Roaming', 'npm', 'dsh.ps1'),
       );
-    }
-    const pathDirs = (process.env.PATH || '').split(';').filter(Boolean);
-    for (const dir of pathDirs) {
-      candidates.push(path.join(dir, `${name}.ps1`), path.join(dir, `${name}.exe`), path.join(dir, `${name}.cmd`));
+      for (const dir of pathDirs) {
+        candidates.push(path.join(dir, `${name}.ps1`), path.join(dir, `${name}.exe`), path.join(dir, `${name}.cmd`));
+      }
+    } else {
+      for (const dir of pathDirs) {
+        candidates.push(path.join(dir, `${name}.ps1`), path.join(dir, `${name}.exe`), path.join(dir, `${name}.cmd`));
+      }
     }
   } else {
     const pathDirs = (process.env.PATH || '').split(':').filter(Boolean);
@@ -144,15 +174,22 @@ function killProcessTree(child) {
   try { child.kill('SIGTERM'); } catch {}
 }
 
-function resolveNpmPs1JsTarget(ps1Path) {
+function resolveNpmPs1Target(ps1Path) {
   try {
     const raw = fs.readFileSync(ps1Path, 'utf8');
-    const m = raw.match(/\$basedir\/(node_modules\/[^\s"']+\.(?:c?m?js))/i);
-    if (!m) return '';
-    const candidate = path.resolve(path.dirname(ps1Path), m[1]);
-    return fs.existsSync(candidate) ? candidate : '';
+    const exeMatch = raw.match(/\$basedir\/(node_modules\/[^\s"']+\.exe)/i);
+    if (exeMatch) {
+      const candidate = path.resolve(path.dirname(ps1Path), exeMatch[1]);
+      if (fs.existsSync(candidate)) return { kind: 'exe', target: candidate };
+    }
+    const jsMatch = raw.match(/\$basedir\/(node_modules\/[^\s"']+\.(?:c?m?js))/i);
+    if (jsMatch) {
+      const candidate = path.resolve(path.dirname(ps1Path), jsMatch[1]);
+      if (fs.existsSync(candidate)) return { kind: 'js', target: candidate };
+    }
+    return null;
   } catch {
-    return '';
+    return null;
   }
 }
 
@@ -166,15 +203,18 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
     const isJs = lower.endsWith('.js') || lower.endsWith('.cjs') || lower.endsWith('.mjs');
     const isPs1 = process.platform === 'win32' && lower.endsWith('.ps1');
     const isCmd = process.platform === 'win32' && lower.endsWith('.cmd');
-    const npmJsTarget = isPs1 ? resolveNpmPs1JsTarget(binPath) : '';
+    const npmTarget = isPs1 ? resolveNpmPs1Target(binPath) : null;
     let exe;
     let finalArgs;
     if (isJs) {
       exe = process.execPath;
       finalArgs = [binPath, ...args];
-    } else if (npmJsTarget) {
+    } else if (npmTarget?.kind === 'exe') {
+      exe = npmTarget.target;
+      finalArgs = args;
+    } else if (npmTarget?.kind === 'js') {
       exe = process.execPath;
-      finalArgs = [npmJsTarget, ...args];
+      finalArgs = [npmTarget.target, ...args];
     } else if (isPs1) {
       exe = 'powershell.exe';
       finalArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binPath, ...args];
@@ -385,55 +425,58 @@ function extractClaudeToolChanges(part) {
 }
 
 function summarizeClaudeFile(entry, canWrite) {
-  const stem = path.basename(entry.file, '.jsonl');
-  if (!SESSION_ID.test(stem)) return null;
-  let text = '';
-  try {
-    text = readBoundedText(entry.file, MAX_META_READ_BYTES);
-  } catch {
-    return null;
-  }
-  let sessionId = stem;
-  let customTitle = '';
-  let firstPrompt = '';
-  let lastPrompt = '';
-  let cwd = '';
-
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.trim();
-    if (!line || !line.startsWith('{')) continue;
-    let obj;
-    try { obj = JSON.parse(line); } catch { continue; }
-    if (!obj || typeof obj !== 'object') continue;
-    if (typeof obj.sessionId === 'string' && SESSION_ID.test(obj.sessionId)) sessionId = obj.sessionId;
-    if (!cwd && typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
-    if (obj.type === 'custom-title') {
-      const candidate = obj.customTitle || obj.title;
-      if (typeof candidate === 'string' && candidate.trim()) customTitle = candidate.trim();
-    } else if (obj.type === 'last-prompt' && typeof obj.lastPrompt === 'string' && obj.lastPrompt.trim()) {
-      lastPrompt = obj.lastPrompt.trim();
-    } else if (obj.type === 'user' && !firstPrompt && obj.message) {
-      const prompt = extractTextFromClaudeContent(obj.message.content);
-      if (prompt && !prompt.startsWith('<command-')) firstPrompt = prompt;
+  const cached = readCachedSummary(`claude:${entry.file}`, entry.mtimeMs, entry.size || 0, () => {
+    const stem = path.basename(entry.file, '.jsonl');
+    if (!SESSION_ID.test(stem)) return null;
+    let text = '';
+    try {
+      text = readBoundedText(entry.file, MAX_META_READ_BYTES);
+    } catch {
+      return null;
     }
-  }
+    let sessionId = stem;
+    let customTitle = '';
+    let firstPrompt = '';
+    let lastPrompt = '';
+    let cwd = '';
 
-  const rawTitle = customTitle || firstPrompt || lastPrompt || stem;
-  const title = rawTitle.replace(/\s+/g, ' ').trim().slice(0, 120) || stem;
-  return {
-    id: sessionId,
-    title,
-    summary: lastPrompt ? lastPrompt.replace(/\s+/g, ' ').trim().slice(0, 160) : '',
-    cwd,
-    project: projectName(cwd),
-    projectId: null,
-    updatedAt: Math.round(entry.mtimeMs),
-    pinnedIndex: null,
-    isUnread: false,
-    status: { type: 'idle' },
-    agentId: 'claude',
-    readOnly: !canWrite,
-  };
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('{')) continue;
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      if (!obj || typeof obj !== 'object') continue;
+      if (typeof obj.sessionId === 'string' && SESSION_ID.test(obj.sessionId)) sessionId = obj.sessionId;
+      if (!cwd && typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
+      if (obj.type === 'custom-title') {
+        const candidate = obj.customTitle || obj.title;
+        if (typeof candidate === 'string' && candidate.trim()) customTitle = candidate.trim();
+      } else if (obj.type === 'last-prompt' && typeof obj.lastPrompt === 'string' && obj.lastPrompt.trim()) {
+        lastPrompt = obj.lastPrompt.trim();
+      } else if (obj.type === 'user' && !firstPrompt && obj.message) {
+        const prompt = cleanUserNoise(extractTextFromClaudeContent(obj.message.content));
+        if (prompt && !prompt.startsWith('<command-')) firstPrompt = prompt;
+      }
+    }
+
+    const rawTitle = customTitle || firstPrompt || lastPrompt || stem;
+    const title = rawTitle.replace(/\s+/g, ' ').trim().slice(0, 120) || stem;
+    return {
+      id: sessionId,
+      title,
+      summary: lastPrompt ? lastPrompt.replace(/\s+/g, ' ').trim().slice(0, 160) : '',
+      cwd,
+      project: projectName(cwd),
+      projectId: null,
+      updatedAt: Math.round(entry.mtimeMs),
+      pinnedIndex: null,
+      isUnread: false,
+      status: { type: 'idle' },
+      agentId: 'claude',
+      readOnly: false,
+    };
+  });
+  return cached ? { ...cached, readOnly: !canWrite } : null;
 }
 
 function listClaudeSessions({ claudeDir = defaultClaudeDir(), claudeCli, limit = 50 } = {}) {
@@ -454,8 +497,22 @@ function listClaudeSessions({ claudeDir = defaultClaudeDir(), claudeCli, limit =
 
 function findClaudeSessionFile(sessionId, claudeDir) {
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return null;
-  const files = walkFiles(claudeDir, name => name.endsWith('.jsonl') && !name.startsWith('.'), MAX_SCAN_FILES);
   const directName = `${sessionId}.jsonl`;
+  if (claudeDir && fs.existsSync(claudeDir)) {
+    try {
+      for (const dir of fs.readdirSync(claudeDir, { withFileTypes: true })) {
+        if (!dir.isDirectory()) continue;
+        const direct = path.join(claudeDir, dir.name, directName);
+        if (fs.existsSync(direct)) {
+          const stat = fs.statSync(direct);
+          return { file: direct, mtimeMs: stat.mtimeMs, size: stat.size };
+        }
+      }
+    } catch {
+      // Fall back to walkFiles.
+    }
+  }
+  const files = walkFiles(claudeDir, name => name.endsWith('.jsonl') && !name.startsWith('.'), MAX_SCAN_FILES * 4);
   for (const entry of files) {
     if (path.basename(entry.file) === directName) return entry;
   }
@@ -568,7 +625,7 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
   const pred = name => name.endsWith('.jsonl') && !name.startsWith('.');
   const beforeMap = existingSessionId ? null : snapshotSessionFiles(claudeDir, pred);
 
-  const args = ['-p'];
+  const args = ['--print'];
   if (existingSessionId) {
     args.push('--resume', existingSessionId);
   }
@@ -671,45 +728,49 @@ function extractDshToolChanges(name, rawArgs) {
 }
 
 function summarizeDshFile(entry, canWrite) {
-  const dirName = path.basename(path.dirname(entry.file));
-  if (!SESSION_ID.test(dirName)) return null;
-  let buf;
-  try { buf = fs.readFileSync(entry.file); } catch { return null; }
-  const lines = decompressMultiFrameZstd(buf, 12);
-  let id = dirName;
-  let title = '';
-  let firstUser = '';
-  let cwd = '';
+  const cached = readCachedSummary(`dsh:${entry.file}`, entry.mtimeMs, entry.size || 0, () => {
+    const dirName = path.basename(path.dirname(entry.file));
+    if (!SESSION_ID.test(dirName)) return null;
+    let buf;
+    try { buf = fs.readFileSync(entry.file); } catch { return null; }
+    const lines = decompressMultiFrameZstd(buf, 28);
+    let id = dirName;
+    let title = '';
+    let firstUser = '';
+    let cwd = '';
 
-  for (const line of lines) {
-    let obj;
-    try { obj = JSON.parse(line); } catch { continue; }
-    if (obj.type === 'session') {
-      if (typeof obj.id === 'string' && SESSION_ID.test(obj.id)) id = obj.id;
-      if (typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
-    } else if (obj.type === 'session/title' && obj.data && typeof obj.data.title === 'string' && obj.data.title.trim()) {
-      title = obj.data.title.trim();
-    } else if (obj.type === 'user/message' && !firstUser && obj.data) {
-      const text = extractDshContentText(obj.data.content);
-      if (text) firstUser = text;
+    for (const line of lines) {
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      if (obj.type === 'session') {
+        if (typeof obj.id === 'string' && SESSION_ID.test(obj.id)) id = obj.id;
+        if (typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
+      } else if (obj.type === 'session/title' && obj.data && typeof obj.data.title === 'string' && obj.data.title.trim()) {
+        title = obj.data.title.trim();
+      } else if (obj.type === 'user/message' && !firstUser && obj.data) {
+        const text = cleanUserNoise(extractDshContentText(obj.data.content));
+        if (text) firstUser = text;
+      }
+      if (cwd && title) break;
     }
-  }
 
-  const finalTitle = (title || firstUser || id).replace(/\s+/g, ' ').trim().slice(0, 120);
-  return {
-    id,
-    title: finalTitle,
-    summary: '',
-    cwd,
-    project: projectName(cwd),
-    projectId: null,
-    updatedAt: Math.round(entry.mtimeMs),
-    pinnedIndex: null,
-    isUnread: false,
-    status: { type: 'idle' },
-    agentId: 'dsh',
-    readOnly: !canWrite,
-  };
+    const finalTitle = (title || firstUser || id).replace(/\s+/g, ' ').trim().slice(0, 120);
+    return {
+      id,
+      title: finalTitle,
+      summary: '',
+      cwd,
+      project: projectName(cwd),
+      projectId: null,
+      updatedAt: Math.round(entry.mtimeMs),
+      pinnedIndex: null,
+      isUnread: false,
+      status: { type: 'idle' },
+      agentId: 'dsh',
+      readOnly: false,
+    };
+  });
+  return cached ? { ...cached, readOnly: !canWrite } : null;
 }
 
 function listDshSessions({ dshDir = defaultDshDir(), dshCli, limit = 50 } = {}) {
@@ -730,7 +791,25 @@ function listDshSessions({ dshDir = defaultDshDir(), dshCli, limit = 50 } = {}) 
 
 function findDshSessionFile(sessionId, dshDir) {
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return null;
-  const files = walkFiles(dshDir, name => name.endsWith('.jsonl.zstd'), MAX_SCAN_FILES);
+  if (dshDir && fs.existsSync(dshDir)) {
+    try {
+      for (const workspace of fs.readdirSync(dshDir, { withFileTypes: true })) {
+        if (!workspace.isDirectory()) continue;
+        const candidateDir = path.join(dshDir, workspace.name, sessionId);
+        if (!fs.existsSync(candidateDir)) continue;
+        for (const f of fs.readdirSync(candidateDir)) {
+          if (f.endsWith('.jsonl.zstd')) {
+            const full = path.join(candidateDir, f);
+            const stat = fs.statSync(full);
+            return { file: full, mtimeMs: stat.mtimeMs, size: stat.size };
+          }
+        }
+      }
+    } catch {
+      // Fall back to walkFiles.
+    }
+  }
+  const files = walkFiles(dshDir, name => name.endsWith('.jsonl.zstd'), MAX_SCAN_FILES * 4);
   for (const entry of files) {
     if (path.basename(path.dirname(entry.file)) === sessionId) return entry;
   }
@@ -760,7 +839,7 @@ function readDshSession(sessionId, { dshDir = defaultDshDir(), dshCli, limit = 4
     if (obj.type === 'session' && typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
     if (obj.type === 'session/title' && obj.data?.title) title = String(obj.data.title).trim();
     if (obj.type === 'user/message' && obj.data) {
-      const text = extractDshContentText(obj.data.content);
+      const text = cleanUserNoise(extractDshContentText(obj.data.content));
       if (!text) continue;
       if (title === sessionId) title = text.replace(/\s+/g, ' ').slice(0, 120);
       messages.push({ role: 'user', phase: 'prompt', content: text.slice(0, MAX_MESSAGE_CHARS) });
@@ -783,9 +862,11 @@ function readDshSession(sessionId, { dshDir = defaultDshDir(), dshCli, limit = 4
     if (obj.type === 'assistant/message' && obj.data?.message) {
       const content = obj.data.message.content;
       const text = extractDshContentText(content);
+      let hasToolCallsInTurn = false;
       if (Array.isArray(content)) {
         for (const part of content) {
           if (part && part.type === 'tool-call') {
+            hasToolCallsInTurn = true;
             const changes = extractDshToolChanges(part.name, part.arguments);
             if (changes.length) {
               pendingChanges.push(...changes);
@@ -796,12 +877,13 @@ function readDshSession(sessionId, { dshDir = defaultDshDir(), dshCli, limit = 4
       }
       if (text) {
         const merged = mergeFileChanges(pendingChanges, { maxFiles: 20 });
-        const msg = { role: 'assistant', phase: 'final', content: text.slice(0, MAX_MESSAGE_CHARS) };
+        const phase = hasToolCallsInTurn && text.length < 360 ? 'progress' : 'final';
+        const msg = { role: 'assistant', phase, content: text.slice(0, MAX_MESSAGE_CHARS) };
         if (merged.length) msg.fileChanges = merged;
-        if (pendingTools.length) msg.tools = pendingTools.slice(-8);
+        if (pendingTools.length && phase === 'final') msg.tools = pendingTools.slice(-8);
         messages.push(msg);
         pendingChanges = [];
-        pendingTools = [];
+        if (phase === 'final') pendingTools = [];
       }
     }
   }
@@ -880,7 +962,13 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
     if (model && model !== 'default' && MODEL_NAME.test(model)) {
       args.push('-m', model);
     }
-    if (permissionMode === 'fullAuto') {
+    if (permissionMode === 'plan') {
+      args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"');
+    } else if (permissionMode === 'autoEdit') {
+      args.push('-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"');
+    } else if (permissionMode === 'ask') {
+      args.push('-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="on-request"');
+    } else if (permissionMode === 'fullAuto') {
       args.push('--dangerously-bypass-approvals-and-sandbox');
     }
     args.push(existingSessionId, '-');
@@ -893,13 +981,13 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
       args.push('-m', model);
     }
     if (permissionMode === 'plan') {
-      args.push('-s', 'read-only');
+      args.push('-s', 'read-only', '-c', 'approval_policy="never"');
     } else if (permissionMode === 'autoEdit') {
-      args.push('-s', 'workspace-write');
+      args.push('-s', 'workspace-write', '-c', 'approval_policy="never"');
     } else if (permissionMode === 'fullAuto') {
       args.push('--dangerously-bypass-approvals-and-sandbox');
     } else if (permissionMode === 'ask') {
-      args.push('-s', 'workspace-write');
+      args.push('-s', 'workspace-write', '-c', 'approval_policy="on-request"');
     }
     args.push('-');
   }
@@ -922,6 +1010,265 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
 }
 
 /* ============================================================================
+ * 2b. Codex Local Disk Fallback — ~/.codex/sessions + ~/.codex/session_index.jsonl
+ * ============================================================================ */
+
+function readCodexSessionIndex(codexSessionsDir = defaultCodexSessionsDir()) {
+  const titles = new Map();
+  const idxPath = path.join(path.dirname(codexSessionsDir), 'session_index.jsonl');
+  if (!fs.existsSync(idxPath)) return titles;
+  try {
+    const text = readBoundedText(idxPath, 512 * 1024);
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('{')) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (typeof obj.id === 'string' && typeof obj.thread_name === 'string' && obj.thread_name.trim()) {
+          titles.set(obj.id.trim(), obj.thread_name.trim());
+        }
+      } catch {
+        // Ignore malformed index lines.
+      }
+    }
+  } catch {
+    // Ignore unreadable index.
+  }
+  return titles;
+}
+
+function extractCodexContentText(content) {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  const parts = [];
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue;
+    if ((part.type === 'text' || part.type === 'input_text' || part.type === 'output_text') && typeof part.text === 'string') {
+      const cleaned = part.text.trim();
+      if (cleaned) parts.push(cleaned);
+    }
+  }
+  return parts.join('\n\n').trim();
+}
+
+function summarizeCodexDiskFile(entry, indexTitles, canWrite) {
+  const id = extractCodexSessionIdFromFile(entry);
+  if (!id || !SESSION_ID.test(id)) return null;
+  const idxTitle = indexTitles.get(id) || '';
+  const cached = readCachedSummary(`codex:${entry.file}:${idxTitle}`, entry.mtimeMs, entry.size || 0, () => {
+    let cwd = '';
+    let firstUser = '';
+    let isSubagent = false;
+    let originator = '';
+    try {
+      const head = readBoundedText(entry.file, 256 * 1024);
+      for (const rawLine of head.split('\n')) {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith('{')) continue;
+        let obj;
+        try { obj = JSON.parse(line); } catch { continue; }
+        if (obj.type === 'session_meta' && obj.payload && typeof obj.payload === 'object') {
+          const p = obj.payload;
+          if (p.source && typeof p.source === 'object' && p.source.subagent) {
+            isSubagent = true;
+            break;
+          }
+          if (typeof p.agent_nickname === 'string' && p.agent_nickname.trim()) {
+            isSubagent = true;
+            break;
+          }
+          if (!originator && typeof p.originator === 'string') originator = p.originator.trim();
+          if (!cwd && typeof p.cwd === 'string' && p.cwd.trim()) cwd = p.cwd.trim();
+        } else if (obj.type === 'turn_context' && !cwd && typeof obj.payload?.cwd === 'string' && obj.payload.cwd.trim()) {
+          cwd = obj.payload.cwd.trim();
+        } else if (!firstUser && obj.type === 'response_item' && obj.payload?.type === 'message' && obj.payload?.role === 'user') {
+          const cleaned = cleanUserNoise(extractCodexContentText(obj.payload.content));
+          if (cleaned && !/^#\s*AGENTS\.md instructions/i.test(cleaned)) firstUser = cleaned;
+        } else if (!firstUser && obj.type === 'event_msg' && obj.payload?.type === 'user_message' && typeof obj.payload?.message === 'string') {
+          const cleaned = cleanUserNoise(obj.payload.message);
+          if (cleaned && !/^#\s*AGENTS\.md instructions/i.test(cleaned)) firstUser = cleaned;
+        }
+        if (cwd && firstUser) break;
+      }
+    } catch {
+      return null;
+    }
+    if (isSubagent) return null;
+    // Hide internal one-shot headless probe/review executions unless indexed as a user session.
+    if (originator === 'codex_exec' && !idxTitle) {
+      if (!firstUser || /^(?:\[独立复核请求|Reply with ONLY)/i.test(firstUser)) return null;
+    }
+    const title = (idxTitle || firstUser || id).replace(/\s+/g, ' ').trim().slice(0, 120);
+    return {
+      id,
+      kind: 'codex',
+      hostId: 'local',
+      title,
+      summary: '',
+      cwd,
+      project: projectName(cwd),
+      projectId: cwd ? `cwd:${cwd.toLowerCase()}` : null,
+      updatedAt: Math.round(entry.mtimeMs),
+      pinnedIndex: null,
+      isUnread: false,
+      status: { type: 'idle' },
+      agentId: 'codex',
+      readOnly: false,
+    };
+  });
+  return cached ? { ...cached, readOnly: !canWrite } : null;
+}
+
+function listCodexDiskSessions({ codexSessionsDir = defaultCodexSessionsDir(), codexCli, limit = 50 } = {}) {
+  const bin = codexCli === undefined ? resolveCliBinary('codex') : codexCli;
+  const canWrite = Boolean(bin);
+  const files = walkFiles(codexSessionsDir, name => name.endsWith('.jsonl'), Math.min(Math.max(limit * 2, 40), MAX_SCAN_FILES));
+  const indexTitles = readCodexSessionIndex(codexSessionsDir);
+  const sessions = [];
+  const seen = new Set();
+  for (const entry of files) {
+    const summary = summarizeCodexDiskFile(entry, indexTitles, canWrite);
+    if (!summary || seen.has(summary.id)) continue;
+    seen.add(summary.id);
+    sessions.push(summary);
+    if (sessions.length >= limit) break;
+  }
+  return sessions;
+}
+
+function buildCodexDiskSidebar(opts = {}) {
+  const threads = listCodexDiskSessions(opts);
+  const projectMap = new Map();
+  for (const t of threads) {
+    if (t.cwd && t.projectId && !projectMap.has(t.projectId)) {
+      projectMap.set(t.projectId, {
+        id: t.projectId,
+        label: t.project || projectName(t.cwd) || t.cwd,
+        path: t.cwd,
+      });
+    }
+  }
+  const projects = [...projectMap.values()];
+  return {
+    threads,
+    projects,
+    sections: projects.length ? [{ id: 'threads', name: 'Projects', items: projects.map(p => `codex:project:${p.id}`) }] : [],
+    nextCursor: null,
+    fallback: 'disk',
+  };
+}
+
+function findCodexDiskFile(sessionId, codexSessionsDir = defaultCodexSessionsDir()) {
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return null;
+  const files = walkFiles(codexSessionsDir, name => name.endsWith('.jsonl'), MAX_SCAN_FILES * 2);
+  for (const entry of files) {
+    if (entry.file.includes(sessionId)) return entry;
+  }
+  return null;
+}
+
+function readCodexDiskSession(sessionId, { codexSessionsDir = defaultCodexSessionsDir(), codexCli, limit = 40 } = {}) {
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) {
+    throw Object.assign(new Error('Choose one valid local Codex session.'), { status: 400 });
+  }
+  const entry = findCodexDiskFile(sessionId, codexSessionsDir);
+  if (!entry) {
+    throw Object.assign(new Error('Codex session not found on this host.'), { status: 404 });
+  }
+  const bin = codexCli === undefined ? resolveCliBinary('codex') : codexCli;
+  const indexTitles = readCodexSessionIndex(codexSessionsDir);
+  const rawText = readBoundedText(entry.file, MAX_SESSION_BYTES);
+  const messages = [];
+  const allFileChanges = [];
+  const allTools = [];
+  let title = indexTitles.get(sessionId) || sessionId;
+  let cwd = '';
+  let pendingChanges = [];
+  let pendingTools = [];
+
+  for (const rawLine of rawText.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('{')) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    if ((obj.type === 'session_meta' || obj.type === 'turn_context') && !cwd && typeof obj.payload?.cwd === 'string' && obj.payload.cwd.trim()) {
+      cwd = obj.payload.cwd.trim();
+      continue;
+    }
+    if (obj.type === 'response_item' && obj.payload && typeof obj.payload === 'object') {
+      const p = obj.payload;
+      if (p.type === 'message' && p.role === 'user') {
+        const text = cleanUserNoise(extractCodexContentText(p.content));
+        if (!text || /^#\s*AGENTS\.md instructions/i.test(text) || /^<INSTRUCTIONS>/i.test(text)) continue;
+        if (title === sessionId) title = text.replace(/\s+/g, ' ').slice(0, 120);
+        messages.push({ role: 'user', phase: 'prompt', content: text.slice(0, MAX_MESSAGE_CHARS) });
+        pendingChanges = [];
+        pendingTools = [];
+        continue;
+      }
+      if (p.type === 'message' && p.role === 'assistant') {
+        const text = extractCodexContentText(p.content);
+        if (!text) continue;
+        const phase = p.phase === 'final_answer' ? 'final' : 'progress';
+        const merged = mergeFileChanges(pendingChanges, { maxFiles: 20 });
+        const msg = { role: 'assistant', phase, content: text.slice(0, MAX_MESSAGE_CHARS) };
+        if (merged.length) {
+          msg.fileChanges = merged;
+          pendingChanges = [];
+        }
+        if (pendingTools.length && phase === 'final') {
+          msg.tools = pendingTools.slice(-10);
+          pendingTools = [];
+        }
+        messages.push(msg);
+        continue;
+      }
+      if (p.type === 'custom_tool_call' && p.name === 'apply_patch' && typeof p.input === 'string') {
+        const changes = parseApplyPatch(p.input);
+        if (changes.length) {
+          pendingChanges.push(...changes);
+          allFileChanges.push(...changes);
+        }
+        continue;
+      }
+      if (p.type === 'function_call' && typeof p.name === 'string') {
+        let cmdLabel = p.name;
+        if (typeof p.arguments === 'string') {
+          try {
+            const parsed = JSON.parse(p.arguments);
+            if (typeof parsed.cmd === 'string') cmdLabel = parsed.cmd.slice(0, 140);
+            else if (typeof parsed.command === 'string') cmdLabel = parsed.command.slice(0, 140);
+          } catch {
+            // Keep tool name.
+          }
+        }
+        const tool = {
+          type: p.name === 'exec_command' || p.name === 'shell_command' ? 'command' : 'mcp',
+          name: cmdLabel,
+          status: 'done',
+          exitCode: null,
+        };
+        pendingTools.push(tool);
+        allTools.push(tool);
+      }
+    }
+  }
+
+  return {
+    messages: messages.slice(-limit),
+    status: 'idle',
+    turnStatus: 'completed',
+    fileChanges: mergeFileChanges(allFileChanges),
+    tools: allTools.slice(-24),
+    hostName: hostName(),
+    title,
+    cwd,
+    agentId: 'codex',
+    readOnly: !bin,
+  };
+}
+
+/* ============================================================================
  * 3. Antigravity (反重力) — ~/.gemini/antigravity/brain + optional ConversationService
  * ============================================================================ */
 
@@ -930,6 +1277,133 @@ function antigravityServiceConfig() {
   const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
   if (address && csrf) return { address, csrf };
   return null;
+}
+
+function unwrapAntigravityArg(val) {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed.trim();
+    } catch {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
+
+function cleanAntigravityUserContent(raw) {
+  const str = String(raw || '');
+  const reqMatch = str.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+  const body = reqMatch
+    ? reqMatch[1]
+    : str
+        .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+        .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, '')
+        .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, '')
+        .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, '');
+  return cleanUserNoise(body.replace(/<[^>]+>/g, '')).trim();
+}
+
+function resolveProjectRootFromPath(rawPath) {
+  let clean = unwrapAntigravityArg(rawPath)
+    .replace(/^file:\/\/\/?/i, '')
+    .replace(/%20/g, ' ')
+    .replace(/%3A/gi, ':')
+    .replace(/[;,]+$/, '')
+    .trim();
+  if (!clean) return '';
+  if (/^\/[a-zA-Z]:\//.test(clean)) clean = clean.slice(1);
+  if (process.platform === 'win32') clean = clean.replace(/\//g, '\\');
+  if (/\\(\.gemini|\.dsh-go|\.codex|\.claude|\.dsh|Program Files|Program Files \(x86\)|Windows|AppData\\Roaming|AppData\\LocalLow|AppData\\Local\\hermes)\\/i.test(clean)) return '';
+  if (/\.gemini$/i.test(clean)) return '';
+  const homeLower = os.homedir().toLowerCase();
+  let cur = clean;
+  try {
+    if (fs.existsSync(cur)) {
+      const st = fs.statSync(cur);
+      if (!st.isDirectory()) cur = path.dirname(cur);
+    } else if (path.extname(cur)) {
+      cur = path.dirname(cur);
+    }
+  } catch {
+    if (path.extname(cur)) cur = path.dirname(cur);
+  }
+  const initialDir = cur;
+  let manifestRoot = '';
+  for (let depth = 0; depth < 6; depth += 1) {
+    const lower = cur.toLowerCase();
+    if (!cur || lower === homeLower || /^[a-z]:\\?$/i.test(cur) || cur === '/') break;
+    try {
+      if (fs.existsSync(path.join(cur, '.git'))) {
+        return cur;
+      }
+      if (
+        !manifestRoot && (
+          fs.existsSync(path.join(cur, 'package.json')) ||
+          fs.existsSync(path.join(cur, 'pyproject.toml')) ||
+          fs.existsSync(path.join(cur, 'Cargo.toml')) ||
+          fs.existsSync(path.join(cur, 'go.mod'))
+        )
+      ) {
+        manifestRoot = cur;
+      }
+    } catch {
+      // Ignore permission issues while walking up.
+    }
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return manifestRoot || initialDir;
+}
+
+function extractAntigravityWorkspaceFromLines(lines) {
+  const counts = new Map();
+  let explicit = '';
+  const record = raw => {
+    const root = resolveProjectRootFromPath(raw);
+    if (!root) return;
+    const key = root.toLowerCase();
+    const prev = counts.get(key);
+    counts.set(key, { path: prev ? prev.path : root, count: (prev ? prev.count : 0) + 1 });
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('{')) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    if (obj.type === 'PLANNER_RESPONSE' && Array.isArray(obj.tool_calls)) {
+      for (const call of obj.tool_calls) {
+        if (!call || typeof call !== 'object') continue;
+        let args = call.args || call.arguments;
+        if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+        if (!args || typeof args !== 'object') continue;
+        for (const key of ['Path', 'DirectoryPath', 'SearchPath', 'SearchDirectory', 'Cwd', 'TargetFile', 'AbsolutePath']) {
+          if (typeof args[key] === 'string' && args[key].trim()) record(args[key]);
+        }
+      }
+    }
+    if (!explicit && typeof obj.content === 'string') {
+      const m = obj.content.match(/(?:Command Working Directory|Active Workspaces:\s*\n-\s*|目录:\s*)([A-Za-z]:[\\/][^\r\n<>|"]+|\/[^\r\n<>|"]+)/);
+      if (m && m[1]) {
+        const root = resolveProjectRootFromPath(m[1].trim());
+        if (root) explicit = root;
+      }
+    }
+  }
+
+  let best = '';
+  let bestCount = 0;
+  for (const entry of counts.values()) {
+    if (entry.count > bestCount) {
+      best = entry.path;
+      bestCount = entry.count;
+    }
+  }
+  return best || explicit || '';
 }
 
 function listAntigravitySessions({ antigravityDir = defaultAntigravityDir(), limit = 40 } = {}) {
@@ -943,7 +1417,7 @@ function listAntigravitySessions({ antigravityDir = defaultAntigravityDir(), lim
     const tf = path.join(antigravityDir, dir.name, '.system_generated', 'logs', 'transcript.jsonl');
     try {
       const stat = fs.statSync(tf);
-      if (stat.size > 0) found.push({ id: dir.name, file: tf, mtimeMs: stat.mtimeMs });
+      if (stat.size > 0) found.push({ id: dir.name, file: tf, mtimeMs: stat.mtimeMs, size: stat.size });
     } catch {
       // Ignore folders without transcripts.
     }
@@ -951,39 +1425,48 @@ function listAntigravitySessions({ antigravityDir = defaultAntigravityDir(), lim
   found.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const sessions = [];
   for (const item of found.slice(0, limit)) {
-    let title = '';
-    let model = '';
-    try {
-      const text = readBoundedText(item.file, MAX_META_READ_BYTES);
-      for (const rawLine of text.split('\n')) {
-        const line = rawLine.trim();
-        if (!line || !line.startsWith('{')) continue;
-        let obj;
-        try { obj = JSON.parse(line); } catch { continue; }
-        if (obj.type === 'USER_INPUT' && obj.source === 'USER_EXPLICIT' && typeof obj.content === 'string') {
-          const cleaned = obj.content.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-          if (cleaned) { title = cleaned.slice(0, 100); break; }
+    const summary = readCachedSummary(`agy:${item.file}`, item.mtimeMs, item.size || 0, () => {
+      let title = '';
+      let model = '';
+      let cwd = '';
+      try {
+        const text = readBoundedText(item.file, 192 * 1024);
+        const lines = text.split('\n');
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith('{')) continue;
+          let obj;
+          try { obj = JSON.parse(line); } catch { continue; }
+          if (!title && obj.type === 'USER_INPUT' && obj.source === 'USER_EXPLICIT' && typeof obj.content === 'string') {
+            const cleaned = cleanAntigravityUserContent(obj.content).replace(/\s+/g, ' ').trim();
+            if (cleaned) title = cleaned.slice(0, 100);
+          }
+          if (!model && typeof obj.model === 'string' && obj.model) model = obj.model;
+          if (title && model) break;
         }
-        if (!model && typeof obj.model === 'string' && obj.model) model = obj.model;
+        cwd = extractAntigravityWorkspaceFromLines(lines);
+      } catch {
+        return null;
       }
-    } catch {
-      continue;
-    }
-    if (!title) continue;
-    sessions.push({
-      id: item.id,
-      title,
-      summary: model ? `Antigravity · ${model}` : 'Antigravity',
-      cwd: '',
-      project: 'Antigravity',
-      projectId: null,
-      updatedAt: Math.round(item.mtimeMs),
-      pinnedIndex: null,
-      isUnread: false,
-      status: { type: 'idle' },
-      agentId: 'antigravity',
-      readOnly: !canWrite,
+      if (!title) return null;
+      const proj = projectName(cwd);
+      return {
+        id: item.id,
+        title,
+        summary: model ? `Antigravity · ${model}` : 'Antigravity',
+        cwd,
+        project: proj || 'Antigravity',
+        projectId: cwd ? `cwd:${cwd.toLowerCase()}` : null,
+        updatedAt: Math.round(item.mtimeMs),
+        pinnedIndex: null,
+        isUnread: false,
+        status: { type: 'idle' },
+        agentId: 'antigravity',
+        readOnly: false,
+      };
     });
+    if (!summary) continue;
+    sessions.push({ ...summary, readOnly: !canWrite });
   }
   return sessions;
 }
@@ -995,6 +1478,8 @@ function readAntigravitySession(sessionId, { antigravityDir = defaultAntigravity
   const tf = path.join(antigravityDir, sessionId, '.system_generated', 'logs', 'transcript.jsonl');
   if (!fs.existsSync(tf)) throw Object.assign(new Error('Antigravity session not found on this host.'), { status: 404 });
   const rawText = readBoundedText(tf, MAX_SESSION_BYTES);
+  const rawLines = rawText.split('\n');
+  const cwd = extractAntigravityWorkspaceFromLines(rawLines);
   const messages = [];
   const allFileChanges = [];
   const allTools = [];
@@ -1002,13 +1487,13 @@ function readAntigravitySession(sessionId, { antigravityDir = defaultAntigravity
   let pendingChanges = [];
   let pendingTools = [];
 
-  for (const rawLine of rawText.split('\n')) {
+  for (const rawLine of rawLines) {
     const line = rawLine.trim();
     if (!line || !line.startsWith('{')) continue;
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
     if (obj.type === 'USER_INPUT' && obj.source === 'USER_EXPLICIT' && typeof obj.content === 'string') {
-      const clean = obj.content.replace(/<[^>]+>/g, '').trim();
+      const clean = cleanAntigravityUserContent(obj.content);
       if (!clean) continue;
       if (title === sessionId) title = clean.replace(/\s+/g, ' ').slice(0, 100);
       messages.push({ role: 'user', phase: 'prompt', content: clean.slice(0, MAX_MESSAGE_CHARS) });
@@ -1017,46 +1502,54 @@ function readAntigravitySession(sessionId, { antigravityDir = defaultAntigravity
       continue;
     }
     if (obj.type === 'PLANNER_RESPONSE' && obj.source === 'MODEL') {
-      if (Array.isArray(obj.tool_calls)) {
+      let hasToolCalls = false;
+      if (Array.isArray(obj.tool_calls) && obj.tool_calls.length) {
+        hasToolCalls = true;
         for (const call of obj.tool_calls) {
           if (!call || typeof call !== 'object') continue;
           const name = String(call.name || '');
           let args = call.args || call.arguments;
           if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
-          if ((name === 'edit_file' || name === 'write_file') && args && typeof args.Path === 'string') {
+          const cleanPath = args && typeof args.Path === 'string' ? unwrapAntigravityArg(args.Path) : '';
+          if ((name === 'edit_file' || name === 'write_file') && cleanPath) {
             if (name === 'write_file') {
-              const built = buildSimpleDiff('', typeof args.Content === 'string' ? args.Content : '', args.Path);
-              const ch = { path: args.Path, kind: 'add', added: built.added, removed: built.removed, diff: built.diff };
+              const built = buildSimpleDiff('', unwrapAntigravityArg(args.Content || ''), cleanPath);
+              const ch = { path: cleanPath, kind: 'add', added: built.added, removed: built.removed, diff: built.diff };
               pendingChanges.push(ch);
               allFileChanges.push(ch);
             } else if (Array.isArray(args.Edits)) {
               for (const ed of args.Edits) {
-                const built = buildSimpleDiff(ed.Target || '', ed.Replacement || '', args.Path);
-                const ch = { path: args.Path, kind: 'update', added: built.added, removed: built.removed, diff: built.diff };
+                const built = buildSimpleDiff(ed.Target || '', ed.Replacement || '', cleanPath);
+                const ch = { path: cleanPath, kind: 'update', added: built.added, removed: built.removed, diff: built.diff };
                 pendingChanges.push(ch);
                 allFileChanges.push(ch);
               }
             } else {
-              const built = buildSimpleDiff(args.Target || '', args.Replacement || '', args.Path);
-              const ch = { path: args.Path, kind: 'update', added: built.added, removed: built.removed, diff: built.diff };
+              const built = buildSimpleDiff(unwrapAntigravityArg(args.Target || ''), unwrapAntigravityArg(args.Replacement || ''), cleanPath);
+              const ch = { path: cleanPath, kind: 'update', added: built.added, removed: built.removed, diff: built.diff };
               pendingChanges.push(ch);
               allFileChanges.push(ch);
             }
-          } else if (name) {
-            const tool = { type: name === 'run_command' ? 'command' : 'mcp', name, status: 'done', exitCode: null };
+          } else if (name && name !== 'update_focus' && name !== 'update_steps') {
+            const cmdLabel = name === 'run_command' && args && typeof args.CommandLine === 'string'
+              ? unwrapAntigravityArg(args.CommandLine).slice(0, 120)
+              : name;
+            const tool = { type: name === 'run_command' ? 'command' : 'mcp', name: cmdLabel, status: 'done', exitCode: null };
             pendingTools.push(tool);
             allTools.push(tool);
           }
         }
       }
       if (typeof obj.content === 'string' && obj.content.trim()) {
+        const text = obj.content.trim();
+        const phase = hasToolCalls && text.length < 360 ? 'progress' : 'final';
         const merged = mergeFileChanges(pendingChanges, { maxFiles: 20 });
-        const msg = { role: 'assistant', phase: 'final', content: obj.content.trim().slice(0, MAX_MESSAGE_CHARS) };
+        const msg = { role: 'assistant', phase, content: text.slice(0, MAX_MESSAGE_CHARS) };
         if (merged.length) msg.fileChanges = merged;
-        if (pendingTools.length) msg.tools = pendingTools.slice(-8);
+        if (pendingTools.length && phase === 'final') msg.tools = pendingTools.slice(-8);
         messages.push(msg);
         pendingChanges = [];
-        pendingTools = [];
+        if (phase === 'final') pendingTools = [];
       }
     }
   }
@@ -1069,19 +1562,37 @@ function readAntigravitySession(sessionId, { antigravityDir = defaultAntigravity
     tools: allTools.slice(-24),
     hostName: hostName(),
     title,
-    cwd: '',
+    cwd,
     agentId: 'antigravity',
     readOnly: !antigravityServiceConfig(),
   };
 }
 
-async function sendAntigravityMessage({ prompt, model } = {}) {
+async function sendAntigravityMessage({ threadId, prompt, model, signal, onProgress, antigravityDir = defaultAntigravityDir() } = {}) {
   const cfg = antigravityServiceConfig();
   if (!cfg) {
     throw Object.assign(
-      new Error('反重力当前为只读浏览模式；需要从反重力环境注册 ANTIGRAVITY_LS_ADDRESS 后才支持远程发起新对话。'),
+      new Error('Antigravity 当前为只读浏览模式；需要从 Antigravity 环境注册 ANTIGRAVITY_LS_ADDRESS 后才支持远程发起新对话。'),
       { status: 409 },
     );
+  }
+  const existingId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
+  let effectivePrompt = prompt;
+  let title = '';
+  if (existingId && antigravityDir) {
+    try {
+      const prev = readAntigravitySession(existingId, { antigravityDir, limit: 8 });
+      if (prev.title) title = `${prev.title.slice(0, 60)}（续）`;
+      const recentTurns = (prev.messages || [])
+        .slice(-4)
+        .map(m => `${m.role === 'user' ? '用户' : '助手'}: ${String(m.content || '').slice(0, 800)}`)
+        .join('\n\n');
+      if (recentTurns) {
+        effectivePrompt = `[续接 Antigravity 历史会话 ${existingId}]\n近期上下文：\n${recentTurns}\n\n用户最新消息：\n${prompt}`;
+      }
+    } catch {
+      // Continue without prior context if transcript cannot be read.
+    }
   }
   const response = await fetch(`http://${cfg.address}/product.v1.ConversationService/CreateConversation`, {
     method: 'POST',
@@ -1091,13 +1602,62 @@ async function sendAntigravityMessage({ prompt, model } = {}) {
       'x-antigravity-csrf-token': cfg.csrf,
     },
     body: JSON.stringify({
+      ...(title ? { title } : {}),
       model: model && MODEL_NAME.test(model) ? model : 'flash',
-      prompt: [{ text: prompt }],
+      prompt: [{ text: effectivePrompt }],
     }),
   });
   if (!response.ok) throw new Error(`Antigravity ConversationService returned HTTP ${response.status}`);
   const data = await response.json();
-  return { status: 'sent', conversationId: data?.conversation?.id || '' };
+  const conversationId = String(data?.conversation?.id || '').trim();
+  let reply = '';
+
+  // Wait for Antigravity to write its assistant reply to transcript.jsonl so Hive rooms and chats receive real output.
+  if (conversationId && SESSION_ID.test(conversationId) && antigravityDir) {
+    const tf = path.join(antigravityDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+    const deadline = Date.now() + 150_000;
+    let lastContent = '';
+    let lastChangedAt = 0;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
+      await new Promise(r => setTimeout(r, 2000));
+      if (signal?.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
+      if (!fs.existsSync(tf)) continue;
+      try {
+        const session = readAntigravitySession(conversationId, { antigravityDir, limit: 20 });
+        const assistants = (session.messages || []).filter(m => m.role === 'assistant' && m.content);
+        const latest = assistants.at(-1)?.content || '';
+        if (latest && latest !== lastContent) {
+          lastContent = latest;
+          lastChangedAt = Date.now();
+          if (typeof onProgress === 'function') {
+            try {
+              onProgress({
+                source: 'stdout',
+                lastLine: latest.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
+                preview: latest.slice(-500),
+              });
+            } catch {}
+          }
+        } else if (lastContent && Date.now() - lastChangedAt >= 4000) {
+          reply = lastContent;
+          break;
+        }
+      } catch {
+        // Transcript may still be flushing.
+      }
+    }
+    if (!reply && lastContent) reply = lastContent;
+  }
+
+  return {
+    status: 'sent',
+    conversationId,
+    ...(conversationId ? { sessionId: conversationId } : {}),
+    reply: reply
+      ? reply.slice(0, 12000)
+      : '（已发送到 Antigravity，正在后台生成回复，可点开该成员会话查看实时进展）',
+  };
 }
 
 /* ============================================================================
@@ -1114,25 +1674,86 @@ function readDefaultCodexModel() {
   }
 }
 
+function readCodexCatalogModels() {
+  try {
+    const codexHome = path.join(os.homedir(), '.codex');
+    const rawCfg = fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
+    const catMatch = rawCfg.match(/^\s*model_catalog_json\s*=\s*"([^"]+)"/m);
+    const catalogFile = catMatch
+      ? (path.isAbsolute(catMatch[1]) ? catMatch[1] : path.join(codexHome, catMatch[1]))
+      : path.join(codexHome, 'magpie-desktop-models.json');
+    if (!fs.existsSync(catalogFile)) return [];
+    const parsed = JSON.parse(fs.readFileSync(catalogFile, 'utf8'));
+    const list = Array.isArray(parsed)
+      ? parsed
+      : (Array.isArray(parsed?.models) ? parsed.models : (Array.isArray(parsed?.items) ? parsed.items : []));
+    return list
+      .map(item => (typeof item === 'string' ? item : (item?.slug || item?.id || item?.model || '')))
+      .filter(s => typeof s === 'string' && MODEL_NAME.test(s.trim()))
+      .map(s => s.trim());
+  } catch {
+    return [];
+  }
+}
+
 function readDefaultClaudeModel() {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8'));
-    return typeof raw?.model === 'string' ? raw.model.trim() : '';
+    if (typeof raw?.model === 'string' && raw.model.trim()) return raw.model.trim();
+    if (typeof raw?.env?.ANTHROPIC_DEFAULT_OPUS_MODEL === 'string' && raw.env.ANTHROPIC_DEFAULT_OPUS_MODEL.trim()) {
+      return raw.env.ANTHROPIC_DEFAULT_OPUS_MODEL.trim();
+    }
+    return '';
   } catch {
     return '';
+  }
+}
+
+function readClaudeCatalogModels() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8'));
+    const opts = Array.isArray(raw?.modelPicker?.options) ? raw.modelPicker.options : [];
+    return opts
+      .map(opt => (typeof opt === 'string' ? opt : (opt?.model || opt?.id || '')))
+      .filter(s => typeof s === 'string' && MODEL_NAME.test(s.trim()))
+      .map(s => s.trim());
+  } catch {
+    return [];
+  }
+}
+
+function readDshCatalogModels() {
+  try {
+    const settingsPath = path.join(os.homedir(), '.dsh', 'settings.yaml');
+    if (!fs.existsSync(settingsPath)) return [];
+    const raw = fs.readFileSync(settingsPath, 'utf8');
+    const out = [];
+    for (const match of raw.matchAll(/^\s*-\s*id:\s*([^\r\n#]+)/gm)) {
+      const id = match[1].trim().replace(/^['"]|['"]$/g, '');
+      if (id && MODEL_NAME.test(id)) out.push(id);
+    }
+    return out;
+  } catch {
+    return [];
   }
 }
 
 function modelsForAgent(agentId) {
   if (agentId === 'codex') {
     const def = readDefaultCodexModel();
+    const catalog = readCodexCatalogModels();
+    if (catalog.length) return [...new Set([def, ...catalog].filter(Boolean))].slice(0, 60);
     return [...new Set([def, 'gpt-5.4', 'gpt-5.3-codex', 'o3'].filter(Boolean))];
   }
   if (agentId === 'claude') {
     const def = readDefaultClaudeModel();
+    const catalog = readClaudeCatalogModels();
+    if (catalog.length) return [...new Set([def, 'default', ...catalog].filter(Boolean))].slice(0, 60);
     return [...new Set([def, 'default', 'sonnet', 'opus', 'haiku'].filter(Boolean))];
   }
   if (agentId === 'dsh') {
+    const catalog = readDshCatalogModels();
+    if (catalog.length) return [...new Set(['default', ...catalog])].slice(0, 60);
     return ['default', 'deepseek-chat', 'deepseek-reasoner'];
   }
   if (agentId === 'antigravity') {
@@ -1151,6 +1772,7 @@ function discoverLocalAgents({
 } = {}) {
   const claudeBin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
   const dshBin = dshCli === undefined ? resolveCliBinary('dsh') : dshCli;
+  const codexBin = resolveCliBinary('codex');
   const claudeSessions = listClaudeSessions({ claudeDir, claudeCli: claudeBin, limit: 50 });
   const dshSessions = listDshSessions({ dshDir, dshCli: dshBin, limit: 50 });
   const agySessions = listAntigravitySessions({ antigravityDir, limit: 40 });
@@ -1161,8 +1783,8 @@ function discoverLocalAgents({
       agentId: 'codex',
       displayName: 'Codex',
       hostId: 'local',
-      online: Boolean(desktopAvailable),
-      readOnly: false,
+      online: Boolean(desktopAvailable || codexBin),
+      readOnly: !desktopAvailable && !codexBin,
       models: modelsForAgent('codex'),
       activeModel: readDefaultCodexModel() || 'default',
       capabilities: ['listSessions', 'dispatchTask', 'observeTask', 'approvalState', 'modelInfo'],
@@ -1197,14 +1819,14 @@ function discoverLocalAgents({
     },
     {
       agentId: 'antigravity',
-      displayName: '反重力',
+      displayName: 'Antigravity',
       hostId: 'local',
       online: agyCanWrite || agySessions.length > 0,
       readOnly: !agyCanWrite,
       sessionCount: agySessions.length,
       models: modelsForAgent('antigravity'),
       activeModel: 'flash',
-      note: agyCanWrite ? 'Antigravity 本地服务已连接' : '可浏览全部本地会话与文件改动（需反重力服务令牌方可新建对话）',
+      note: agyCanWrite ? 'Antigravity 本地服务已连接' : '可浏览全部本地会话与文件改动（需 Antigravity 服务令牌方可新建对话）',
       capabilities: agyCanWrite
         ? ['listSessions', 'dispatchTask', 'observeTask', 'modelInfo']
         : ['listSessions', 'observeTask'],
@@ -1231,7 +1853,7 @@ async function sendAgentMessage(agentId, input, opts = {}) {
   if (agentId === 'codex') return sendCodexCliMessage({ ...input, ...opts });
   if (agentId === 'claude') return sendClaudeMessage({ ...input, ...opts });
   if (agentId === 'dsh') return sendDshMessage({ ...input, ...opts });
-  if (agentId === 'antigravity') return sendAntigravityMessage(input);
+  if (agentId === 'antigravity') return sendAntigravityMessage({ ...input, ...opts });
   throw Object.assign(new Error('Choose a supported interactive local agent.'), { status: 400 });
 }
 
@@ -1287,6 +1909,9 @@ module.exports = {
   listClaudeSessions,
   readClaudeSession,
   sendClaudeMessage,
+  listCodexDiskSessions,
+  buildCodexDiskSidebar,
+  readCodexDiskSession,
   sendCodexCliMessage,
   runSecondLook,
   listDshSessions,

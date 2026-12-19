@@ -28,7 +28,7 @@ function agentDefaultName(agentId) {
   if (agentId === 'codex') return 'Codex';
   if (agentId === 'claude') return 'Claude';
   if (agentId === 'dsh') return 'DSH';
-  return '反重力';
+  return 'Antigravity';
 }
 
 /**
@@ -132,6 +132,7 @@ class HiveRoomStore {
     this.agentOpts = agentOpts;
     this.rooms = this.load();
     this.activeControllers = new Map(); // roomId -> Map<seatId, AbortController>
+    this.activeDesktopCodex = new Set(); // `${roomId}:${seatId}` running on desktop Codex pipe (no remote cancel RPC)
     this.seatQueues = new Map(); // `${roomId}:${seatId}` -> Array<{ userPrompt, task, opts }>
   }
 
@@ -139,15 +140,59 @@ class HiveRoomStore {
     if (!this.file || !fs.existsSync(this.file)) return [];
     try {
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Array.isArray(parsed)
-        ? parsed.filter(r => r && typeof r.id === 'string').map(r => ({
+      if (!Array.isArray(parsed)) return [];
+      const now = Date.now();
+      let recoveredAny = false;
+      const rooms = parsed.filter(r => r && typeof r.id === 'string').map(r => {
+        const room = {
           paused: false,
           pendingAsks: [],
           finalReviewedCount: 0,
           activeEachRound: null,
           ...r,
-        }))
-        : [];
+        };
+        let hadInFlight = false;
+        for (const m of (room.members || [])) {
+          if (m.status === 'working' || (m.queuedCount || 0) > 0) {
+            hadInFlight = true;
+            m.status = 'idle';
+            m.doing = '';
+            m.liveText = '';
+            m.queuedCount = 0;
+          }
+        }
+        for (const tk of (room.tasks || [])) {
+          if (tk.status === 'doing') {
+            hadInFlight = true;
+            tk.status = 'open';
+            tk.updatedAt = now;
+          }
+        }
+        if (room.activeEachRound && Array.isArray(room.activeEachRound.pendingSeatIds) && room.activeEachRound.pendingSeatIds.length > 0) {
+          hadInFlight = true;
+          room.activeEachRound = null;
+        }
+        if (hadInFlight) {
+          recoveredAny = true;
+          room.paused = true;
+          if (!Array.isArray(room.messages)) room.messages = [];
+          room.messages.push({
+            id: `restart-${now}-${randomUUID().slice(0, 4)}`,
+            senderType: 'system',
+            senderName: '蜂巢',
+            text: '电脑端 Companion 已重启，上次中断的运行状态已清理并暂停，发一句话即可接着做。',
+            createdAt: now,
+          });
+          if (room.messages.length > MAX_MESSAGES) room.messages = room.messages.slice(-MAX_MESSAGES);
+          room.updatedAt = now;
+        }
+        return room;
+      });
+      if (recoveredAny) {
+        this.rooms = rooms;
+        this.save();
+      }
+      return rooms;
     } catch {
       return [];
     }
@@ -257,8 +302,11 @@ class HiveRoomStore {
     const room = this._requireRoom(roomId);
     const seatMap = this.activeControllers.get(roomId);
     let stoppedCount = 0;
+    let hadDesktopCodex = false;
     if (seatMap) {
-      for (const ctrl of seatMap.values()) {
+      for (const [seatId, ctrl] of seatMap.entries()) {
+        const sk = this._seatKey(roomId, seatId);
+        if (this.activeDesktopCodex.delete(sk)) hadDesktopCodex = true;
         try { ctrl.abort(); stoppedCount += 1; } catch {}
       }
       this.activeControllers.delete(roomId);
@@ -285,9 +333,11 @@ class HiveRoomStore {
       id: `stop-${now}-${randomUUID().slice(0, 4)}`,
       senderType: 'system',
       senderName: '蜂巢',
-      text: stoppedCount > 0
-        ? `已全部停下（中止了 ${stoppedCount} 个运行中的任务），发一句话即可接着做。`
-        : '都停下了，说句话就接着做。',
+      text: hadDesktopCodex
+        ? `已停止本机 CLI 任务与群内轮询（中止 ${stoppedCount} 项）；注意：桌面端 Codex 暂不提供远程中断接口，若桌面端仍在运行请在电脑端手动停止。`
+        : stoppedCount > 0
+          ? `已全部停下（中止了 ${stoppedCount} 个运行中的任务），发一句话即可接着做。`
+          : '都停下了，说句话就接着做。',
       createdAt: now,
     });
     room.updatedAt = now;
@@ -647,12 +697,23 @@ class HiveRoomStore {
     return structuredClone(room);
   }
 
-  say(roomId, { text, toSeatIds } = {}) {
+  say(roomId, { text, toSeatIds, attachments } = {}) {
     const room = this._requireRoom(roomId);
     const cleanText = typeof text === 'string' ? text.trim() : '';
     if (!cleanText || cleanText.length > 6000) {
       throw Object.assign(new Error('Write a message up to 6,000 characters.'), { status: 400 });
     }
+    const cleanAttachments = Array.isArray(attachments)
+      ? attachments
+          .filter(a => a && typeof a === 'object' && typeof a.name === 'string' && a.name.trim())
+          .slice(0, 6)
+          .map(a => ({
+            name: a.name.trim().slice(0, 120),
+            ...(typeof a.mime === 'string' && a.mime.trim() ? { mime: a.mime.trim().slice(0, 80) } : {}),
+            ...(typeof a.path === 'string' && a.path.trim() ? { path: a.path.trim().slice(0, 300) } : {}),
+            ...(typeof a.summary === 'string' && a.summary.trim() ? { summary: a.summary.trim().slice(0, 400) } : {}),
+          }))
+      : [];
 
     room.paused = false;
     let explicitTarget = false;
@@ -682,6 +743,7 @@ class HiveRoomStore {
       senderName: '你',
       toSeatIds: targets.map(m => m.seatId),
       text: cleanText,
+      ...(cleanAttachments.length ? { attachments: cleanAttachments } : {}),
       createdAt: now,
     });
     if (room.messages.length > MAX_MESSAGES) room.messages = room.messages.slice(-MAX_MESSAGES);
@@ -856,14 +918,32 @@ class HiveRoomStore {
     round.pendingSeatIds = (round.pendingSeatIds || []).filter(id => id !== member.seatId);
     if (replyText) {
       if (!Array.isArray(round.replies)) round.replies = [];
-      round.replies.push({ label: member.label, text: replyText.slice(0, 2500) });
+      round.replies.push({ label: member.label, agentId: member.agentId, text: replyText.slice(0, 3500) });
     }
     this.save();
     if (round.pendingSeatIds.length > 0) return;
 
     room.activeEachRound = null;
     this.save();
-    if (!round.replies || round.replies.length < 2 || room.paused) return;
+    if (!round.replies || !round.replies.length || room.paused) return;
+
+    // If only 1 member succeeded (others errored), surface that answer cleanly into the room chat.
+    if (round.replies.length === 1) {
+      const only = round.replies[0];
+      const now = Date.now();
+      room.messages.push({
+        id: `each-only-${now}-${randomUUID().slice(0, 4)}`,
+        senderType: 'agent',
+        senderName: `${only.label} · 独立结论`,
+        agentId: only.agentId || '',
+        text: only.text.slice(0, 8000),
+        createdAt: now,
+      });
+      if (room.messages.length > MAX_MESSAGES) room.messages = room.messages.slice(-MAX_MESSAGES);
+      room.updatedAt = now;
+      this.save();
+      return;
+    }
 
     const leader = room.members.find(m => m.seatId === room.leaderSeatId) || room.members[0];
     if (!leader) return;
@@ -872,7 +952,7 @@ class HiveRoomStore {
       id: `synth-sys-${now}-${randomUUID().slice(0, 4)}`,
       senderType: 'system',
       senderName: '蜂巢',
-      text: `全员已完成独立作答（${round.replies.length} 份），正在由 ${leader.label} 自动合成最终结论…`,
+      text: `全员已完成独立作答（${round.replies.length} 份结果已存入看板），正在由 ${leader.label} 汇总并输出统一结论…`,
       createdAt: now,
     });
     room.updatedAt = now;
@@ -883,7 +963,7 @@ class HiveRoomStore {
       '',
       ...round.replies.map((r, i) => `### 成员 ${i + 1}：${r.label}\n${r.text}`),
       '',
-      '请对比各位成员的观点异同，吸收最优部分，直接输出一份清晰、可执行的最终合成结论。',
+      '请对比各位成员的独立结论，指出共识与分歧，吸收最优部分，直接输出一份清晰、可执行的最终合成结论。',
     ].join('\n');
 
     this._dispatchToSeat(room, leader, bundle, null, { isSynthesis: true });
@@ -957,56 +1037,75 @@ class HiveRoomStore {
         let replyText = '';
         let fileChanges = [];
         let timedOut = false;
+        // Only use the Codex Desktop pipe when no stricter CLI sandbox override (plan/ask) is requested;
+        // desktop.send() cannot enforce per-room read-only/on-request flags, whereas codex exec resume can via -c.
+        const requiresCliSandbox = effectivePermission === 'plan' || effectivePermission === 'ask';
         const useCodexDesktop =
           member.agentId === 'codex' &&
           Boolean(member.sessionId) &&
-          member.sessionSource !== 'cli';
+          member.sessionSource !== 'cli' &&
+          !requiresCliSandbox;
 
-        if (useCodexDesktop) {
-          if (!this.desktop) throw new Error('Codex desktop companion is unavailable.');
+        let usedDesktopPipe = false;
+        const seatKey = this._seatKey(room.id, member.seatId);
+        if (useCodexDesktop && this.desktop) {
           const marker = `[hive-task:${room.id}-${randomUUID().slice(0, 8)}]`;
-          await this.desktop.send(member.sessionId, `${marker}\n${fullPrompt}`, 'local');
-          const pollTimeoutMs = Number(this.agentOpts.codexDesktopPollTimeoutMs) > 0
-            ? Number(this.agentOpts.codexDesktopPollTimeoutMs)
-            : 90_000;
-          const pollIntervalMs = Number(this.agentOpts.codexDesktopPollIntervalMs) > 0
-            ? Number(this.agentOpts.codexDesktopPollIntervalMs)
-            : 2500;
-          const deadline = Date.now() + pollTimeoutMs;
-          while (Date.now() < deadline) {
-            if (ctrl.signal.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
-            await new Promise(r => setTimeout(r, pollIntervalMs));
-            if (ctrl.signal.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
-            const raw = await this.desktop.read(member.sessionId, 'local', 6);
-            const obs = observation(raw, member.sessionId, marker);
-            const items = obs.items || [];
-            const mIdx = items.findIndex(i => i.type === 'userMessage' && typeof i.text === 'string' && i.text.includes(marker));
-            if (mIdx >= 0) {
-              const after = [];
-              for (const it of items.slice(mIdx + 1)) {
-                if (it.type === 'userMessage') break;
-                after.push(it);
+          try {
+            await this.desktop.send(member.sessionId, `${marker}\n${fullPrompt}`, 'local');
+            usedDesktopPipe = true;
+            this.activeDesktopCodex.add(seatKey);
+          } catch {
+            // Codex desktop pipe may be offline/restarted; fall through to codex exec resume CLI.
+            usedDesktopPipe = false;
+          }
+          if (usedDesktopPipe) {
+            try {
+              const pollTimeoutMs = Number(this.agentOpts.codexDesktopPollTimeoutMs) > 0
+                ? Number(this.agentOpts.codexDesktopPollTimeoutMs)
+                : 240_000;
+              const pollIntervalMs = Number(this.agentOpts.codexDesktopPollIntervalMs) > 0
+                ? Number(this.agentOpts.codexDesktopPollIntervalMs)
+                : 2500;
+              const deadline = Date.now() + pollTimeoutMs;
+              while (Date.now() < deadline) {
+                if (ctrl.signal.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
+                await new Promise(r => setTimeout(r, pollIntervalMs));
+                if (ctrl.signal.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
+                const raw = await this.desktop.read(member.sessionId, 'local', 6);
+                const obs = observation(raw, member.sessionId, marker);
+                const items = obs.items || [];
+                const mIdx = items.findIndex(i => i.type === 'userMessage' && typeof i.text === 'string' && i.text.includes(marker));
+                if (mIdx >= 0) {
+                  const after = [];
+                  for (const it of items.slice(mIdx + 1)) {
+                    if (it.type === 'userMessage') break;
+                    after.push(it);
+                  }
+                  const latestProgress = [...after].reverse().find(i => i.text && i.type === 'agentMessage');
+                  if (latestProgress?.text) {
+                    member.doing = `刚才：${String(latestProgress.text).replace(/\s+/g, ' ').slice(0, 48)}`;
+                    member.liveText = String(latestProgress.text).slice(-320);
+                  }
+                  const ans = [...after].reverse().find(i => i.type === 'agentMessage' && i.phase === 'final_answer' && i.text)
+                    || [...after].reverse().find(i => i.type === 'agentMessage' && i.text);
+                  if (obs.turnStatus === 'completed' || obs.turnStatus === 'failed' || (ans && obs.turnStatus !== 'inProgress')) {
+                    replyText = ans?.text || '（Codex 已完成当前轮次，未返回正文）';
+                    const rich = extractRichMessages(raw, { limit: 12, includeUser: true });
+                    fileChanges = (rich.fileChanges || []).slice(0, 12);
+                    break;
+                  }
+                }
               }
-              const latestProgress = [...after].reverse().find(i => i.text && i.type === 'agentMessage');
-              if (latestProgress?.text) {
-                member.doing = `刚才：${String(latestProgress.text).replace(/\s+/g, ' ').slice(0, 48)}`;
-                member.liveText = String(latestProgress.text).slice(-320);
+              if (!replyText) {
+                timedOut = true;
+                replyText = '（任务已送达电脑 Codex，仍在后台执行中，可点击该成员进入原会话查看实时进展）';
               }
-              const ans = [...after].reverse().find(i => i.type === 'agentMessage' && i.phase === 'final_answer' && i.text)
-                || [...after].reverse().find(i => i.type === 'agentMessage' && i.text);
-              if (obs.turnStatus === 'completed' || obs.turnStatus === 'failed' || (ans && obs.turnStatus !== 'inProgress')) {
-                replyText = ans?.text || '（Codex 已完成当前轮次，未返回正文）';
-                const rich = extractRichMessages(raw, { limit: 12, includeUser: true });
-                fileChanges = (rich.fileChanges || []).slice(0, 12);
-                break;
-              }
+            } finally {
+              this.activeDesktopCodex.delete(seatKey);
             }
           }
-          if (!replyText) {
-            timedOut = true;
-            replyText = '（任务已送达电脑 Codex，仍在后台执行中，可点击该成员进入原会话查看实时进展）';
-          }
-        } else {
+        }
+        if (!usedDesktopPipe) {
           const res = await sendAgentMessage(
             member.agentId,
             {
@@ -1025,8 +1124,11 @@ class HiveRoomStore {
             this.agentOpts,
           );
           replyText = res.reply || '（已完成）';
-          if (typeof res.sessionId === 'string' && res.sessionId.trim()) {
-            member.sessionId = res.sessionId.trim();
+          const resolvedSessionId = (typeof res.sessionId === 'string' && res.sessionId.trim())
+            ? res.sessionId.trim()
+            : (typeof res.conversationId === 'string' && res.conversationId.trim() ? res.conversationId.trim() : '');
+          if (resolvedSessionId) {
+            member.sessionId = resolvedSessionId;
             member.sessionSource = 'cli';
             if (!member.sessionTitle) member.sessionTitle = room.title;
           }
@@ -1079,6 +1181,7 @@ class HiveRoomStore {
           member.liveText = '';
         }
 
+        const isBlindEachTurn = Boolean(roundId) && !isSynthesis && !isFinalReview && !timedOut && !detectedAsk;
         if (task) {
           if (timedOut) {
             task.status = 'doing';
@@ -1086,29 +1189,43 @@ class HiveRoomStore {
             task.updatedAt = now;
           } else if (!detectedAsk) {
             task.status = 'done';
-            task.result = replyText.slice(0, 1500);
+            task.result = replyText.slice(0, 4000);
             task.madeFiles = fileChanges.map(f => f.path).filter(Boolean).slice(0, 12);
             task.finishedAt = now;
             task.updatedAt = now;
           }
         }
-        room.messages.push({
-          id: `reply-${now}-${randomUUID().slice(0, 6)}`,
-          senderType: timedOut ? 'system' : 'agent',
-          senderSeatId: member.seatId,
-          senderName: isFinalReview
-            ? `${member.label} · 复核总结`
-            : isSynthesis
-              ? `${member.label} · 合成结论`
-              : fromPeerName
-                ? `${member.label} · 回应 ${fromPeerName}`
-                : member.label,
-          ...(fromPeerName ? { replyToName: fromPeerName } : {}),
-          agentId: member.agentId,
-          text: replyText.slice(0, 8000),
-          ...(fileChanges.length ? { fileChanges } : {}),
-          createdAt: now,
-        });
+        if (isBlindEachTurn) {
+          // Match dsh-go's each:true design: write each member's independent result only to its board task,
+          // keep members blind to each other until all finish, and let the leader post one unified synthesis.
+          room.messages.push({
+            id: `each-done-${now}-${randomUUID().slice(0, 5)}`,
+            senderType: 'system',
+            senderSeatId: member.seatId,
+            senderName: '蜂巢',
+            agentId: member.agentId,
+            text: `${member.label} 已完成独立分析（结论已写入看板，全员完成后自动合成）`,
+            createdAt: now,
+          });
+        } else {
+          room.messages.push({
+            id: `reply-${now}-${randomUUID().slice(0, 6)}`,
+            senderType: timedOut ? 'system' : 'agent',
+            senderSeatId: member.seatId,
+            senderName: isFinalReview
+              ? `${member.label} · 复核总结`
+              : isSynthesis
+                ? `${member.label} · 合成结论`
+                : fromPeerName
+                  ? `${member.label} · 回应 ${fromPeerName}`
+                  : member.label,
+            ...(fromPeerName ? { replyToName: fromPeerName } : {}),
+            agentId: member.agentId,
+            text: replyText.slice(0, 8000),
+            ...(fileChanges.length ? { fileChanges } : {}),
+            createdAt: now,
+          });
+        }
         if (room.messages.length > MAX_MESSAGES) room.messages = room.messages.slice(-MAX_MESSAGES);
         room.updatedAt = now;
         this.save();
@@ -1153,8 +1270,9 @@ class HiveRoomStore {
           this._maybeAutoFinalReview(room);
         }
 
-        if (roundId && !timedOut) {
-          this._maybeAutoSynthesize(room, roundId, member, replyText);
+        if (roundId) {
+          // Always settle the member in pendingSeatIds (passing empty text on timeout) so synthesis never deadlocks.
+          this._maybeAutoSynthesize(room, roundId, member, timedOut ? '' : replyText);
         }
 
         this._drainSeatQueue(room, member);

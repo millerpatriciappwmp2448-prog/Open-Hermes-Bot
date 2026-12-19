@@ -270,6 +270,17 @@ test('Group preview reconciliation clears stale goal/message previews and GroupM
   );
   assert.equal(deletedTrailing.preview, '上一条有效消息');
 
+  // Even when an earlier message still contains the old prompt/goal text, preview must follow the newest message.
+  const staleEarlierPreview = reconcileGroupThreadPreview(
+    { ...emptyGroup, preview: '总结最近的工作进展' },
+    [
+      { id: 'm0', from: 'user', text: '总结最近的工作进展', createdAt: 1700000000000 },
+      { id: 'm1', from: 'b1', text: '这是今天最新的协作进展汇报', createdAt: 1700000200000 },
+    ],
+  );
+  assert.equal(staleEarlierPreview.preview, '这是今天最新的协作进展汇报');
+  assert.equal(staleEarlierPreview.lastActivityAt, 1700000200);
+
   const afterRemoveAll = reconcileThreadAfterMessageRemoval(emptyGroup, [], t('暂无会话'));
   assert.equal(afterRemoveAll.preview, t('暂无会话'));
   assert.equal(afterRemoveAll.lastActivityAt, undefined);

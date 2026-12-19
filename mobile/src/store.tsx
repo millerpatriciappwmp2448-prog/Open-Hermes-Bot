@@ -6,7 +6,14 @@ import type { CodexChat, CodexChatMessage, CodexSidebar, CodexSupervisorStatus, 
 import { readChatPreferences, withChatPreferences, type ChatPreferences } from './chatPreferences';
 import { type Schedule } from './schedules';
 import { watchTurn, type TurnWatch, type RunSnapshot } from './turnRecovery';
-import { attachReplyNotificationAvatar, createReplyNotifier, shouldNotifyFreshIdleReply, type ReplyNotice } from './replyNotifications';
+import {
+  attachReplyNotificationAvatar,
+  createReplyNotifier,
+  detectNewNativeAssistantReply,
+  emitForegroundReplyBanner,
+  shouldNotifyFreshIdleReply,
+  type ReplyNotice,
+} from './replyNotifications';
 import { createReplySpeaker } from './replySpeech';
 import { maxSpeechLength, speakReply, stopReplySpeech } from './speechDevice';
 import { installReplyNotificationHandler, notificationAccess, presentReplyNotification } from './notificationDevice';
@@ -68,6 +75,7 @@ import {
   cuePendingKey,
   groupThread,
   hostOf,
+  isPersistableNativeGroup,
   isTransientMuseGatewayError,
   mergeRefreshedBotMessages,
   MUSE_CHAT_CAPABILITIES,
@@ -436,7 +444,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }),
     allowed: async () => await notificationAccess() === 'allowed',
     present: notice => presentReplyNotification(attachReplyNotificationAvatar(notice, botsRef.current, getCachedMuseLiveAvatarAsset)),
-    onUnread: notice => setThreads(current => current.map(row => row.id === notice.threadId ? { ...row, unread: true, unreadCount: (row.unreadCount || 0) + 1 } : row)),
+    onUnread: notice => {
+      setThreads(current => current.map(row => row.id === notice.threadId ? { ...row, unread: true, unreadCount: (row.unreadCount || 0) + 1 } : row));
+      if (
+        (!AppState.currentState || AppState.currentState === 'active') &&
+        viewingThreadRef.current !== notice.threadId &&
+        chatPreferencesRef.current[notice.botId]?.notifications !== false
+      ) {
+        emitForegroundReplyBanner(attachReplyNotificationAvatar(notice, botsRef.current, getCachedMuseLiveAvatarAsset));
+      }
+    },
   }));
   useEffect(() => installReplyNotificationHandler(notice =>
     currentReply(notice) && chatPreferencesRef.current[notice.botId]?.notifications !== false &&
@@ -1576,7 +1593,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         thread => !nextThreads.some(row => row.id === thread.id) && !nativeBotThreads.some(row => row.id === thread.id),
       );
       const retainedHostGroups = current.filter(thread => sameHost && thread.groupId && !thread.localGroup && !nextThreads.some(row => row.id === thread.id));
-      const hydratedCachedGroups = !sameHost ? cachedGroups.filter(group => !current.some(row => row.id === group.id)) : [];
+      const hydratedCachedGroups = !sameHost
+        ? cachedGroups
+            .filter(group => !current.some(row => row.id === group.id))
+            .map(group => reconcileGroupThreadPreview(group, cachedSnapshot.messages[group.id] || []))
+        : [];
       return [
         ...nextThreads.map(thread => {
           const prior = current.find(row => row.id === thread.id);
@@ -1790,7 +1811,83 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await write;
   }, []);
 
+  const museBgSyncAtRef = useRef<Record<string, number>>({});
+  const syncAllNativeBotsInBackground = useCallback((force = false) => {
+    const now = Date.now();
+    const museBots = botsRef.current.filter(
+      bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId,
+    );
+    if (!museBots.length) return;
+    const uniqueAccounts = Array.from(new Set(museBots.map(bot => bot.nativeBinding!.accountId)));
+    const activeThread = viewingThreadRef.current
+      ? threadsRef.current.find(row => row.id === viewingThreadRef.current)
+      : undefined;
+    const activeBinding = activeThread?.kind === 'bot'
+      ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding
+      : undefined;
+    const priorityAcc = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
+    const orderedAccounts = priorityAcc && uniqueAccounts.includes(priorityAcc)
+      ? [priorityAcc, ...uniqueAccounts.filter(id => id !== priorityAcc)]
+      : uniqueAccounts;
+    orderedAccounts.forEach((accId, index) => {
+      const delayMs = index === 0 ? 150 : 150 + index * 500;
+      setTimeout(() => {
+        if (AppState.currentState && AppState.currentState !== 'active') return;
+        void ensureMuseSubscription(accId).catch(() => undefined);
+      }, delayMs);
+    });
+    const candidateThreads = threadsRef.current.filter(row => {
+      if (row.kind !== 'bot' || row.typing) return false;
+      const binding = botsRef.current.find(bot => bot.id === row.botId)?.nativeBinding;
+      if (binding?.provider !== 'muse' || !binding.accountId || !binding.sessionId) return false;
+      const lastAt = museBgSyncAtRef.current[row.id] || 0;
+      return force || now - lastAt >= 15_000;
+    });
+    candidateThreads.forEach((th, index) => {
+      museBgSyncAtRef.current[th.id] = now;
+      const delayMs = 350 + index * 450;
+      setTimeout(() => {
+        if (AppState.currentState && AppState.currentState !== 'active') return;
+        const latest = threadsRef.current.find(row => row.id === th.id);
+        if (!latest || latest.typing) return;
+        void nativeHistoryLoader.current(th.id).catch(() => undefined);
+      }, delayMs);
+    });
+  }, [ensureMuseSubscription]);
+
+  const museAccountSignature = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          bots
+            .filter(bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId)
+            .map(bot => `${bot.id}:${bot.nativeBinding!.accountId}:${bot.nativeBinding!.sessionId || ''}`),
+        ),
+      ).sort().join('|'),
+    [bots],
+  );
+
+  useEffect(() => {
+    if (!museAccountSignature) return;
+    const initTimer = setTimeout(() => {
+      if (AppState.currentState && AppState.currentState !== 'active') return;
+      syncAllNativeBotsInBackground(false);
+    }, 900);
+    const pollInterval = setInterval(() => {
+      if (AppState.currentState && AppState.currentState !== 'active') return;
+      syncAllNativeBotsInBackground(false);
+    }, 60_000);
+    if (typeof pollInterval === 'object' && pollInterval && typeof (pollInterval as { unref?: () => void }).unref === 'function') {
+      (pollInterval as { unref: () => void }).unref();
+    }
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(pollInterval);
+    };
+  }, [museAccountSignature, syncAllNativeBotsInBackground]);
+
   const refresh = useCallback(async () => {
+    syncAllNativeBotsInBackground(true);
     const active = client.current;
     const current = connectionRef.current;
     if (!active) return;
@@ -1811,7 +1908,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       throw error;
     }
-  }, [adopt]);
+  }, [adopt, syncAllNativeBotsInBackground]);
 
   const saveChatPreferences = useCallback<Store['saveChatPreferences']>(async (botId, value) => {
     const active = client.current;
@@ -2058,12 +2155,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const serverIds = new Set(cachedServerThreads.map(row => row.id));
       const mergedThreads = [
         ...cachedServerThreads.map(row => {
-          const epoch = normalizeEpochSec(row.lastActivityAt);
+          const reconciled = row.kind === 'group'
+            ? reconcileGroupThreadPreview(row, hermesSnap.messages[row.id] || [])
+            : row;
+          const epoch = normalizeEpochSec(reconciled.lastActivityAt);
           return {
-            ...row,
-            pinned: row.id.startsWith('bot:') && cachedServerBots.some(b => b.id === row.botId)
-              ? row.pinned
-              : (localPinnedRef.current[row.id] ?? row.pinned),
+            ...reconciled,
+            pinned: reconciled.id.startsWith('bot:') && cachedServerBots.some(b => b.id === reconciled.botId)
+              ? reconciled.pinned
+              : (localPinnedRef.current[reconciled.id] ?? reconciled.pinned),
             ...(epoch ? { lastActivityAt: epoch, time: relativeTime(epoch) } : {}),
           };
         }),
@@ -2131,7 +2231,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         clearForegroundTimers();
         if (savedRef.current) void retry();
         resumeNativePendingOnForeground({ musePending: musePendingRef.current, cuePending: nativePendingRef.current, ensureMuseSubscription, scheduleMuseHistoryBackfill, startCueSocket: cueNative.startSocket, cueRequest: cueNative.request, isLazySessionId: isMuseLazySessionId });
-        const uniqueAccounts = Array.from(new Set(Array.from(museSubscriptionsRef.current).map(s => s.startsWith('muse-sub:') ? s.slice(9) : '').filter(Boolean)));
+        const boundMuseAccounts = botsRef.current
+          .filter(bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId)
+          .map(bot => bot.nativeBinding!.accountId);
+        const subscribedAccounts = Array.from(museSubscriptionsRef.current).map(s => s.startsWith('muse-sub:') ? s.slice(9) : '').filter(Boolean);
+        const uniqueAccounts = Array.from(new Set([...boundMuseAccounts, ...subscribedAccounts]));
         if (uniqueAccounts.length) {
           const activeThread = viewingThreadRef.current ? threadsRef.current.find(row => row.id === viewingThreadRef.current) : undefined;
           const activeBinding = activeThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding : undefined;
@@ -2146,13 +2250,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             foregroundTimers.push(timer);
           });
         }
+        const syncTimer = setTimeout(() => {
+          if (AppState.currentState && AppState.currentState !== 'active') return;
+          syncAllNativeBotsInBackground(true);
+        }, 650);
+        foregroundTimers.push(syncTimer);
       }
     });
     return () => {
       clearForegroundTimers();
       subscription.remove();
     };
-  }, [retry, replySpeaker, ensureMuseSubscription, scheduleMuseHistoryBackfill]);
+  }, [retry, replySpeaker, ensureMuseSubscription, scheduleMuseHistoryBackfill, syncAllNativeBotsInBackground]);
 
   const executeRelayedNativeRequest = useCallback(async (request: NativeRelayRequest): Promise<string> => {
     const bot = botsRef.current.find(row => row.id === request.agentId);
@@ -2697,13 +2806,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ) {
         return;
       }
+      const existingCueRows = messagesRef.current[threadId] || [];
+      const mergedCue = mergeNativeHistoryMessages(loaded.messages, existingCueRows, loaded.prefix);
+      const freshCueReply = currentThread && !currentThread.typing
+        ? detectNewNativeAssistantReply({
+            existingRows: existingCueRows,
+            mergedRows: mergedCue,
+            botId: currentThread.botId,
+          })
+        : null;
       setMessages(current => ({
         ...current,
         [threadId]: mergeNativeHistoryMessages(loaded.messages, current[threadId] || [], loaded.prefix),
       }));
-      const last = loaded.messages[loaded.messages.length - 1];
+      const last = mergedCue[mergedCue.length - 1] || loaded.messages[loaded.messages.length - 1];
       const lastEpoch = normalizeEpochSec(last?.createdAt) || undefined;
       if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
+      if (freshCueReply && currentThread) {
+        void replyNotifier.complete({
+          host: 'native:cue',
+          botId: currentThread.botId,
+          threadId,
+          sessionId: expectedSessionId,
+          requestId: `history:${freshCueReply.id}`,
+          name: currentThread.name,
+          preview: freshCueReply.preview,
+        });
+      }
       return;
     }
     const loaded = await loadMuseThreadHistory(
@@ -2738,6 +2867,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const existingRows = messagesRef.current[threadId] || [];
     const mergedNow = mergeNativeHistoryMessages(loaded.messages, existingRows, loaded.prefix);
+    const freshMuseReply = currentThread && !currentThread.typing
+      ? detectNewNativeAssistantReply({
+          existingRows,
+          mergedRows: mergedNow,
+          botId: currentThread.botId,
+          isIgnoredText: isPhonePilotInternalReplyText,
+        })
+      : null;
     setMessages(current => ({
       ...current,
       [threadId]: mergeNativeHistoryMessages(loaded.messages, current[threadId] || [], loaded.prefix),
@@ -2746,7 +2883,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const existingLastCreatedAt = existingRows.length ? existingRows[existingRows.length - 1]?.createdAt : undefined;
     const lastEpoch = normalizeEpochSec(last?.createdAt) || normalizeEpochSec(existingLastCreatedAt) || currentThread?.lastActivityAt || undefined;
     if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
-  }, [patchNativeThread, refreshMusePrompts, reloadNativeBindings, upsertMusePrompts]);
+    if (freshMuseReply && currentThread) {
+      void replyNotifier.complete({
+        host: 'native:muse',
+        botId: currentThread.botId,
+        threadId,
+        sessionId: museSessionId,
+        requestId: `history:${freshMuseReply.id}`,
+        name: currentThread.name,
+        preview: freshMuseReply.preview,
+      });
+    }
+  }, [patchNativeThread, refreshMusePrompts, reloadNativeBindings, replyNotifier, upsertMusePrompts]);
   nativeHistoryLoader.current = loadNativeHistory;
 
   const removeBot = useCallback<Store['removeBot']>(async (id) => {
@@ -3118,6 +3266,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ? { ...row, preview: t('暂无会话'), lastActivityAt: undefined, time: '', unread: false, unreadCount: 0, typing: false, tool: undefined }
       : row);
     setThreads(threadsRef.current);
+    if (nativeGroupsRestored.current && isPersistableNativeGroup(thread, botsRef.current)) {
+      await writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, nextMessages, botsRef.current)).catch(() => undefined);
+    }
   }, []);
 
   const clearGroupGoalPreview = useCallback<NonNullable<Store['clearGroupGoalPreview']>>((threadId, clearedGoal) => {
@@ -3127,6 +3278,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (next === thread) return;
     threadsRef.current = threadsRef.current.map(row => (row.id === threadId ? next : row));
     setThreads(threadsRef.current);
+    if (nativeGroupsRestored.current && isPersistableNativeGroup(next, botsRef.current)) {
+      void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messagesRef.current, botsRef.current)).catch(() => undefined);
+    }
   }, []);
 
   const clearThread = removeThread;

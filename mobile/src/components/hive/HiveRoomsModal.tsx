@@ -562,6 +562,13 @@ export function HiveRoomsModal({
                     ? t('拉一个群')
                     : activeRoom?.title || t('蜂巢群')}
               </Text>
+              {view === 'list' && connected ? (
+                <Text style={styles.headerSub} numberOfLines={1}>
+                  {hostName || t('电脑端')} · {busyAgentsCount > 0
+                    ? t('{0} 个 Agent · {1} 个在忙', { '0': String(interactiveAgents.length), '1': String(busyAgentsCount) })
+                    : t('{0} 个 Agent 在线', { '0': String(interactiveAgents.length) })}
+                </Text>
+              ) : null}
               {view === 'room' && activeRoom ? (
                 <Text style={styles.headerSub} numberOfLines={1}>
                   {activeRoom.mode === 'each' ? t('各想各的') : t('分工做')} · {t('{0} 个 Agent 和你', { '0': String(activeRoom.members.length) })}
@@ -608,34 +615,9 @@ export function HiveRoomsModal({
           style={styles.flex}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          {/* VIEW 1: GLOBAL HIVE STATUS + ROOMS LIST */}
+          {/* VIEW 1: ROOMS LIST */}
           {view === 'list' ? (
             <ScrollView contentContainerStyle={styles.body}>
-              {connected ? (
-                <View style={styles.overviewCard}>
-                  <View style={styles.overviewTop}>
-                    <View style={[styles.dot, { backgroundColor: busyAgentsCount > 0 ? C.blue : C.green }]} />
-                    <Text style={styles.overviewTitle} numberOfLines={1}>
-                      {hostName || t('电脑端')}
-                    </Text>
-                    <Text style={styles.overviewCounts}>
-                      {busyAgentsCount > 0
-                        ? t('{0} 个 Agent · {1} 个在忙', { '0': String(interactiveAgents.length), '1': String(busyAgentsCount) })
-                        : t('{0} 个 Agent 在线', { '0': String(interactiveAgents.length) })}
-                    </Text>
-                  </View>
-                  <View style={styles.memberRowWrap}>
-                    {agents.map(a => (
-                      <View key={a.agentId} style={styles.memberMiniPill}>
-                        <AgentBrandBadge agentId={a.agentId} size={15} />
-                        <Text style={styles.memberMiniText}>{a.displayName}</Text>
-                        <View style={[styles.dot, { backgroundColor: a.online ? C.green : C.text3 }]} />
-                      </View>
-                    ))}
-                  </View>
-                </View>
-              ) : null}
-
               {!connected ? (
                 <View style={styles.emptyBox}>
                   <Text style={styles.emptyTitle}>{t('尚未连接电脑')}</Text>
@@ -1015,7 +997,7 @@ export function HiveRoomsModal({
                             {open ? (
                               <View style={styles.taskExpanded}>
                                 {tk.result ? (
-                                  <Text style={styles.taskResultText} numberOfLines={5}>{tk.result}</Text>
+                                  <Text selectable style={styles.taskResultText}>{cleanCodexDisplayText(tk.result)}</Text>
                                 ) : null}
                                 {tk.madeFiles && tk.madeFiles.length > 0 ? (
                                   <Text style={styles.taskFilesText}>
@@ -1168,6 +1150,15 @@ export function HiveRoomsModal({
                             <Text style={styles.mentionTag}>@{targetNames.join('  @')}</Text>
                           ) : null}
                           <Text selectable style={styles.userMsgText}>{msg.text}</Text>
+                          {Array.isArray(msg.attachments) && msg.attachments.length ? (
+                            <View style={styles.attachRow}>
+                              {msg.attachments.map((att, aIdx) => (
+                                <View key={`${att.name}-${aIdx}`} style={styles.attachPill}>
+                                  <Text style={styles.attachPillText} numberOfLines={1}>📎 {att.name}</Text>
+                                </View>
+                              ))}
+                            </View>
+                          ) : null}
                         </View>
                       </View>
                     );
@@ -1244,7 +1235,8 @@ export function HiveRoomsModal({
                     ) : null}
                   </View>
 
-                  {pendingAsks.slice(0, 2).map(ask => (
+                  <ScrollView style={styles.asksScroll} contentContainerStyle={styles.asksList} nestedScrollEnabled>
+                  {pendingAsks.map(ask => (
                     <View key={ask.id} style={styles.askCard}>
                       <View style={styles.askHead}>
                         <AgentBrandBadge agentId={ask.agentId} size={18} />
@@ -1297,6 +1289,7 @@ export function HiveRoomsModal({
                       )}
                     </View>
                   ))}
+                  </ScrollView>
                 </View>
               ) : null}
 
@@ -1754,6 +1747,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     backgroundColor: C.sheet2,
   },
   asksHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  asksScroll: { maxHeight: 230 },
+  asksList: { gap: 8 },
   asksTitle: { color: C.warning, fontSize: 12.5, fontWeight: '700' },
   approveAllBtn: {
     paddingHorizontal: 10,
@@ -1828,6 +1823,14 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   mentionTag: { color: C.blue, fontSize: 11.5, fontWeight: '600' },
   userMsgText: { color: C.text, fontSize: 14, lineHeight: 20 },
+  attachRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 4 },
+  attachPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: C.field,
+  },
+  attachPillText: { color: C.text2, fontSize: 11.5, maxWidth: 180 },
   agentMsgBlock: { gap: 6 },
   agentMsgCard: {
     borderRadius: 16,

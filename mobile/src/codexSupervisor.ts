@@ -146,6 +146,13 @@ export type SecondLookResult = {
   }>;
 };
 
+export type HiveRoomAttachment = {
+  name: string;
+  mime?: string;
+  path?: string;
+  summary?: string;
+};
+
 export type HiveRoomMessage = {
   id: string;
   senderType: 'user' | 'agent' | 'system';
@@ -155,6 +162,7 @@ export type HiveRoomMessage = {
   agentId?: string;
   toSeatIds?: string[];
   text: string;
+  attachments?: HiveRoomAttachment[];
   fileChanges?: CodexFileChange[];
   createdAt: number;
 };
@@ -221,6 +229,10 @@ export function cleanCodexDisplayText(text: string): string {
     .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, '')
     .replace(/<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>/gi, '')
     .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/gi, '')
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, '')
+    .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, '')
+    .replace(/<\/?USER_REQUEST>/gi, '')
     // Render desktop local file markdown citations like [file.ts](/D:/AI Projects/.../file.ts#L10) as clean inline code.
     .replace(/\[([^\]\n]+)\]\((?:file:\/\/\/|[a-zA-Z]:[\\/]|\/(?:[a-zA-Z]:\/|Users\/|home\/|var\/|tmp\/|opt\/))[^)\n]+\)/g, '`$1`')
     .trim();

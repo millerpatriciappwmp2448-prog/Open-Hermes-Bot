@@ -1,7 +1,14 @@
-import { Text, View } from 'react-native';
+import { Image, Text, View, type ImageSourcePropType } from 'react-native';
 import Svg, { Line, Path, Polygon } from 'react-native-svg';
 import type { HivePermissionMode } from '../../codexSupervisor';
 import { t } from '../../i18n';
+
+const AGENT_ICON_SOURCES: Readonly<Record<string, ImageSourcePropType>> = {
+  codex: require('../../../assets/agents/codex.png'),
+  claude: require('../../../assets/agents/claude.png'),
+  dsh: require('../../../assets/agents/dsh.png'),
+  antigravity: require('../../../assets/agents/antigravity.png'),
+};
 
 export const HIVE_PERMISSION_OPTIONS: Array<{
   id: HivePermissionMode;
@@ -49,15 +56,36 @@ export function agentBrandPalette(agentId: string): { bg: string; fg: string; gl
 }
 
 export function AgentBrandBadge({ agentId, size = 22 }: { agentId: string; size?: number }) {
+  const icon = AGENT_ICON_SOURCES[agentId];
+  const radius = Math.round(size * 0.24);
+  if (icon) {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: radius,
+          overflow: 'hidden',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Image
+          source={icon}
+          style={{ width: size, height: size, borderRadius: radius }}
+          resizeMode="contain"
+        />
+      </View>
+    );
+  }
   const palette = agentBrandPalette(agentId);
-  const radius = Math.round(size * 0.34);
   const fontSize = Math.max(9, Math.round(size * 0.44));
   return (
     <View
       style={{
         width: size,
         height: size,
-        borderRadius: radius,
+        borderRadius: Math.round(size * 0.34),
         backgroundColor: palette.bg,
         alignItems: 'center',
         justifyContent: 'center',

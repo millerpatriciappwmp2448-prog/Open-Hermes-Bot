@@ -36,6 +36,7 @@ import {
 } from '../departments';
 import { NewAgentSheet } from './NewAgentSheet';
 import type { Thread } from '../data';
+import { previewOf } from '../store/helpers';
 import { getAllDrafts, hydrateDrafts, subscribeDrafts } from '../drafts';
 import { relativeTime } from '../time';
 import { useStore } from '../store';
@@ -348,6 +349,18 @@ export function ConversationsScreen() {
   const threadTimeLabel = (thread: Thread) => {
     const epoch = activityEpochOf(thread);
     return epoch ? relativeTime(epoch, nowSec) : thread.time;
+  };
+
+  const threadPreviewText = (thread: Thread): string => {
+    if (thread.kind !== 'group' || thread.typing) return thread.preview;
+    if (messages && Object.prototype.hasOwnProperty.call(messages, thread.id)) {
+      const rows = messages[thread.id] || [];
+      if (rows.length > 0) return previewOf(rows, thread.preview || t('暂无会话'));
+      const initialLocal = t('已创建原生账号群组。');
+      if (thread.preview === initialLocal || thread.preview === t('暂无会话')) return thread.preview;
+      return t('暂无会话');
+    }
+    return thread.preview;
   };
 
   const sectionOf = (thread: Thread): string =>
@@ -838,7 +851,7 @@ export function ConversationsScreen() {
                                   <Text style={styles.draftBadge}>{t('[草稿] ')}</Text>
                                   {draftsByThread[thread.id].replace(/\s+/g, ' ').trim()}
                                 </>
-                              ) : thread.preview}
+                              ) : threadPreviewText(thread)}
                             </Text>
                           </View>
                         </Pressable>
@@ -919,7 +932,7 @@ export function ConversationsScreen() {
                               <Text style={styles.draftBadge}>{t('[草稿] ')}</Text>
                               {draftsByThread[thread.id].replace(/\s+/g, ' ').trim()}
                             </>
-                          ) : thread.preview}
+                          ) : threadPreviewText(thread)}
                         </Text>
                       </View>
                     </Pressable>

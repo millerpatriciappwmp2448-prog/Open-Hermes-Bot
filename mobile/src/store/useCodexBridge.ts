@@ -28,6 +28,10 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
       bridgeCall(active => active.codexAgentSend(input)),
     [bridgeCall],
   );
+  const pollCodexAgentJob = useCallback(
+    (jobId: string) => bridgeCall(active => active.codexAgentJob(jobId)),
+    [bridgeCall],
+  );
   const loadDesktopHiveRooms = useCallback(() => bridgeCall(active => active.codexHiveRooms()), [bridgeCall]);
   const loadDesktopHiveWorkspaces = useCallback(() => bridgeCall(active => active.codexHiveWorkspaces()), [bridgeCall]);
   const desktopHiveWorkspacesAction = useCallback(
@@ -91,6 +95,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,
+    pollCodexAgentJob,
     loadDesktopHiveRooms,
     loadDesktopHiveWorkspaces,
     desktopHiveWorkspacesAction,
@@ -116,6 +121,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,
+    pollCodexAgentJob,
     loadDesktopHiveRooms,
     loadDesktopHiveWorkspaces,
     desktopHiveWorkspacesAction,

@@ -199,9 +199,11 @@ export function HiveIcon({ size = 19, color: customColor }: IconProps) {
   const { C } = useTheme();
   const color = customColor ?? C.text;
   return (
-    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(color, 1.75)}>
-      <Path d="m12 3.5 6.5 3.7v7.6L12 18.5l-6.5-3.7V7.2Z" />
-      <Path d="m5.5 7.2 6.5 3.8 6.5-3.8M12 11v7.5M3.5 11.2 6 12.6v3M20.5 11.2 18 12.6v3" />
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(color, 1.65)}>
+      <Path d="M12 3.9 16 6.2v4.6L12 13.1 8 10.8V6.2Z" fill={color} fillOpacity={0.14} />
+      <Path d="M8 10.8 12 13.1v4.6L8 20 4 17.7v-4.6Z" />
+      <Path d="M16 10.8 20 13.1v4.6L16 20l-4-2.3v-4.6Z" />
+      <Circle cx="12" cy="13.1" r="1.4" fill={color} stroke="none" />
     </Svg>
   );
 }
