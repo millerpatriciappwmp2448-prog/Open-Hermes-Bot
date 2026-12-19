@@ -1210,7 +1210,12 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                   Platform.OS === 'ios' && MuseCloudBrowserView ? (
                     <>
                       {museBrowserPreviewUri && !museBrowserState.hasVideo ? (
-                        <Image source={{ uri: museBrowserPreviewUri }} style={styles.webview} resizeMode="contain" />
+                        <Image
+                          source={{ uri: museBrowserPreviewUri }}
+                          style={styles.previewOverlay}
+                          resizeMode="contain"
+                          pointerEvents="none"
+                        />
                       ) : null}
                       <MuseCloudBrowserView
                         key={`${museAccountId}:${activeBrowserTaskId}`}
@@ -1246,6 +1251,22 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                         <View style={styles.loadingPill}>
                           <ActivityIndicator size="small" color={C.blue} />
                           <Text style={styles.loadingText}>{t('网络波动，正在自动重连画面…')}</Text>
+                        </View>
+                      ) : !museBrowserState.hasVideo && (museBrowserState.state === 'error' || museBrowserState.state === 'ended') ? (
+                        <View style={styles.browserOverlayBox}>
+                          <Text style={styles.browserOverlayTitle}>{t('云端浏览器连接中断')}</Text>
+                          {museBrowserState.message ? (
+                            <Text style={styles.browserOverlaySub} numberOfLines={3}>{museBrowserState.message}</Text>
+                          ) : null}
+                          <Pressable
+                            onPress={() => {
+                              setError('');
+                              setReloadSignal(v => v + 1);
+                            }}
+                            style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.primaryPillText}>{t('重新连接画面')}</Text>
+                          </Pressable>
                         </View>
                       ) : null}
                     </>
@@ -1814,11 +1835,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
   scopeTextActive: { color: C.blue },
   museConsoleWrap: { flex: 1, minHeight: 0, paddingHorizontal: 14, paddingTop: 12, gap: 10 },
   museHeroCard: {
-    padding: 12,
-    borderRadius: 16,
+    padding: 14,
+    borderRadius: 18,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
-    borderColor: '#2563eb2c',
+    borderColor: C.line,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
     gap: 8,
   },
   museHeroTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -1862,13 +1887,35 @@ const useStyles = themedStyles(({ C, INK }) => ({
   museBrowserViewport: {
     flex: 1,
     minHeight: 260,
-    borderRadius: 16,
+    borderRadius: 18,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: C.line,
-    backgroundColor: '#0b0f17',
+    backgroundColor: '#08080a',
     position: 'relative',
   },
+  previewOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  browserOverlayBox: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 16,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: 'rgba(22, 22, 26, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    gap: 8,
+  },
+  browserOverlayTitle: { color: '#f4f4f6', fontSize: 13.5, fontWeight: '700' },
+  browserOverlaySub: { color: '#a1a1aa', fontSize: 12, lineHeight: 17, textAlign: 'center' },
   previewThumb: { width: '100%', height: 150, borderRadius: 10 },
   primaryPillBtn: {
     paddingHorizontal: 14,

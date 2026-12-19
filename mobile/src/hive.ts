@@ -242,15 +242,33 @@ async function request<T>(config: StoredConfig, pathname: string, init: RequestI
     });
     const raw = await response.text();
     if (raw.length > MAX_RESPONSE) throw new Error('Companion 返回内容过大。');
+    if (!response.ok) {
+      let message: unknown;
+      try {
+        const parsed = raw ? JSON.parse(raw) : {};
+        message = (parsed as { error?: { message?: unknown } })?.error?.message;
+      } catch {
+        message = undefined;
+      }
+      if (typeof message === 'string' && message.trim()) {
+        throw new HiveHttpError(message.slice(0, 300), response.status);
+      }
+      if (response.status === 530) {
+        throw new HiveHttpError(
+          'Cloudflare 隧道已断开（HTTP 530），请检查电脑端 cloudflared 隧道与 Companion 服务是否正在运行。',
+          response.status,
+        );
+      }
+      if (response.status === 502 || response.status === 503 || response.status === 504) {
+        throw new HiveHttpError(
+          `电脑端 Companion 服务暂不可达（HTTP ${response.status}），请确认 Companion 与网络隧道已启动。`,
+          response.status,
+        );
+      }
+      throw new HiveHttpError(`Companion 返回 HTTP ${response.status}。`, response.status);
+    }
     let body: unknown = {};
     try { body = raw ? JSON.parse(raw) : {}; } catch { throw new Error('Companion 返回了无法读取的内容。'); }
-    if (!response.ok) {
-      const message = (body as { error?: { message?: unknown } })?.error?.message;
-      throw new HiveHttpError(
-        typeof message === 'string' ? message.slice(0, 300) : `Companion 返回 HTTP ${response.status}。`,
-        response.status,
-      );
-    }
     return body as T;
   } catch (error) {
     if ((error as Error)?.name === 'AbortError') throw new Error('Companion 响应超时，请检查网络隧道和电脑端服务。');

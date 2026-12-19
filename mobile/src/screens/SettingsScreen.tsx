@@ -181,13 +181,11 @@ export function SettingsScreen() {
           <ChevronIcon />
         </Pressable>
 
-        <Text style={styles.groupLabel}>Hermes</Text>
+        <Text style={styles.groupLabel}>{t('工作台与自动化')}</Text>
         <View style={styles.group}>
           <Row name={t('服务器会话')} value="" onPress={() => navigation.navigate('SessionHistory')} />
-          <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
-          <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
           <Row name={t('蜂巢')} value={t('Codex · Claude · DSH')} line onPress={() => navigation.navigate('Hive')} />
-          <Row name={t('工具与插件')} value={t('MCP 与技能')} line onPress={() => navigation.navigate('Tools')} />
+          <Row name={t('Codex 监督')} value="" line onPress={() => navigation.navigate('CodexSupervisor')} />
           <Row
             testID="settings-phone-pilot-row"
             name={t('手机操控')}
@@ -197,23 +195,32 @@ export function SettingsScreen() {
             onPress={() => navigation.navigate('PhonePilot')}
           />
           <Row name={t('定时任务与自动化')} value={t('定时任务与运行记录')} line onPress={() => navigation.navigate('Automations')} />
-          <Row name={t('部门管理')} value={departmentCount > 0 ? t('{0} 个部门', { '0': departmentCount }) : t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
+        </View>
+
+        <Text style={styles.groupLabel}>{t('连接与能力')}</Text>
+        <View style={styles.group}>
           <Row
             name={t("连接")}
-            line
             value={connection.status === 'connected' ? t("已连接") : t("未连接")}
+            valueColor={connection.status === 'connected' ? C.green : undefined}
             onPress={() => navigation.navigate('Connection')}
           />
+          <Row name={t('服务器状态')} value="" line onPress={() => navigation.navigate('ServerStatus')} />
           <Row
             name={t("模型")}
             value={connection.status === 'connected' ? t('按智能体选择') : t('请先连接')}
             line
             onPress={() => navigation.navigate('Models')}
           />
+          <Row name={t('工具与插件')} value={t('MCP 与技能')} line onPress={() => navigation.navigate('Tools')} />
+          <Row name={t('部门管理')} value={departmentCount > 0 ? t('{0} 个部门', { '0': departmentCount }) : t('管理智能体')} line onPress={() => navigation.navigate('Departments')} />
+        </View>
+
+        <Text style={styles.groupLabel}>{t('语音与系统')}</Text>
+        <View style={styles.group}>
           <Row
             name={t("语音")}
             value={t('手机识别')}
-            line
             onPress={() => navigation.navigate('Voice')}
           />
           <Row
@@ -473,16 +480,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingHorizontal: 13,
-    paddingVertical: 13,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     borderWidth: 1,
-    borderColor: C.border,
-    borderRadius: 16,
+    borderColor: C.line,
+    borderRadius: 18,
     backgroundColor: C.cardRaised,
-    shadowColor: '#0f172a',
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 },
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
   },
   pressed: { opacity: 0.76 },
   accountsCard: { marginTop: 10 },
@@ -510,27 +517,27 @@ const useStyles = themedStyles(({ C, INK }) => ({
   stateTextOnline: { color: '#059669' },
 
   groupLabel: {
-    paddingTop: 15,
-    paddingHorizontal: 6,
-    paddingBottom: 5,
+    paddingTop: 18,
+    paddingHorizontal: 8,
+    paddingBottom: 6,
     color: INK.label,
-    fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 0.8,
+    fontSize: 10,
+    fontWeight: '600',
+    letterSpacing: 0.6,
     textTransform: 'uppercase',
   },
   group: {
     overflow: 'hidden',
-    borderRadius: 16,
+    borderRadius: 18,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
-    shadowColor: '#0f172a',
-    shadowOpacity: 0.04,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 2 },
+    borderColor: C.line,
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 3 },
   },
-  row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 14, paddingVertical: 8 },
+  row: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 15, paddingVertical: 9 },
   rowPressed: { backgroundColor: C.field },
   line: { borderTopWidth: 1, borderTopColor: C.hairline },
   rowName: { color: C.text, fontSize: 12.5, fontWeight: '500' },

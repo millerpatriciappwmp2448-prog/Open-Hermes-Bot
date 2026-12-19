@@ -52,13 +52,13 @@ const darkColors = {
 
 /** The grey a body of text is allowed to be, from title to hint. */
 const darkInk = {
-  title: '#f0f0f2',
-  body: '#f1f1f3',
-  quiet: '#a1a1a9',
-  quiet2: '#a1a1a9',
-  label: '#a1a1a9',
-  faint: '#a1a1a9',
-  meta: '#a1a1a9',
+  title: '#f4f4f6',
+  body: '#ededf0',
+  quiet: '#a1a1aa',
+  quiet2: '#8c8c96',
+  label: '#868691',
+  faint: '#72727d',
+  meta: '#7e7e89',
   onPaper: '#1c1b19',
   onPaperQuiet: '#59584f',
 };
@@ -165,8 +165,8 @@ export const palettes: Record<ThemeName, Palette> = {
       mention: 'rgba(13,14,16,0.08)', scrim: 'rgba(13,14,16,0.28)', handle: '#c7cbd1',
     },
     INK: {
-      title: '#0d0e10', body: '#0d0e10', quiet: '#5b6069', quiet2: '#5b6069',
-      label: '#5b6069', faint: '#6c727c', meta: '#6c727c',
+      title: '#0d0e10', body: '#18191c', quiet: '#565b64', quiet2: '#646a74',
+      label: '#646a74', faint: '#7b818c', meta: '#737984',
       onPaper: '#ffffff', onPaperQuiet: '#d4d7dc',
     },
     T: TOKENS,
@@ -186,8 +186,8 @@ export const palettes: Record<ThemeName, Palette> = {
       mention: 'rgba(255,255,255,0.13)', scrim: 'rgba(47,36,21,0.30)', handle: '#b5a589',
     },
     INK: {
-      title: '#352e24', body: '#352e24', quiet: '#736653', quiet2: '#736653',
-      label: '#736653', faint: '#736653', meta: '#736653',
+      title: '#2b251c', body: '#352e24', quiet: '#6f624f', quiet2: '#7e705c',
+      label: '#7d6e59', faint: '#91826d', meta: '#877863',
       onPaper: '#fffbf3', onPaperQuiet: '#f1e1c7',
     },
     T: TOKENS,
