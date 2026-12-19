@@ -9,7 +9,6 @@ import { watchTurn, type TurnWatch, type RunSnapshot } from './turnRecovery';
 import {
   attachReplyNotificationAvatar,
   createReplyNotifier,
-  detectNewNativeAssistantReply,
   emitForegroundReplyBanner,
   shouldNotifyFreshIdleReply,
   type ReplyNotice,
@@ -89,8 +88,6 @@ import {
   reconcileThreadAfterMessageRemoval,
   relayDeviceIdFor,
   resetClearedBotThread,
-  resumeNativePendingOnForeground,
-  setWatchdogForegroundState,
   slug,
   toBot,
   toMessages,
@@ -98,6 +95,11 @@ import {
   withGroupMemberTimeout,
   writeSaved,
 } from './store/helpers';
+import {
+  notifyNativeHistoryDelta,
+  useHermesSnapshotPersistence,
+  useNativeBackgroundSync,
+} from './store/useNativeBackgroundSync';
 import type {
   Connection,
   ConnectionStatus,
@@ -476,28 +478,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     pinnedOrderRef.current = pinnedOrder;
   }, [pinnedOrder]);
 
-  useEffect(() => {
-    const active = client.current;
-    const hostUrl = active?.baseUrl || savedRef.current?.url || '';
-    if (!hostUrl && !bots.some(bot => bot.nativeBinding)) return;
-    if (snapshotCacheTimerRef.current) clearTimeout(snapshotCacheTimerRef.current);
-    const streamingNow = threads.some(thread => thread.typing);
-    snapshotCacheTimerRef.current = setTimeout(() => {
-      const serverBots = active ? botsRef.current.filter(bot => !bot.nativeBinding) : undefined;
-      const serverThreads = active
-        ? threadsRef.current.filter(thread => !thread.localGroup && !botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding)
-        : undefined;
-      void writeHermesSnapshot({
-        ...(active ? { hostUrl, bots: serverBots, threads: serverThreads, modelPicks: picksRef.current, chatPreferences: chatPreferencesRef.current } : {}),
-        messages: messagesRef.current,
-        pinnedOrder: pinnedOrderRef.current,
-        localPinned: localPinnedRef.current,
-      }).catch(() => undefined);
-    }, streamingNow ? 1800 : 450);
-    return () => {
-      if (snapshotCacheTimerRef.current) clearTimeout(snapshotCacheTimerRef.current);
-    };
-  }, [bots, threads, messages, pinnedOrder, modelPicks, chatPreferences]);
+  useHermesSnapshotPersistence({
+    client, savedRef, bots, botsRef, threads, threadsRef, messages, messagesRef,
+    pinnedOrder, pinnedOrderRef, localPinnedRef, modelPicks, picksRef,
+    chatPreferences, chatPreferencesRef, snapshotCacheTimerRef,
+  });
 
   const patchNativeThread = useCallback((threadId: string, text: string, finish = true, activitySec?: number) => {
     const preview = text.replace(/\s+/g, ' ').trim().slice(0, 90);
@@ -1811,83 +1796,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await write;
   }, []);
 
-  const museBgSyncAtRef = useRef<Record<string, number>>({});
-  const syncAllNativeBotsInBackground = useCallback((force = false) => {
-    const now = Date.now();
-    const museBots = botsRef.current.filter(
-      bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId,
-    );
-    if (!museBots.length) return;
-    const uniqueAccounts = Array.from(new Set(museBots.map(bot => bot.nativeBinding!.accountId)));
-    const activeThread = viewingThreadRef.current
-      ? threadsRef.current.find(row => row.id === viewingThreadRef.current)
-      : undefined;
-    const activeBinding = activeThread?.kind === 'bot'
-      ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding
-      : undefined;
-    const priorityAcc = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
-    const orderedAccounts = priorityAcc && uniqueAccounts.includes(priorityAcc)
-      ? [priorityAcc, ...uniqueAccounts.filter(id => id !== priorityAcc)]
-      : uniqueAccounts;
-    orderedAccounts.forEach((accId, index) => {
-      const delayMs = index === 0 ? 150 : 150 + index * 500;
-      setTimeout(() => {
-        if (AppState.currentState && AppState.currentState !== 'active') return;
-        void ensureMuseSubscription(accId).catch(() => undefined);
-      }, delayMs);
-    });
-    const candidateThreads = threadsRef.current.filter(row => {
-      if (row.kind !== 'bot' || row.typing) return false;
-      const binding = botsRef.current.find(bot => bot.id === row.botId)?.nativeBinding;
-      if (binding?.provider !== 'muse' || !binding.accountId || !binding.sessionId) return false;
-      const lastAt = museBgSyncAtRef.current[row.id] || 0;
-      return force || now - lastAt >= 15_000;
-    });
-    candidateThreads.forEach((th, index) => {
-      museBgSyncAtRef.current[th.id] = now;
-      const delayMs = 350 + index * 450;
-      setTimeout(() => {
-        if (AppState.currentState && AppState.currentState !== 'active') return;
-        const latest = threadsRef.current.find(row => row.id === th.id);
-        if (!latest || latest.typing) return;
-        void nativeHistoryLoader.current(th.id).catch(() => undefined);
-      }, delayMs);
-    });
-  }, [ensureMuseSubscription]);
-
-  const museAccountSignature = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          bots
-            .filter(bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId)
-            .map(bot => `${bot.id}:${bot.nativeBinding!.accountId}:${bot.nativeBinding!.sessionId || ''}`),
-        ),
-      ).sort().join('|'),
-    [bots],
-  );
-
-  useEffect(() => {
-    if (!museAccountSignature) return;
-    const initTimer = setTimeout(() => {
-      if (AppState.currentState && AppState.currentState !== 'active') return;
-      syncAllNativeBotsInBackground(false);
-    }, 900);
-    const pollInterval = setInterval(() => {
-      if (AppState.currentState && AppState.currentState !== 'active') return;
-      syncAllNativeBotsInBackground(false);
-    }, 60_000);
-    if (typeof pollInterval === 'object' && pollInterval && typeof (pollInterval as { unref?: () => void }).unref === 'function') {
-      (pollInterval as { unref: () => void }).unref();
-    }
-    return () => {
-      clearTimeout(initTimer);
-      clearInterval(pollInterval);
-    };
-  }, [museAccountSignature, syncAllNativeBotsInBackground]);
+  const syncNativeBotsRef = useRef<(force?: boolean) => void>(() => undefined);
 
   const refresh = useCallback(async () => {
-    syncAllNativeBotsInBackground(true);
+    syncNativeBotsRef.current(true);
     const active = client.current;
     const current = connectionRef.current;
     if (!active) return;
@@ -1908,7 +1820,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       throw error;
     }
-  }, [adopt, syncAllNativeBotsInBackground]);
+  }, [adopt]);
 
   const saveChatPreferences = useCallback<Store['saveChatPreferences']>(async (botId, value) => {
     const active = client.current;
@@ -2213,55 +2125,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [adopt]);
 
-  // Coming back from Tailscale or another app is the usual moment the bridge is
-  // reachable again.
-  useEffect(() => {
-    let foregroundTimers: ReturnType<typeof setTimeout>[] = [];
-    const clearForegroundTimers = () => {
-      for (const timer of foregroundTimers) clearTimeout(timer);
-      foregroundTimers = [];
-    };
-    const subscription = AppState.addEventListener('change', (state) => {
-      const activeNow = state === 'active';
-      setAppActive(activeNow);
-      setWatchdogForegroundState(activeNow);
-      if (!activeNow) { clearForegroundTimers(); replySpeaker.cancel(); }
-      Object.values(watchesRef.current).forEach(watch => activeNow ? watch.resume() : watch.pause());
-      if (activeNow) {
-        clearForegroundTimers();
-        if (savedRef.current) void retry();
-        resumeNativePendingOnForeground({ musePending: musePendingRef.current, cuePending: nativePendingRef.current, ensureMuseSubscription, scheduleMuseHistoryBackfill, startCueSocket: cueNative.startSocket, cueRequest: cueNative.request, isLazySessionId: isMuseLazySessionId });
-        const boundMuseAccounts = botsRef.current
-          .filter(bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId)
-          .map(bot => bot.nativeBinding!.accountId);
-        const subscribedAccounts = Array.from(museSubscriptionsRef.current).map(s => s.startsWith('muse-sub:') ? s.slice(9) : '').filter(Boolean);
-        const uniqueAccounts = Array.from(new Set([...boundMuseAccounts, ...subscribedAccounts]));
-        if (uniqueAccounts.length) {
-          const activeThread = viewingThreadRef.current ? threadsRef.current.find(row => row.id === viewingThreadRef.current) : undefined;
-          const activeBinding = activeThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding : undefined;
-          const priorityAccountId = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
-          const orderedAccounts = priorityAccountId && uniqueAccounts.includes(priorityAccountId) ? [priorityAccountId, ...uniqueAccounts.filter(id => id !== priorityAccountId)] : uniqueAccounts;
-          orderedAccounts.forEach((accId, index) => {
-            const delayMs = index === 0 ? 250 : 250 + index * 650 + Math.floor(Math.random() * 500);
-            const timer = setTimeout(() => {
-              if (AppState.currentState && AppState.currentState !== 'active') return;
-              void ensureMuseSubscription(accId).catch(() => undefined);
-            }, delayMs);
-            foregroundTimers.push(timer);
-          });
-        }
-        const syncTimer = setTimeout(() => {
-          if (AppState.currentState && AppState.currentState !== 'active') return;
-          syncAllNativeBotsInBackground(true);
-        }, 650);
-        foregroundTimers.push(syncTimer);
-      }
-    });
-    return () => {
-      clearForegroundTimers();
-      subscription.remove();
-    };
-  }, [retry, replySpeaker, ensureMuseSubscription, scheduleMuseHistoryBackfill, syncAllNativeBotsInBackground]);
+  const { syncAllNativeBotsInBackground } = useNativeBackgroundSync({
+    bots, botsRef, threadsRef, viewingThreadRef, savedRef, watchesRef, musePendingRef,
+    nativePendingRef, museSubscriptionsRef, nativeHistoryLoader, ensureMuseSubscription,
+    scheduleMuseHistoryBackfill, startCueSocket: cueNative.startSocket, cueRequest: cueNative.request,
+    isLazySessionId: isMuseLazySessionId, retry, replySpeaker, setAppActive,
+  });
+  syncNativeBotsRef.current = syncAllNativeBotsInBackground;
 
   const executeRelayedNativeRequest = useCallback(async (request: NativeRelayRequest): Promise<string> => {
     const bot = botsRef.current.find(row => row.id === request.agentId);
@@ -2808,13 +2678,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const existingCueRows = messagesRef.current[threadId] || [];
       const mergedCue = mergeNativeHistoryMessages(loaded.messages, existingCueRows, loaded.prefix);
-      const freshCueReply = currentThread && !currentThread.typing
-        ? detectNewNativeAssistantReply({
-            existingRows: existingCueRows,
-            mergedRows: mergedCue,
-            botId: currentThread.botId,
-          })
-        : null;
       setMessages(current => ({
         ...current,
         [threadId]: mergeNativeHistoryMessages(loaded.messages, current[threadId] || [], loaded.prefix),
@@ -2822,17 +2685,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const last = mergedCue[mergedCue.length - 1] || loaded.messages[loaded.messages.length - 1];
       const lastEpoch = normalizeEpochSec(last?.createdAt) || undefined;
       if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
-      if (freshCueReply && currentThread) {
-        void replyNotifier.complete({
-          host: 'native:cue',
-          botId: currentThread.botId,
-          threadId,
-          sessionId: expectedSessionId,
-          requestId: `history:${freshCueReply.id}`,
-          name: currentThread.name,
-          preview: freshCueReply.preview,
-        });
-      }
+      notifyNativeHistoryDelta({
+        provider: 'cue', thread: currentThread, threadId, sessionId: expectedSessionId,
+        existingRows: existingCueRows, mergedRows: mergedCue, complete: replyNotifier.complete,
+      });
       return;
     }
     const loaded = await loadMuseThreadHistory(
@@ -2867,14 +2723,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const existingRows = messagesRef.current[threadId] || [];
     const mergedNow = mergeNativeHistoryMessages(loaded.messages, existingRows, loaded.prefix);
-    const freshMuseReply = currentThread && !currentThread.typing
-      ? detectNewNativeAssistantReply({
-          existingRows,
-          mergedRows: mergedNow,
-          botId: currentThread.botId,
-          isIgnoredText: isPhonePilotInternalReplyText,
-        })
-      : null;
     setMessages(current => ({
       ...current,
       [threadId]: mergeNativeHistoryMessages(loaded.messages, current[threadId] || [], loaded.prefix),
@@ -2883,17 +2731,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const existingLastCreatedAt = existingRows.length ? existingRows[existingRows.length - 1]?.createdAt : undefined;
     const lastEpoch = normalizeEpochSec(last?.createdAt) || normalizeEpochSec(existingLastCreatedAt) || currentThread?.lastActivityAt || undefined;
     if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
-    if (freshMuseReply && currentThread) {
-      void replyNotifier.complete({
-        host: 'native:muse',
-        botId: currentThread.botId,
-        threadId,
-        sessionId: museSessionId,
-        requestId: `history:${freshMuseReply.id}`,
-        name: currentThread.name,
-        preview: freshMuseReply.preview,
-      });
-    }
+    notifyNativeHistoryDelta({
+      provider: 'muse', thread: currentThread, threadId, sessionId: museSessionId,
+      existingRows, mergedRows: mergedNow, isIgnoredText: isPhonePilotInternalReplyText,
+      complete: replyNotifier.complete,
+    });
   }, [patchNativeThread, refreshMusePrompts, reloadNativeBindings, replyNotifier, upsertMusePrompts]);
   nativeHistoryLoader.current = loadNativeHistory;
 
