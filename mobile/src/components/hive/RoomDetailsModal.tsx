@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type {
   CodexFileChange,
@@ -15,8 +15,9 @@ import { FileChangesCard } from './FileChangesCard';
 import {
   AgentBrandBadge,
   HIVE_PERMISSION_OPTIONS,
-  hivePermissionBadge,
+  HivePermissionIcon,
   hivePermissionLabel,
+  hiveStatusColors,
 } from './HiveVisuals';
 
 function formatElapsed(createdAt: number): string {
@@ -46,7 +47,7 @@ export function RoomDetailsModal({
   busy: boolean;
   onUpdateSeat: (input: {
     seatId: string;
-    action: 'mode' | 'rebind' | 'swap' | 'remove';
+    action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
     agentId?: string;
     label?: string;
@@ -56,9 +57,12 @@ export function RoomDetailsModal({
   onDeleteRoom: () => Promise<void>;
   onOpenDiff: (changes: CodexFileChange[], index?: number) => void;
 }) {
-  const { styles, C } = useStyles();
+  const { styles, C, INK, scheme } = useStyles();
+  const statusPalette = hiveStatusColors(scheme);
   const [expandedSeatId, setExpandedSeatId] = useState<string>('');
   const [swappingSeatId, setSwappingSeatId] = useState<string>('');
+  const [renamingSeatId, setRenamingSeatId] = useState<string>('');
+  const [renameDraft, setRenameDraft] = useState<string>('');
   const [copiedCwd, setCopiedCwd] = useState(false);
 
   if (!room) return null;
@@ -168,7 +172,7 @@ export function RoomDetailsModal({
                 >
                   <FolderIcon size={16} color={C.text2} />
                   <Text style={styles.folderText} numberOfLines={1}>{room.cwd}</Text>
-                  <CopyIcon size={14} color={copiedCwd ? C.green : C.text2} />
+                  <CopyIcon size={14} color={copiedCwd ? statusPalette.online : C.text2} />
                 </Pressable>
               </>
             ) : null}
@@ -181,12 +185,14 @@ export function RoomDetailsModal({
               {room.members.map((member, idx) => {
                 const open = expandedSeatId === member.seatId;
                 const swapping = swappingSeatId === member.seatId;
+                const renaming = renamingSeatId === member.seatId;
                 const swapCandidates = interactiveAgents.filter(a => a.agentId !== member.agentId);
                 return (
                   <View key={member.seatId} style={[styles.memberBlock, idx > 0 && styles.divider]}>
                     <Pressable
                       onPress={() => {
                         setSwappingSeatId('');
+                        setRenamingSeatId('');
                         setExpandedSeatId(open ? '' : member.seatId);
                       }}
                       style={styles.memberRow}
@@ -197,13 +203,28 @@ export function RoomDetailsModal({
                           {member.label}
                           {member.seatId === room.leaderSeatId ? ` · ${t('牵头')}` : ''}
                         </Text>
-                        <Text style={styles.memberMeta} numberOfLines={1}>
-                          {member.status === 'working'
-                            ? (member.doing || t('在忙'))
-                            : member.status === 'waiting'
-                              ? t('等你决定')
-                              : `${hivePermissionBadge(member.permissionMode)} ${hivePermissionLabel(member.permissionMode)}`}
-                        </Text>
+                        <View style={styles.memberMetaRow}>
+                          {member.status === 'working' || member.status === 'waiting' ? (
+                            <>
+                              <View
+                                style={[
+                                  styles.memberStatusDot,
+                                  { backgroundColor: member.status === 'working' ? statusPalette.busy : statusPalette.waiting },
+                                ]}
+                              />
+                              <Text style={styles.memberMeta} numberOfLines={1}>
+                                {member.status === 'working' ? (member.doing || t('在忙')) : t('等你决定')}
+                              </Text>
+                            </>
+                          ) : (
+                            <>
+                              <HivePermissionIcon mode={member.permissionMode} size={12} color={C.text2} />
+                              <Text style={styles.memberMeta} numberOfLines={1}>
+                                {hivePermissionLabel(member.permissionMode)}
+                              </Text>
+                            </>
+                          )}
+                        </View>
                       </View>
                       <Pressable
                         onPress={() => {
@@ -229,8 +250,13 @@ export function RoomDetailsModal({
                                 onPress={() => void onUpdateSeat({ seatId: member.seatId, action: 'mode', permissionMode: opt.id })}
                                 style={[styles.miniChip, selected && styles.miniChipOn]}
                               >
+                                <HivePermissionIcon
+                                  mode={opt.id}
+                                  size={12}
+                                  color={selected ? INK.onPaper : C.text2}
+                                />
                                 <Text style={[styles.miniChipText, selected && styles.miniChipTextOn]}>
-                                  {opt.badge} {t(opt.labelKey)}
+                                  {t(opt.labelKey)}
                                 </Text>
                               </Pressable>
                             );
@@ -238,6 +264,23 @@ export function RoomDetailsModal({
                         </View>
 
                         <View style={styles.seatActionRow}>
+                          <Pressable
+                            testID={`room-detail-rename-${member.seatId}`}
+                            disabled={busy}
+                            onPress={() => {
+                              setSwappingSeatId('');
+                              if (renaming) {
+                                setRenamingSeatId('');
+                              } else {
+                                setRenameDraft(member.label);
+                                setRenamingSeatId(member.seatId);
+                              }
+                            }}
+                            style={({ pressed }) => [styles.seatBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.seatBtnText}>{t('自定义改名')}</Text>
+                          </Pressable>
+
                           <Pressable
                             disabled={busy}
                             onPress={() => void onUpdateSeat({ seatId: member.seatId, action: 'rebind' })}
@@ -249,7 +292,10 @@ export function RoomDetailsModal({
                           {swapCandidates.length > 0 ? (
                             <Pressable
                               disabled={busy}
-                              onPress={() => setSwappingSeatId(swapping ? '' : member.seatId)}
+                              onPress={() => {
+                                setRenamingSeatId('');
+                                setSwappingSeatId(swapping ? '' : member.seatId);
+                              }}
                               style={({ pressed }) => [styles.seatBtn, pressed && styles.pressed]}
                             >
                               <Text style={styles.seatBtnText}>{t('更换 Agent')}</Text>
@@ -266,6 +312,47 @@ export function RoomDetailsModal({
                             </Pressable>
                           ) : null}
                         </View>
+
+                        {renaming ? (
+                          <View style={styles.renameWrap}>
+                            <Text style={styles.renameHint}>
+                              {t('不中断当前会话，改名后可直接 @新昵称 提及')}
+                            </Text>
+                            <View style={styles.renameRow}>
+                              <TextInput
+                                value={renameDraft}
+                                onChangeText={setRenameDraft}
+                                placeholder={t('输入中文或英文昵称（支持空格）')}
+                                placeholderTextColor={C.text3}
+                                maxLength={40}
+                                style={styles.renameInput}
+                                returnKeyType="done"
+                                onSubmitEditing={() => {
+                                  const clean = renameDraft.trim();
+                                  if (!clean || busy) return;
+                                  setRenamingSeatId('');
+                                  void onUpdateSeat({ seatId: member.seatId, action: 'rename', label: clean });
+                                }}
+                              />
+                              <Pressable
+                                disabled={busy || !renameDraft.trim()}
+                                onPress={() => {
+                                  const clean = renameDraft.trim();
+                                  if (!clean) return;
+                                  setRenamingSeatId('');
+                                  void onUpdateSeat({ seatId: member.seatId, action: 'rename', label: clean });
+                                }}
+                                style={({ pressed }) => [
+                                  styles.renameSaveBtn,
+                                  (!renameDraft.trim() || busy) && { opacity: 0.45 },
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Text style={styles.renameSaveText}>{t('保存')}</Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        ) : null}
 
                         {swapping ? (
                           <View style={styles.swapRow}>
@@ -342,7 +429,7 @@ export function RoomDetailsModal({
   );
 }
 
-const useStyles = themedStyles(({ C, T }) => ({
+const useStyles = themedStyles(({ C, INK, T }) => ({
   scrimWrap: { flex: 1, justifyContent: 'flex-end', backgroundColor: C.scrim },
   scrimTap: { flex: 1 },
   sheet: {
@@ -428,7 +515,9 @@ const useStyles = themedStyles(({ C, T }) => ({
   },
   memberCopy: { flex: 1, minWidth: 0, gap: 2 },
   memberName: { color: C.text, fontSize: 14.5, fontWeight: '600' },
-  memberMeta: { color: C.text2, fontSize: 12 },
+  memberMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  memberStatusDot: { width: 6, height: 6, borderRadius: 3 },
+  memberMeta: { color: C.text2, fontSize: 12, flexShrink: 1 },
   enterChatBtn: {
     paddingHorizontal: 11,
     paddingVertical: 6,
@@ -448,6 +537,9 @@ const useStyles = themedStyles(({ C, T }) => ({
   drawerSubTitle: { color: C.text2, fontSize: 11.5, fontWeight: '600' },
   permChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   miniChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 99,
@@ -456,11 +548,11 @@ const useStyles = themedStyles(({ C, T }) => ({
     borderColor: C.hairline,
   },
   miniChipOn: {
-    backgroundColor: '#4f62c81c',
-    borderColor: '#4f62c866',
+    backgroundColor: C.paper,
+    borderColor: C.paper,
   },
   miniChipText: { color: C.text2, fontSize: 11.5, fontWeight: '600' },
-  miniChipTextOn: { color: '#3b4fc4' },
+  miniChipTextOn: { color: INK.onPaper },
   seatActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
   seatBtn: {
     paddingHorizontal: 11,
@@ -481,6 +573,27 @@ const useStyles = themedStyles(({ C, T }) => ({
   },
   seatBtnDangerText: { color: C.red, fontSize: 12, fontWeight: '600' },
   swapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingTop: 2 },
+  renameWrap: { gap: 6, marginTop: 4 },
+  renameHint: { color: C.text2, fontSize: 11 },
+  renameRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  renameInput: {
+    flex: 1,
+    height: 36,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    backgroundColor: C.field,
+    color: C.text,
+    fontSize: 13,
+  },
+  renameSaveBtn: {
+    height: 36,
+    paddingHorizontal: 13,
+    borderRadius: 10,
+    backgroundColor: C.paper,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  renameSaveText: { color: INK.onPaper, fontSize: 12.5, fontWeight: '700' },
   swapChip: {
     flexDirection: 'row',
     alignItems: 'center',

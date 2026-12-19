@@ -337,6 +337,28 @@ function readBoundedText(filePath, maxBytes) {
   }
 }
 
+function readHeadAndTail(filePath, { headBytes = 64 * 1024, tailBytes = 3 * 1024 * 1024 } = {}) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    if (stat.size <= headBytes + tailBytes) {
+      const buf = Buffer.alloc(stat.size);
+      fs.readSync(fd, buf, 0, stat.size, 0);
+      return { truncated: false, head: '', tail: buf.toString('utf8') };
+    }
+    const headBuf = Buffer.alloc(headBytes);
+    const tailBuf = Buffer.alloc(tailBytes);
+    fs.readSync(fd, headBuf, 0, headBytes, 0);
+    fs.readSync(fd, tailBuf, 0, tailBytes, stat.size - tailBytes);
+    let tailText = tailBuf.toString('utf8');
+    const firstNewline = tailText.indexOf('\n');
+    if (firstNewline >= 0) tailText = tailText.slice(firstNewline + 1);
+    return { truncated: true, head: headBuf.toString('utf8'), tail: tailText };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function walkFiles(rootDir, predicate, maxFiles = MAX_SCAN_FILES, maxDepth = 5) {
   if (!rootDir || !fs.existsSync(rootDir)) return [];
   const found = [];
@@ -532,14 +554,35 @@ function readClaudeSession(sessionId, { claudeDir = defaultClaudeDir(), claudeCl
     throw Object.assign(new Error('Claude session not found on this host.'), { status: 404 });
   }
   const bin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
-  const rawText = readBoundedText(entry.file, MAX_SESSION_BYTES);
+  const { truncated, head, tail } = readHeadAndTail(entry.file, { headBytes: 64 * 1024, tailBytes: 3 * 1024 * 1024 });
   const messages = [];
   const allFileChanges = [];
   const allTools = [];
   let title = sessionId;
   let cwd = '';
 
-  for (const rawLine of rawText.split('\n')) {
+  if (truncated && head) {
+    for (const rawLine of head.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('{')) continue;
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      if (!obj || typeof obj !== 'object') continue;
+      if (!cwd && typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
+      if (obj.type === 'custom-title') {
+        const candidate = obj.customTitle || obj.title;
+        if (typeof candidate === 'string' && candidate.trim()) title = candidate.trim();
+      } else if (title === sessionId && obj.type === 'user' && obj.message) {
+        const content = cleanUserNoise(extractTextFromClaudeContent(obj.message.content));
+        if (content && !content.startsWith('<command-')) {
+          title = content.replace(/\s+/g, ' ').slice(0, 120);
+        }
+      }
+      if (cwd && title !== sessionId) break;
+    }
+  }
+
+  for (const rawLine of tail.split('\n')) {
     const line = rawLine.trim();
     if (!line || !line.startsWith('{')) continue;
     let obj;
@@ -956,9 +999,10 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
   const pred = name => name.endsWith('.jsonl');
   const beforeMap = existingSessionId ? null : snapshotSessionFiles(codexSessionsDir, pred);
 
+  const outFile = path.join(os.tmpdir(), `hermes-codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
   let args;
   if (existingSessionId) {
-    args = ['exec', 'resume', '--skip-git-repo-check'];
+    args = ['exec', 'resume', '--all', '--skip-git-repo-check', '-o', outFile];
     if (model && model !== 'default' && MODEL_NAME.test(model)) {
       args.push('-m', model);
     }
@@ -973,7 +1017,7 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
     }
     args.push(existingSessionId, '-');
   } else {
-    args = ['exec', '--skip-git-repo-check'];
+    args = ['exec', '--skip-git-repo-check', '-o', outFile];
     if (resolvedCwd) {
       args.push('-C', resolvedCwd);
     }
@@ -992,7 +1036,19 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
     args.push('-');
   }
 
-  const { stdout, stderr } = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd, signal, onProgress });
+  let stdout = '';
+  let stderr = '';
+  let lastMessage = '';
+  try {
+    const res = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd, signal, onProgress });
+    stdout = res.stdout;
+    stderr = res.stderr;
+    if (fs.existsSync(outFile)) {
+      lastMessage = fs.readFileSync(outFile, 'utf8').trim();
+    }
+  } finally {
+    try { if (fs.existsSync(outFile)) fs.unlinkSync(outFile); } catch {}
+  }
   let sessionId = existingSessionId;
   if (!sessionId) {
     const idMatch = `${stderr}\n${stdout}`.match(/session id:\s*([a-zA-Z0-9_-]{8,160})/i);
@@ -1002,9 +1058,10 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
       sessionId = detectCreatedSessionId(codexSessionsDir, pred, beforeMap, extractCodexSessionIdFromFile);
     }
   }
+  const replyText = (lastMessage || stdout || '').trim();
   return {
     status: 'sent',
-    reply: stdout.slice(0, 12000),
+    reply: replyText.slice(0, 12000),
     ...(sessionId ? { sessionId } : {}),
   };
 }
@@ -1177,7 +1234,7 @@ function readCodexDiskSession(sessionId, { codexSessionsDir = defaultCodexSessio
   }
   const bin = codexCli === undefined ? resolveCliBinary('codex') : codexCli;
   const indexTitles = readCodexSessionIndex(codexSessionsDir);
-  const rawText = readBoundedText(entry.file, MAX_SESSION_BYTES);
+  const { truncated, head, tail } = readHeadAndTail(entry.file, { headBytes: 64 * 1024, tailBytes: 3 * 1024 * 1024 });
   const messages = [];
   const allFileChanges = [];
   const allTools = [];
@@ -1186,7 +1243,25 @@ function readCodexDiskSession(sessionId, { codexSessionsDir = defaultCodexSessio
   let pendingChanges = [];
   let pendingTools = [];
 
-  for (const rawLine of rawText.split('\n')) {
+  if (truncated && head) {
+    for (const rawLine of head.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('{')) continue;
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      if ((obj.type === 'session_meta' || obj.type === 'turn_context') && !cwd && typeof obj.payload?.cwd === 'string' && obj.payload.cwd.trim()) {
+        cwd = obj.payload.cwd.trim();
+      } else if (title === sessionId && obj.type === 'response_item' && obj.payload?.type === 'message' && obj.payload?.role === 'user') {
+        const text = cleanUserNoise(extractCodexContentText(obj.payload.content));
+        if (text && !/^#\s*AGENTS\.md instructions/i.test(text) && !/^<INSTRUCTIONS>/i.test(text)) {
+          title = text.replace(/\s+/g, ' ').slice(0, 120);
+        }
+      }
+      if (cwd && title !== sessionId) break;
+    }
+  }
+
+  for (const rawLine of tail.split('\n')) {
     const line = rawLine.trim();
     if (!line || !line.startsWith('{')) continue;
     let obj;

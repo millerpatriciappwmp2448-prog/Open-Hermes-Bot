@@ -22,10 +22,23 @@ def _extract_delta(event: dict) -> str:
             val = delta.get(field)
             if isinstance(val, str) and val:
                 return val
-    for field in ("text", "content"):
+    for field in ("text", "content", "chunk"):
         val = event.get(field)
         if isinstance(val, str) and val:
             return val
+    for nested_key in ("data", "payload"):
+        nested = event.get(nested_key)
+        if isinstance(nested, dict):
+            val = _extract_delta(nested)
+            if val:
+                return val
+    choices = event.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        c_delta = choices[0].get("delta")
+        if isinstance(c_delta, dict):
+            val = c_delta.get("content") or c_delta.get("text")
+            if isinstance(val, str) and val:
+                return val
     return ""
 
 
@@ -39,6 +52,12 @@ def _extract_final_text(event: dict) -> str:
         val = msg.get("content")
         if isinstance(val, str) and val:
             return val
+    for nested_key in ("data", "payload"):
+        nested = event.get(nested_key)
+        if isinstance(nested, dict):
+            val = _extract_final_text(nested)
+            if val:
+                return val
     return ""
 
 
@@ -155,18 +174,21 @@ class Turns:
                             continue
                         live["seq"] = seq
                     now = time.monotonic()
-                    live["last_event_at"] = now
                     name = str(event.get("event") or event.get("type") or "").strip()
                     changed = False
                     if name in (
                         "message.delta",
+                        "message_delta",
                         "assistant.delta",
                         "assistant.text.delta",
                         "content_block_delta",
+                        "content.delta",
                         "output.delta",
                         "run.delta",
                         "delta",
                         "text.delta",
+                        "text_delta",
+                        "chunk",
                         "token",
                         "response.output_text.delta",
                     ):
@@ -199,14 +221,14 @@ class Turns:
                         if live.get("toolHistory"):
                             live["toolHistory"] = [
                                 {**step, "status": "done"} if step.get("status") == "running" else step
-                                for step in live["toolHistory"]
+                                for step in live.get("toolHistory", [])
                             ]
                         changed = True
                     elif name in ("run.started", "run.running"):
                         if row.get("status") == "queued":
                             row["status"] = "running"
                             changed = True
-                    elif name in ("run.completed", "completed", "done", "response.completed"):
+                    elif name in ("run.completed", "run.done", "completed", "done", "response.completed", "response.done"):
                         final = _extract_final_text(event)
                         if final:
                             live["text"] = final[-2_000_000:]
@@ -239,6 +261,7 @@ class Turns:
                             self._save()
                         changed = True
                     if changed:
+                        live["last_event_at"] = now
                         self.cond.notify_all()
         except Exception:
             # Transport failure is not a run failure. GET status remains authoritative.
@@ -371,7 +394,7 @@ class Turns:
                 live = self.live.setdefault(key, {"text": ""})
                 sig = (row.get("status") or "", len(live.get("text", "")), live.get("tool", ""), len(live.get("toolHistory", [])), live.get("error", ""))
                 if sig == last_sig and row.get("status") not in TERMINAL:
-                    self.cond.wait(timeout=1.5)
+                    self.cond.wait(timeout=1.0)
                     row = self.rows.get(key)
                     if not row:
                         return
@@ -415,7 +438,7 @@ class Turns:
                 else:
                     now = time.monotonic()
                     last_activity = live.get("last_event_at") or live.get("stream_started") or 0.0
-                    if (not live.get("stream_active") or now - last_activity >= 2.5) and now - last_poll >= 2.0:
+                    if (not live.get("stream_active") or now - last_activity >= 1.5) and now - last_poll >= 1.2:
                         should_poll = True
                         last_poll = now
 

@@ -19,6 +19,7 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closeStream: (() => void) | undefined;
   let streamUnsupported = false;
+  let streamDropsWithoutProgress = 0;
   let stopRequested = false, stopAcknowledged = false;
   const clear = () => { if (timer !== undefined) clock.cancel(timer); timer = undefined; };
   const dropStream = () => {
@@ -49,10 +50,15 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
   const attachStream = (): boolean => {
     if (!transport.stream || streamUnsupported || closeStream || ended || paused || stopRequested) return false;
     let active = true;
+    let sawProgressOnStream = false;
     closeStream = transport.stream({
       snapshot: run => {
         if (!active || ended) return;
         failures = 0;
+        if ((run.text || '') !== lastText || (run.tool || '') !== lastTool) {
+          sawProgressOnStream = true;
+          streamDropsWithoutProgress = 0;
+        }
         consume(run);
       },
       unsupported: () => {
@@ -66,6 +72,10 @@ export function watchTurn<T extends RunSnapshot = RunSnapshot>(
         if (!active) return;
         active = false;
         closeStream = undefined;
+        if (!sawProgressOnStream) {
+          streamDropsWithoutProgress += 1;
+          if (streamDropsWithoutProgress >= 2) streamUnsupported = true;
+        }
         if (!ended && !paused) {
           timer = clock.later(() => { void tick(); }, 150);
         }

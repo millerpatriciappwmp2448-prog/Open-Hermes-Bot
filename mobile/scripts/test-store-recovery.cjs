@@ -457,3 +457,28 @@ test('a current authentication rejection still disconnects and removes the revok
     assert.equal(harness.savedPreferences.has('hermes.bridge'), false);
   } finally { fake.bots = previous; await act(async () => tree.unmount()); }
 });
+
+test('mergeRefreshedBotMessages prunes yesterday failed errors and stale local bubbles below newer server replies', () => {
+  const { mergeRefreshedBotMessages } = require('../src/store/helpers.ts');
+  const yesterdayMs = Date.now() - 24 * 3600 * 1000;
+  const todaySec = Math.floor(Date.now() / 1000);
+  const existing = [
+    { id: `m-${yesterdayMs}-old1`, from: 'user', text: '昨天的提问', createdAt: yesterdayMs },
+    { id: `run:m-${yesterdayMs}-old1:error`, from: 'default', text: '昨天的报错：模型超时', createdAt: yesterdayMs + 1000, failed: true },
+    { id: `m-${todaySec * 1000}-new1`, from: 'user', text: '今天你好 ', createdAt: todaySec * 1000 },
+  ];
+  const server = [
+    { id: 'srv-1', from: 'user', text: '今天你好', createdAt: todaySec },
+    { id: 'srv-2', from: 'default', text: '你好，有什么可以帮你？', createdAt: todaySec + 2 },
+  ];
+  const merged = mergeRefreshedBotMessages(existing, server);
+  assert.deepEqual(merged.map(m => m.id), ['srv-1', 'srv-2']);
+
+  // A brand-new failure AFTER the latest server message is still preserved until a newer message arrives
+  const freshFailMs = (todaySec + 10) * 1000;
+  const withFreshFail = mergeRefreshedBotMessages(
+    [...server, { id: `run:m-${freshFailMs}:error`, from: 'default', text: '刚刚网络断开', createdAt: freshFailMs, failed: true }],
+    server,
+  );
+  assert.deepEqual(withFreshFail.map(m => m.id), ['srv-1', 'srv-2', `run:m-${freshFailMs}:error`]);
+});

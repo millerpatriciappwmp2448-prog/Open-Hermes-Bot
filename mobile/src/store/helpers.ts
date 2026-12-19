@@ -605,12 +605,64 @@ export function reconcileGroupGoalCleared(thread: Thread, rows: Message[], clear
   return { ...thread, preview: previewOf(nonGoalRows, t('暂无会话')), lastActivityAt: latest.lastActivityAt, time: latest.time };
 }
 
-export function mergeRefreshedBotMessages(existingRows: Message[], serverRows: Message[]): Message[] {
+function localMessageTimestampMs(message: Message): number {
+  const sec = normalizeEpochSec(message.createdAt);
+  if (sec > 0) return sec * 1000;
+  const idMatch = message.id.match(/(?:^|[:\-])(?:m|a)-(\d{13})\b/);
+  if (idMatch) {
+    const parsed = Number(idMatch[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+function isLocalErrorMessage(message: Message): boolean {
+  return Boolean(
+    message.failed ||
+    message.id.endsWith(':error') ||
+    message.id.endsWith('-error'),
+  );
+}
+
+export function mergeRefreshedBotMessages(
+  existingRows: Message[],
+  serverRows: Message[],
+  options?: { hasActiveTurn?: boolean },
+): Message[] {
+  const hasActiveTurn = options?.hasActiveTurn === true;
   const serverIds = new Set(serverRows.map(message => message.id));
-  const localTurnMessages = existingRows.filter(message =>
-    ((message.from === 'user' && message.id.startsWith('m-')) || message.id.startsWith('run:')) &&
-    !serverIds.has(message.id) &&
-    !serverRows.some(serverMessage => serverMessage.from === message.from && serverMessage.text === message.text));
+  let latestServerMs = 0;
+  for (const row of serverRows) {
+    const sec = normalizeEpochSec(row.createdAt);
+    if (sec > 0) {
+      const ms = sec * 1000;
+      if (ms > latestServerMs) latestServerMs = ms;
+    }
+  }
+  const localTurnMessages = existingRows.filter(message => {
+    const isLocalTurn =
+      (message.from === 'user' && message.id.startsWith('m-')) ||
+      message.id.startsWith('run:');
+    if (!isLocalTurn) return false;
+    if (serverIds.has(message.id)) return false;
+    const normalizedText = (message.text || '').trim();
+    if (serverRows.some(serverMessage =>
+      serverMessage.from === message.from && (serverMessage.text || '').trim() === normalizedText)) {
+      return false;
+    }
+    const msgMs = localMessageTimestampMs(message);
+    if (isLocalErrorMessage(message)) {
+      // Drop stale failed/error bubbles once a newer turn is active or newer server messages exist.
+      if (hasActiveTurn) return false;
+      if (latestServerMs > 0 && (msgMs === 0 || msgMs < latestServerMs - 2000)) return false;
+      return true;
+    }
+    // Never glue orphaned local messages from earlier days/turns underneath newer server replies.
+    if (!hasActiveTurn && latestServerMs > 0 && msgMs > 0 && msgMs < latestServerMs - 5000) {
+      return false;
+    }
+    return true;
+  });
   return [...serverRows, ...localTurnMessages];
 }
 

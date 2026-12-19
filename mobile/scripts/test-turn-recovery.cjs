@@ -260,3 +260,38 @@ test('watchTurn prefers live SSE stream and falls back cleanly to polling when u
   assert.deepEqual(dropDone, [['after drop', 'completed']]);
   handle3.detach();
 });
+
+test('watchTurn stops re-attaching SSE after repeated zero-progress drops and stays on fast polling', async () => {
+  let streamCalls = 0;
+  let readCalls = 0;
+  const done = [];
+  const clock = recoveryClock();
+  const handle = watchTurn({
+    start: async () => ({ status: 'running', text: '' }),
+    read: async () => {
+      readCalls++;
+      if (readCalls >= 3) return { status: 'completed', text: 'fast via poll', longPoll: true };
+      return { status: 'running', text: `chunk-${readCalls}`, longPoll: true };
+    },
+    stream: handlers => {
+      streamCalls++;
+      queueMicrotask(() => handlers.closed());
+      return () => {};
+    },
+    stop: async () => {},
+  }, {
+    snapshot() {},
+    done: (text, status) => done.push([text, status]),
+    error: () => assert.fail('unexpected error'),
+  }, clock);
+  await new Promise(setImmediate);
+  assert.equal(streamCalls, 1);
+  await clock.tick();
+  assert.equal(streamCalls, 2);
+  await clock.tick();
+  await clock.tick();
+  assert.equal(streamCalls, 2, 'should stop retrying stalled SSE after 2 zero-progress drops');
+  assert.equal(readCalls, 3);
+  assert.deepEqual(done, [['fast via poll', 'completed']]);
+  handle.detach();
+});

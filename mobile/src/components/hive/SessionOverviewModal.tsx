@@ -10,7 +10,7 @@ import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import { CloseIcon } from '../Icons';
 import { FileChangesCard } from './FileChangesCard';
-import { AgentBrandBadge, hivePermissionLabel } from './HiveVisuals';
+import { AgentBrandBadge, hivePermissionLabel, hiveStatusColors } from './HiveVisuals';
 
 export function SessionOverviewModal({
   visible,
@@ -45,7 +45,8 @@ export function SessionOverviewModal({
   onRefresh?: () => void;
   onNewChat?: () => void;
 }) {
-  const { styles, C } = useStyles();
+  const { styles, C, scheme } = useStyles();
+  const statusPalette = hiveStatusColors(scheme);
   const running = turnStatus === 'inProgress' || session?.status?.type === 'active';
   const resolvedCwd = session?.cwd || workspacePath || t('主机默认目录');
 
@@ -106,9 +107,14 @@ export function SessionOverviewModal({
             <View style={styles.card}>
               <View style={styles.metaRow}>
                 <Text style={styles.metaLabel}>{t('当前状态')}</Text>
-                <View style={[styles.statusPill, running && styles.statusPillLive]}>
-                  <View style={[styles.dot, { backgroundColor: running ? C.blue : C.green }]} />
-                  <Text style={[styles.statusText, running && { color: C.blue }]}>
+                <View
+                  style={[
+                    styles.statusPill,
+                    { backgroundColor: running ? statusPalette.busySoft : statusPalette.onlineSoft },
+                  ]}
+                >
+                  <View style={[styles.dot, { backgroundColor: running ? statusPalette.busy : statusPalette.online }]} />
+                  <Text style={[styles.statusText, { color: running ? statusPalette.busy : statusPalette.onlineText }]}>
                     {running ? t('正在执行') : t('已就绪')}
                   </Text>
                 </View>

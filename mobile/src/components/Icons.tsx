@@ -503,3 +503,78 @@ export function KeyboardIcon({ size = 16, color: customColor }: IconProps) {
     </Svg>
   );
 }
+
+export function CpuIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.75)}>
+      <Rect x="6.5" y="6.5" width="11" height="11" rx="2.2" />
+      <Rect x="9.5" y="9.5" width="5" height="5" rx="0.8" />
+      <Path d="M9.5 3.2v3.3M14.5 3.2v3.3M9.5 17.5v3.3M14.5 17.5v3.3M3.2 9.5h3.3M3.2 14.5h3.3M17.5 9.5h3.3M17.5 14.5h3.3" />
+    </Svg>
+  );
+}
+
+export function BugIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.75)}>
+      <Path d="M9 7.5a3 3 0 0 1 6 0" />
+      <Path d="M7.5 9.5h9v4.8a4.5 4.5 0 0 1-9 0V9.5Z" />
+      <Path d="M12 9.5v9.3M4.5 11.5h3M16.5 11.5h3M5 16l2.6-1.2M19 16l-2.6-1.2M6 8l1.8 1.5M18 8l-1.8 1.5" />
+    </Svg>
+  );
+}
+
+export function ChecklistIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.75)}>
+      <Rect x="4" y="4" width="16" height="16" rx="3.2" />
+      <Path d="m8.5 12.2 2.4 2.4 4.8-5" />
+    </Svg>
+  );
+}
+
+export function GitDiffIcon({ size = 16, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.75)}>
+      <Circle cx="7" cy="6.5" r="2.2" />
+      <Circle cx="17" cy="17.5" r="2.2" />
+      <Path d="M7 8.8V18M17 15.2V10a3.2 3.2 0 0 0-3.2-3.2H11.5" />
+      <Path d="m13.5 4.8-2.2 2 2.2 2" />
+    </Svg>
+  );
+}
+
+export function DoubleCheckIcon({ size = 15, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.9)}>
+      <Path d="m3.5 12.8 4 4L16 8.3" />
+      <Path d="m10.5 14.3 2.5 2.5 7.5-8.5" />
+    </Svg>
+  );
+}
+
+export function BoltIcon({ size = 15, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.85)}>
+      <Path d="M13 3 5.5 13.5H12l-1 7.5 7.5-10.5H12L13 3Z" />
+    </Svg>
+  );
+}
+
+export function PlanListIcon({ size = 15, color: customColor }: IconProps) {
+  const { C } = useTheme();
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(customColor ?? C.text2, 1.85)}>
+      <Path d="M8.5 7h11M8.5 12h11M8.5 17h7.5" />
+      <Circle cx="4.8" cy="7" r="1" fill={customColor ?? C.text2} stroke="none" />
+      <Circle cx="4.8" cy="12" r="1" fill={customColor ?? C.text2} stroke="none" />
+      <Circle cx="4.8" cy="17" r="1" fill={customColor ?? C.text2} stroke="none" />
+    </Svg>
+  );
+}

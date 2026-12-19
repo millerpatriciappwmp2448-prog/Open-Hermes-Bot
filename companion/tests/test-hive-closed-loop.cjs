@@ -504,3 +504,62 @@ test('Antigravity transcript parsing strips ADDITIONAL_METADATA, extracts real p
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('HiveRoomStore seat rename keeps session uninterrupted and supports Chinese & multi-word @mentions', () => {
+  const { matchMentionedMembers } = require('../hiveRooms.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-rename-'));
+  try {
+    const store = new HiveRoomStore({ directory: tmpDir });
+    const room = store.create({
+      title: '改名与多词提及测试',
+      mode: 'collaborate',
+      members: [
+        { agentId: 'codex', label: 'Codex', sessionId: 'sess-keep-1' },
+        { agentId: 'claude', label: 'Claude', sessionId: 'sess-keep-2' },
+        { agentId: 'dsh', label: 'DSH', sessionId: 'sess-keep-3' },
+      ],
+    });
+    const seat1 = room.members[0].seatId;
+    const seat2 = room.members[1].seatId;
+    const seat3 = room.members[2].seatId;
+
+    // Assign a task to seat2 first, then rename seat2 to a multi-word Chinese/English name.
+    const withTask = store.addTask(room.id, { title: '审查轮盘交互', assigneeSeatId: seat2 });
+    const renamed = store.updateSeat(room.id, { seatId: seat2, action: 'rename', label: 'Claude 审查官' });
+    const updatedSeat2 = renamed.members.find(m => m.seatId === seat2);
+    assert.equal(updatedSeat2.label, 'Claude 审查官');
+    assert.equal(updatedSeat2.sessionId, 'sess-keep-2', 'rename must keep active sessionId uninterrupted');
+    assert.equal(renamed.tasks.find(t => t.id === withTask.tasks[0].id).assigneeLabel, 'Claude 审查官');
+
+    // Rename seat1 to Chinese multi-word nickname and seat3 to plain "Claude" to verify longest-prefix match!
+    store.updateSeat(room.id, { seatId: seat1, action: 'rename', label: '前端 架构师' });
+    const finalRoom = store.updateSeat(room.id, { seatId: seat3, action: 'rename', label: 'Claude' });
+
+    // Reject duplicate nickname (case-insensitive)
+    assert.throws(
+      () => store.updateSeat(room.id, { seatId: seat1, action: 'rename', label: 'claude' }),
+      /已有成员/,
+    );
+
+    // Longest-prefix matching: "@Claude 审查官" must match ONLY seat2, NOT seat3 ("Claude")!
+    const hitReview = matchMentionedMembers('请 @Claude 审查官 看看这个改动', finalRoom.members);
+    assert.deepEqual(hitReview.map(m => m.seatId), [seat2]);
+
+    // Multi-word Chinese @mention + delegation parsing
+    const hitBoth = matchMentionedMembers('@前端 架构师 和 @Claude 审查官 一起核对', finalRoom.members);
+    assert.deepEqual(hitBoth.map(m => m.seatId), [seat1, seat2]);
+
+    const delegations = parseDelegations(
+      '- @前端 架构师：重构单环水晶轮盘样式\n- @Claude 审查官: 检查并发状态机边界',
+      finalRoom,
+      seat3,
+    );
+    assert.equal(delegations.length, 2);
+    assert.equal(delegations[0].member.seatId, seat1);
+    assert.equal(delegations[0].title, '重构单环水晶轮盘样式');
+    assert.equal(delegations[1].member.seatId, seat2);
+    assert.equal(delegations[1].title, '检查并发状态机边界');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

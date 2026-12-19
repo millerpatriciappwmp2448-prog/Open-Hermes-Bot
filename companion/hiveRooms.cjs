@@ -31,14 +31,79 @@ function agentDefaultName(agentId) {
   return 'Antigravity';
 }
 
+const MENTION_BOUNDARY = /^$|[\s:：,，.。、!！?？)）\]】;/—-]/;
+
+/**
+ * Longest-first @mention matcher supporting Chinese nicknames and multi-word
+ * labels with spaces (e.g. "@Claude Code", "@前端 架构师").
+ */
+function matchMentionedMembers(text, members) {
+  if (typeof text !== 'string' || !text.includes('@') || !Array.isArray(members) || !members.length) {
+    return [];
+  }
+  const byLabelLen = [...members].sort((a, b) => (b.label || '').length - (a.label || '').length);
+  const byAgentLen = [...members].sort((a, b) => (b.agentId || '').length - (a.agentId || '').length);
+  const lowerText = text.toLowerCase();
+  const matched = [];
+  const seen = new Set();
+
+  let pos = 0;
+  while (pos < text.length) {
+    const at = text.indexOf('@', pos);
+    if (at < 0) break;
+    const afterAt = at + 1;
+    let hit = null;
+    let consumed = 1;
+
+    for (const m of byLabelLen) {
+      const lbl = String(m.label || '').trim();
+      if (!lbl) continue;
+      const lowerLbl = lbl.toLowerCase();
+      if (lowerText.startsWith(lowerLbl, afterAt)) {
+        const nextChar = text.charAt(afterAt + lbl.length);
+        if (MENTION_BOUNDARY.test(nextChar)) {
+          hit = m;
+          consumed = 1 + lbl.length;
+          break;
+        }
+      }
+    }
+
+    if (!hit) {
+      for (const m of byAgentLen) {
+        const aid = String(m.agentId || '').trim().toLowerCase();
+        if (!aid) continue;
+        if (lowerText.startsWith(aid, afterAt)) {
+          const nextChar = text.charAt(afterAt + aid.length);
+          if (MENTION_BOUNDARY.test(nextChar)) {
+            hit = m;
+            consumed = 1 + aid.length;
+            break;
+          }
+        }
+      }
+    }
+
+    if (hit && !seen.has(hit.seatId)) {
+      seen.add(hit.seatId);
+      matched.push(hit);
+    }
+    pos = at + consumed;
+  }
+
+  return matched;
+}
+
 /**
  * Extract structured subtask delegations from a leader's reply in "分工做" mode.
+ * Supports Chinese nicknames and multi-word names with spaces (e.g. "@Claude Code: ...").
  */
 function parseDelegations(replyText, room, excludeSeatId) {
   if (typeof replyText !== 'string' || !replyText.trim()) return [];
   const teammates = (room.members || []).filter(m => m.seatId !== excludeSeatId);
   if (!teammates.length) return [];
 
+  const byLabelLen = [...teammates].sort((a, b) => (b.label || '').length - (a.label || '').length);
   const delegations = [];
   const seenSeat = new Set();
 
@@ -46,30 +111,51 @@ function parseDelegations(replyText, room, excludeSeatId) {
     const line = rawLine.replace(/^\s*[-*•\d.)]+\s*/, '').trim();
     if (!line) continue;
 
-    let targetName = '';
+    let matched = null;
     let taskText = '';
 
-    const atMatch = line.match(/^@([^\s:：]+)\s*[:：]\s*(.+)$/);
-    if (atMatch) {
-      targetName = atMatch[1].trim();
-      taskText = atMatch[2].trim();
+    if (line.startsWith('@')) {
+      const rest = line.slice(1);
+      const lowerRest = rest.toLowerCase();
+      for (const m of byLabelLen) {
+        const lbl = String(m.label || '').trim();
+        if (lbl && lowerRest.startsWith(lbl.toLowerCase())) {
+          const after = rest.slice(lbl.length).match(/^\s*[:：]\s*(.+)$/);
+          if (after && after[1].trim()) {
+            matched = m;
+            taskText = after[1].trim();
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        const atMatch = line.match(/^@([^\s:：]+)\s*[:：]\s*(.+)$/);
+        if (atMatch) {
+          const lower = atMatch[1].trim().toLowerCase();
+          matched = teammates.find(m =>
+            m.label.toLowerCase() === lower ||
+            m.agentId.toLowerCase() === lower ||
+            m.label.toLowerCase().startsWith(lower) ||
+            lower.startsWith(m.agentId.toLowerCase()),
+          ) || null;
+          if (matched) taskText = atMatch[2].trim();
+        }
+      }
     } else {
       const bracketMatch = line.match(/^【\s*(?:派发给|分配给|交给)\s*@?([^】]+?)】\s*[:：]?\s*(.+)$/);
       if (bracketMatch) {
-        targetName = bracketMatch[1].trim();
+        const targetName = bracketMatch[1].trim().toLowerCase();
         taskText = bracketMatch[2].trim();
+        matched = byLabelLen.find(m =>
+          m.label.toLowerCase() === targetName ||
+          m.agentId.toLowerCase() === targetName ||
+          m.label.toLowerCase().startsWith(targetName) ||
+          targetName.startsWith(m.agentId.toLowerCase()),
+        ) || null;
       }
     }
-    if (!targetName || !taskText) continue;
 
-    const lower = targetName.toLowerCase();
-    const matched = teammates.find(m =>
-      m.label.toLowerCase() === lower ||
-      m.agentId.toLowerCase() === lower ||
-      m.label.toLowerCase().startsWith(lower) ||
-      lower.startsWith(m.agentId.toLowerCase()),
-    );
-    if (!matched || seenSeat.has(matched.seatId)) continue;
+    if (!matched || !taskText || seenSeat.has(matched.seatId)) continue;
     seenSeat.add(matched.seatId);
     delegations.push({
       member: matched,
@@ -411,6 +497,37 @@ class HiveRoomStore {
         text: `席位已由 ${prevLabel} 更换为 ${nextLabel} 接手。`,
         createdAt: now,
       });
+    } else if (action === 'rename') {
+      const nextLabel = typeof label === 'string'
+        ? label.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 40)
+        : '';
+      if (!nextLabel) {
+        throw Object.assign(new Error('请输入新的成员昵称。'), { status: 400 });
+      }
+      const duplicate = room.members.find(
+        m => m.seatId !== seatId && String(m.label || '').trim().toLowerCase() === nextLabel.toLowerCase(),
+      );
+      if (duplicate) {
+        throw Object.assign(new Error(`群内已有成员叫「${duplicate.label}」，请换一个昵称。`), { status: 400 });
+      }
+      const prevLabel = member.label;
+      if (prevLabel !== nextLabel) {
+        // Rename without interrupting any running session, controller, or queued turn.
+        member.label = nextLabel;
+        for (const tk of room.tasks) {
+          if (tk.assigneeSeatId === seatId) tk.assigneeLabel = nextLabel;
+        }
+        for (const ask of room.pendingAsks) {
+          if (ask.seatId === seatId) ask.agentLabel = nextLabel;
+        }
+        room.messages.push({
+          id: `seat-${now}-${randomUUID().slice(0, 4)}`,
+          senderType: 'system',
+          senderName: '蜂巢',
+          text: `已将成员「${prevLabel}」改名为「${nextLabel}」（当前会话保持不中断，可直接 @${nextLabel} 提及）。`,
+          createdAt: now,
+        });
+      }
     } else if (action === 'remove') {
       if (room.members.length <= 1) {
         throw Object.assign(new Error('群里至少需要保留 1 位成员。'), { status: 400 });
@@ -723,9 +840,7 @@ class HiveRoomStore {
       explicitTarget = targets.length > 0;
     }
     if (!targets.length) {
-      const mentioned = room.members.filter(m =>
-        cleanText.includes(`@${m.label}`) || cleanText.toLowerCase().includes(`@${m.agentId}`),
-      );
+      const mentioned = matchMentionedMembers(cleanText, room.members);
       if (mentioned.length) {
         targets = mentioned;
         explicitTarget = true;
@@ -1344,4 +1459,4 @@ class HiveRoomStore {
   }
 }
 
-module.exports = { HiveRoomStore, parseDelegations, detectPendingAsk };
+module.exports = { HiveRoomStore, matchMentionedMembers, parseDelegations, detectPendingAsk };

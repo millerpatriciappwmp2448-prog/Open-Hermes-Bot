@@ -49,21 +49,28 @@ import {
   AgentBrandBadge,
   agentSubtitle,
   HIVE_PERMISSION_OPTIONS,
-  hivePermissionBadge,
+  HivePermissionIcon,
   hivePermissionLabel,
+  hiveStatusColors,
 } from '../components/hive/HiveVisuals';
 import { SecondLookModal } from '../components/hive/SecondLookModal';
 import { SessionOverviewModal } from '../components/hive/SessionOverviewModal';
 import { WorkspacePickerModal, type WorkspaceBrowseResult } from '../components/hive/WorkspacePickerModal';
 import {
   ArrowUpIcon,
+  BugIcon,
   CheckIcon,
+  ChecklistIcon,
   ChevronDownIcon,
   ChevronIcon,
+  CloseIcon,
   CopyIcon,
+  CpuIcon,
   ExportIcon,
   FolderIcon,
+  GitDiffIcon,
   HiveIcon,
+  LightbulbIcon,
   MenuIcon,
   PlusIcon,
 } from '../components/Icons';
@@ -123,9 +130,8 @@ const QUICK_PROMPTS: Array<{ label: string; prompt: string }> = [
 ];
 
 const WELCOME_STARTERS: Array<{
-  id: string;
+  id: 'explain' | 'bug' | 'tests' | 'diff';
   iconBg: string;
-  iconText: string;
   iconColor: string;
   titleKey: string;
   subKey: string;
@@ -134,7 +140,6 @@ const WELCOME_STARTERS: Array<{
   {
     id: 'explain',
     iconBg: '#10b9811a',
-    iconText: '📁',
     iconColor: '#059669',
     titleKey: '讲讲这个项目',
     subKey: '结构、入口和运行',
@@ -143,7 +148,6 @@ const WELCOME_STARTERS: Array<{
   {
     id: 'bug',
     iconBg: '#d977061a',
-    iconText: '🐞',
     iconColor: '#b45309',
     titleKey: '找个 bug 修掉',
     subKey: '复现、修好再验证',
@@ -152,7 +156,6 @@ const WELCOME_STARTERS: Array<{
   {
     id: 'tests',
     iconBg: '#8b5cf61a',
-    iconText: '☑',
     iconColor: '#7c3aed',
     titleKey: '补几个测试',
     subKey: '挑最缺测试的地方',
@@ -161,13 +164,19 @@ const WELCOME_STARTERS: Array<{
   {
     id: 'diff',
     iconBg: '#2563eb1a',
-    iconText: '⇄',
     iconColor: '#2563eb',
     titleKey: '看看最近的改动',
     subKey: '提交和本地修改',
     prompt: '请汇总最近的 Git 提交与本地未提交改动，指出潜在风险点。',
   },
 ];
+
+function renderStarterIcon(id: 'explain' | 'bug' | 'tests' | 'diff', color: string) {
+  if (id === 'explain') return <FolderIcon size={17} color={color} />;
+  if (id === 'bug') return <BugIcon size={17} color={color} />;
+  if (id === 'tests') return <ChecklistIcon size={17} color={color} />;
+  return <GitDiffIcon size={17} color={color} />;
+}
 
 export function HiveScreen() {
   useTranslation();
@@ -266,9 +275,14 @@ export function HiveScreen() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
+  const [failedPrompt, setFailedPrompt] = useState('');
   const [notice, setNotice] = useState('');
 
+  const statusPalette = useMemo(() => hiveStatusColors(scheme), [scheme]);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const pendingInitialScrollRef = useRef(false);
+  const userNearBottomRef = useRef(true);
+  const initialScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadTokenRef = useRef(0);
   const msgPendingRef = useRef(false);
   const msgSigRef = useRef('');
@@ -281,6 +295,17 @@ export function HiveScreen() {
     drawerOpen || connectionOpen || roomsOpen || secondLookOpen || workspacePickerOpen ||
     overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || diffModal.visible,
   );
+
+  const scheduleScrollToBottom = useCallback((animated = false) => {
+    const run = () => {
+      try {
+        scrollRef.current?.scrollToEnd({ animated });
+      } catch {}
+    };
+    requestAnimationFrame(run);
+    setTimeout(run, 80);
+    if (!animated) setTimeout(run, 240);
+  }, []);
 
   const directConnected = directStatus?.connected === true;
   const transport: 'bridge' | 'direct' | 'none' = directConnected
@@ -615,6 +640,13 @@ export function HiveScreen() {
           setSessionFileChanges(nextChanges);
           setSessionTools(nextTools);
           setTurnStatus(nextTurn);
+          if (!silent && nextMessages.length > 0) {
+            pendingInitialScrollRef.current = true;
+            userNearBottomRef.current = true;
+            scheduleScrollToBottom(false);
+          } else if (silent && userNearBottomRef.current && nextMessages.length > 0) {
+            scheduleScrollToBottom(true);
+          }
         }
         if (res.hostName) setHostName(res.hostName);
         if (typeof res.cwd === 'string' && res.cwd.trim() && !session.cwd) {
@@ -693,13 +725,21 @@ export function HiveScreen() {
     return () => sub.remove();
   }, [focused, bootstrap]);
 
+  // Effect 1: Load session transcript ONLY when switching/opening a session (never on sending/turnStatus toggles!)
   useEffect(() => {
     loadTokenRef.current += 1;
     msgSigRef.current = '';
     setExpandedTools({});
     setExpandedProcess({});
     setCopiedIndex(null);
+    setShowScrollBottom(false);
+    setFailedPrompt('');
+    if (initialScrollTimerRef.current) {
+      clearTimeout(initialScrollTimerRef.current);
+      initialScrollTimerRef.current = null;
+    }
     if (!focused || transport === 'none' || !selectedSession?.id || selectedSession.id === '__new__') {
+      pendingInitialScrollRef.current = false;
       // Never wipe optimistic messages while a brand-new prompt is in flight or just completed!
       if (!selectedSession?.id && !sendLockRef.current) {
         setMessages([]);
@@ -708,15 +748,22 @@ export function HiveScreen() {
       }
       return;
     }
+    pendingInitialScrollRef.current = true;
+    userNearBottomRef.current = true;
     void loadMessagesFor(selectedSession, transport, false);
+  }, [focused, transport, selectedSession?.id, selectedSession?.agentId, loadMessagesFor]);
+
+  // Effect 2: Quiet background polling cadence without overwriting in-flight optimistic sends
+  useEffect(() => {
+    if (!focused || transport === 'none' || !selectedSession?.id || selectedSession.id === '__new__') return;
     if (selectedSession.readOnly || (selectedSession.agentId && selectedSession.agentId !== 'codex')) return;
     const pollMs = turnStatus === 'inProgress' || selectedSession.status?.type === 'active' || sending ? 6000 : 25000;
     const timer = setInterval(() => {
-      if (modalActiveRef.current) return;
+      if (modalActiveRef.current || sendLockRef.current) return;
       void loadMessagesFor(selectedSession, transport, true);
     }, pollMs);
     return () => clearInterval(timer);
-  }, [focused, transport, selectedSession?.id, selectedSession?.agentId, turnStatus, sending, loadMessagesFor]);
+  }, [focused, transport, selectedSession?.id, selectedSession?.agentId, selectedSession?.readOnly, selectedSession?.status?.type, turnStatus, sending, loadMessagesFor]);
 
   async function handleSelectAgent(agentId: string, keepWelcome = false) {
     setActiveAgentId(agentId);
@@ -790,27 +837,47 @@ export function HiveScreen() {
     setSending(true);
     setLiveJobDoing('');
     setError('');
+    setFailedPrompt('');
     setNotice('');
     Keyboard.dismiss();
     void Haptics.selectionAsync?.().catch(() => undefined);
     const agentId = selectedSession?.agentId || activeAgentId;
+
+    const appendOptimisticUser = (text: string) => {
+      setMessages(prev => {
+        const last = prev[prev.length - 1];
+        if (last && last.role === 'user' && last.content.trim() === text) return prev;
+        return [...prev, { role: 'user', phase: 'prompt', content: text }];
+      });
+    };
 
     const waitForPendingJob = async (
       jobId: string,
       mode: 'bridge' | 'direct',
     ): Promise<{ reply?: string; sessionId?: string }> => {
       const deadline = Date.now() + 330_000;
+      let transientErrors = 0;
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 2000));
-        const polled = mode === 'bridge'
-          ? await pollCodexAgentJob(jobId)
-          : await pollDirectAgentJob(jobId);
-        if (polled.doing) setLiveJobDoing(polled.doing);
-        if (polled.status === 'done') {
-          return { reply: polled.reply, sessionId: polled.sessionId };
-        }
-        if (polled.status === 'error') {
-          throw new Error(polled.error || t('消息发送失败，请重试。'));
+        try {
+          const polled = mode === 'bridge'
+            ? await pollCodexAgentJob(jobId)
+            : await pollDirectAgentJob(jobId);
+          transientErrors = 0;
+          if (polled.doing) setLiveJobDoing(polled.doing);
+          if (polled.status === 'done') {
+            return { reply: polled.reply, sessionId: polled.sessionId };
+          }
+          if (polled.status === 'error') {
+            throw new Error(polled.error || t('消息发送失败，请重试。'));
+          }
+        } catch (pollErr) {
+          const status = (pollErr as { status?: number })?.status;
+          if (status === 400 || status === 404 || status === 401 || status === 403) {
+            throw pollErr;
+          }
+          transientErrors += 1;
+          if (transientErrors >= 4) throw pollErr;
         }
       }
       throw new Error(t('指令执行超时，请下拉刷新核对结果，勿重复发送。'));
@@ -820,10 +887,11 @@ export function HiveScreen() {
       if (agentId === 'codex' && selectedSession && selectedSession.id !== '__new__') {
         const targetSession = selectedSession;
         const prevCount = messages.length;
-        setMessages(prev => [...prev, { role: 'user', phase: 'prompt', content: prompt }]);
+        appendOptimisticUser(prompt);
         if (clearDraft) setDraft('');
         setQuickOpen(false);
-        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+        userNearBottomRef.current = true;
+        scheduleScrollToBottom(true);
 
         let res = transport === 'bridge'
           ? await sendCodexMessage(targetSession.id, prompt)
@@ -860,10 +928,11 @@ export function HiveScreen() {
           setSelectedSession({ ...activeSess, id: '__new__', title: prompt.slice(0, 26) });
         }
 
-        setMessages(prev => [...prev, { role: 'user', phase: 'prompt', content: prompt }]);
+        appendOptimisticUser(prompt);
         if (clearDraft) setDraft('');
         setQuickOpen(false);
-        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+        userNearBottomRef.current = true;
+        scheduleScrollToBottom(true);
 
         const payload = {
           agent: agentId,
@@ -918,9 +987,10 @@ export function HiveScreen() {
           await loadMessagesFor(activeSess, transport, true);
         }
       }
-      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+      scheduleScrollToBottom(true);
     } catch (err) {
       if (clearDraft) setDraft(prompt);
+      setFailedPrompt(prompt);
       setError(err instanceof Error ? err.message : t('消息发送失败，请重试。'));
     } finally {
       sendLockRef.current = false;
@@ -1031,7 +1101,7 @@ export function HiveScreen() {
     async (input: {
       roomId: string;
       seatId: string;
-      action: 'mode' | 'rebind' | 'swap' | 'remove';
+      action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
       permissionMode?: HivePermissionMode;
       agentId?: string;
       label?: string;
@@ -1153,7 +1223,18 @@ export function HiveScreen() {
   function handleScroll(e: NativeSyntheticEvent<NativeScrollEvent>) {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    userNearBottomRef.current = distanceFromBottom <= 140;
     setShowScrollBottom(distanceFromBottom > 180);
+  }
+
+  function handleChatContentSizeChange() {
+    if (!pendingInitialScrollRef.current || loadingMessages || !messages.length) return;
+    scrollRef.current?.scrollToEnd({ animated: false });
+    if (initialScrollTimerRef.current) clearTimeout(initialScrollTimerRef.current);
+    initialScrollTimerRef.current = setTimeout(() => {
+      pendingInitialScrollRef.current = false;
+      initialScrollTimerRef.current = null;
+    }, 420);
   }
 
   const transportLabel = directConnected
@@ -1208,7 +1289,11 @@ export function HiveScreen() {
             <View
               style={[
                 styles.liveDot,
-                { backgroundColor: connected ? (isRunningTurn || sending ? C.blue : C.green) : C.text3 },
+                {
+                  backgroundColor: connected
+                    ? (isRunningTurn || sending ? statusPalette.busy : statusPalette.online)
+                    : C.text3,
+                },
               ]}
             />
             <Text style={styles.capsuleSub} numberOfLines={1}>
@@ -1323,7 +1408,7 @@ export function HiveScreen() {
                     onPress={() => setAgentPickerOpen(true)}
                     style={({ pressed }) => [styles.inlineSelectorBtn, pressed && styles.pressed]}
                   >
-                    <Text style={styles.inlineSelectorGlyph}>🎛</Text>
+                    <CpuIcon size={14} color={C.text2} />
                     <Text style={styles.inlineSelectorText} numberOfLines={1}>
                       {activeAgent.displayName}
                     </Text>
@@ -1336,7 +1421,7 @@ export function HiveScreen() {
                     onPress={() => setPermPickerOpen(true)}
                     style={({ pressed }) => [styles.inlineSelectorBtn, pressed && styles.pressed]}
                   >
-                    <Text style={styles.inlineSelectorGlyph}>{hivePermissionBadge(permissionMode)}</Text>
+                    <HivePermissionIcon mode={permissionMode} size={14} color={C.text2} />
                     <Text style={styles.inlineSelectorText} numberOfLines={1}>
                       {hivePermissionLabel(permissionMode)}
                     </Text>
@@ -1352,7 +1437,7 @@ export function HiveScreen() {
                     }}
                     style={({ pressed }) => [styles.inlineSelectorBtn, pressed && styles.pressed]}
                   >
-                    <FolderIcon size={13} color={C.text2} />
+                    <FolderIcon size={14} color={C.text2} />
                     <Text style={styles.inlineSelectorText} numberOfLines={1}>
                       {selectedWorkspaceLabel}
                     </Text>
@@ -1378,7 +1463,7 @@ export function HiveScreen() {
                     style={({ pressed }) => [styles.starterCard, pressed && styles.pressed]}
                   >
                     <View style={[styles.starterIconBox, { backgroundColor: item.iconBg }]}>
-                      <Text style={[styles.starterIconText, { color: item.iconColor }]}>{item.iconText}</Text>
+                      {renderStarterIcon(item.id, item.iconColor)}
                     </View>
                     <View style={styles.starterCopy}>
                       <Text style={styles.starterTitle} numberOfLines={1}>{t(item.titleKey)}</Text>
@@ -1395,7 +1480,7 @@ export function HiveScreen() {
                 onPress={() => setOverviewOpen(true)}
                 style={({ pressed }) => [styles.tipRow, pressed && styles.pressed]}
               >
-                <Text style={styles.tipBulb}>💡</Text>
+                <LightbulbIcon size={15} color={C.text2} />
                 <Text style={styles.tipText} numberOfLines={1}>
                   {t('点顶部的标题，看进度、子代理和改动')}
                 </Text>
@@ -1409,6 +1494,10 @@ export function HiveScreen() {
               contentContainerStyle={styles.chatContent}
               keyboardShouldPersistTaps="handled"
               onScroll={handleScroll}
+              onScrollBeginDrag={() => {
+                pendingInitialScrollRef.current = false;
+              }}
+              onContentSizeChange={handleChatContentSizeChange}
               scrollEventThrottle={16}
               refreshControl={
                 <RefreshControl refreshing={refreshing} onRefresh={() => void handlePullRefresh()} tintColor={C.text2} />
@@ -1645,6 +1734,29 @@ export function HiveScreen() {
         {error ? (
           <View style={styles.bannerError}>
             <Text accessibilityRole="alert" style={styles.bannerErrorText}>{error}</Text>
+            <View style={styles.bannerErrorActions}>
+              {failedPrompt && !sending ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleSendPrompt(failedPrompt, true)}
+                  style={({ pressed }) => [styles.bannerRetryBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.bannerRetryText}>{t('重试')}</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+                onPress={() => {
+                  setError('');
+                  setFailedPrompt('');
+                }}
+                hitSlop={8}
+                style={({ pressed }) => [styles.bannerCloseBtn, pressed && styles.pressed]}
+              >
+                <CloseIcon size={11} color={C.red} />
+              </Pressable>
+            </View>
           </View>
         ) : null}
         {notice ? (
@@ -1686,7 +1798,7 @@ export function HiveScreen() {
                   onPress={() => setPermPickerOpen(true)}
                   style={({ pressed }) => [styles.permFloatPill, pressed && styles.pressed]}
                 >
-                  <Text style={styles.permFloatIcon}>{hivePermissionBadge(permissionMode)}</Text>
+                  <HivePermissionIcon mode={permissionMode} size={13} color={C.text2} />
                   <Text style={styles.permFloatText}>{hivePermissionLabel(permissionMode)}</Text>
                   <Text style={styles.permFloatChevron}>›</Text>
                 </Pressable>
@@ -2035,13 +2147,21 @@ export function HiveScreen() {
                       <View style={styles.pickerRowLeft}>
                         <AgentBrandBadge agentId={agent.agentId} size={26} />
                         <View>
-                          <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
-                            {agent.displayName}
-                          </Text>
+                          <View style={styles.agentPickerNameRow}>
+                            <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
+                              {agent.displayName}
+                            </Text>
+                            <View
+                              style={[
+                                styles.agentOnlineDot,
+                                { backgroundColor: agent.online ? statusPalette.online : C.text3 },
+                              ]}
+                            />
+                          </View>
                           <Text style={styles.modelOptionSub}>{agentSubtitle(agent.agentId)}</Text>
                         </View>
                       </View>
-                      {selected ? <CheckIcon size={16} color={C.green} /> : null}
+                      {selected ? <CheckIcon size={16} color={statusPalette.online} /> : null}
                     </Pressable>
                   );
                 })}
@@ -2077,7 +2197,13 @@ export function HiveScreen() {
                       style={({ pressed }) => [styles.modelOption, selected && styles.modelOptionSelected, pressed && styles.pressed]}
                     >
                       <View style={styles.pickerRowLeft}>
-                        <Text style={styles.permOptionGlyph}>{opt.badge}</Text>
+                        <View style={[styles.permOptionIconBox, selected && styles.permOptionIconBoxOn]}>
+                          <HivePermissionIcon
+                            mode={opt.id}
+                            size={16}
+                            color={selected ? statusPalette.onlineText : C.text2}
+                          />
+                        </View>
                         <View style={styles.permOptionCopy}>
                           <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
                             {t(opt.labelKey)}
@@ -2085,7 +2211,7 @@ export function HiveScreen() {
                           <Text style={styles.modelOptionSub}>{t(opt.descKey)}</Text>
                         </View>
                       </View>
-                      {selected ? <CheckIcon size={16} color={C.green} /> : null}
+                      {selected ? <CheckIcon size={16} color={statusPalette.online} /> : null}
                     </Pressable>
                   );
                 })}
@@ -2328,9 +2454,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     width: '48.2%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 11,
-    paddingHorizontal: 13,
-    paddingVertical: 14,
+    gap: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 13,
     borderRadius: 18,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
@@ -2338,8 +2464,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     ...T.shadow.card,
   },
   starterIconBox: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
@@ -2355,7 +2481,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   starterTitle: {
     color: C.text,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
   },
   starterSub: {
@@ -2593,6 +2719,10 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     ...T.shadow.card,
   },
   bannerError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
     paddingHorizontal: 14,
     paddingVertical: 8,
     backgroundColor: C.recording,
@@ -2600,9 +2730,33 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderTopColor: C.hairline,
   },
   bannerErrorText: {
+    flex: 1,
     color: C.red,
     fontSize: 12.5,
     lineHeight: 18,
+  },
+  bannerErrorActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  bannerRetryBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.red,
+  },
+  bannerRetryText: {
+    color: '#ffffff',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  bannerCloseBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   bannerNotice: {
     paddingHorizontal: 14,
@@ -2838,6 +2992,27 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  agentPickerNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  agentOnlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  permOptionIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: C.cardRaised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  permOptionIconBoxOn: {
+    backgroundColor: 'rgba(34,197,94,0.14)',
   },
   permOptionGlyph: {
     fontSize: 15,

@@ -63,6 +63,9 @@ public enum HermesCommunicationNotifier {
     }
     content.body = body
     content.sound = .default
+    if #available(iOS 15.0, *) {
+      content.interruptionLevel = .active
+    }
     let cleanThread = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
     if !cleanThread.isEmpty {
       content.threadIdentifier = cleanThread
@@ -106,9 +109,45 @@ public enum HermesCommunicationNotifier {
     try? await interaction.donate()
 
     let finalContent = (try? content.updating(from: intent)) ?? content
-    let request = UNNotificationRequest(identifier: effectiveIdentifier, content: finalContent, trigger: nil)
-    try await UNUserNotificationCenter.current().add(request)
-    return true
+    do {
+      let request = UNNotificationRequest(identifier: effectiveIdentifier, content: finalContent, trigger: nil)
+      try await UNUserNotificationCenter.current().add(request)
+      return true
+    } catch {
+      let fallbackRequest = UNNotificationRequest(identifier: effectiveIdentifier, content: content, trigger: nil)
+      try await UNUserNotificationCenter.current().add(fallbackRequest)
+      return true
+    }
+  }
+
+  @MainActor
+  private static var replyBackgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+
+  @MainActor
+  public static func beginBackgroundReplyTask() -> Bool {
+    if replyBackgroundTaskId != .invalid {
+      return true
+    }
+    var taskId: UIBackgroundTaskIdentifier = .invalid
+    taskId = UIApplication.shared.beginBackgroundTask(withName: "HermesPendingReply") {
+      if taskId != .invalid {
+        UIApplication.shared.endBackgroundTask(taskId)
+      }
+      if replyBackgroundTaskId == taskId {
+        replyBackgroundTaskId = .invalid
+      }
+    }
+    replyBackgroundTaskId = taskId
+    return taskId != .invalid
+  }
+
+  @MainActor
+  public static func endBackgroundReplyTask() {
+    let taskId = replyBackgroundTaskId
+    replyBackgroundTaskId = .invalid
+    if taskId != .invalid {
+      UIApplication.shared.endBackgroundTask(taskId)
+    }
   }
 
   private static func renderAvatarPngData(

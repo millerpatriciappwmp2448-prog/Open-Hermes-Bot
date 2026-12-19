@@ -1726,14 +1726,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         for (const result of results) {
           if (!result.rows || threadsRef.current.find(thread => thread.id === result.threadId)?.sessionId !== result.sessionId) continue;
           const rows = toMessages(result.threadId, result.botId, result.rows);
-          setMessages(current => {
-            const serverIds = new Set(rows.map(message => message.id));
-            const localTurnMessages = (current[result.threadId] || []).filter(message =>
-              (message.from === 'user' && message.id.startsWith('m-') || message.id.startsWith('run:')) &&
-              !serverIds.has(message.id) && !rows.some(serverMessage =>
-                serverMessage.from === message.from && serverMessage.text === message.text));
-            return { ...current, [result.threadId]: [...rows, ...localTurnMessages] };
-          });
+          setMessages(current => ({
+            ...current,
+            [result.threadId]: mergeRefreshedBotMessages(current[result.threadId] || [], rows, {
+              hasActiveTurn: Boolean(turnsRef.current[result.threadId] || watchesRef.current[result.threadId]),
+            }),
+          }));
           const activitySec = normalizeEpochSec(result.lastActive) || undefined;
           setThreads(current => current.map(thread => thread.id === result.threadId
             ? {
@@ -3058,7 +3056,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!raw || client.current !== active) return;
       if (threadsRef.current.find(row => row.id === threadId)?.sessionId !== thread.sessionId) return;
       const rows = toMessages(threadId, thread.botId, raw);
-      setMessages(current => ({ ...current, [threadId]: mergeRefreshedBotMessages(current[threadId] || [], rows) }));
+      setMessages(current => ({
+        ...current,
+        [threadId]: mergeRefreshedBotMessages(current[threadId] || [], rows, {
+          hasActiveTurn: Boolean(turnsRef.current[threadId] || watchesRef.current[threadId]),
+        }),
+      }));
       setThreads(current => current.map(row => row.id === threadId
         ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
     }

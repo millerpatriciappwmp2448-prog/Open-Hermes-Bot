@@ -7,3 +7,5 @@ export async function presentReplyNotification(_notice: ReplyNotification) {}
 export async function presentTestNotification() {}
 export function listenForReplyNotification(_open: (notice: ReplyNotification) => void) { return () => {}; }
 export async function clearReplyNotificationResponse() {}
+export async function beginBackgroundReplyKeepAlive(): Promise<boolean> { return false; }
+export async function endBackgroundReplyKeepAlive(): Promise<void> {}

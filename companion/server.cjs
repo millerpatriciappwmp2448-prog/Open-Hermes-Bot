@@ -391,8 +391,14 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           // Report it so the phone does not resend and duplicate the instruction.
           if (error.ambiguous) { json(200, { status: 'ambiguous' }); return; }
           try {
-            const diskSession = readCodexDiskSession(body.threadId, { ...agentOpts, limit: 2 });
-            const res = await runAgentWithAsyncFallback('codex', { threadId: body.threadId, prompt, cwd: diskSession.cwd || '' });
+            let fallbackCwd = '';
+            try {
+              const diskSession = readCodexDiskSession(body.threadId, { ...agentOpts, limit: 2 });
+              fallbackCwd = diskSession.cwd || '';
+            } catch {
+              // Proceed with --all resume even if the session file wasn't in the quick scan.
+            }
+            const res = await runAgentWithAsyncFallback('codex', { threadId: body.threadId, prompt, cwd: fallbackCwd });
             json(200, res);
             return;
           } catch (fallbackErr) {

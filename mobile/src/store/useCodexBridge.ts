@@ -56,7 +56,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
   );
   const stopDesktopHiveRoom = useCallback((roomId: string) => bridgeCall(active => active.codexHiveRoomStop(roomId)), [bridgeCall]);
   const updateDesktopHiveSeat = useCallback(
-    (input: { roomId: string; seatId: string; action: 'mode' | 'rebind' | 'swap' | 'remove'; permissionMode?: import('../codexSupervisor').HivePermissionMode; agentId?: string; label?: string }) =>
+    (input: { roomId: string; seatId: string; action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename'; permissionMode?: import('../codexSupervisor').HivePermissionMode; agentId?: string; label?: string }) =>
       bridgeCall(active => active.codexHiveRoomSeat(input)),
     [bridgeCall],
   );

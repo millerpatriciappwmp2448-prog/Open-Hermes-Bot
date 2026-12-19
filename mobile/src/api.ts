@@ -508,7 +508,7 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/hive/room/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId, title, ...(assigneeSeatId ? { assigneeSeatId } : {}), ...(details ? { details } : {}) }) }),
     codexHiveRoomStop: (roomId: string): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) }),
-    codexHiveRoomSeat: (input: { roomId: string; seatId: string; action: 'mode' | 'rebind' | 'swap' | 'remove'; permissionMode?: import('./codexSupervisor').HivePermissionMode; agentId?: string; label?: string }): Promise<{ room: DesktopHiveRoom }> =>
+    codexHiveRoomSeat: (input: { roomId: string; seatId: string; action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename'; permissionMode?: import('./codexSupervisor').HivePermissionMode; agentId?: string; label?: string }): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/seat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
     codexHiveRoomTaskAction: (input: { roomId: string; taskId: string; action: 'reassign' | 'note'; assigneeSeatId?: string; note?: string }): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/task-action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
@@ -810,6 +810,7 @@ export function createBridgeClient(rawBase: string, token: string) {
       let seen = 0;
       let buffer = '';
       let closed = false;
+      let receivedSnapshot = false;
       let stallTimer: ReturnType<typeof setTimeout> | undefined;
 
       const clearStall = () => {
@@ -822,12 +823,16 @@ export function createBridgeClient(rawBase: string, token: string) {
       const armStall = () => {
         clearStall();
         if (closed) return;
-        // Bridge sends `: keepalive` every 8s; 22s of total silence indicates a dead mobile socket.
+        // Bridge emits an initial snapshot immediately on connect; if a proxy buffers SSE
+        // for >4s without delivering it, downgrade cleanly to fast long-polling instead of
+        // waiting 22s per attempt. Once flowing, bridge sends keepalives every 8s -> 14s stall check.
+        const limitMs = receivedSnapshot ? 14000 : 4000;
         stallTimer = setTimeout(() => {
           if (closed) return;
-          finish(() => handlers.closed());
+          const onStall = receivedSnapshot ? handlers.closed : handlers.unsupported;
+          finish(() => onStall());
           try { xhr.abort(); } catch {}
-        }, 22000);
+        }, limitMs);
       };
 
       const finish = (callback?: () => void) => {
@@ -853,6 +858,8 @@ export function createBridgeClient(rawBase: string, token: string) {
           return;
         }
         if (event === 'snapshot' && payload.run && typeof payload.run === 'object') {
+          receivedSnapshot = true;
+          armStall();
           handlers.snapshot(payload.run as BridgeRun);
         }
       };

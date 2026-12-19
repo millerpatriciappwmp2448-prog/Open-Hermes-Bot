@@ -56,17 +56,41 @@ export async function presentTestNotification() {
   });
 }
 
-function getIosCommunicationNotifier(): ((payload: Record<string, unknown>) => Promise<boolean>) | null {
+function getIosMuseNativeModule(): Record<string, unknown> | null {
   if (Platform.OS !== 'ios') return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { requireNativeModule } = require('expo-modules-core') as { requireNativeModule?: (name: string) => Record<string, unknown> };
-    const mod = typeof requireNativeModule === 'function' ? requireNativeModule('HermesMuse') : null;
-    return typeof mod?.presentCommunicationNotification === 'function'
-      ? (mod.presentCommunicationNotification as (payload: Record<string, unknown>) => Promise<boolean>)
-      : null;
+    return typeof requireNativeModule === 'function' ? requireNativeModule('HermesMuse') : null;
   } catch {
     return null;
+  }
+}
+
+function getIosCommunicationNotifier(): ((payload: Record<string, unknown>) => Promise<boolean>) | null {
+  const mod = getIosMuseNativeModule();
+  return typeof mod?.presentCommunicationNotification === 'function'
+    ? (mod.presentCommunicationNotification as (payload: Record<string, unknown>) => Promise<boolean>)
+    : null;
+}
+
+export async function beginBackgroundReplyKeepAlive(): Promise<boolean> {
+  const mod = getIosMuseNativeModule();
+  if (typeof mod?.beginBackgroundReplyTask !== 'function') return false;
+  try {
+    return Boolean(await (mod.beginBackgroundReplyTask as () => Promise<boolean>)());
+  } catch {
+    return false;
+  }
+}
+
+export async function endBackgroundReplyKeepAlive(): Promise<void> {
+  const mod = getIosMuseNativeModule();
+  if (typeof mod?.endBackgroundReplyTask !== 'function') return;
+  try {
+    await (mod.endBackgroundReplyTask as () => Promise<void>)();
+  } catch {
+    // Ignore cleanup failures.
   }
 }
 

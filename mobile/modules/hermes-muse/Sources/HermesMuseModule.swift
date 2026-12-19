@@ -1172,6 +1172,13 @@ public final class HermesMuseModule: Module {
       }
     }
 
+    AsyncFunction("beginBackgroundReplyTask") { () async -> Bool in
+      await HermesCommunicationNotifier.beginBackgroundReplyTask()
+    }
+    AsyncFunction("endBackgroundReplyTask") { () async -> Void in
+      await HermesCommunicationNotifier.endBackgroundReplyTask()
+    }
+
     AsyncFunction("presentSafariAuth") { (rawUrl: String) async throws -> [String: Any] in
       let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
       guard let target = URL(string: clean),

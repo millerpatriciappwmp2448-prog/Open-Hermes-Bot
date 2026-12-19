@@ -13,7 +13,7 @@ import {
   PlusIcon,
   SearchIcon,
 } from '../Icons';
-import { AgentBrandBadge } from './HiveVisuals';
+import { AgentBrandBadge, hiveStatusColors } from './HiveVisuals';
 
 function formatSessionTime(updatedAt?: number): string {
   if (!updatedAt || !Number.isFinite(updatedAt)) return '';
@@ -87,7 +87,8 @@ export function HiveDrawer({
   onOpenHiveRooms: () => void;
   onOpenConnection: () => void;
 }) {
-  const { styles, C, INK } = useStyles();
+  const { styles, C, INK, scheme } = useStyles();
+  const statusPalette = useMemo(() => hiveStatusColors(scheme), [scheme]);
   const [query, setQuery] = useState('');
   const [groupByProject, setGroupByProject] = useState(true);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
@@ -184,7 +185,7 @@ export function HiveDrawer({
           <View
             style={[
               styles.statusDot,
-              { backgroundColor: needsAttention ? C.warning : C.green },
+              { backgroundColor: needsAttention ? statusPalette.waiting : statusPalette.online },
             ]}
           />
         ) : null}
@@ -274,6 +275,16 @@ export function HiveDrawer({
                   <Text style={[styles.agentPillText, selected && styles.agentPillTextActive]}>
                     {agent.displayName}
                   </Text>
+                  <View
+                    style={[
+                      styles.agentOnlineDot,
+                      {
+                        backgroundColor: agent.online
+                          ? statusPalette.online
+                          : C.text3,
+                      },
+                    ]}
+                  />
                   {agent.readOnly ? (
                     <Text style={[styles.roTag, selected && styles.roTagActive]}>{t('只读')}</Text>
                   ) : null}
@@ -437,7 +448,7 @@ export function HiveDrawer({
                   <View
                     style={[
                       styles.hostDot,
-                      { backgroundColor: connected ? C.green : C.text3 },
+                      { backgroundColor: connected ? statusPalette.online : C.text3 },
                     ]}
                   />
                   <Text style={styles.hostStateText} numberOfLines={1}>
@@ -581,6 +592,11 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   roTagActive: {
     color: INK.onPaperQuiet,
+  },
+  agentOnlineDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   hiveRoomBanner: {
     flexDirection: 'row',

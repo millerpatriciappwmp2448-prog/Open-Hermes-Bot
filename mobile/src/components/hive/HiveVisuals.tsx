@@ -2,6 +2,7 @@ import { Image, Text, View, type ImageSourcePropType } from 'react-native';
 import Svg, { Line, Path, Polygon } from 'react-native-svg';
 import type { HivePermissionMode } from '../../codexSupervisor';
 import { t } from '../../i18n';
+import { BoltIcon, DoubleCheckIcon, PlanListIcon, ShieldIcon } from '../Icons';
 
 const AGENT_ICON_SOURCES: Readonly<Record<string, ImageSourcePropType>> = {
   codex: require('../../../assets/agents/codex.png'),
@@ -9,6 +10,19 @@ const AGENT_ICON_SOURCES: Readonly<Record<string, ImageSourcePropType>> = {
   dsh: require('../../../assets/agents/dsh.png'),
   antigravity: require('../../../assets/agents/antigravity.png'),
 };
+
+/** True semantic status colors that stay crisp emerald/blue/amber/red even in Ivory theme. */
+export function hiveStatusColors(scheme: 'light' | 'dark' = 'light') {
+  return {
+    online: scheme === 'dark' ? '#34d399' : '#22c55e',
+    onlineSoft: scheme === 'dark' ? 'rgba(52,211,153,0.16)' : 'rgba(34,197,94,0.12)',
+    onlineText: scheme === 'dark' ? '#4ade80' : '#15803d',
+    busy: scheme === 'dark' ? '#60a5fa' : '#2563eb',
+    busySoft: scheme === 'dark' ? 'rgba(96,165,250,0.18)' : 'rgba(37,99,235,0.12)',
+    waiting: scheme === 'dark' ? '#fbbf24' : '#d97706',
+    danger: scheme === 'dark' ? '#f87171' : '#dc2626',
+  };
+}
 
 export const HIVE_PERMISSION_OPTIONS: Array<{
   id: HivePermissionMode;
@@ -22,6 +36,21 @@ export const HIVE_PERMISSION_OPTIONS: Array<{
   { id: 'fullAuto', labelKey: '完全自动', descKey: '免审批连续执行修改与命令', badge: '⚡' },
   { id: 'plan', labelKey: '仅规划', descKey: '只分析代码与制定方案，不修改任何文件', badge: '☰' },
 ];
+
+export function HivePermissionIcon({
+  mode,
+  size = 13,
+  color,
+}: {
+  mode?: HivePermissionMode;
+  size?: number;
+  color?: string;
+}) {
+  if (mode === 'autoEdit') return <DoubleCheckIcon size={size} color={color} />;
+  if (mode === 'fullAuto') return <BoltIcon size={size} color={color} />;
+  if (mode === 'plan') return <PlanListIcon size={size} color={color} />;
+  return <ShieldIcon size={size} color={color} />;
+}
 
 export function hivePermissionLabel(mode?: HivePermissionMode): string {
   const item = HIVE_PERMISSION_OPTIONS.find(opt => opt.id === mode) || HIVE_PERMISSION_OPTIONS[0];

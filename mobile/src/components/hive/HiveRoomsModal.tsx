@@ -4,15 +4,20 @@ import {
   Alert,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
 import {
   cleanCodexDisplayText,
   type CodexChat,
@@ -30,12 +35,16 @@ import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import {
   ArrowUpIcon,
+  AttachIcon,
   BackIcon,
   CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
+  CopyIcon,
   FolderIcon,
   HiveIcon,
   PlusIcon,
+  StopIcon,
 } from '../Icons';
 import { MarkdownMessage } from '../MarkdownMessage';
 import { FileChangesCard } from './FileChangesCard';
@@ -43,10 +52,12 @@ import {
   AgentBrandBadge,
   agentBrandPalette,
   HiveModeDiagram,
-  hivePermissionBadge,
+  HivePermissionIcon,
   hivePermissionLabel,
+  hiveStatusColors,
   nextHivePermissionMode,
 } from './HiveVisuals';
+import { HiveMemberWheel } from './HiveMemberWheel';
 import { RoomDetailsModal } from './RoomDetailsModal';
 import { WorkspacePickerModal, type WorkspaceBrowseResult } from './WorkspacePickerModal';
 
@@ -59,7 +70,20 @@ type DraftAgentSeat = {
   model?: string;
 };
 
-const LONG_MSG_THRESHOLD = 280;
+const LONG_MSG_THRESHOLD = 360;
+
+function formatRoomTime(ts?: number): string {
+  if (!ts || !Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return t('刚刚');
+  if (diffSec < 3600) return t('{0} 分钟前', { '0': String(Math.floor(diffSec / 60)) });
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return `${hh}:${mm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+}
 
 export function HiveRoomsModal({
   visible,
@@ -113,7 +137,7 @@ export function HiveRoomsModal({
   onUpdateSeat: (input: {
     roomId: string;
     seatId: string;
-    action: 'mode' | 'rebind' | 'swap' | 'remove';
+    action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
     agentId?: string;
     label?: string;
@@ -137,6 +161,7 @@ export function HiveRoomsModal({
   bots: Bot[];
 }) {
   const { styles, C, INK, scheme } = useStyles();
+  const statusPalette = useMemo(() => hiveStatusColors(scheme), [scheme]);
   const [view, setView] = useState<'list' | 'create' | 'room'>('list');
   const [activeRoom, setActiveRoom] = useState<DesktopHiveRoom | null>(null);
   const [boardExpanded, setBoardExpanded] = useState(false);
@@ -144,7 +169,10 @@ export function HiveRoomsModal({
   const [taskNoteDraft, setTaskNoteDraft] = useState('');
   const [addingTask, setAddingTask] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [wheelOpen, setWheelOpen] = useState(false);
   const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
+  const [copiedMsgId, setCopiedMsgId] = useState('');
+  const [showRoomScrollBottom, setShowRoomScrollBottom] = useState(false);
   const [askReplyDrafts, setAskReplyDrafts] = useState<Record<string, string>>({});
 
   // DSH Go "拉一个群" create form state
@@ -165,6 +193,10 @@ export function HiveRoomsModal({
   const [error, setError] = useState('');
 
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const pendingRoomScrollRef = useRef(false);
+  const roomNearBottomRef = useRef(true);
+  const roomScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevRoomMsgCountRef = useRef(0);
   const interactiveAgents = useMemo(
     () => agents.filter(a => a.online && !a.readOnly),
     [agents],
@@ -223,7 +255,13 @@ export function HiveRoomsModal({
       setExpandedTaskId('');
       setAddingTask(false);
       setExpandedMsgIds({});
+      setShowRoomScrollBottom(false);
+      pendingRoomScrollRef.current = true;
+      roomNearBottomRef.current = true;
+      prevRoomMsgCountRef.current = full.messages?.length || 0;
       setView('room');
+      requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 120);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('无法读取蜂巢群详情。'));
     } finally {
@@ -250,7 +288,15 @@ export function HiveRoomsModal({
     const id = activeRoom.id;
     const timer = setInterval(() => {
       void onGetRoom(id)
-        .then(next => setActiveRoom(next))
+        .then(next => {
+          const nextCount = next.messages?.length || 0;
+          const grew = nextCount > prevRoomMsgCountRef.current;
+          prevRoomMsgCountRef.current = nextCount;
+          setActiveRoom(next);
+          if (grew && roomNearBottomRef.current) {
+            setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+          }
+        })
         .catch(() => undefined);
     }, 1800);
     return () => clearInterval(timer);
@@ -439,7 +485,7 @@ export function HiveRoomsModal({
 
   async function handleUpdateSeat(input: {
     seatId: string;
-    action: 'mode' | 'rebind' | 'swap' | 'remove';
+    action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
     agentId?: string;
     label?: string;
@@ -452,11 +498,29 @@ export function HiveRoomsModal({
       setActiveRoom(updated);
       void onRefreshRooms();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('成员管理操作失败。'));
+      const msg = err instanceof Error ? err.message : t('成员管理操作失败。');
+      setError(msg);
+      if (input.action === 'rename') throw new Error(msg);
     } finally {
       setBusy(false);
     }
   }
+
+  // Zero-latency bottom-left drag-out gesture on top-right crystal wheel trigger
+  const wheelDragPan = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_evt, g) => g.dx < -10 || g.dy > 10,
+      onPanResponderGrant: () => {
+        setWheelOpen(true);
+        void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+      },
+      onPanResponderMove: (_evt, g) => {
+        if (g.dx < -12 || g.dy > 12) {
+          setWheelOpen(true);
+        }
+      },
+    }),
+  ).current;
 
   async function handleAnswerAsk(input: {
     askId?: string;
@@ -518,6 +582,30 @@ export function HiveRoomsModal({
     );
   };
 
+  function handleRoomScroll(e: NativeSyntheticEvent<NativeScrollEvent>) {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    roomNearBottomRef.current = distanceFromBottom <= 140;
+    setShowRoomScrollBottom(distanceFromBottom > 180);
+  }
+
+  function handleRoomContentSizeChange() {
+    if (!pendingRoomScrollRef.current || !activeRoom?.messages.length) return;
+    scrollRef.current?.scrollToEnd({ animated: false });
+    if (roomScrollTimerRef.current) clearTimeout(roomScrollTimerRef.current);
+    roomScrollTimerRef.current = setTimeout(() => {
+      pendingRoomScrollRef.current = false;
+      roomScrollTimerRef.current = null;
+    }, 380);
+  }
+
+  async function copyRoomMessage(id: string, text: string) {
+    await Clipboard.setStringAsync(text);
+    void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+    setCopiedMsgId(id);
+    setTimeout(() => setCopiedMsgId(curr => (curr === id ? '' : curr)), 1500);
+  }
+
   const pendingAsks = activeRoom?.pendingAsks || [];
   const pendingPermAsks = pendingAsks.filter(a => a.kind === 'permission');
   const workingMembers = (activeRoom?.members || []).filter(m => m.status === 'working');
@@ -563,11 +651,14 @@ export function HiveRoomsModal({
                     : activeRoom?.title || t('蜂巢群')}
               </Text>
               {view === 'list' && connected ? (
-                <Text style={styles.headerSub} numberOfLines={1}>
-                  {hostName || t('电脑端')} · {busyAgentsCount > 0
-                    ? t('{0} 个 Agent · {1} 个在忙', { '0': String(interactiveAgents.length), '1': String(busyAgentsCount) })
-                    : t('{0} 个 Agent 在线', { '0': String(interactiveAgents.length) })}
-                </Text>
+                <View style={styles.headerSubRow}>
+                  <View style={[styles.headerOnlineDot, { backgroundColor: statusPalette.online }]} />
+                  <Text style={styles.headerSub} numberOfLines={1}>
+                    {hostName || t('电脑端')} · {busyAgentsCount > 0
+                      ? t('{0} 个 Agent · {1} 个在忙', { '0': String(interactiveAgents.length), '1': String(busyAgentsCount) })
+                      : t('{0} 个 Agent 在线', { '0': String(interactiveAgents.length) })}
+                  </Text>
+                </View>
               ) : null}
               {view === 'room' && activeRoom ? (
                 <Text style={styles.headerSub} numberOfLines={1}>
@@ -590,14 +681,37 @@ export function HiveRoomsModal({
             ) : null}
 
             {view === 'room' && activeRoom ? (
-              <Pressable
-                testID="hive-room-details-btn"
-                accessibilityRole="button"
-                onPress={() => setDetailsOpen(true)}
-                style={({ pressed }) => [styles.taskToggleBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.taskToggleText}>{t('详情')}</Text>
-              </Pressable>
+              <>
+                <View {...wheelDragPan.panHandlers}>
+                  <Pressable
+                    testID="hive-room-wheel-btn"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('成员轮盘')}
+                    onPress={() => {
+                      setWheelOpen(true);
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                    }}
+                    style={({ pressed }) => [styles.wheelTriggerPill, pressed && styles.pressed]}
+                  >
+                    <View style={styles.wheelStack}>
+                      {activeRoom.members.slice(0, 3).map((m, i) => (
+                        <View key={m.seatId} style={[styles.wheelStackItem, i > 0 && { marginLeft: -6 }]}>
+                          <AgentBrandBadge agentId={m.agentId} size={16} />
+                        </View>
+                      ))}
+                    </View>
+                    <Text style={styles.wheelTriggerText}>{t('轮盘')}</Text>
+                  </Pressable>
+                </View>
+                <Pressable
+                  testID="hive-room-details-btn"
+                  accessibilityRole="button"
+                  onPress={() => setDetailsOpen(true)}
+                  style={({ pressed }) => [styles.taskToggleBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.taskToggleText}>{t('详情')}</Text>
+                </Pressable>
+              </>
             ) : null}
 
             <Pressable
@@ -660,14 +774,14 @@ export function HiveRoomsModal({
                               {
                                 backgroundColor:
                                   m.status === 'working'
-                                    ? C.blue
+                                    ? statusPalette.busy
                                     : m.status === 'waiting'
-                                      ? C.warning
+                                      ? statusPalette.waiting
                                       : m.status === 'error'
-                                        ? C.red
+                                        ? statusPalette.danger
                                         : m.status === 'done'
-                                          ? C.green
-                                          : C.text3,
+                                          ? statusPalette.online
+                                          : statusPalette.online,
                               },
                             ]}
                           />
@@ -677,15 +791,36 @@ export function HiveRoomsModal({
 
                     {room.lastMessage ? (
                       <Text style={styles.roomCardSnippet} numberOfLines={2}>
-                        {room.lastMessage}
+                        {cleanCodexDisplayText(room.lastMessage)}
                       </Text>
                     ) : null}
 
-                    {room.taskCount > 0 ? (
-                      <Text style={styles.roomCardMeta}>
-                        {t('{0} 件做完 {1} 件', { '0': String(room.taskCount), '1': String(room.doneTaskCount) })}
-                      </Text>
-                    ) : null}
+                    <View style={styles.roomCardFoot}>
+                      {room.taskCount > 0 ? (
+                        <View style={styles.roomCardProgressWrap}>
+                          <View style={styles.roomCardMiniTrack}>
+                            <View
+                              style={[
+                                styles.roomCardMiniFill,
+                                {
+                                  width: `${Math.round((room.doneTaskCount / Math.max(1, room.taskCount)) * 100)}%`,
+                                  backgroundColor:
+                                    room.doneTaskCount >= room.taskCount ? statusPalette.online : statusPalette.busy,
+                                },
+                              ]}
+                            />
+                          </View>
+                          <Text style={[styles.roomCardMeta, { color: statusPalette.busy }]}>
+                            {t('{0} 件做完 {1} 件', { '0': String(room.taskCount), '1': String(room.doneTaskCount) })}
+                          </Text>
+                        </View>
+                      ) : (
+                        <View />
+                      )}
+                      {room.updatedAt ? (
+                        <Text style={styles.roomCardTime}>{formatRoomTime(room.updatedAt)}</Text>
+                      ) : null}
+                    </View>
                   </Pressable>
                 ))
               ) : (
@@ -778,6 +913,7 @@ export function HiveRoomsModal({
                       <Text style={[styles.agentChipText, chosen && styles.agentChipTextOn]}>
                         {agent.displayName}
                       </Text>
+                      <View style={[styles.chipOnlineDot, { backgroundColor: statusPalette.online }]} />
                     </Pressable>
                   );
                 })}
@@ -816,13 +952,22 @@ export function HiveRoomsModal({
                             pressed && styles.pressed,
                           ]}
                         >
+                          <HivePermissionIcon
+                            mode={seat.permissionMode}
+                            size={13}
+                            color={
+                              seat.permissionMode === 'autoEdit' || seat.permissionMode === 'fullAuto'
+                                ? '#3b4fc4'
+                                : C.text2
+                            }
+                          />
                           <Text
                             style={[
                               styles.permPillText,
                               (seat.permissionMode === 'autoEdit' || seat.permissionMode === 'fullAuto') && styles.permPillTextBlue,
                             ]}
                           >
-                            {hivePermissionBadge(seat.permissionMode)} {hivePermissionLabel(seat.permissionMode)} ⇅
+                            {hivePermissionLabel(seat.permissionMode)} ⇅
                           </Text>
                         </Pressable>
                       </View>
@@ -955,11 +1100,11 @@ export function HiveRoomsModal({
                               {
                                 backgroundColor:
                                   tk.status === 'done'
-                                    ? C.green
+                                    ? statusPalette.online
                                     : tk.status === 'doing'
-                                      ? C.blue
+                                      ? statusPalette.busy
                                       : tk.status === 'failed'
-                                        ? C.red
+                                        ? statusPalette.danger
                                         : C.field2,
                               },
                             ]}
@@ -985,9 +1130,39 @@ export function HiveRoomsModal({
                               }}
                               style={styles.taskRowHead}
                             >
-                              <Text style={styles.taskStatusIcon}>
-                                {tk.status === 'done' ? '✓' : tk.status === 'doing' ? '◔' : tk.status === 'failed' ? '!' : '○'}
-                              </Text>
+                              <View
+                                style={[
+                                  styles.taskStatusBadge,
+                                  {
+                                    backgroundColor:
+                                      tk.status === 'done'
+                                        ? statusPalette.onlineSoft
+                                        : tk.status === 'doing'
+                                          ? statusPalette.busySoft
+                                          : tk.status === 'failed'
+                                            ? C.recording
+                                            : C.field,
+                                  },
+                                ]}
+                              >
+                                {tk.status === 'done' ? (
+                                  <CheckIcon size={11} color={statusPalette.online} />
+                                ) : (
+                                  <View
+                                    style={[
+                                      styles.taskStatusDot,
+                                      {
+                                        backgroundColor:
+                                          tk.status === 'doing'
+                                            ? statusPalette.busy
+                                            : tk.status === 'failed'
+                                              ? statusPalette.danger
+                                              : C.text3,
+                                      },
+                                    ]}
+                                  />
+                                )}
+                              </View>
                               <Text style={styles.taskRowTitle} numberOfLines={2}>{tk.title}</Text>
                               <Text style={styles.taskRowMeta}>
                                 {tk.assigneeLabel}{mins > 0 ? ` · ${mins}m` : ''}
@@ -1115,7 +1290,8 @@ export function HiveRoomsModal({
                     onPress={() => void handleStopAll()}
                     style={({ pressed }) => [styles.stopAllPill, pressed && styles.pressed]}
                   >
-                    <Text style={styles.stopAllText}>■ {t('全部停下')}</Text>
+                    <StopIcon size={10} color={statusPalette.danger} />
+                    <Text style={styles.stopAllText}>{t('全部停下')}</Text>
                   </Pressable>
                 </View>
               ) : activeRoom.paused ? (
@@ -1124,13 +1300,67 @@ export function HiveRoomsModal({
                 </View>
               ) : null}
 
-              {/* Shared Room Messages (with Agent Brand Accent Cards + Peer Badges + Long Reply Collapsing) */}
+              {/* Compact Live Member Status Strip (tap to @mention, shows green/blue/amber dots) */}
               <ScrollView
-                ref={scrollRef}
-                style={styles.flex}
-                contentContainerStyle={styles.roomMessages}
-                keyboardShouldPersistTaps="handled"
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.memberBarScroll}
+                contentContainerStyle={styles.memberBarContent}
               >
+                {activeRoom.members.map(member => {
+                  const targeted = targetSeatIds.includes(member.seatId);
+                  const dotColor =
+                    member.status === 'working'
+                      ? statusPalette.busy
+                      : member.status === 'waiting'
+                        ? statusPalette.waiting
+                        : member.status === 'error'
+                          ? statusPalette.danger
+                          : statusPalette.online;
+                  const stateLabel =
+                    member.status === 'working'
+                      ? t('在忙')
+                      : member.status === 'waiting'
+                        ? t('待审批')
+                        : member.status === 'done'
+                          ? t('已完成')
+                          : t('在线');
+                  return (
+                    <Pressable
+                      key={`bar-${member.seatId}`}
+                      onPress={() => toggleTargetSeat(member.seatId)}
+                      onLongPress={() => setDetailsOpen(true)}
+                      style={({ pressed }) => [
+                        styles.memberStatusChip,
+                        targeted && styles.memberStatusChipActive,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <AgentBrandBadge agentId={member.agentId} size={16} />
+                      <Text style={styles.memberStatusName} numberOfLines={1}>
+                        {member.label}
+                      </Text>
+                      <View style={[styles.memberBarDot, { backgroundColor: dotColor }]} />
+                      <Text style={styles.memberStatusState}>{stateLabel}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              {/* Shared Room Messages (with Agent Brand Accent Cards + Peer Badges + Auto-Scroll) */}
+              <View style={styles.flex}>
+                <ScrollView
+                  ref={scrollRef}
+                  style={styles.flex}
+                  contentContainerStyle={styles.roomMessages}
+                  keyboardShouldPersistTaps="handled"
+                  onScroll={handleRoomScroll}
+                  onScrollBeginDrag={() => {
+                    pendingRoomScrollRef.current = false;
+                  }}
+                  onContentSizeChange={handleRoomContentSizeChange}
+                  scrollEventThrottle={16}
+                >
                 {activeRoom.messages.map(msg => {
                   if (msg.senderType === 'system') {
                     return (
@@ -1154,7 +1384,8 @@ export function HiveRoomsModal({
                             <View style={styles.attachRow}>
                               {msg.attachments.map((att, aIdx) => (
                                 <View key={`${att.name}-${aIdx}`} style={styles.attachPill}>
-                                  <Text style={styles.attachPillText} numberOfLines={1}>📎 {att.name}</Text>
+                                  <AttachIcon size={11} color={C.text2} />
+                                  <Text style={styles.attachPillText} numberOfLines={1}>{att.name}</Text>
                                 </View>
                               ))}
                             </View>
@@ -1190,6 +1421,23 @@ export function HiveRoomsModal({
                             </Text>
                           </View>
                         ) : null}
+                        <View style={styles.agentMsgSpacer} />
+                        {msg.createdAt ? (
+                          <Text style={styles.agentMsgTime}>{formatRoomTime(msg.createdAt)}</Text>
+                        ) : null}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('复制')}
+                          onPress={() => void copyRoomMessage(msg.id, cleanText)}
+                          hitSlop={6}
+                          style={({ pressed }) => [styles.roomCopyBtn, pressed && styles.pressed]}
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <CheckIcon size={13} color={statusPalette.online} />
+                          ) : (
+                            <CopyIcon size={13} color={C.text2} />
+                          )}
+                        </Pressable>
                       </View>
                       <MarkdownMessage text={shownText} users={bots} baseStyle={styles.agentMdText} />
                       {isLong ? (
@@ -1213,7 +1461,21 @@ export function HiveRoomsModal({
                     </View>
                   );
                 })}
-              </ScrollView>
+                </ScrollView>
+                {showRoomScrollBottom ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('回到底部')}
+                    onPress={() => {
+                      roomNearBottomRef.current = true;
+                      scrollRef.current?.scrollToEnd({ animated: true });
+                    }}
+                    style={({ pressed }) => [styles.roomScrollFab, pressed && styles.pressed]}
+                  >
+                    <ChevronDownIcon size={16} color={C.text} />
+                  </Pressable>
+                ) : null}
+              </View>
 
               {/* "等你决定" Pending Asks Card (matching dsh-Go hive_ask.dart) */}
               {pendingAsks.length > 0 ? (
@@ -1395,6 +1657,31 @@ export function HiveRoomsModal({
           onBrowsePath={onBrowseWorkspace}
         />
 
+        {/* v2 Single-Ring Crystal Crescent Member Wheel + Integrated Focus Card */}
+        {wheelOpen && activeRoom ? (
+          <HiveMemberWheel
+            visible={wheelOpen}
+            room={activeRoom}
+            targetSeatIds={targetSeatIds}
+            busy={busy}
+            onClose={() => setWheelOpen(false)}
+            onSelectTarget={seatKey => {
+              if (seatKey === '__all__') {
+                setTargetSeatIds([]);
+              } else {
+                setTargetSeatIds([seatKey]);
+              }
+            }}
+            onOpenMemberChat={member => {
+              if (!activeRoom) return;
+              onClose();
+              onOpenMemberChat(member, { id: activeRoom.id, title: activeRoom.title });
+            }}
+            onRenameSeat={(seatId, label) => handleUpdateSeat({ seatId, action: 'rename', label })}
+            onOpenDetails={() => setDetailsOpen(true)}
+          />
+        ) : null}
+
         {/* Room Details & Seat Management Sheet (matching dsh-Go room_side.dart + room_actions.dart) */}
         <RoomDetailsModal
           visible={detailsOpen}
@@ -1442,6 +1729,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   headerLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
   headerCopy: { flex: 1, gap: 1 },
   headerTitle: { color: C.text, fontSize: 17.5, fontWeight: '700' },
+  headerSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  headerOnlineDot: { width: 6.5, height: 6.5, borderRadius: 3.5 },
   headerSub: { color: C.text2, fontSize: 12 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   brandIcon: {
@@ -1451,6 +1740,31 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   circleBtn: {
     width: 34, height: 34, borderRadius: 17, backgroundColor: C.field,
     alignItems: 'center', justifyContent: 'center',
+  },
+  wheelTriggerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingHorizontal: 9,
+    borderRadius: 16,
+    backgroundColor: '#2563eb16',
+    borderWidth: 1,
+    borderColor: '#2563eb33',
+  },
+  wheelStack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  wheelStackItem: {
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: C.bg,
+  },
+  wheelTriggerText: {
+    color: C.blue,
+    fontSize: 12,
+    fontWeight: '700',
   },
   newRoomPill: {
     flexDirection: 'row', alignItems: 'center', gap: 4, height: 34,
@@ -1535,6 +1849,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   agentChipText: { color: C.text, fontSize: 14, fontWeight: '600' },
   agentChipTextOn: { color: '#3b4fc4' },
+  chipOnlineDot: { width: 6, height: 6, borderRadius: 3 },
   permCard: {
     backgroundColor: C.cardRaised,
     borderRadius: 18,
@@ -1558,6 +1873,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   permName: { color: C.text, fontSize: 15, fontWeight: '600' },
   codexBindSub: { color: C.text2, fontSize: 11.5 },
   permPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: 99,
@@ -1645,7 +1963,32 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   memberMiniText: { color: C.text, fontSize: 11.5, fontWeight: '500', maxWidth: 130 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   roomCardSnippet: { color: C.text2, fontSize: 12.5, lineHeight: 18 },
+  roomCardFoot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 2,
+  },
+  roomCardProgressWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+  },
+  roomCardMiniTrack: {
+    width: 54,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: C.field2,
+    overflow: 'hidden',
+  },
+  roomCardMiniFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
   roomCardMeta: { color: C.blue, fontSize: 11.5, fontWeight: '600' },
+  roomCardTime: { color: C.text3, fontSize: 11 },
   boardOuter: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 4 },
   boardCard: {
     borderRadius: 16,
@@ -1679,6 +2022,14 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingVertical: 9,
   },
   taskStatusIcon: { color: C.blue, fontSize: 13, fontWeight: '700', width: 16, textAlign: 'center' },
+  taskStatusBadge: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  taskStatusDot: { width: 7, height: 7, borderRadius: 3.5 },
   taskRowTitle: { flex: 1, color: C.text, fontSize: 13, fontWeight: '600' },
   taskRowMeta: { color: C.text2, fontSize: 11.5 },
   taskExpanded: {
@@ -1719,6 +2070,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   liveTitle: { color: C.text, fontSize: 12, fontWeight: '600' },
   livePreview: { color: C.text2, fontSize: 11 },
   stopAllPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 99,
@@ -1727,6 +2081,32 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderColor: C.red,
   },
   stopAllText: { color: C.red, fontSize: 11.5, fontWeight: '700' },
+  memberBarScroll: { flexGrow: 0 },
+  memberBarContent: {
+    paddingHorizontal: 12,
+    paddingTop: 6,
+    paddingBottom: 2,
+    gap: 7,
+    alignItems: 'center',
+  },
+  memberStatusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  memberStatusChipActive: {
+    borderColor: '#2563eb66',
+    backgroundColor: '#2563eb14',
+  },
+  memberStatusName: { color: C.text, fontSize: 12, fontWeight: '600', maxWidth: 92 },
+  memberBarDot: { width: 6, height: 6, borderRadius: 3 },
+  memberStatusState: { color: C.text2, fontSize: 10.5, fontWeight: '500' },
   pausedStrip: {
     marginHorizontal: 12,
     marginTop: 4,
@@ -1825,6 +2205,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   userMsgText: { color: C.text, fontSize: 14, lineHeight: 20 },
   attachRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 4 },
   attachPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 8,
@@ -1844,6 +2227,29 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     ...T.shadow.card,
   },
   agentMsgHeader: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 },
+  agentMsgSpacer: { flex: 1 },
+  agentMsgTime: { color: C.text3, fontSize: 10.5 },
+  roomCopyBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  roomScrollFab: {
+    position: 'absolute',
+    right: 14,
+    bottom: 12,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...T.shadow.card,
+  },
   agentBadge: {
     paddingHorizontal: 9, paddingVertical: 3, borderRadius: 8, backgroundColor: C.field,
   },

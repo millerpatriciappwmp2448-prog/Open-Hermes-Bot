@@ -524,7 +524,7 @@ export async function stopDirectDesktopHiveRoom(roomId: string): Promise<{ room:
 export async function updateDirectDesktopHiveSeat(input: {
   roomId: string;
   seatId: string;
-  action: 'mode' | 'rebind' | 'swap' | 'remove';
+  action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
   permissionMode?: HivePermissionMode;
   agentId?: string;
   label?: string;

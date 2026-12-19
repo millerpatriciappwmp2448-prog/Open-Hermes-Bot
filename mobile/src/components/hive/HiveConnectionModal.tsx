@@ -16,6 +16,7 @@ import type { HiveStatus } from '../../hive';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import { CloseIcon, MonitorIcon } from '../Icons';
+import { hiveStatusColors } from './HiveVisuals';
 
 export function HiveConnectionModal({
   visible,
@@ -51,6 +52,7 @@ export function HiveConnectionModal({
   notice: string;
 }) {
   const { styles, C, INK, scheme } = useStyles();
+  const statusPalette = hiveStatusColors(scheme);
   const [showToken, setShowToken] = useState(false);
 
   const directConnected = directStatus?.connected === true;
@@ -100,9 +102,14 @@ export function HiveConnectionModal({
                         : t('尚未连接电脑端 Companion')}
                   </Text>
                 </View>
-                <View style={[styles.statusBadge, connected ? styles.statusBadgeOn : styles.statusBadgeOff]}>
-                  <View style={[styles.statusDot, { backgroundColor: connected ? C.green : C.text3 }]} />
-                  <Text style={[styles.statusBadgeText, connected && { color: C.green }]}>
+                <View
+                  style={[
+                    styles.statusBadge,
+                    connected ? { backgroundColor: statusPalette.onlineSoft } : styles.statusBadgeOff,
+                  ]}
+                >
+                  <View style={[styles.statusDot, { backgroundColor: connected ? statusPalette.online : C.text3 }]} />
+                  <Text style={[styles.statusBadgeText, connected && { color: statusPalette.onlineText }]}>
                     {connected ? t('已连接') : t('未连接')}
                   </Text>
                 </View>
@@ -115,7 +122,7 @@ export function HiveConnectionModal({
                       <View
                         style={[
                           styles.statusDot,
-                          { backgroundColor: agent.online ? C.green : C.text3 },
+                          { backgroundColor: agent.online ? statusPalette.online : C.text3 },
                         ]}
                       />
                       <Text style={styles.agentChipName}>{agent.displayName}</Text>

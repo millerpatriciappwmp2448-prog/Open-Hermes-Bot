@@ -5,6 +5,7 @@ import type { ChatPreferences } from '../chatPreferences';
 import type { Bot, Message, Thread } from '../data';
 import { writeHermesSnapshot } from '../hermesCache';
 import type { ModelRef } from '../modelSelection';
+import { beginBackgroundReplyKeepAlive, endBackgroundReplyKeepAlive } from '../notificationDevice';
 import { detectNewNativeAssistantReply, type ReplyNotice } from '../replyNotifications';
 import {
   resumeNativePendingOnForeground,
@@ -131,18 +132,55 @@ export function useNativeBackgroundSync(opts: {
 
   useEffect(() => {
     let foregroundTimers: ReturnType<typeof setTimeout>[] = [];
+    let backgroundPauseTimer: ReturnType<typeof setTimeout> | null = null;
     const clearForegroundTimers = () => {
       for (const timer of foregroundTimers) clearTimeout(timer);
       foregroundTimers = [];
+    };
+    const clearBackgroundPauseTimer = () => {
+      if (backgroundPauseTimer) {
+        clearTimeout(backgroundPauseTimer);
+        backgroundPauseTimer = null;
+      }
     };
     const subscription = AppState.addEventListener('change', (state) => {
       const activeNow = state === 'active';
       setAppActive(activeNow);
       setWatchdogForegroundState(activeNow);
-      if (!activeNow) { clearForegroundTimers(); replySpeaker.cancel(); }
-      Object.values(watchesRef.current).forEach(watch => activeNow ? watch.resume() : watch.pause());
+      if (!activeNow) {
+        clearForegroundTimers();
+        clearBackgroundPauseTimer();
+        replySpeaker.cancel();
+        const hasInFlight =
+          Object.keys(watchesRef.current).length > 0 ||
+          Object.keys(musePendingRef.current).length > 0 ||
+          Object.keys(nativePendingRef.current).length > 0 ||
+          threadsRef.current.some(row => row.typing);
+        if (hasInFlight) {
+          // Request iOS background execution time (~28s) and keep active watches alive
+          // during a 24s grace window so replies arriving right after exiting the app
+          // still pop real iOS notifications!
+          void beginBackgroundReplyKeepAlive();
+          backgroundPauseTimer = setTimeout(() => {
+            backgroundPauseTimer = null;
+            if (AppState.currentState && AppState.currentState !== 'active') {
+              Object.values(watchesRef.current).forEach(watch => watch.pause());
+              void endBackgroundReplyKeepAlive();
+            }
+          }, 24_000);
+          if (typeof backgroundPauseTimer === 'object' && backgroundPauseTimer && typeof (backgroundPauseTimer as { unref?: () => void }).unref === 'function') {
+            (backgroundPauseTimer as { unref: () => void }).unref();
+          }
+        } else {
+          Object.values(watchesRef.current).forEach(watch => watch.pause());
+        }
+        return;
+      }
       if (activeNow) {
         clearForegroundTimers();
+        clearBackgroundPauseTimer();
+        void endBackgroundReplyKeepAlive();
+        Object.values(watchesRef.current).forEach(watch => watch.resume());
         if (savedRef.current) void retry();
         resumeNativePendingOnForeground({
           musePending: musePendingRef.current,
@@ -185,6 +223,8 @@ export function useNativeBackgroundSync(opts: {
     });
     return () => {
       clearForegroundTimers();
+      clearBackgroundPauseTimer();
+      void endBackgroundReplyKeepAlive();
       subscription.remove();
     };
   }, [
