@@ -16,6 +16,24 @@ import { CloseIcon } from './Icons';
 
 const DISPLAY_MS = 4800;
 
+const SUPPRESSED_ROUTES = new Set<string>([
+  'Settings',
+  'Appearance',
+  'Connection',
+  'NativeAccounts',
+  'Models',
+  'Voice',
+  'Updates',
+  'Tools',
+  'Automations',
+  'Departments',
+  'ServerStatus',
+  'SessionHistory',
+  'PhonePilot',
+  'Setup',
+  'LinkedAccounts',
+]);
+
 export function ForegroundReplyBanner({
   navigation,
   ready,
@@ -43,6 +61,8 @@ export function ForegroundReplyBanner({
 
   useEffect(() => {
     return subscribeForegroundReplyBanner(next => {
+      const currentRoute = ready && navigation.isReady() ? navigation.getCurrentRoute()?.name : undefined;
+      if (currentRoute && SUPPRESSED_ROUTES.has(currentRoute)) return;
       if (hideTimer.current) clearTimeout(hideTimer.current);
       setNotice(next);
       void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);

@@ -47,6 +47,21 @@ const VOICE_CALL_IOS_CATEGORY: DictationStartOptions['iosCategory'] = {
 const WAVE_HEIGHTS = [10, 18, 25, 30, 25, 18, 10];
 const WAVE_BAND_MAP = [0, 1, 2, 3, 2, 1, 0];
 
+function isTimestampOnlyCaption(raw: string): boolean {
+  const s = (raw || '').trim();
+  if (!s) return true;
+  // Pure time: 12:34, 12:34:56, 12:34:56.78
+  if (/^\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?$/.test(s)) return true;
+  // Label + time: "01:12", "Voice 12:34"
+  if (/^[\w\s()（）·.\-]{1,28}\s+\d{1,2}:\d{2}(?::\d{2})?$/.test(s)) return true;
+  // Date + time: "2026-12-20 01:12", "2026/12/20 01:12:35", "12月20日 01:12", "Dec 20, 2026 1:12 AM", "今天 01:12", "昨天 23:40"
+  if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[T\s,]+(?:\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*[APap][Mm])?)(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(s)) return true;
+  if (/^\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?)?$/.test(s)) return true;
+  if (/^(?:今天|昨天|前天|刚刚|Today|Yesterday)\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?$/i.test(s)) return true;
+  if (/^[A-Za-z]{3,9}\s+\d{1,2}(?:,\s*\d{4})?(?:\s+(?:at\s+)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?)?$/i.test(s)) return true;
+  return false;
+}
+
 function cleanForSpeech(raw: string): string {
   return (raw || '')
     .replace(/```[\s\S]*?```/g, ' ')
@@ -972,10 +987,7 @@ export function VoiceCallModal({
       }
       if ((event.type === 'transcript' || event.type === 'caption') && event.text?.trim()) {
         const cleanTranscript = event.text.trim();
-        if (
-          /^\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?$/.test(cleanTranscript) ||
-          /^[\w\s()（）·.\-]{1,28}\s+\d{1,2}:\d{2}(?::\d{2})?$/.test(cleanTranscript)
-        ) {
+        if (isTimestampOnlyCaption(cleanTranscript)) {
           return;
         }
         lastWebRtcCaptionAtRef.current = Date.now();
@@ -1087,7 +1099,7 @@ export function VoiceCallModal({
       if (newestAssistant.id !== mirrored.assistantId || aText.length > mirrored.assistantLen) {
         mirrored.assistantId = newestAssistant.id;
         mirrored.assistantLen = aText.length;
-        if (!recentWebRtc || !assistantCaptionText) {
+        if ((!recentWebRtc || !assistantCaptionText) && !isTimestampOnlyCaption(aText)) {
           setAssistantCaptionText(aText);
           setCaptionRole('assistant');
           setCaptionText(aText);
@@ -1255,9 +1267,11 @@ export function VoiceCallModal({
           replyFinishedRef.current = false;
         }
         const partialReply = newestAssistant.text.trim();
-        setCaptionRole('assistant');
-        setCaptionText(partialReply);
-        setAssistantCaptionText(partialReply);
+        if (!isTimestampOnlyCaption(partialReply)) {
+          setCaptionRole('assistant');
+          setCaptionText(partialReply);
+          setAssistantCaptionText(partialReply);
+        }
         if (voiceMode === 'local' && speakerRef.current) {
           const { sentences, nextConsumed } = extractSpeakableSentences(
             newestAssistant.text,
@@ -1284,9 +1298,11 @@ export function VoiceCallModal({
       }
       replyFinishedRef.current = true;
       const finalReply = newestAssistant.text.trim();
-      setCaptionRole('assistant');
-      setCaptionText(finalReply);
-      setAssistantCaptionText(finalReply);
+      if (!isTimestampOnlyCaption(finalReply)) {
+        setCaptionRole('assistant');
+        setCaptionText(finalReply);
+        setAssistantCaptionText(finalReply);
+      }
 
       if (!speakerRef.current || (voiceMode === 'official' && !isMuse)) {
         if (voiceMode === 'official' && provider.id === 'cue') {

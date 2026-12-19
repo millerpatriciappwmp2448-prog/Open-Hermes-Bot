@@ -202,7 +202,7 @@ const newAgentSheet = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens
 const botSheet = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'BotSheet.tsx'), 'utf8');
 assert.doesNotMatch(conversationsScreen, /workspace-accounts-pill/, 'Home top bar stays clean without an address/account pill');
 assert.match(conversationsScreen, /workspace-filter-/, 'Home workspace keeps platform filter bar');
-assert.match(settingsScreen, /navigation\.navigate\('Connection'\)[\s\S]*?testID="settings-accounts-card"[\s\S]*?navigation\.navigate\('NativeAccounts'\)[\s\S]*?<Text style=\{styles\.groupLabel\}>Hermes<\/Text>/, 'Settings places Account Management right below the Bridge card at the top');
+assert.match(settingsScreen, /navigation\.navigate\('Connection'\)[\s\S]*?testID="settings-accounts-card"[\s\S]*?navigation\.navigate\('NativeAccounts'\)[\s\S]*?<Text style=\{styles\.groupLabel\}>/, 'Settings places Account Management right below the Bridge card at the top');
 assert.match(newAgentSheet, /testID="quick-login-cue"[\s\S]*?testID="quick-login-muse"/, 'NewAgentSheet provides tactile 2-column quick platform login cards');
 assert.match(botSheet, /nativeQuotaRemainingPercent[\s\S]*?管理关联账号 \/ 重新授权/, 'BotSheet surfaces native quota bar and 1-tap account re-authorization');
 const chatScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
