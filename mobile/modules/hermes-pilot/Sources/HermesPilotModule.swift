@@ -1,9 +1,50 @@
 import ExpoModulesCore
 import Foundation
+import HermesCore
 
 public final class HermesPilotModule: Module {
+  private func captureRawFrame(rawConfig: [String: Any]) -> [String: Any] {
+    let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let maxLongEdge = (rawConfig["maxLongEdge"] as? NSNumber)?.intValue ?? 960
+    let quality = (rawConfig["jpegQuality"] as? NSNumber)?.doubleValue ?? 0.72
+    let config = VncServerConfig(from: rawConfig)
+
+    if mode == "native" {
+      do {
+        return try NativeTouchCaptureEngine.shared.captureFrame(maxLongEdge: maxLongEdge, quality: quality)
+      } catch {
+        return ["ok": false, "engine": "native", "error": error.localizedDescription]
+      }
+    }
+
+    if mode == "trollvnc" {
+      do {
+        return try TrollVncClient.shared.captureFrame(config: config, maxLongEdge: maxLongEdge, quality: quality)
+      } catch {
+        return ["ok": false, "engine": "trollvnc", "error": error.localizedDescription]
+      }
+    }
+
+    // Auto mode: prefer battle-tested TrollVNC first, fall back to built-in native engine.
+    do {
+      return try TrollVncClient.shared.captureFrame(config: config, maxLongEdge: maxLongEdge, quality: quality)
+    } catch let vncError {
+      do {
+        return try NativeTouchCaptureEngine.shared.captureFrame(maxLongEdge: maxLongEdge, quality: quality)
+      } catch let nativeError {
+        return [
+          "ok": false,
+          "engine": "auto",
+          "error": "TrollVNC: \(vncError.localizedDescription) | Native: \(nativeError.localizedDescription)",
+        ]
+      }
+    }
+  }
+
   public func definition() -> ModuleDefinition {
     Name("HermesPilot")
+
+    Events("onPilotPiPStopRequested")
 
     AsyncFunction("probeEngines") { (rawConfig: [String: Any]) -> [String: Any] in
       let config = VncServerConfig(from: rawConfig)
@@ -20,41 +61,20 @@ public final class HermesPilotModule: Module {
     }
 
     AsyncFunction("captureScreen") { (rawConfig: [String: Any]) -> [String: Any] in
-      let mode = (rawConfig["engineMode"] as? String ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let maxLongEdge = (rawConfig["maxLongEdge"] as? NSNumber)?.intValue ?? 960
-      let quality = (rawConfig["jpegQuality"] as? NSNumber)?.doubleValue ?? 0.72
-      let config = VncServerConfig(from: rawConfig)
+      let includeOcr = (rawConfig["enableOcr"] as? Bool) ?? true
+      let raw = self.captureRawFrame(rawConfig: rawConfig)
+      return PhonePilotVisionAnalyzer.shared.enrichCaptureResult(raw, includeOcr: includeOcr)
+    }
 
-      if mode == "native" {
-        do {
-          return try NativeTouchCaptureEngine.shared.captureFrame(maxLongEdge: maxLongEdge, quality: quality)
-        } catch {
-          return ["ok": false, "engine": "native", "error": error.localizedDescription]
-        }
-      }
-
-      if mode == "trollvnc" {
-        do {
-          return try TrollVncClient.shared.captureFrame(config: config, maxLongEdge: maxLongEdge, quality: quality)
-        } catch {
-          return ["ok": false, "engine": "trollvnc", "error": error.localizedDescription]
-        }
-      }
-
-      // Auto mode: prefer battle-tested TrollVNC first, fall back to built-in native engine.
-      do {
-        return try TrollVncClient.shared.captureFrame(config: config, maxLongEdge: maxLongEdge, quality: quality)
-      } catch let vncError {
-        do {
-          return try NativeTouchCaptureEngine.shared.captureFrame(maxLongEdge: maxLongEdge, quality: quality)
-        } catch let nativeError {
-          return [
-            "ok": false,
-            "engine": "auto",
-            "error": "TrollVNC: \(vncError.localizedDescription) | Native: \(nativeError.localizedDescription)",
-          ]
-        }
-      }
+    AsyncFunction("waitForScreenSettle") { (rawConfig: [String: Any], baselineGrid: String, timeoutMs: Int, quietMs: Int) -> [String: Any] in
+      let includeOcr = (rawConfig["enableOcr"] as? Bool) ?? true
+      return PhonePilotVisionAnalyzer.shared.waitForSettle(
+        captureRawFrame: { self.captureRawFrame(rawConfig: rawConfig) },
+        baselineGridBase64: baselineGrid,
+        timeoutMs: timeoutMs,
+        quietMs: quietMs,
+        includeOcr: includeOcr
+      )
     }
 
     AsyncFunction("executeAction") { (rawConfig: [String: Any], action: [String: Any]) -> [String: Any] in
@@ -179,6 +199,81 @@ public final class HermesPilotModule: Module {
         PhonePilotBackgroundKeeper.shared.notifyEvent(title: title, body: body, requiresUserAction: requiresUserAction)
       }
       return true
+    }
+
+    AsyncFunction("startFloatingBubble") { (title: String, detail: String, state: String) async -> Bool in
+      await MainActor.run {
+        PhonePilotPiPBubble.shared.onStopRequested = { [weak self] in
+          self?.sendEvent("onPilotPiPStopRequested", ["reason": "pip_pause"])
+        }
+        return PhonePilotPiPBubble.shared.start(title: title, detail: detail, state: state)
+      }
+    }
+
+    AsyncFunction("updateFloatingBubble") { (title: String, detail: String, state: String) async -> Bool in
+      await MainActor.run {
+        return PhonePilotPiPBubble.shared.update(title: title, detail: detail, state: state)
+      }
+    }
+
+    AsyncFunction("stopFloatingBubble") { () async -> Bool in
+      await MainActor.run {
+        PhonePilotPiPBubble.shared.onStopRequested = nil
+        PhonePilotPiPBubble.shared.stop()
+      }
+      return true
+    }
+
+    AsyncFunction("evaluateVoiceVad") { (level: Double, timestampMs: Double, isBotSpeaking: Bool) -> [String: Any] in
+      return HermesAdaptiveVad.shared.evaluateLevel(level, timestampMs: timestampMs, isBotSpeaking: isBotSpeaking)
+    }
+
+    AsyncFunction("resetVoiceVad") { () -> Bool in
+      HermesAdaptiveVad.shared.reset()
+      return true
+    }
+
+    AsyncFunction("indexSearchMessages") { (threadId: String, botName: String, threadTitle: String, items: [[String: Any]]) -> Int in
+      return HermesSearchIndex.shared.indexMessages(
+        threadId: threadId,
+        botName: botName,
+        threadTitle: threadTitle,
+        items: items
+      )
+    }
+
+    AsyncFunction("searchIndexedMessages") { (query: String, limit: Int) -> [[String: Any]] in
+      return HermesSearchIndex.shared.search(query: query, limit: limit)
+    }
+
+    AsyncFunction("removeSearchThread") { (threadId: String) -> Bool in
+      return HermesSearchIndex.shared.removeThread(threadId)
+    }
+
+    AsyncFunction("getSearchIndexStats") { () -> [String: Any] in
+      return HermesSearchIndex.shared.stats()
+    }
+
+    View(HermesNebulaOrbExpoView.self) {
+      ViewName("HermesNebulaOrbView")
+      Prop("active") { (view: HermesNebulaOrbExpoView, active: Bool) in
+        view.setActive(active)
+      }
+      Prop("audioLevel") { (view: HermesNebulaOrbExpoView, level: Double) in
+        view.setAudioLevel(level)
+      }
+      Prop("phase") { (view: HermesNebulaOrbExpoView, phase: String) in
+        view.setPhase(phase)
+      }
+      Prop("accentHex") { (view: HermesNebulaOrbExpoView, hex: String) in
+        view.setAccentHex(hex)
+      }
+      Prop("visualStyle") { (view: HermesNebulaOrbExpoView, style: String) in
+        view.setVisualStyle(style)
+      }
+      Prop("burstNonce") { (view: HermesNebulaOrbExpoView, nonce: Int) in
+        view.setBurstNonce(nonce)
+      }
     }
   }
 }

@@ -1228,6 +1228,33 @@ actor MusePersistentGateway {
     sendReset(streamId: streamId)
   }
 
+  private static func isCryptoKitError(_ error: Error) -> Bool {
+    let nsError = error as NSError
+    if nsError.domain.localizedCaseInsensitiveContains("CryptoKit") { return true }
+    let reflected = String(reflecting: type(of: error))
+    return reflected.localizedCaseInsensitiveContains("CryptoKit")
+  }
+
+  private static func isRecoverableCipherOrTransportError(_ error: Error) -> Bool {
+    if Task.isCancelled { return false }
+    if isCryptoKitError(error) { return true }
+    if error is URLError { return true }
+    if let museErr = error as? MuseError {
+      let msg = museErr.message.lowercased()
+      if msg.contains("cipher") || msg.contains("not connected") || msg.contains("ended without response headers") || msg.contains("reset the request stream") {
+        return true
+      }
+    }
+    return false
+  }
+
+  private static func friendlyTransportError(_ error: Error) -> Error {
+    if isCryptoKitError(error) {
+      return MuseError(message: "Muse 加密通道同步异常，已自动尝试重连但仍失败，请稍后重试。")
+    }
+    return error
+  }
+
   func unaryRequestRaw(
     socketUrl: URL,
     userAgent: String,
@@ -1242,19 +1269,42 @@ actor MusePersistentGateway {
     fetchTicket: @escaping @Sendable (Bool) async throws -> MuseGatewayTicket
   ) async throws -> (status: Int, data: Data) {
     try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
-    return try await executeStreamOnActiveSocket(
-      path: path,
-      method: method,
-      body: body,
-      timeoutSeconds: timeoutSeconds,
-      serviceType: serviceType,
-      maxBodyBytes: maxBodyBytes,
-      isSubscription: false,
-      resolveOnFirstAck: false,
-      subscriptionId: nil,
-      onAck: nil,
-      onLine: nil
-    )
+    do {
+      return try await executeStreamOnActiveSocket(
+        path: path,
+        method: method,
+        body: body,
+        timeoutSeconds: timeoutSeconds,
+        serviceType: serviceType,
+        maxBodyBytes: maxBodyBytes,
+        isSubscription: false,
+        resolveOnFirstAck: false,
+        subscriptionId: nil,
+        onAck: nil,
+        onLine: nil
+      )
+    } catch {
+      guard Self.isRecoverableCipherOrTransportError(error) else { throw Self.friendlyTransportError(error) }
+      failConnection(generation: generation, error: error)
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: true, fetchTicket: fetchTicket)
+      do {
+        return try await executeStreamOnActiveSocket(
+          path: path,
+          method: method,
+          body: body,
+          timeoutSeconds: timeoutSeconds,
+          serviceType: serviceType,
+          maxBodyBytes: maxBodyBytes,
+          isSubscription: false,
+          resolveOnFirstAck: false,
+          subscriptionId: nil,
+          onAck: nil,
+          onLine: nil
+        )
+      } catch {
+        throw Self.friendlyTransportError(error)
+      }
+    }
   }
 
   func unaryRequest(
@@ -1271,19 +1321,42 @@ actor MusePersistentGateway {
     onLine: (@Sendable (String) -> Void)?
   ) async throws -> (status: Int, body: String) {
     try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: forceRefresh, fetchTicket: fetchTicket)
-    let result = try await executeStreamOnActiveSocket(
-      path: path,
-      method: method,
-      body: body,
-      timeoutSeconds: timeoutSeconds,
-      serviceType: serviceType,
-      isSubscription: false,
-      resolveOnFirstAck: false,
-      subscriptionId: nil,
-      onAck: nil,
-      onLine: onLine
-    )
-    return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
+    do {
+      let result = try await executeStreamOnActiveSocket(
+        path: path,
+        method: method,
+        body: body,
+        timeoutSeconds: timeoutSeconds,
+        serviceType: serviceType,
+        isSubscription: false,
+        resolveOnFirstAck: false,
+        subscriptionId: nil,
+        onAck: nil,
+        onLine: onLine
+      )
+      return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
+    } catch {
+      guard Self.isRecoverableCipherOrTransportError(error) else { throw Self.friendlyTransportError(error) }
+      failConnection(generation: generation, error: error)
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: true, fetchTicket: fetchTicket)
+      do {
+        let result = try await executeStreamOnActiveSocket(
+          path: path,
+          method: method,
+          body: body,
+          timeoutSeconds: timeoutSeconds,
+          serviceType: serviceType,
+          isSubscription: false,
+          resolveOnFirstAck: false,
+          subscriptionId: nil,
+          onAck: nil,
+          onLine: onLine
+        )
+        return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
+      } catch {
+        throw Self.friendlyTransportError(error)
+      }
+    }
   }
 
   private func connectWithAutoRefresh(
@@ -1325,18 +1398,42 @@ actor MusePersistentGateway {
     onLine: @escaping @Sendable (String) -> Void
   ) async throws -> (status: Int, body: String) {
     try await connectWithAutoRefresh(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, fetchTicket: fetchTicket, onWake: onWake)
-    let result = try await executeStreamOnActiveSocket(
-      path: path,
-      method: method,
-      body: body,
-      timeoutSeconds: ackTimeoutSeconds,
-      isSubscription: false,
-      resolveOnFirstAck: true,
-      subscriptionId: nil,
-      onAck: nil,
-      onLine: onLine
-    )
-    return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
+    do {
+      let result = try await executeStreamOnActiveSocket(
+        path: path,
+        method: method,
+        body: body,
+        timeoutSeconds: ackTimeoutSeconds,
+        isSubscription: false,
+        resolveOnFirstAck: true,
+        subscriptionId: nil,
+        onAck: nil,
+        onLine: onLine
+      )
+      return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
+    } catch {
+      guard Self.isRecoverableCipherOrTransportError(error) else { throw Self.friendlyTransportError(error) }
+      // Cipher state desynced (e.g. CryptoKitError.authenticationFailure code 3) before ack:
+      // force a clean Noise XX re-handshake and retry the stream once automatically.
+      failConnection(generation: generation, error: error)
+      try await ensureConnected(socketUrl: socketUrl, userAgent: userAgent, acceptLanguage: acceptLanguage, forceRefresh: true, fetchTicket: fetchTicket)
+      do {
+        let result = try await executeStreamOnActiveSocket(
+          path: path,
+          method: method,
+          body: body,
+          timeoutSeconds: ackTimeoutSeconds,
+          isSubscription: false,
+          resolveOnFirstAck: true,
+          subscriptionId: nil,
+          onAck: nil,
+          onLine: onLine
+        )
+        return (result.status, String(data: result.data, encoding: .utf8) ?? "{}")
+      } catch {
+        throw Self.friendlyTransportError(error)
+      }
+    }
   }
 
   func subscribe(

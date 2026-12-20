@@ -549,11 +549,14 @@ export function PhonePilotScreen() {
                   <View style={styles.selfTestResultBox}>
                     <Text style={styles.selfTestResultText}>
                       {pilot.selfTestCapture.ok
-                        ? t('截屏成功（{0} · {1}x{2} · {3}ms）', {
+                        ? t('截屏成功（{0} · {1}x{2} · {3}ms{4}）', {
                             '0': pilot.selfTestCapture.engine,
                             '1': String(pilot.selfTestCapture.width || 0),
                             '2': String(pilot.selfTestCapture.height || 0),
                             '3': String(pilot.selfTestCapture.latencyMs || 0),
+                            '4': Array.isArray(pilot.selfTestCapture.ocrElements)
+                              ? t(' · OCR {0} 处文字', { '0': String(pilot.selfTestCapture.ocrElements.length) })
+                              : '',
                           })
                         : t('截屏失败：{0}', { '0': pilot.selfTestCapture.error || 'unknown' })}
                     </Text>
@@ -652,6 +655,42 @@ export function PhonePilotScreen() {
                     on={pilot.config.isolateSession}
                     onChange={() => void updatePhonePilotConfig({ isolateSession: !pilot.config.isolateSession })}
                     label={t('使用独立操控会话')}
+                  />
+                </View>
+
+                <View style={styles.switchRow}>
+                  <View style={styles.switchCopy}>
+                    <Text style={styles.switchTitle}>{t('本地 Vision OCR 文字精准点击')}</Text>
+                    <Text style={styles.switchSub}>{t('截屏后离线识别屏幕文字坐标，支持按文字精准点击并自动下翻查找')}</Text>
+                  </View>
+                  <Toggle
+                    on={pilot.config.enableOcr}
+                    onChange={() => void updatePhonePilotConfig({ enableOcr: !pilot.config.enableOcr })}
+                    label={t('本地 Vision OCR 文字精准点击')}
+                  />
+                </View>
+
+                <View style={styles.switchRow}>
+                  <View style={styles.switchCopy}>
+                    <Text style={styles.switchTitle}>{t('智能画面停稳检测')}</Text>
+                    <Text style={styles.switchSub}>{t('动作后自动检测页面变化与动画停稳，提速且避免动画未结束时误点')}</Text>
+                  </View>
+                  <Toggle
+                    on={pilot.config.smartSettle}
+                    onChange={() => void updatePhonePilotConfig({ smartSettle: !pilot.config.smartSettle })}
+                    label={t('智能画面停稳检测')}
+                  />
+                </View>
+
+                <View style={styles.switchRow}>
+                  <View style={styles.switchCopy}>
+                    <Text style={styles.switchTitle}>{t('画中画悬浮状态窗')}</Text>
+                    <Text style={styles.switchSub}>{t('切到其他 App 接管时在桌面浮窗显示实时进度，点暂停可随时急停')}</Text>
+                  </View>
+                  <Toggle
+                    on={pilot.config.floatingPiPBubble}
+                    onChange={() => void updatePhonePilotConfig({ floatingPiPBubble: !pilot.config.floatingPiPBubble })}
+                    label={t('画中画悬浮状态窗')}
                   />
                 </View>
               </View>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
+  Keyboard,
   Modal,
   PanResponder,
   Platform,
@@ -15,7 +15,7 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import {
@@ -33,6 +33,7 @@ import {
 import type { Bot } from '../../data';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
+import { ThemeBackdrop } from '../ThemeBackdrop';
 import {
   ArrowUpIcon,
   AttachIcon,
@@ -161,7 +162,10 @@ export function HiveRoomsModal({
   bots: Bot[];
 }) {
   const { styles, C, INK, scheme } = useStyles();
+  const insets = useSafeAreaInsets();
   const statusPalette = useMemo(() => hiveStatusColors(scheme), [scheme]);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [composerFocused, setComposerFocused] = useState(false);
   const [view, setView] = useState<'list' | 'create' | 'room'>('list');
   const [activeRoom, setActiveRoom] = useState<DesktopHiveRoom | null>(null);
   const [boardExpanded, setBoardExpanded] = useState(false);
@@ -197,6 +201,36 @@ export function HiveRoomsModal({
   const roomNearBottomRef = useRef(true);
   const roomScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevRoomMsgCountRef = useRef(0);
+
+  useEffect(() => {
+    if (!visible || !Keyboard?.addListener) {
+      setKeyboardHeight(0);
+      setComposerFocused(false);
+      return;
+    }
+    const onShow = (e: { endCoordinates?: { height?: number } }) => {
+      const h = Number(e?.endCoordinates?.height || 0);
+      if (Number.isFinite(h) && h > 0) {
+        setKeyboardHeight(h);
+        if (roomNearBottomRef.current) {
+          setTimeout(() => {
+            scrollRef.current?.scrollToEnd?.({ animated: true });
+          }, 80);
+        }
+      }
+    };
+    const onHide = () => setKeyboardHeight(0);
+    const subWillShow = Platform.OS === 'ios' ? Keyboard.addListener('keyboardWillShow', onShow) : null;
+    const subDidShow = Keyboard.addListener('keyboardDidShow', onShow);
+    const subWillHide = Platform.OS === 'ios' ? Keyboard.addListener('keyboardWillHide', onHide) : null;
+    const subDidHide = Keyboard.addListener('keyboardDidHide', onHide);
+    return () => {
+      subWillShow?.remove?.();
+      subDidShow?.remove?.();
+      subWillHide?.remove?.();
+      subDidHide?.remove?.();
+    };
+  }, [visible]);
   const interactiveAgents = useMemo(
     () => agents.filter(a => a.online && !a.readOnly),
     [agents],
@@ -612,15 +646,17 @@ export function HiveRoomsModal({
   const doneTasksCount = (activeRoom?.tasks || []).filter(tk => tk.status === 'done').length;
   const totalTasksCount = (activeRoom?.tasks || []).length;
 
+  const modalBottomPadding = keyboardHeight > 0 ? keyboardHeight : Math.max(insets.bottom, 6);
+
   return (
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      presentationStyle="fullScreen"
       onRequestClose={onClose}
     >
-      <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
-        <View style={styles.sheetHandle} />
+      <View style={[styles.root, { paddingTop: insets.top, paddingBottom: modalBottomPadding }]}>
+        <ThemeBackdrop />
 
         {/* Header */}
         <View style={styles.header}>
@@ -725,10 +761,7 @@ export function HiveRoomsModal({
           </View>
         </View>
 
-        <KeyboardAvoidingView
-          style={styles.flex}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
+        <View style={styles.flex}>
           {/* VIEW 1: ROOMS LIST */}
           {view === 'list' ? (
             <ScrollView contentContainerStyle={styles.body}>
@@ -1300,7 +1333,8 @@ export function HiveRoomsModal({
                 </View>
               ) : null}
 
-              {/* Compact Live Member Status Strip (tap to @mention, shows green/blue/amber dots) */}
+              {/* Compact Live Member Status Strip (hidden while keyboard is open so messages & composer stay clear) */}
+              {keyboardHeight === 0 ? (
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -1346,6 +1380,7 @@ export function HiveRoomsModal({
                   );
                 })}
               </ScrollView>
+              ) : null}
 
               {/* Shared Room Messages (with Agent Brand Accent Cards + Peer Badges + Auto-Scroll) */}
               <View style={styles.flex}>
@@ -1363,9 +1398,36 @@ export function HiveRoomsModal({
                 >
                 {activeRoom.messages.map(msg => {
                   if (msg.senderType === 'system') {
+                    const isErrNotice =
+                      msg.id.startsWith('err-') ||
+                      /执行遇到问题|timed out|超时|只读浏览模式/i.test(msg.text || '');
+                    if (isErrNotice) {
+                      const errDetail = String(msg.text || '')
+                        .replace(/^.+?\s*执行遇到问题[:：]\s*/, '')
+                        .trim();
+                      return (
+                        <View key={msg.id} style={styles.sysErrCard}>
+                          <View style={styles.sysErrHead}>
+                            {msg.agentId ? <AgentBrandBadge agentId={msg.agentId} size={18} /> : null}
+                            <Text style={styles.sysErrTitle} numberOfLines={1}>
+                              {msg.senderName || t('蜂巢')}
+                            </Text>
+                            <View style={styles.sysErrBadge}>
+                              <Text style={styles.sysErrBadgeText}>{t('执行异常')}</Text>
+                            </View>
+                            {msg.createdAt ? (
+                              <Text style={styles.agentMsgTime}>{formatRoomTime(msg.createdAt)}</Text>
+                            ) : null}
+                          </View>
+                          <Text selectable style={styles.sysErrBody}>{errDetail || msg.text}</Text>
+                        </View>
+                      );
+                    }
                     return (
                       <View key={msg.id} style={styles.sysRow}>
+                        <View style={styles.sysDivider} />
                         <Text style={styles.sysText}>{msg.text}</Text>
+                        <View style={styles.sysDivider} />
                       </View>
                     );
                   }
@@ -1377,14 +1439,20 @@ export function HiveRoomsModal({
                       <View key={msg.id} style={styles.userMsgRow}>
                         <View style={styles.userMsgBubble}>
                           {targetNames.length ? (
-                            <Text style={styles.mentionTag}>@{targetNames.join('  @')}</Text>
+                            <View style={styles.mentionChipRow}>
+                              {targetNames.map((name, mIdx) => (
+                                <View key={`${name}-${mIdx}`} style={styles.mentionChip}>
+                                  <Text style={styles.mentionChipText} numberOfLines={1}>@{name}</Text>
+                                </View>
+                              ))}
+                            </View>
                           ) : null}
                           <Text selectable style={styles.userMsgText}>{msg.text}</Text>
                           {Array.isArray(msg.attachments) && msg.attachments.length ? (
                             <View style={styles.attachRow}>
                               {msg.attachments.map((att, aIdx) => (
                                 <View key={`${att.name}-${aIdx}`} style={styles.attachPill}>
-                                  <AttachIcon size={11} color={C.text2} />
+                                  <AttachIcon size={11} color={INK.onPaper} />
                                   <Text style={styles.attachPillText} numberOfLines={1}>{att.name}</Text>
                                 </View>
                               ))}
@@ -1401,54 +1469,82 @@ export function HiveRoomsModal({
                     ? `${cleanText.slice(0, LONG_MSG_THRESHOLD).trim()}…`
                     : cleanText;
                   const palette = agentBrandPalette(msg.agentId || 'codex');
+                  const isSynthesisCard = /合成结论|复核总结|独立结论/.test(msg.senderName || '');
+                  const rawTitleParts = String(msg.senderName || '').split(' · ');
+                  const displaySender = rawTitleParts[0] || msg.senderName;
+                  const senderTag = rawTitleParts.length > 1 ? rawTitleParts.slice(1).join(' · ') : '';
                   return (
                     <View
                       key={msg.id}
                       style={[
                         styles.agentMsgCard,
-                        { borderLeftColor: palette.bg },
+                        isSynthesisCard && styles.agentMsgCardSynthesis,
                       ]}
                     >
                       <View style={styles.agentMsgHeader}>
-                        {msg.agentId ? <AgentBrandBadge agentId={msg.agentId} size={20} /> : null}
-                        <View style={[styles.agentBadge, { backgroundColor: `${palette.bg}1a` }]}>
-                          <Text style={[styles.agentBadgeText, { color: palette.bg }]}>{msg.senderName}</Text>
+                        <View style={styles.agentHeaderIdentity}>
+                          {msg.agentId ? <AgentBrandBadge agentId={msg.agentId} size={22} /> : null}
+                          <Text style={styles.agentSenderName} numberOfLines={1}>
+                            {displaySender}
+                          </Text>
+                          {senderTag ? (
+                            <View
+                              style={[
+                                styles.agentRoleTag,
+                                isSynthesisCard
+                                  ? styles.agentRoleTagSynth
+                                  : { backgroundColor: `${palette.bg}14` },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.agentRoleTagText,
+                                  { color: isSynthesisCard ? C.green : palette.bg },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {senderTag}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {msg.replyToName ? (
+                            <View style={styles.peerArrowChip}>
+                              <Text style={styles.peerArrowText} numberOfLines={1}>
+                                → {msg.replyToName}
+                              </Text>
+                            </View>
+                          ) : null}
                         </View>
-                        {msg.replyToName ? (
-                          <View style={styles.peerArrowChip}>
-                            <Text style={styles.peerArrowText}>
-                              → {msg.replyToName}
-                            </Text>
-                          </View>
-                        ) : null}
-                        <View style={styles.agentMsgSpacer} />
-                        {msg.createdAt ? (
-                          <Text style={styles.agentMsgTime}>{formatRoomTime(msg.createdAt)}</Text>
-                        ) : null}
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('复制')}
-                          onPress={() => void copyRoomMessage(msg.id, cleanText)}
-                          hitSlop={6}
-                          style={({ pressed }) => [styles.roomCopyBtn, pressed && styles.pressed]}
-                        >
-                          {copiedMsgId === msg.id ? (
-                            <CheckIcon size={13} color={statusPalette.online} />
-                          ) : (
-                            <CopyIcon size={13} color={C.text2} />
-                          )}
-                        </Pressable>
+                        <View style={styles.agentHeaderRight}>
+                          {msg.createdAt ? (
+                            <Text style={styles.agentMsgTime}>{formatRoomTime(msg.createdAt)}</Text>
+                          ) : null}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('复制')}
+                            onPress={() => void copyRoomMessage(msg.id, cleanText)}
+                            hitSlop={6}
+                            style={({ pressed }) => [styles.roomCopyBtn, pressed && styles.pressed]}
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <CheckIcon size={13} color={statusPalette.online} />
+                            ) : (
+                              <CopyIcon size={13} color={C.text2} />
+                            )}
+                          </Pressable>
+                        </View>
                       </View>
+                      <View style={styles.agentCardDivider} />
                       <MarkdownMessage text={shownText} users={bots} baseStyle={styles.agentMdText} />
                       {isLong ? (
                         <Pressable
                           onPress={() => setExpandedMsgIds(prev => ({ ...prev, [msg.id]: !prev[msg.id] }))}
-                          style={styles.wholeToggle}
+                          style={({ pressed }) => [styles.wholeToggle, pressed && styles.pressed]}
                         >
                           <Text style={styles.wholeToggleText}>
                             {isExpanded
                               ? t('收起')
-                              : t('看原文 · {0} 字', { '0': String(cleanText.length) })}
+                              : t('展开全文 · {0} 字', { '0': String(cleanText.length) })}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -1562,6 +1658,7 @@ export function HiveRoomsModal({
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
                   contentContainerStyle={styles.recipientRow}
                 >
                   <Pressable
@@ -1612,10 +1709,16 @@ export function HiveRoomsModal({
                   ) : null}
                 </ScrollView>
 
-                <View style={styles.composerPill}>
+                <View style={[styles.composerPill, composerFocused && styles.composerPillFocused]}>
                   <TextInput
+                    testID="hive-room-composer-input"
                     value={draftMsg}
                     onChangeText={setDraftMsg}
+                    onFocus={() => {
+                      setComposerFocused(true);
+                      setBoardExpanded(false);
+                    }}
+                    onBlur={() => setComposerFocused(false)}
                     placeholder={
                       targetSeatIds.length
                         ? t('对{0}说…', { '0': targetSeatIds.map(id => activeRoom.members.find(m => m.seatId === id)?.label || '').join('、') })
@@ -1641,7 +1744,7 @@ export function HiveRoomsModal({
               </View>
             </View>
           ) : null}
-        </KeyboardAvoidingView>
+        </View>
 
         {/* Nested Workspace Picker for "在哪个文件夹" */}
         <WorkspacePickerModal
@@ -1699,7 +1802,7 @@ export function HiveRoomsModal({
           onDeleteRoom={handleDeleteActiveRoom}
           onOpenDiff={onOpenDiff}
         />
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
@@ -2190,19 +2293,92 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     alignItems: 'center', justifyContent: 'center',
   },
   assignBtnText: { color: INK.onPaper, fontSize: 12, fontWeight: '600' },
-  roomMessages: { padding: 14, gap: 14, paddingBottom: 22 },
-  sysRow: { alignItems: 'center', paddingVertical: 3 },
+  roomMessages: { paddingHorizontal: 14, paddingTop: 12, gap: 12, paddingBottom: 24 },
+  sysRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  sysDivider: {
+    flex: 1,
+    height: 1,
+    backgroundColor: C.hairline,
+  },
   sysText: {
-    color: C.text2, fontSize: 11.5, textAlign: 'center',
-    backgroundColor: C.field, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12,
+    color: C.text3,
+    fontSize: 11.5,
+    lineHeight: 16,
+    textAlign: 'center',
+    maxWidth: '78%',
+  },
+  sysErrCard: {
+    borderRadius: 15,
+    backgroundColor: '#ef44440d',
+    borderWidth: 1,
+    borderColor: '#ef44442b',
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    gap: 6,
+  },
+  sysErrHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  sysErrTitle: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  sysErrBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 99,
+    backgroundColor: '#ef44441a',
+  },
+  sysErrBadgeText: {
+    color: C.red,
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  sysErrBody: {
+    color: C.text2,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   userMsgRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   userMsgBubble: {
-    maxWidth: '85%', paddingHorizontal: 14, paddingVertical: 10,
-    borderRadius: 18, borderBottomRightRadius: 6, backgroundColor: C.bubble, gap: 4,
+    maxWidth: '84%',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 20,
+    borderBottomRightRadius: 6,
+    backgroundColor: C.paper,
+    gap: 6,
+  },
+  mentionChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+  },
+  mentionChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 99,
+    backgroundColor: 'rgba(128,128,128,0.20)',
+    maxWidth: 180,
+  },
+  mentionChipText: {
+    color: INK.onPaper,
+    fontSize: 11,
+    fontWeight: '600',
+    opacity: 0.9,
   },
   mentionTag: { color: C.blue, fontSize: 11.5, fontWeight: '600' },
-  userMsgText: { color: C.text, fontSize: 14, lineHeight: 20 },
+  userMsgText: { color: INK.onPaper, fontSize: 14.5, lineHeight: 21 },
   attachRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 4 },
   attachPill: {
     flexDirection: 'row',
@@ -2211,28 +2387,77 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 8,
-    backgroundColor: C.field,
+    backgroundColor: 'rgba(128,128,128,0.18)',
   },
-  attachPillText: { color: C.text2, fontSize: 11.5, maxWidth: 180 },
+  attachPillText: { color: INK.onPaper, fontSize: 11.5, maxWidth: 180 },
   agentMsgBlock: { gap: 6 },
   agentMsgCard: {
-    borderRadius: 16,
-    borderLeftWidth: 3.5,
+    borderRadius: 18,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
-    gap: 8,
+    paddingHorizontal: 15,
+    paddingVertical: 13,
+    gap: 10,
     ...T.shadow.card,
   },
-  agentMsgHeader: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 },
+  agentMsgCardSynthesis: {
+    borderColor: C.selectedBorder,
+  },
+  agentMsgHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  agentHeaderIdentity: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    minWidth: 0,
+  },
+  agentHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  agentSenderName: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  agentRoleTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 99,
+    maxWidth: 110,
+  },
+  agentRoleTagSynth: {
+    backgroundColor: C.selected,
+  },
+  agentRoleTagText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  agentCardDivider: {
+    height: 1,
+    backgroundColor: C.hairline,
+    marginVertical: -2,
+  },
   agentMsgSpacer: { flex: 1 },
-  agentMsgTime: { color: C.text3, fontSize: 10.5 },
+  agentMsgTime: {
+    color: C.text3,
+    fontSize: 10.5,
+    fontVariant: ['tabular-nums'],
+  },
   roomCopyBtn: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: C.field,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2258,19 +2483,34 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingHorizontal: 7,
     paddingVertical: 2.5,
     borderRadius: 99,
-    backgroundColor: C.field,
+    backgroundColor: '#2563eb16',
+    maxWidth: 110,
   },
   peerArrowText: {
-    color: C.text2,
-    fontSize: 11,
+    color: C.blue,
+    fontSize: 10.5,
     fontWeight: '600',
   },
-  agentMdText: { color: C.text, fontSize: 14.5, lineHeight: 22 },
-  wholeToggle: { alignSelf: 'flex-start', paddingVertical: 3, paddingHorizontal: 8, borderRadius: 8, backgroundColor: C.field },
+  agentMdText: { color: C.text, fontSize: 14.5, lineHeight: 22.5 },
+  wholeToggle: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
   wholeToggleText: { color: C.blue, fontSize: 12, fontWeight: '600' },
   composerWrap: {
-    paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10, gap: 7,
-    borderTopWidth: 1, borderTopColor: C.hairline, backgroundColor: C.bg,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 10,
+    gap: 8,
+    borderTopWidth: 1,
+    borderTopColor: C.hairline,
+    backgroundColor: C.bg,
   },
   recipientRow: { gap: 6, paddingHorizontal: 2, alignItems: 'center' },
   seatPill: {
@@ -2290,11 +2530,36 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   synthPillText: { color: C.green, fontSize: 12, fontWeight: '600' },
   composerPill: {
-    flexDirection: 'row', alignItems: 'flex-end', gap: 8,
-    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 24,
-    backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.border,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    minHeight: 48,
+    paddingLeft: 14,
+    paddingRight: 7,
+    paddingVertical: 6,
+    borderRadius: 24,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1.25,
+    borderColor: C.line,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
-  composerInput: { flex: 1, color: C.text, fontSize: 14, maxHeight: 96, paddingVertical: 6 },
+  composerPillFocused: {
+    borderColor: C.paper,
+  },
+  composerInput: {
+    flex: 1,
+    color: C.text,
+    fontSize: 15,
+    lineHeight: 20,
+    minHeight: 34,
+    maxHeight: 112,
+    paddingTop: 7,
+    paddingBottom: 7,
+    textAlignVertical: 'center',
+  },
   sendBtn: {
     width: 34, height: 34, borderRadius: 17, backgroundColor: C.paper,
     alignItems: 'center', justifyContent: 'center',

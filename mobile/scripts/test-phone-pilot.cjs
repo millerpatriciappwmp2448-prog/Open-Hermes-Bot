@@ -12,6 +12,7 @@ const {
   isPhonePilotInternalPromptText,
   isPhonePilotInternalReplyText,
   isPhonePilotSessionId,
+  matchOcrElement,
   parseMusePilotAction,
   resolveAppTarget,
   sanitizePhonePilotConfig,
@@ -424,4 +425,154 @@ test('resolveAppTarget supports Traditional Chinese app names and store.tsx guar
   assert.match(runnerSrc, /2400/);
   const pilotSrc = fs.readFileSync(path.join(ROOT, 'src/phonePilot.ts'), 'utf8');
   assert.match(pilotSrc, /do NOT repeat open_app again/);
+});
+
+test('PhonePilot v2 native Swift Vision OCR, ActionSettle, and PiP bubble follow safe contracts', () => {
+  const podspec = fs.readFileSync(path.join(ROOT, 'modules/hermes-pilot/HermesPilot.podspec'), 'utf8');
+  const modSwift = fs.readFileSync(path.join(ROOT, 'modules/hermes-pilot/Sources/HermesPilotModule.swift'), 'utf8');
+  const visionSwift = fs.readFileSync(path.join(ROOT, 'modules/hermes-pilot/Sources/PhonePilotVisionAnalyzer.swift'), 'utf8');
+  const pipSwift = fs.readFileSync(path.join(ROOT, 'modules/hermes-pilot/Sources/PhonePilotPiPBubble.swift'), 'utf8');
+
+  assert.match(podspec, /Vision/);
+  assert.match(podspec, /AVKit/);
+  assert.match(podspec, /CoreMedia/);
+
+  for (const [name, src] of [
+    ['PhonePilotVisionAnalyzer.swift', visionSwift],
+    ['PhonePilotPiPBubble.swift', pipSwift],
+  ]) {
+    assert.equal(/\btry!/.test(src), false, `${name} must not use try!`);
+  }
+
+  assert.match(modSwift, /Events\("onPilotPiPStopRequested"\)/);
+  assert.match(modSwift, /AsyncFunction\("waitForScreenSettle"\)/);
+  assert.match(modSwift, /AsyncFunction\("startFloatingBubble"\)/);
+  assert.match(modSwift, /AsyncFunction\("updateFloatingBubble"\)/);
+  assert.match(modSwift, /AsyncFunction\("stopFloatingBubble"\)/);
+  assert.match(visionSwift, /VNRecognizeTextRequest/);
+  assert.match(visionSwift, /func waitForSettle/);
+  assert.match(pipSwift, /AVPictureInPictureController/);
+  assert.match(pipSwift, /canStartPictureInPictureAutomaticallyFromInline = true/);
+  assert.match(pipSwift, /session\.category != \.playAndRecord/);
+});
+
+test('tap_text parses, matches OCR alternatives, enforces safety guards, auto-scrolls, and reuses settled frames + PiP bubble', async () => {
+  clearPhonePilotSessionCache();
+
+  const parsedTapText = parseMusePilotAction('{"thought":"Open Battery","action":{"type":"tap_text","text":"Battery | 电池"}}');
+  assert.deepEqual(parsedTapText.action, { type: 'tap_text', text: 'Battery | 电池', scrollIfMissing: true });
+  assert.equal(isPhonePilotInternalReplyText('{"thought":"Open Battery","action":{"type":"tap_text","text":"Battery | 电池"}}'), true);
+
+  const payTapText = classifySensitivePilotAction({ type: 'tap_text', text: '立即支付' }, 'Tap pay button');
+  assert.equal(payTapText.sensitive, true);
+
+  const hit = matchOcrElement(
+    [
+      { text: '通用', x: 300, y: 400 },
+      { text: '电池', x: 320, y: 640 },
+    ],
+    'Battery | 电池',
+  );
+  assert.equal(hit?.x, 320);
+  assert.equal(hit?.y, 640);
+
+  let captureCalls = 0;
+  let settleCalls = 0;
+  let bubbleStarts = 0;
+  let bubbleUpdates = 0;
+  let bubbleStops = 0;
+  const executed = [];
+  const promptsSeen = [];
+  let askIdx = 0;
+
+  const res = await runPhonePilotTask({
+    accountId: 'acc-pilot-v2',
+    task: 'Open Battery screen',
+    config: sanitizePhonePilotConfig({
+      engineMode: 'trollvnc',
+      maxSteps: 6,
+      enableOcr: true,
+      smartSettle: true,
+      floatingPiPBubble: true,
+    }),
+    signal: new AbortController().signal,
+    deps: {
+      createSession: async () => 'pilot-sess-v2',
+      startKeepAlive: async () => true,
+      stopKeepAlive: async () => true,
+      startFloatingBubble: async () => { bubbleStarts += 1; return true; },
+      updateFloatingBubble: async () => { bubbleUpdates += 1; return true; },
+      stopFloatingBubble: async () => { bubbleStops += 1; return true; },
+      notifyEvent: async () => true,
+      sleep: async () => undefined,
+      captureScreen: async () => {
+        captureCalls += 1;
+        if (captureCalls === 1) {
+          return {
+            ok: true,
+            engine: 'trollvnc',
+            width: 1179,
+            height: 2556,
+            jpegBase64: 'ZnJhbWUx',
+            frameGrid: 'Z3JpZDE=',
+            ocrElements: [{ text: '通用', x: 300, y: 420 }],
+          };
+        }
+        // After auto-scroll probe, "电池" appears on screen.
+        return {
+          ok: true,
+          engine: 'trollvnc',
+          width: 1179,
+          height: 2556,
+          jpegBase64: 'ZnJhbWUy',
+          frameGrid: 'Z3JpZDI=',
+          ocrElements: [{ text: '电池', x: 340, y: 580 }],
+        };
+      },
+      waitForScreenSettle: async () => {
+        settleCalls += 1;
+        return {
+          ok: true,
+          settled: true,
+          changed: true,
+          elapsedMs: 480,
+          probes: 2,
+          frame: {
+            ok: true,
+            engine: 'trollvnc',
+            width: 1179,
+            height: 2556,
+            jpegBase64: 'ZnJhbWUz',
+            frameGrid: 'Z3JpZDM=',
+            ocrElements: [{ text: '低电量模式', x: 360, y: 310 }],
+          },
+        };
+      },
+      executeAction: async (_cfg, action) => {
+        executed.push(action);
+        return { ok: true, engine: 'trollvnc', detail: 'ok' };
+      },
+      askMuse: async opts => {
+        promptsSeen.push(opts.prompt);
+        askIdx += 1;
+        if (askIdx === 1) {
+          return '{"thought":"Find and tap Battery","action":{"type":"tap_text","text":"Battery | 电池","scrollIfMissing":true}}';
+        }
+        return '{"thought":"Battery page opened","action":{"type":"done","summary":"Battery screen is open"}}';
+      },
+    },
+  });
+
+  assert.equal(res.status, 'done');
+  assert.equal(res.summary, 'Battery screen is open');
+  assert.equal(captureCalls, 2, 'Step 2 should reuse the settled frame without a 3rd capture');
+  assert.equal(settleCalls, 1);
+  assert.equal(executed.length, 2, 'Should auto-scroll once then tap matched OCR coordinates');
+  assert.equal(executed[0].type, 'swipe');
+  assert.deepEqual(executed[1], { type: 'tap', x: 340, y: 580 });
+  assert.match(promptsSeen[0], /On-screen OCR text elements/);
+  assert.match(promptsSeen[1], /低电量模式/);
+  assert.equal(bubbleStarts, 1);
+  assert.ok(bubbleUpdates >= 2);
+  assert.equal(bubbleStops, 1);
 });

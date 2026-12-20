@@ -480,6 +480,8 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/agent/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent }) }),
     codexAgentMessages: (agent: string, threadId: string): Promise<CodexMessagesResponse> =>
       request('/v1/codex/agent/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
+    codexAgentDelete: (agent: string, threadId: string): Promise<{ deleted: boolean; removedCount?: number }> =>
+      request('/v1/codex/agent/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
     codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('./codexSupervisor').HivePermissionMode }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> =>
       request('/v1/codex/agent/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
     codexAgentJob: (jobId: string): Promise<{ jobId: string; status: 'running' | 'done' | 'error'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string }> =>

@@ -26,6 +26,7 @@ import {
   clearPhonePilotStoredSessionId,
   formatPilotActionLabel,
   loadPhonePilotSessionId,
+  matchOcrElement,
   parseMusePilotAction,
   pilotNative,
   registerPhonePilotSessionId,
@@ -35,6 +36,7 @@ import {
   type PhonePilotConfig,
   type PhonePilotExecResult,
   type PhonePilotResolvedEngine,
+  type PhonePilotSettleResult,
   type PhonePilotStepRecord,
 } from './phonePilot';
 
@@ -59,9 +61,18 @@ export type PhonePilotUserDecision = 'resume_after_manual' | 'execute_proposed' 
 
 export type PhonePilotRunnerDeps = {
   captureScreen?: (config: PhonePilotConfig) => Promise<PhonePilotCaptureResult>;
+  waitForScreenSettle?: (
+    config: PhonePilotConfig,
+    baselineGrid: string,
+    timeoutMs: number,
+    quietMs: number,
+  ) => Promise<PhonePilotSettleResult>;
   executeAction?: (config: PhonePilotConfig, action: PhonePilotAction) => Promise<PhonePilotExecResult>;
   startKeepAlive?: () => Promise<boolean>;
   stopKeepAlive?: () => Promise<boolean>;
+  startFloatingBubble?: (title: string, detail: string, state: string) => Promise<boolean>;
+  updateFloatingBubble?: (title: string, detail: string, state: string) => Promise<boolean>;
+  stopFloatingBubble?: () => Promise<boolean>;
   notifyEvent?: (title: string, body: string, requiresUserAction: boolean) => Promise<boolean>;
   askMuse?: (opts: {
     accountId: string;
@@ -328,9 +339,14 @@ export async function runPhonePilotTask(opts: {
   const deps = opts.deps ?? {};
   const callbacks = opts.callbacks ?? {};
   const captureFn = deps.captureScreen ?? (cfg => pilotNative.captureScreen(cfg));
+  const waitForSettleFn = deps.waitForScreenSettle ?? ((cfg, grid, timeoutMs, quietMs) =>
+    pilotNative.waitForScreenSettle(cfg, grid, timeoutMs, quietMs));
   const execFn = deps.executeAction ?? ((cfg, action) => pilotNative.executeAction(cfg, action as Record<string, unknown>));
   const startKeepAliveFn = deps.startKeepAlive ?? (() => pilotNative.startBackgroundKeepAlive());
   const stopKeepAliveFn = deps.stopKeepAlive ?? (() => pilotNative.stopBackgroundKeepAlive());
+  const startBubbleFn = deps.startFloatingBubble ?? ((title, detail, st) => pilotNative.startFloatingBubble(title, detail, st));
+  const updateBubbleFn = deps.updateFloatingBubble ?? ((title, detail, st) => pilotNative.updateFloatingBubble(title, detail, st));
+  const stopBubbleFn = deps.stopFloatingBubble ?? (() => pilotNative.stopFloatingBubble());
   const notifyFn = deps.notifyEvent ?? ((title, body, urgent) => pilotNative.notifyPilotEvent(title, body, urgent));
   const askMuseFn = deps.askMuse ?? askMuseWithScreenshotDefault;
   const createSessionFn = deps.createSession ?? (acc => createMuseAccountSession(acc, museNative.gatewayRequest));
@@ -389,7 +405,18 @@ export async function runPhonePilotTask(opts: {
   let finalSummary = '';
 
   await startKeepAliveFn().catch(() => false);
+  const bubbleEnabled = opts.config.floatingPiPBubble !== false;
+  if (bubbleEnabled) {
+    await startBubbleFn('Muse Pilot', t('准备接管屏幕…'), 'running').catch(() => false);
+  }
+  const syncBubble = (stepNum: number, detail: string, state: PhonePilotStatus = 'running') => {
+    if (!bubbleEnabled) return;
+    const title = stepNum > 0 ? `Muse Pilot · ${stepNum}/${opts.config.maxSteps}` : 'Muse Pilot';
+    void updateBubbleFn(title, detail, state).catch(() => false);
+  };
   callbacks.onStatusChange?.('running', null);
+
+  let prefetchedFrame: PhonePilotCaptureResult | null = null;
 
   try {
     for (let step = 1; step <= opts.config.maxSteps; step += 1) {
@@ -400,8 +427,15 @@ export async function runPhonePilotTask(opts: {
       }
 
       const stepStart = Date.now();
-      callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在截取手机屏幕…', { '0': String(step), '1': String(opts.config.maxSteps) }));
-      const frame = await captureFn(opts.config);
+      let frame: PhonePilotCaptureResult;
+      if (prefetchedFrame && prefetchedFrame.ok && prefetchedFrame.jpegBase64) {
+        frame = prefetchedFrame;
+        prefetchedFrame = null;
+      } else {
+        callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在截取手机屏幕…', { '0': String(step), '1': String(opts.config.maxSteps) }));
+        syncBubble(step, t('正在识别当前屏幕…'), 'running');
+        frame = await captureFn(opts.config);
+      }
       if (opts.signal.aborted) {
         finalStatus = 'stopped';
         finalSummary = t('已手动停止手机操控');
@@ -411,6 +445,7 @@ export async function runPhonePilotTask(opts: {
         const errMsg = frame.error || t('无法截取手机画面，请先检查 TrollVNC 或原生引擎状态。');
         finalStatus = 'error';
         finalSummary = errMsg;
+        syncBubble(step, errMsg, 'error');
         callbacks.onStatusChange?.('error', null);
         callbacks.onFinish?.({ status: 'error', summary: errMsg, error: errMsg });
         return { status: 'error', summary: errMsg, steps: history };
@@ -423,10 +458,12 @@ export async function runPhonePilotTask(opts: {
         maxSteps: opts.config.maxSteps,
         screenWidth: frame.width,
         screenHeight: frame.height,
+        ocrElements: frame.ocrElements,
         history,
       });
 
       callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在等待 Muse 看图决策…', { '0': String(step), '1': String(opts.config.maxSteps) }));
+      syncBubble(step, t('等待 Muse 决策下一步…'), 'running');
       const runStepAsk = () => askMuseFn({
         accountId: opts.accountId,
         sessionId,
@@ -493,6 +530,7 @@ export async function runPhonePilotTask(opts: {
         callbacks.onStepRecorded?.(record);
         finalStatus = 'done';
         finalSummary = action.summary || t('Muse 已完成手机操控任务');
+        syncBubble(step, finalSummary, 'done');
         void notifyFn(t('Muse 手机操控已完成'), finalSummary, false);
         callbacks.onStatusChange?.('done', null);
         callbacks.onFinish?.({ status: 'done', summary: finalSummary });
@@ -518,6 +556,7 @@ export async function runPhonePilotTask(opts: {
         callbacks.onStepRecorded?.(record);
         finalStatus = 'error';
         finalSummary = action.reason;
+        syncBubble(step, action.reason, 'error');
         void notifyFn(t('Muse 手机操控已中止'), action.reason, false);
         callbacks.onStatusChange?.('error', null);
         callbacks.onFinish?.({ status: 'error', summary: action.reason, error: action.reason });
@@ -535,6 +574,7 @@ export async function runPhonePilotTask(opts: {
         };
         callbacks.onStatusChange?.('waiting_user', pauseInfo);
         callbacks.onPhase?.(t('已暂停 · 等待你本人确认或手动处理'));
+        syncBubble(step, pauseInfo.reason, 'waiting_user');
         void notifyFn(t('Muse 手机操控需要你确认'), pauseInfo.reason, true);
 
         const decision = callbacks.waitForUserDecision
@@ -587,13 +627,98 @@ export async function runPhonePilotTask(opts: {
         }
       }
 
+      const actionLabel = formatPilotActionLabel(action);
       callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在执行：{2}', {
         '0': String(step),
         '1': String(opts.config.maxSteps),
-        '2': formatPilotActionLabel(action),
+        '2': actionLabel,
       }));
+      syncBubble(step, actionLabel, 'running');
 
-      const execRes = await execFn(opts.config, action);
+      let execRes: PhonePilotExecResult;
+      let baselineGrid = frame.frameGrid || '';
+      let actionSkippedSettle = false;
+
+      if (action.type === 'tap_text') {
+        let hit = matchOcrElement(frame.ocrElements, action.text);
+        let scrolledProbes = 0;
+        if (!hit && action.scrollIfMissing !== false) {
+          for (let attempt = 1; attempt <= 2; attempt += 1) {
+            if (opts.signal.aborted) break;
+            scrolledProbes = attempt;
+            syncBubble(step, t('翻页查找「{0}」…', { '0': action.text.slice(0, 14) }), 'running');
+            await execFn(opts.config, { type: 'swipe', x1: 500, y1: 720, x2: 500, y2: 320, durationMs: 360 });
+            await sleepFn(Math.min(700, opts.config.stepDelayMs), opts.signal);
+            if (opts.signal.aborted) break;
+            const probeFrame = await captureFn(opts.config);
+            if (probeFrame.ok && probeFrame.jpegBase64) {
+              if (probeFrame.frameGrid) baselineGrid = probeFrame.frameGrid;
+              hit = matchOcrElement(probeFrame.ocrElements, action.text);
+              if (!hit) {
+                prefetchedFrame = probeFrame;
+              } else {
+                prefetchedFrame = null;
+                break;
+              }
+            }
+          }
+        }
+        if (hit) {
+          const tapRes = await execFn(opts.config, { type: 'tap', x: hit.x, y: hit.y });
+          execRes = {
+            ...tapRes,
+            detail: tapRes.ok
+              ? `OCR 命中「${hit.text}」(${hit.x}, ${hit.y})${scrolledProbes > 0 ? ` · 下翻 ${scrolledProbes} 次` : ''}`
+              : tapRes.detail,
+          };
+        } else {
+          actionSkippedSettle = true;
+          execRes = {
+            ok: false,
+            engine: activeEngine,
+            error: scrolledProbes > 0
+              ? `未在屏幕及下翻 ${scrolledProbes} 次后找到文字「${action.text}」`
+              : `未在当前屏幕 OCR 中找到文字「${action.text}」`,
+          };
+        }
+      } else {
+        execRes = await execFn(opts.config, action);
+      }
+
+      let settleNote = '';
+      if (
+        !actionSkippedSettle &&
+        execRes.ok &&
+        action.type !== 'wait' &&
+        step < opts.config.maxSteps &&
+        !opts.signal.aborted
+      ) {
+        if (opts.config.smartSettle && baselineGrid) {
+          const settleTimeoutMs = action.type === 'open_app'
+            ? Math.max(opts.config.stepDelayMs, 3200)
+            : Math.max(opts.config.stepDelayMs, 2400);
+          const settleRes = await waitForSettleFn(opts.config, baselineGrid, settleTimeoutMs, 360).catch(() => null);
+          if (settleRes && settleRes.ok) {
+            settleNote = settleRes.changed
+              ? ` · 画面已更新 (${settleRes.elapsedMs}ms)`
+              : ` · 画面未变化 (${settleRes.elapsedMs}ms)`;
+            if (settleRes.frame && settleRes.frame.ok && settleRes.frame.jpegBase64) {
+              prefetchedFrame = settleRes.frame;
+            }
+          } else {
+            const waitMs = action.type === 'open_app'
+              ? Math.max(opts.config.stepDelayMs, 2400)
+              : opts.config.stepDelayMs;
+            await sleepFn(waitMs, opts.signal);
+          }
+        } else {
+          const waitMs = action.type === 'open_app'
+            ? Math.max(opts.config.stepDelayMs, 2400)
+            : opts.config.stepDelayMs;
+          await sleepFn(waitMs, opts.signal);
+        }
+      }
+
       const record: PhonePilotStepRecord = {
         step,
         at: Date.now(),
@@ -603,21 +728,14 @@ export async function runPhonePilotTask(opts: {
         screenshotBase64: frame.jpegBase64,
         thought: parsed.thought,
         action,
-        actionLabel: formatPilotActionLabel(action),
+        actionLabel,
         execOk: execRes.ok,
-        execDetail: execRes.detail,
+        execDetail: execRes.detail ? `${execRes.detail}${settleNote}` : (settleNote ? settleNote.replace(/^\s*·\s*/, '') : undefined),
         error: execRes.error,
         durationMs: Date.now() - stepStart,
       };
       history.push(record);
       callbacks.onStepRecorded?.(record);
-
-      if (step < opts.config.maxSteps && !opts.signal.aborted) {
-        const waitMs = action.type === 'open_app'
-          ? Math.max(opts.config.stepDelayMs, 2400)
-          : opts.config.stepDelayMs;
-        await sleepFn(waitMs, opts.signal);
-      }
     }
 
     if (finalStatus === 'stopped' && !opts.signal.aborted && history.length >= opts.config.maxSteps) {
@@ -644,6 +762,7 @@ export async function runPhonePilotTask(opts: {
     void notifyFn(t('Muse 手机操控出错'), msg, false);
     return { status: 'error', summary: msg, steps: history };
   } finally {
+    await stopBubbleFn().catch(() => false);
     await stopKeepAliveFn().catch(() => false);
   }
 }

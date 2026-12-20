@@ -447,7 +447,10 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
     setMuseLaunchingBrowser(true);
     setError('');
     try {
-      const leased = await leaseMuseCloudBrowser(museAccountId);
+      await wakeMuseVm(museAccountId).catch(() => false);
+      const leased = await leaseMuseCloudBrowser(museAccountId, undefined, {
+        sessionId: nativeBinding?.sessionId,
+      });
       const tasks = await listMuseBrowserTasks(museAccountId, nativeBinding?.sessionId);
       if (!mountedRef.current) return;
       setMuseBrowserTasks(tasks);

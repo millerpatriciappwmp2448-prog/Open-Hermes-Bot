@@ -293,8 +293,8 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   const moving = animated && allowed && focused;
   const cleanAccountId = (accountId || '').trim();
   const asset = useMuseLiveAvatarAsset(cleanAccountId);
-  const { themeName } = useTheme();
-  const isDark = surface === 'dark' ? true : surface === 'light' ? false : themeName === 'dark';
+  const { scheme } = useTheme();
+  const isDark = surface === 'dark' ? true : surface === 'light' ? false : scheme === 'dark';
   const selectedVideoUri = isDark
     ? (active ? (asset.darkWorkingVideoUri || asset.workingVideoUri || asset.darkVideoUri || asset.videoUri) : (asset.darkVideoUri || asset.videoUri))
     : (active ? (asset.workingVideoUri || asset.videoUri) : asset.videoUri);

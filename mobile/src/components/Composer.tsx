@@ -861,7 +861,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   dock: { paddingTop: 10, paddingHorizontal: 14, paddingBottom: 14 },
   replyBar: {
     flexDirection: 'row',
@@ -908,9 +908,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderWidth: 1,
     borderColor: C.line,
     borderRadius: 27,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     shadowColor: '#0f172a',
-    shadowOpacity: 0.06,
+    shadowOpacity: atmosphere ? 0.1 : 0.06,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 4 },
   },
@@ -918,9 +918,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
   btnPressed: { opacity: 0.78, transform: [{ scale: 0.93 }] },
   attach: {
     width: 50, height: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 25,
-    backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.hairline,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised, borderWidth: 1, borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     shadowColor: '#0f172a',
-    shadowOpacity: 0.06,
+    shadowOpacity: atmosphere ? 0.1 : 0.06,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 4 },
   },

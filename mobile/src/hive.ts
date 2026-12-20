@@ -383,6 +383,14 @@ export async function readDirectAgentMessages(agent: string, threadId: string): 
   });
 }
 
+export async function deleteDirectAgentThread(agent: string, threadId: string): Promise<{ deleted: boolean; removedCount?: number }> {
+  if (!THREAD_ID.test(threadId)) throw new Error('请选择有效的会话。');
+  const config = await requireConfig();
+  return request<{ deleted: boolean; removedCount?: number }>(config, '/agent/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }),
+  });
+}
+
 export async function readCustomHiveWorkspaces(): Promise<HiveWorkspace[]> {
   try {
     const target = new File(Paths.document, WORKSPACES_FILE);

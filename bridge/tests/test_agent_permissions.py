@@ -88,6 +88,27 @@ class PermissionApiTest(test_bridge.BridgeTest):
         status, _ = self.call("POST", "/v1/bots/nova/tag", {})
         self.assertEqual(status, 400)
 
+    def test_list_groups_and_message_group_by_name_without_room_id(self):
+        status, body = self.call("PUT", "/v1/bots/nova/permissions", {"crossSpace": True})
+        self.assertEqual(status, 200, body)
+        status, created = self.call("POST", "/v1/groups", {"name": "每日情报群", "members": ["default", "nova"]})
+        self.assertIn(status, (200, 201), created)
+        agent = (self.state / "agent-tools" / "nova.token").read_text(encoding="utf-8").strip()
+        status, listed = self.call("POST", "/v1/agents/tool", {"name": "list_groups", "arguments": {}}, token=agent)
+        self.assertEqual(status, 200, listed)
+        names = [row["name"] for row in listed["result"]["groups"]]
+        self.assertIn("每日情报群", names)
+        status, posted = self.call(
+            "POST",
+            "/v1/agents/tool",
+            {"name": "message_group", "arguments": {"group": "每日情报群", "message": "今日重大新闻摘要"}},
+            token=agent,
+        )
+        self.assertEqual(status, 200, posted)
+        self.assertEqual(posted["result"]["name"], "每日情报群")
+        self.assertEqual(posted["result"]["kind"], "hermes_group")
+        self.assertTrue(posted["result"]["requestId"].startswith("agent-post-"))
+
     def test_coordinator_exclusive_and_full_nonprimary_management(self):
         self.call("POST", "/v1/bots", {"name": "worker", "title": "Worker"})
         status, granted = self.call("PUT", "/v1/bots/default/permissions", {"coordinator": True})

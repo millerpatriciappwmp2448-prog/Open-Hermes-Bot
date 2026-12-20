@@ -72,10 +72,12 @@ class Bridge:
         self.codex_agent = CodexAgent(config, self.hermes, self.codex)
         self.codex_review_lock = threading.Lock()
         self.native_relay = NativeRelay()
-        self.permissions = AgentPermissions(config, self.hermes, native_relay=self.native_relay)
+        self.permissions = AgentPermissions(config, self.hermes, native_relay=self.native_relay, groups=self.groups)
         self.workgroups = Workgroups(self.permissions.linked,self.codex)
         self.group_rounds = GroupRounds(config, self.groups, self.turns,
             instructions=lambda bot: self.permissions.instructions(profiles.profile_of(bot)))
+        self.permissions.workgroups = self.workgroups
+        self.permissions.group_rounds = self.group_rounds
         self.labeler = Labeler(config, self.hermes)
         self.permissions.on_created = lambda profile: self.label_later(profile)
 
@@ -145,7 +147,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("POST", re.compile(r"^/v1/codex/agent$"), "_codex_agent", False),
     ("POST", re.compile(r"^/v1/codex/agent/tool$"), "_codex_agent_tool", False),
     ("POST", re.compile(r"^/v1/codex/(?P<operation>watch|pause)$"), "_codex_write", False),
-    ("POST", re.compile(r"^/v1/codex/(?P<operation>threads|messages|send|agent/threads|agent/messages|agent/send|agent/job|agent/second-look|hive/rooms|hive/room/get|hive/room/say|hive/room/task|hive/room/task-action|hive/room/stop|hive/room/seat|hive/room/ask|hive/room/delete|hive/workspaces)$"), "_codex_chat", False),
+    ("POST", re.compile(r"^/v1/codex/(?P<operation>threads|messages|send|agent/threads|agent/messages|agent/send|agent/delete|agent/job|agent/second-look|hive/rooms|hive/room/get|hive/room/say|hive/room/task|hive/room/task-action|hive/room/stop|hive/room/seat|hive/room/ask|hive/room/delete|hive/workspaces)$"), "_codex_chat", False),
     ("POST", re.compile(r"^/v1/codex/review$"), "_codex_review", False),
     ("GET", re.compile(r"^/v1/jobs$"), "_jobs", False),
     ("POST", re.compile(r"^/v1/jobs$"), "_job_create", False),

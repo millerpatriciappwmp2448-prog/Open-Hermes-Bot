@@ -13,8 +13,8 @@ const MAX_SCAN_FILES = 120;
 const MAX_SESSION_BYTES = 2 * 1024 * 1024;
 const MAX_META_READ_BYTES = 128 * 1024;
 const MAX_MESSAGE_CHARS = 4000;
-const CLI_TIMEOUT_MS = 300_000;
-const CLI_MAX_RUNTIME_MS = 900_000;
+const CLI_TIMEOUT_MS = 360_000;
+const CLI_MAX_RUNTIME_MS = 1_200_000;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const SESSION_SUMMARY_CACHE = new Map();
 const MAX_SUMMARY_CACHE_ENTRIES = 500;
@@ -262,6 +262,9 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
     let stdout = '';
     let stderr = '';
     let settled = false;
+    const startedAt = Date.now();
+    let lastActivityAt = startedAt;
+    let lastProgressLine = '';
     const cleanup = () => {
       clearTimeout(idleTimer);
       clearTimeout(hardTimer);
@@ -280,36 +283,62 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    const onTimeout = () => {
+    const onTimeout = reason => {
       if (settled) return;
       settled = true;
       cleanup();
       killProcessTree(child);
-      reject(Object.assign(new Error('Agent CLI timed out while processing the message.'), { ambiguous: true }));
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const idleSec = Math.max(1, Math.round((Date.now() - lastActivityAt) / 1000));
+      const errTail = stderr
+        .split(/\r?\n/)
+        .map(s => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim())
+        .filter(Boolean)
+        .at(-1) || '';
+      const hint = reason === 'max_runtime'
+        ? `总耗时已达 ${elapsedSec}s 上限`
+        : (!stdout.trim() && !stderr.trim())
+          ? `等待 ${elapsedSec}s 无任何输出，可能是当前模型接口或本地代理响应超时`
+          : `已运行 ${elapsedSec}s，最近 ${idleSec}s 无新输出`;
+      const detailTail = (errTail || lastProgressLine || '').slice(0, 120);
+      const fullMsg = detailTail
+        ? `Agent CLI timed out while processing the message (${hint}；最后状态：${detailTail}).`
+        : `Agent CLI timed out while processing the message (${hint}).`;
+      reject(Object.assign(new Error(fullMsg), { ambiguous: true }));
     };
-    let idleTimer = setTimeout(onTimeout, timeoutMs);
+    let idleTimer = setTimeout(() => onTimeout('idle'), timeoutMs);
     const hardLimitMs = Math.max(timeoutMs, CLI_MAX_RUNTIME_MS);
-    const hardTimer = setTimeout(onTimeout, hardLimitMs);
+    const hardTimer = setTimeout(() => onTimeout('max_runtime'), hardLimitMs);
     const touchActivity = () => {
       if (settled) return;
+      lastActivityAt = Date.now();
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(onTimeout, timeoutMs);
+      idleTimer = setTimeout(() => onTimeout('idle'), timeoutMs);
     };
 
     const emitProgress = (rawChunk, source) => {
-      if (typeof onProgress !== 'function') return;
       const lines = rawChunk
         .split(/\r?\n/)
         .map(s => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim())
         .filter(Boolean);
       const lastLine = lines.at(-1) || '';
       if (!lastLine) return;
+      if (!lastLine.startsWith('{')) {
+        lastProgressLine = lastLine.slice(0, 140);
+      }
+      if (typeof onProgress !== 'function') return;
       try {
-        onProgress({
+        const res = onProgress({
           source,
+          rawChunk,
+          lines,
           lastLine: lastLine.slice(0, 140),
           preview: stdout.trim().slice(-600),
+          setStatusLine: s => {
+            if (typeof s === 'string' && s.trim()) lastProgressLine = s.trim().slice(0, 140);
+          },
         });
+        if (typeof res === 'string' && res.trim()) lastProgressLine = res.trim().slice(0, 140);
       } catch {}
     };
 
@@ -688,6 +717,49 @@ function readClaudeSession(sessionId, { claudeDir = defaultClaudeDir(), claudeCl
   };
 }
 
+function parseClaudeStreamOutput(stdout) {
+  let sawJsonEvent = false;
+  let sessionId = '';
+  let resultText = '';
+  let lastAssistantText = '';
+  let isError = false;
+  let apiErrorStatus = null;
+
+  for (const rawLine of String(stdout || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('{')) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    if (!obj || typeof obj !== 'object' || typeof obj.type !== 'string') continue;
+    sawJsonEvent = true;
+    if (typeof obj.session_id === 'string' && SESSION_ID.test(obj.session_id.trim())) {
+      sessionId = obj.session_id.trim();
+    }
+    if (obj.type === 'assistant' && obj.message) {
+      const text = extractTextFromClaudeContent(obj.message.content);
+      if (text) lastAssistantText = text;
+    } else if (obj.type === 'result') {
+      if (typeof obj.result === 'string' && obj.result.trim()) {
+        resultText = obj.result.trim();
+      }
+      if (obj.is_error === true || obj.subtype === 'error' || obj.subtype === 'error_during_execution') {
+        isError = true;
+      }
+      if (obj.api_error_status != null) {
+        apiErrorStatus = obj.api_error_status;
+      }
+    }
+  }
+
+  return {
+    sawJsonEvent,
+    sessionId,
+    reply: (resultText || lastAssistantText || '').trim(),
+    isError,
+    apiErrorStatus,
+  };
+}
+
 async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode, signal, onProgress, claudeDir = defaultClaudeDir(), claudeCli } = {}) {
   const bin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
   if (!bin) throw Object.assign(new Error('Claude Code CLI is not installed on this computer.'), { status: 409 });
@@ -703,7 +775,7 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
   const pred = name => name.endsWith('.jsonl') && !name.startsWith('.');
   const beforeMap = existingSessionId ? null : snapshotSessionFiles(claudeDir, pred);
 
-  const args = ['--print'];
+  const args = ['--print', '--verbose', '--output-format', 'stream-json'];
   if (existingSessionId) {
     args.push('--resume', existingSessionId);
   }
@@ -717,8 +789,86 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
   } else if (permissionMode === 'plan') {
     args.push('--permission-mode', 'plan');
   }
-  const { stdout } = await spawnCliWithStdin(bin, args, prompt, { cwd: resolvedCwd, signal, onProgress });
-  let sessionId = existingSessionId;
+
+  let livePreview = '';
+  let lineBuffer = '';
+  const reportProgress = (payload, setStatusLine) => {
+    if (typeof setStatusLine === 'function' && payload?.lastLine) {
+      setStatusLine(payload.lastLine);
+    }
+    if (typeof onProgress === 'function') {
+      onProgress(payload);
+    }
+  };
+  const { stdout } = await spawnCliWithStdin(bin, args, prompt, {
+    cwd: resolvedCwd,
+    signal,
+    onProgress: info => {
+      const setStatusLine = info?.setStatusLine;
+      if (info?.source === 'stderr') {
+        const cleaned = String(info.lastLine || '').trim();
+        if (cleaned && !cleaned.startsWith('[claude-code:unrecognized_model]')) {
+          reportProgress({ source: 'stderr', lastLine: cleaned.slice(0, 140), preview: livePreview }, setStatusLine);
+        }
+        return;
+      }
+      lineBuffer += String(info?.rawChunk || '');
+      const parts = lineBuffer.split(/\r?\n/);
+      lineBuffer = parts.pop() || '';
+      for (const rawLine of parts) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (!line.startsWith('{')) {
+          livePreview = (livePreview ? `${livePreview}\n${line}` : line).slice(-500);
+          reportProgress({ source: 'stdout', lastLine: line.slice(0, 140), preview: livePreview }, setStatusLine);
+          continue;
+        }
+        let ev;
+        try { ev = JSON.parse(line); } catch { continue; }
+        if (!ev || typeof ev !== 'object') continue;
+        if (ev.type === 'system' && ev.subtype === 'init') {
+          reportProgress({ source: 'stdout', lastLine: 'Claude 会话已启动，等待模型响应…', preview: livePreview }, setStatusLine);
+        } else if (ev.type === 'system' && ev.subtype === 'thinking_tokens') {
+          const tok = Number(ev.estimated_tokens) || 0;
+          reportProgress({ source: 'stdout', lastLine: tok > 0 ? `正在深度思考… (${tok} tokens)` : '正在思考…', preview: livePreview }, setStatusLine);
+        } else if (ev.type === 'system' && (ev.subtype === 'api_retry' || ev.error)) {
+          const reason = String(ev.error?.message || ev.error || ev.message || '上游接口重试中').slice(0, 90);
+          reportProgress({ source: 'stdout', lastLine: `模型接口重试：${reason}`, preview: livePreview }, setStatusLine);
+        } else if (ev.type === 'assistant' && ev.message) {
+          const content = ev.message.content;
+          const text = extractTextFromClaudeContent(content);
+          if (text) {
+            livePreview = text.slice(-500);
+            reportProgress({
+              source: 'stdout',
+              lastLine: text.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
+              preview: livePreview,
+            }, setStatusLine);
+          } else if (Array.isArray(content)) {
+            const toolUse = content.find(p => p && p.type === 'tool_use' && typeof p.name === 'string');
+            if (toolUse) {
+              reportProgress({ source: 'stdout', lastLine: `正在调用 ${toolUse.name}`, preview: livePreview }, setStatusLine);
+            }
+          }
+        } else if (ev.type === 'result' && typeof ev.result === 'string' && ev.result.trim()) {
+          livePreview = ev.result.trim().slice(-500);
+          reportProgress({
+            source: 'stdout',
+            lastLine: livePreview.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
+            preview: livePreview,
+          }, setStatusLine);
+        }
+      }
+    },
+  });
+
+  const parsed = parseClaudeStreamOutput(stdout);
+  if (parsed.sawJsonEvent && parsed.isError) {
+    const statusHint = parsed.apiErrorStatus ? ` (HTTP ${parsed.apiErrorStatus})` : '';
+    throw new Error(`${parsed.reply || 'Claude 执行失败'}${statusHint}`.slice(0, 300));
+  }
+  const replyText = parsed.sawJsonEvent ? (parsed.reply || livePreview || '') : stdout;
+  let sessionId = existingSessionId || parsed.sessionId;
   if (!sessionId && beforeMap) {
     sessionId = detectCreatedSessionId(
       claudeDir,
@@ -729,7 +879,7 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
   }
   return {
     status: 'sent',
-    reply: stdout.slice(0, 12000),
+    reply: replyText.slice(0, 12000),
     ...(sessionId ? { sessionId } : {}),
   };
 }
@@ -1031,6 +1181,11 @@ function isCodexThreadStoreConflict(err) {
   return /thread-store conflict|already has an active writer/i.test(text);
 }
 
+function isCodexThreadSourceChanged(err) {
+  const text = `${err?.message || ''}\n${err?.stderr || ''}\n${err?.stdout || ''}`;
+  return /thread source changed during resume|thread\/resume failed|retry with the current thread id or path/i.test(text);
+}
+
 function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, permissionMode }) {
   let args;
   if (existingSessionId) {
@@ -1075,6 +1230,14 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
   if (!bin) throw Object.assign(new Error('Codex CLI is not installed on this computer.'), { status: 409 });
   const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
   let resolvedCwd = cwd && fs.existsSync(cwd) ? cwd : '';
+  if (existingSessionId && !resolvedCwd) {
+    try {
+      const prevMeta = readCodexDiskSession(existingSessionId, { codexSessionsDir, codexCli: bin, limit: 1 });
+      if (prevMeta?.cwd && fs.existsSync(prevMeta.cwd)) resolvedCwd = prevMeta.cwd;
+    } catch {
+      // Ignore if disk session metadata is unavailable.
+    }
+  }
   const pred = name => name.endsWith('.jsonl');
 
   const runOnce = async (targetSessionId, inputPrompt) => {
@@ -1107,36 +1270,49 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
     return { stdout, stderr, sessionId, replyText };
   };
 
+  const continueInFreshSession = async reasonLabel => {
+    let continuationPrompt = prompt;
+    try {
+      const prev = readCodexDiskSession(existingSessionId, { codexSessionsDir, codexCli: bin, limit: 8 });
+      if (!resolvedCwd && prev.cwd && fs.existsSync(prev.cwd)) resolvedCwd = prev.cwd;
+      const recentTurns = (prev.messages || [])
+        .slice(-4)
+        .map(m => `${m.role === 'user' ? '用户' : '助手'}: ${String(m.content || '').slice(0, 800)}`)
+        .join('\n\n');
+      if (recentTurns) {
+        continuationPrompt = `[原 Codex 会话 ${existingSessionId} ${reasonLabel}，已自动携带上下文续接新会话]\n近期对话：\n${recentTurns}\n\n用户最新消息：\n${prompt}`;
+      }
+    } catch {
+      // Proceed with the raw user prompt if disk context is unavailable.
+    }
+    continuedFrom = existingSessionId;
+    return runOnce('', continuationPrompt);
+  };
+
   let result;
   let continuedFrom = '';
   try {
     result = await runOnce(existingSessionId, prompt);
   } catch (err) {
-    if (!existingSessionId || !isCodexThreadStoreConflict(err)) throw err;
-    // Wait briefly and retry once in case a previous CLI turn was releasing the write lock.
-    await new Promise(r => setTimeout(r, 1500));
-    try {
-      result = await runOnce(existingSessionId, prompt);
-    } catch (retryErr) {
-      if (!isCodexThreadStoreConflict(retryErr)) throw retryErr;
-      // Thread is actively locked by Codex Desktop (and desktop pipe isn't bound).
-      // Continue seamlessly in a fresh CLI session carrying recent conversation context.
-      let continuationPrompt = prompt;
+    if (!existingSessionId) throw err;
+    if (isCodexThreadSourceChanged(err)) {
+      result = await continueInFreshSession('会话来源已切换，无法直接 resume');
+    } else if (isCodexThreadStoreConflict(err)) {
+      // Wait briefly and retry once in case a previous CLI turn was releasing the write lock.
+      await new Promise(r => setTimeout(r, 1500));
       try {
-        const prev = readCodexDiskSession(existingSessionId, { codexSessionsDir, codexCli: bin, limit: 8 });
-        if (!resolvedCwd && prev.cwd && fs.existsSync(prev.cwd)) resolvedCwd = prev.cwd;
-        const recentTurns = (prev.messages || [])
-          .slice(-4)
-          .map(m => `${m.role === 'user' ? '用户' : '助手'}: ${String(m.content || '').slice(0, 800)}`)
-          .join('\n\n');
-        if (recentTurns) {
-          continuationPrompt = `[原 Codex 桌面会话 ${existingSessionId} 当前正被桌面端占用，已自动续接上下文]\n近期对话：\n${recentTurns}\n\n用户最新消息：\n${prompt}`;
+        result = await runOnce(existingSessionId, prompt);
+      } catch (retryErr) {
+        if (isCodexThreadStoreConflict(retryErr)) {
+          result = await continueInFreshSession('当前正被桌面端占用');
+        } else if (isCodexThreadSourceChanged(retryErr)) {
+          result = await continueInFreshSession('会话来源已切换，无法直接 resume');
+        } else {
+          throw retryErr;
         }
-      } catch {
-        // Proceed with the raw user prompt if disk context is unavailable.
       }
-      continuedFrom = existingSessionId;
-      result = await runOnce('', continuationPrompt);
+    } else {
+      throw err;
     }
   }
 
@@ -2195,6 +2371,118 @@ function listAgentSessions(agentId, opts = {}) {
   throw Object.assign(new Error('Choose a supported local agent.'), { status: 400 });
 }
 
+function deleteCodexDiskSession(sessionId, codexSessionsDir = defaultCodexSessionsDir()) {
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) {
+    throw Object.assign(new Error('Choose one valid local Codex session.'), { status: 400 });
+  }
+  let removedCount = 0;
+  if (codexSessionsDir && fs.existsSync(codexSessionsDir)) {
+    const files = walkFiles(codexSessionsDir, name => name.endsWith('.jsonl'), MAX_SCAN_FILES * 8);
+    const exactSuffix = `-${sessionId}.jsonl`;
+    const splitMarker = `-${sessionId}_`;
+    for (const entry of files) {
+      const base = path.basename(entry.file);
+      if (base.endsWith(exactSuffix) || base.includes(splitMarker) || base === `${sessionId}.jsonl`) {
+        try {
+          fs.unlinkSync(entry.file);
+          removedCount += 1;
+        } catch {
+          // Ignore file-in-use or already-removed races.
+        }
+      }
+    }
+  }
+  // Remove matching entries from ~/.codex/session_index.jsonl so the deleted chat never reappears.
+  const idxPath = path.join(path.dirname(codexSessionsDir), 'session_index.jsonl');
+  if (fs.existsSync(idxPath)) {
+    try {
+      const lines = fs.readFileSync(idxPath, 'utf8').split(/\r?\n/);
+      const kept = [];
+      let changed = false;
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const obj = JSON.parse(trimmed);
+          if (obj && typeof obj.id === 'string' && obj.id.trim() === sessionId) {
+            changed = true;
+            continue;
+          }
+        } catch {
+          // Preserve unparseable lines untouched.
+        }
+        kept.push(line);
+      }
+      if (changed) {
+        const tmp = `${idxPath}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmp, kept.length ? `${kept.join('\n')}\n` : '', 'utf8');
+        fs.renameSync(tmp, idxPath);
+        if (removedCount === 0) removedCount = 1;
+      }
+    } catch {
+      // Best-effort index cleanup.
+    }
+  }
+  SESSION_SUMMARY_CACHE.clear();
+  return { deleted: removedCount > 0, removedCount, agent: 'codex', threadId: sessionId };
+}
+
+function deleteAgentSession(agentId, threadId, opts = {}) {
+  if (typeof threadId !== 'string' || !SESSION_ID.test(threadId)) {
+    throw Object.assign(new Error('Choose one valid local agent session.'), { status: 400 });
+  }
+  if (agentId === 'codex') {
+    return deleteCodexDiskSession(threadId, opts.codexSessionsDir || defaultCodexSessionsDir());
+  }
+  if (agentId === 'claude') {
+    const claudeDir = opts.claudeDir || defaultClaudeDir();
+    const entry = findClaudeSessionFile(threadId, claudeDir);
+    let removedCount = 0;
+    if (entry && fs.existsSync(entry.file)) {
+      fs.unlinkSync(entry.file);
+      removedCount += 1;
+      const sidecarDir = path.join(path.dirname(entry.file), threadId);
+      if (fs.existsSync(sidecarDir) && fs.statSync(sidecarDir).isDirectory()) {
+        fs.rmSync(sidecarDir, { recursive: true, force: true });
+      }
+    }
+    SESSION_SUMMARY_CACHE.clear();
+    return { deleted: removedCount > 0, removedCount, agent: 'claude', threadId };
+  }
+  if (agentId === 'dsh') {
+    const dshDir = opts.dshDir || defaultDshDir();
+    const entry = findDshSessionFile(threadId, dshDir);
+    let removedCount = 0;
+    if (entry && fs.existsSync(entry.file)) {
+      const sessionDir = path.dirname(entry.file);
+      if (path.basename(sessionDir) === threadId) {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+        removedCount += 1;
+      } else {
+        fs.unlinkSync(entry.file);
+        removedCount += 1;
+      }
+    }
+    SESSION_SUMMARY_CACHE.clear();
+    return { deleted: removedCount > 0, removedCount, agent: 'dsh', threadId };
+  }
+  if (agentId === 'antigravity') {
+    const roots = resolveAntigravityDirs(opts.antigravityDir);
+    let removedCount = 0;
+    for (const root of roots) {
+      if (!root || !fs.existsSync(root)) continue;
+      const candidate = path.join(root, threadId);
+      if (path.dirname(path.resolve(candidate)) === path.resolve(root) && fs.existsSync(candidate)) {
+        fs.rmSync(candidate, { recursive: true, force: true });
+        removedCount += 1;
+      }
+    }
+    SESSION_SUMMARY_CACHE.clear();
+    return { deleted: removedCount > 0, removedCount, agent: 'antigravity', threadId };
+  }
+  throw Object.assign(new Error('Choose a supported local agent.'), { status: 400 });
+}
+
 function readAgentMessages(agentId, threadId, opts = {}) {
   if (agentId === 'claude') return readClaudeSession(threadId, opts);
   if (agentId === 'dsh') return readDshSession(threadId, opts);
@@ -2275,6 +2563,7 @@ module.exports = {
   sendAntigravityMessage,
   listAgentSessions,
   readAgentMessages,
+  deleteAgentSession,
   sendAgentMessage,
   discoverLocalAgents,
 };

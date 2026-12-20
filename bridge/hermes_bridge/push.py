@@ -91,6 +91,14 @@ def notify_turn_completed(
         return
     if not _clean_url(relay.get("url")):
         return
+    # Respect the individual bot's notification switch synced in mobileChatPreferences.
+    chats = saved.get("mobileChatPreferences")
+    if isinstance(chats, dict):
+        bot_prefs = chats.get(bot_id)
+        if not isinstance(bot_prefs, dict) and bot_id == "hermes":
+            bot_prefs = chats.get("default")
+        if isinstance(bot_prefs, dict) and bot_prefs.get("notifications") is False:
+            return
     title = f"{bot_id} · {'回复失败' if status == 'failed' else '新回复'}"
     body = error if status == "failed" and error else (text or "任务已完成")
 

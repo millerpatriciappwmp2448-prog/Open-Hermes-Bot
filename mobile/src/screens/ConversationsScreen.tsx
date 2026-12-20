@@ -25,6 +25,7 @@ import {
 } from '../components/Icons';
 import { FirstRunBody } from '../components/FirstRun';
 import { SwipeRow } from '../components/SwipeRow';
+import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import { ConfirmBlock } from '../components/UI';
 import {
   departmentAccent,
@@ -38,6 +39,12 @@ import { NewAgentSheet } from './NewAgentSheet';
 import type { Thread } from '../data';
 import { previewOf } from '../store/helpers';
 import { getAllDrafts, hydrateDrafts, subscribeDrafts } from '../drafts';
+import {
+  removePersistedSearchThread,
+  searchPersistedMessages,
+  syncThreadsToSearchIndex,
+  type PersistedSearchHit,
+} from '../searchIndex';
 import { relativeTime } from '../time';
 import { useStore } from '../store';
 import { useAppNavigation } from '../nav';
@@ -62,6 +69,7 @@ export function ConversationsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>(() => getAllDrafts());
   const [query, setQuery] = useState('');
+  const [ftsHits, setFtsHits] = useState<PersistedSearchHit[]>([]);
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter>('all');
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -146,24 +154,64 @@ export function ConversationsScreen() {
 
   const needle = query.trim().toLowerCase();
 
+  useEffect(() => {
+    if (!messages || !threads.length) return;
+    const timer = setTimeout(() => {
+      void syncThreadsToSearchIndex(threads, messages, botById);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [threads, messages, botById]);
+
+  useEffect(() => {
+    if (!needle) {
+      setFtsHits([]);
+      return;
+    }
+    let cancelled = false;
+    void searchPersistedMessages(query.trim(), 20).then(rows => {
+      if (!cancelled) setFtsHits(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [needle, query]);
+
   const messageMatches = useMemo(() => {
-    if (!needle || !messages) return [];
+    if (!needle) return [];
     const hits: Array<{ thread: Thread; messageId: string; from: string; text: string }> = [];
-    for (const thread of threads) {
-      const rows = messages[thread.id];
-      if (!rows || rows.length === 0) continue;
-      for (let idx = rows.length - 1; idx >= 0; idx -= 1) {
-        const msg = rows[idx];
-        if (msg.notice || !msg.text) continue;
-        if (msg.text.toLowerCase().includes(needle)) {
-          hits.push({ thread, messageId: msg.id, from: msg.from, text: msg.text.replace(/\s+/g, ' ').trim() });
-          break;
+    const seenThreadIds = new Set<string>();
+    const threadById = new Map(threads.map(th => [th.id, th]));
+    if (messages) {
+      for (const thread of threads) {
+        const rows = messages[thread.id];
+        if (!rows || rows.length === 0) continue;
+        for (let idx = rows.length - 1; idx >= 0; idx -= 1) {
+          const msg = rows[idx];
+          if (msg.notice || !msg.text) continue;
+          if (msg.text.toLowerCase().includes(needle)) {
+            hits.push({ thread, messageId: msg.id, from: msg.from, text: msg.text.replace(/\s+/g, ' ').trim() });
+            seenThreadIds.add(thread.id);
+            break;
+          }
         }
+        if (hits.length >= 15) break;
       }
-      if (hits.length >= 15) break;
+    }
+    for (const row of ftsHits) {
+      if (hits.length >= 20) break;
+      if (seenThreadIds.has(row.threadId)) continue;
+      const thread = threadById.get(row.threadId);
+      if (!thread) continue;
+      seenThreadIds.add(row.threadId);
+      hits.push({
+        thread,
+        messageId: row.messageId,
+        from: row.from,
+        text: row.text.replace(/\s+/g, ' ').trim(),
+      });
     }
     return hits;
-  }, [needle, messages, threads]);
+  }, [needle, messages, threads, ftsHits]);
 
   const threadKindOf = (thread: Thread): Exclude<WorkspaceFilter, 'all'> => {
     if (thread.kind === 'group') return 'group';
@@ -480,6 +528,7 @@ export function ConversationsScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <ThemeBackdrop />
       <View style={styles.head}>
         <Pressable
           style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
@@ -1041,7 +1090,7 @@ export function ConversationsScreen() {
                     onConfirm={() => {
                       if (deleting) return;
                       setDeleting(true); setDeleteError('');
-                      void removeThread(menu.id).then(() => { setConfirmDelete(null); setMenu(null); })
+                      void removeThread(menu.id).then(() => { void removePersistedSearchThread(menu.id); setConfirmDelete(null); setMenu(null); })
                         .catch(error => setDeleteError(error instanceof Error ? error.message : t('无法删除服务器会话。')))
                         .finally(() => setDeleting(false));
                     }}
@@ -1307,7 +1356,7 @@ export function ConversationsScreen() {
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.sidebar },
   head: {
     paddingHorizontal: 16,
@@ -1378,8 +1427,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   headerAction: {
     borderWidth: 1,
-    borderColor: C.hairline,
-    backgroundColor: C.cardRaised,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     shadowColor: '#0f172a',
     shadowOpacity: 0.05,
     shadowRadius: 10,
@@ -1609,12 +1658,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
   sectionCard: {
     marginTop: 2,
     borderRadius: 16,
-    backgroundColor: C.cardRaised,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: C.hairline,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: atmosphere ? 1 : StyleSheet.hairlineWidth,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     overflow: 'hidden',
     shadowColor: '#0f172a',
-    shadowOpacity: 0.04,
+    shadowOpacity: atmosphere ? 0.08 : 0.04,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 3 },
   },

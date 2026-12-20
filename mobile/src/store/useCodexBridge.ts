@@ -75,6 +75,10 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
       bridgeCall(active => active.codexAgentSecondLook(input)),
     [bridgeCall],
   );
+  const deleteCodexAgentThread = useCallback(
+    (agent: string, threadId: string) => bridgeCall(active => active.codexAgentDelete(agent, threadId)),
+    [bridgeCall],
+  );
   const deleteDesktopHiveRoom = useCallback((roomId: string) => bridgeCall(active => active.codexHiveRoomDelete(roomId)), [bridgeCall]);
   const sendCodexMessage = useCallback(
     (threadId: string, prompt: string) => bridgeCall(active => active.codexSend(threadId, prompt)),
@@ -108,6 +112,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     taskActionDesktopHiveRoom,
     answerAskDesktopHiveRoom,
     runDesktopSecondLook,
+    deleteCodexAgentThread,
     deleteDesktopHiveRoom,
     sendCodexMessage,
     startCodexWatch,
@@ -134,6 +139,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     taskActionDesktopHiveRoom,
     answerAskDesktopHiveRoom,
     runDesktopSecondLook,
+    deleteCodexAgentThread,
     deleteDesktopHiveRoom,
     sendCodexMessage,
     startCodexWatch,

@@ -480,6 +480,7 @@ class HiveRoomStore {
       this._clearSeatQueue(roomId, seatId);
       member.agentId = agentId;
       member.label = nextLabel;
+      member.model = '';
       member.sessionId = '';
       member.sessionTitle = '';
       member.sessionSource = 'cli';

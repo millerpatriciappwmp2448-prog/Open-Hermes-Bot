@@ -8,6 +8,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -31,6 +32,9 @@ import {
 } from '../speechDevice';
 import type { Bot, Message, Thread } from '../data';
 import { BotAvatar } from './BotAvatar';
+import { NativeNebulaBackdrop } from './NativeNebulaBackdrop';
+import { AdaptiveVoiceActivityDetector } from '../adaptiveVad';
+import { useVoiceCallStyle } from '../voiceStyleStore';
 import { ArrowUpIcon, ChatBubbleIcon, ChevronDownIcon, ChevronIcon, HangUpIcon, KeyboardIcon, MicIcon, MicOffIcon, SparklesIcon, StopIcon, VolumeIcon } from './Icons';
 
 type VoicePhase = 'listening' | 'thinking' | 'speaking' | 'muted' | 'error';
@@ -171,6 +175,9 @@ export function VoiceCallModal({
   const [miniSide, setMiniSide] = useState<'left' | 'right'>('right');
   const [officialAudioLevel, setOfficialAudioLevel] = useState<{ input: number; output: number }>({ input: 0, output: 0 });
   const [micRecovering, setMicRecovering] = useState(false);
+  const { voiceStyle, setVoiceStyle } = useVoiceCallStyle();
+  const [fireworksBurstNonce, setFireworksBurstNonce] = useState(0);
+  const isFireworksStyle = voiceStyle === 'fireworks';
 
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -200,6 +207,8 @@ export function VoiceCallModal({
   displayNameRef.current = bot?.name || thread.name;
 
   const controllerRef = useRef<ReturnType<typeof createDictation> | null>(null);
+  const adaptiveVadRef = useRef<AdaptiveVoiceActivityDetector | null>(null);
+  if (!adaptiveVadRef.current) adaptiveVadRef.current = new AdaptiveVoiceActivityDetector();
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -405,6 +414,9 @@ export function VoiceCallModal({
   const topGlowId = `${svgPrefix}-top`;
   const sideGlowId = `${svgPrefix}-side`;
   const bottomGlowId = `${svgPrefix}-btm`;
+  const drift1GlowId = `${svgPrefix}-d1`;
+  const drift2GlowId = `${svgPrefix}-d2`;
+  const drift3GlowId = `${svgPrefix}-d3`;
 
   const clearTimer = useCallback((ref: { current: ReturnType<typeof setTimeout> | null }) => {
     if (ref.current) {
@@ -1262,7 +1274,12 @@ export function VoiceCallModal({
         setDictation(next);
         if (next.phase === 'listening') {
           autoRetryCountRef.current = 0;
+        } else {
+          adaptiveVadRef.current?.reset();
         }
+        const vadDecision = next.phase === 'listening'
+          ? adaptiveVadRef.current?.evaluate(next.volume, Date.now(), phaseRef.current === 'speaking')
+          : null;
         if (next.transcript.trim()) {
           const cleanSpeech = next.transcript.trim();
           autoRetryCountRef.current = 0;
@@ -1271,11 +1288,16 @@ export function VoiceCallModal({
           setUserCaptionText(cleanSpeech);
           setUserCaptionFinal(false);
           clearTimer(silenceTimerRef);
+          const commitDelayMs = vadDecision?.event === 'speech_end'
+            ? 520
+            : vadDecision?.speaking
+              ? 1850
+              : 1350;
           silenceTimerRef.current = setTimeout(() => {
             if (visibleRef.current && voiceModeRef.current === 'local' && phaseRef.current === 'listening') {
               dictator.finish();
             }
-          }, 1650);
+          }, commitDelayMs);
         }
       },
       onText: text => {
@@ -1769,6 +1791,7 @@ export function VoiceCallModal({
         transparent={false}
         onRequestClose={handleMinimize}
       >
+      {StatusBar && visible && !minimized ? <StatusBar barStyle="light-content" /> : null}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1785,22 +1808,22 @@ export function VoiceCallModal({
             <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
               <Defs>
                 <LinearGradient id={baseBgId} x1="0%" y1="0%" x2="0%" y2="100%">
-                  <Stop offset="0%" stopColor="#05070e" stopOpacity="1" />
-                  <Stop offset="48%" stopColor="#090d1a" stopOpacity="1" />
-                  <Stop offset="100%" stopColor="#05070e" stopOpacity="1" />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#030514' : '#05070e'} stopOpacity="1" />
+                  <Stop offset="52%" stopColor={isFireworksStyle ? '#151034' : '#090d1a'} stopOpacity="1" />
+                  <Stop offset="100%" stopColor={isFireworksStyle ? '#08091b' : '#05070e'} stopOpacity="1" />
                 </LinearGradient>
                 <RadialGradient id={topGlowId} cx="50%" cy="32%" r="60%" fx="50%" fy="32%">
-                  <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.92).toFixed(2)))} />
-                  <Stop offset="48%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.32).toFixed(2)))} />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#ffcf78' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.36 : 0.92)).toFixed(2)))} />
+                  <Stop offset="48%" stopColor={isFireworksStyle ? '#49e8ce' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.16 : 0.32)).toFixed(2)))} />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id={sideGlowId} cx="78%" cy="22%" r="44%" fx="78%" fy="22%">
-                  <Stop offset="0%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.30).toFixed(2)))} />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#b48aff' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.30).toFixed(2)))} />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id={bottomGlowId} cx="50%" cy="96%" r="58%" fx="50%" fy="96%">
-                  <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.72).toFixed(2)))} />
-                  <Stop offset="55%" stopColor={phaseGlow.bottom} stopOpacity="0.16" />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#523562' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.55 : 0.72)).toFixed(2)))} />
+                  <Stop offset="55%" stopColor={isFireworksStyle ? '#241c40' : phaseGlow.bottom} stopOpacity="0.16" />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
@@ -1809,58 +1832,101 @@ export function VoiceCallModal({
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${sideGlowId})`} />
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${bottomGlowId})`} />
             </Svg>
+            {/* Native iOS 17 backdrop: 60fps Metal fluid nebula OR 60fps Midnight Starry City Fireworks Gala */}
+            <NativeNebulaBackdrop
+              active={visible && !minimized}
+              audioLevel={
+                voiceMode === 'official'
+                  ? (phase === 'speaking' ? officialAudioLevel.output : officialAudioLevel.input)
+                  : Math.min(1, Math.max(0, dictation.volume))
+              }
+              phase={voiceMode === 'official' && !officialConnected ? 'connecting' : phase}
+              accentHex={phaseGlow.primary}
+              visualStyle={voiceStyle}
+              burstNonce={fireworksBurstNonce}
+            />
+            {/* True feathered SVG radial aurora clouds — dimmed in fireworks mode so skyline & bursts stay crisp */}
+            {!isFireworksStyle ? (
+            <>
             <Animated.View
               style={[
                 styles.ambientDriftOrb,
                 {
-                  top: '10%',
-                  left: -60,
-                  width: 280,
-                  height: 280,
-                  borderRadius: 140,
-                  backgroundColor: phaseGlow.primary,
-                  opacity: phaseGlow.opacity * 0.28,
+                  top: '4%',
+                  left: -110,
+                  width: 380,
+                  height: 380,
                   transform: [
                     { translateX: drift1Anim.interpolate({ inputRange: [0, 1], outputRange: [-18, 28] }) },
                     { translateY: drift1Anim.interpolate({ inputRange: [0, 1], outputRange: [-14, 22] }) },
-                    { scale: drift1Anim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1.12] }) },
+                    { scale: drift1Anim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1.1] }) },
                   ],
                 },
               ]}
-            />
+            >
+              <Svg width="100%" height="100%" viewBox="0 0 200 200">
+                <Defs>
+                  <RadialGradient id={drift1GlowId} cx="50%" cy="50%" r="50%" fx="50%" fy="50%">
+                    <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.58).toFixed(2)))} />
+                    <Stop offset="52%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.16).toFixed(2)))} />
+                    <Stop offset="100%" stopColor={phaseGlow.primary} stopOpacity="0" />
+                  </RadialGradient>
+                </Defs>
+                <Rect x="0" y="0" width="200" height="200" fill={`url(#${drift1GlowId})`} />
+              </Svg>
+            </Animated.View>
             <Animated.View
               style={[
                 styles.ambientDriftOrb,
                 {
-                  top: '22%',
-                  right: -70,
-                  width: 250,
-                  height: 250,
-                  borderRadius: 125,
-                  backgroundColor: phaseGlow.secondary,
-                  opacity: phaseGlow.opacity * 0.24,
+                  top: '16%',
+                  right: -120,
+                  width: 360,
+                  height: 360,
                   transform: [
                     { translateX: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [18, -26] }) },
-                    { translateY: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [-20, 18] }) },
-                    { scale: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [1.06, 0.92] }) },
+                    { translateY: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [-18, 16] }) },
+                    { scale: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [1.06, 0.94] }) },
                   ],
                 },
               ]}
-            />
+            >
+              <Svg width="100%" height="100%" viewBox="0 0 200 200">
+                <Defs>
+                  <RadialGradient id={drift2GlowId} cx="50%" cy="50%" r="50%" fx="50%" fy="50%">
+                    <Stop offset="0%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.48).toFixed(2)))} />
+                    <Stop offset="54%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.12).toFixed(2)))} />
+                    <Stop offset="100%" stopColor={phaseGlow.secondary} stopOpacity="0" />
+                  </RadialGradient>
+                </Defs>
+                <Rect x="0" y="0" width="200" height="200" fill={`url(#${drift2GlowId})`} />
+              </Svg>
+            </Animated.View>
             <Animated.View
               style={[
                 styles.bottomEdgeAurora,
                 {
-                  backgroundColor: phaseGlow.primary,
-                  shadowColor: phaseGlow.secondary,
-                  opacity: phase === 'muted' ? 0.14 : 0.34,
+                  opacity: phase === 'muted' ? 0.35 : 0.95,
                   transform: [
-                    { translateX: drift3Anim.interpolate({ inputRange: [0, 1], outputRange: [-22, 22] }) },
-                    { scaleX: coreBreathAnim.interpolate({ inputRange: [1, 1.04], outputRange: [0.96, 1.14] }) },
+                    { translateX: drift3Anim.interpolate({ inputRange: [0, 1], outputRange: [-20, 20] }) },
+                    { scaleX: coreBreathAnim.interpolate({ inputRange: [1, 1.04], outputRange: [0.96, 1.12] }) },
                   ],
                 },
               ]}
-            />
+            >
+              <Svg width="100%" height="100%" viewBox="0 0 320 200">
+                <Defs>
+                  <RadialGradient id={drift3GlowId} cx="50%" cy="88%" rx="50%" ry="52%" fx="50%" fy="88%">
+                    <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.85).toFixed(2)))} />
+                    <Stop offset="48%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.25).toFixed(2)))} />
+                    <Stop offset="100%" stopColor={phaseGlow.primary} stopOpacity="0" />
+                  </RadialGradient>
+                </Defs>
+                <Rect x="0" y="0" width="320" height="200" fill={`url(#${drift3GlowId})`} />
+              </Svg>
+            </Animated.View>
+            </>
+            ) : null}
           </View>
 
           {/* Balanced 3-column iOS Header */}
@@ -1971,6 +2037,44 @@ export function VoiceCallModal({
                 ) : null}
               </View>
             </View>
+          </View>
+
+          {/* Compact frosted-glass scene style switcher (Nebula Liquid vs Midnight Starry City Fireworks Gala) */}
+          <View style={styles.sceneBar}>
+            <Pressable
+              testID="voice-style-toggle"
+              accessibilityRole="button"
+              accessibilityLabel={t('切换通话动效样式')}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                const next = isFireworksStyle ? 'nebula' : 'fireworks';
+                void setVoiceStyle(next);
+              }}
+              style={({ pressed }) => [
+                styles.scenePill,
+                isFireworksStyle && styles.scenePillFireworks,
+                pressed && styles.pressed,
+              ]}
+            >
+              <SparklesIcon size={11} color={isFireworksStyle ? '#ffcf78' : '#a5b4fc'} />
+              <Text style={[styles.scenePillText, isFireworksStyle && styles.scenePillTextFireworks]}>
+                {isFireworksStyle ? t('午夜星城烟花') : t('星云流体')}
+              </Text>
+            </Pressable>
+            {isFireworksStyle ? (
+              <Pressable
+                testID="voice-fireworks-salvo"
+                accessibilityRole="button"
+                accessibilityLabel={t('燃放烟花')}
+                onPress={() => {
+                  void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+                  setFireworksBurstNonce(n => n + 1);
+                }}
+                style={({ pressed }) => [styles.salvoPill, pressed && styles.pressed]}
+              >
+                <Text style={styles.salvoPillText}>{t('点亮夜空')}</Text>
+              </Pressable>
+            ) : null}
           </View>
 
           {/* Center living orb stage + stable caption zone */}
@@ -2610,14 +2714,10 @@ const styles = StyleSheet.create({
   },
   bottomEdgeAurora: {
     position: 'absolute',
-    left: '10%',
-    right: '10%',
-    bottom: -56,
-    height: 112,
-    borderRadius: 999,
-    shadowOpacity: 0.65,
-    shadowRadius: 44,
-    shadowOffset: { width: 0, height: -8 },
+    left: -40,
+    right: -40,
+    bottom: -30,
+    height: 230,
   },
   timerText: {
     color: '#cbd5e1',
@@ -2707,6 +2807,52 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  sceneBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+    marginBottom: 2,
+  },
+  scenePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: 'rgba(20,24,42,0.56)',
+    borderWidth: 1,
+    borderColor: 'rgba(165,180,252,0.28)',
+  },
+  scenePillFireworks: {
+    backgroundColor: 'rgba(28,17,58,0.64)',
+    borderColor: 'rgba(255,207,120,0.40)',
+  },
+  scenePillText: {
+    color: '#c7d2fe',
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
+  scenePillTextFireworks: {
+    color: '#fde68a',
+  },
+  salvoPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,207,120,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,207,120,0.42)',
+  },
+  salvoPillText: {
+    color: '#ffdf9e',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
   stage: {
     flex: 1,

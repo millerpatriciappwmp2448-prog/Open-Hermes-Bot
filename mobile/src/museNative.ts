@@ -3095,27 +3095,87 @@ export async function getMuseBrowserTask(
   };
 }
 
+function makeMuseUuid(): string {
+  const hex = () => Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0');
+  return `${hex()}${hex()}-${hex()}-4${hex().slice(1)}-${(8 + (Math.floor(Math.random() * 4))).toString(16)}${hex().slice(1)}-${hex()}${hex()}${hex()}`;
+}
+
+function extractMuseHttpErrorDetail(body: string): string {
+  const raw = String(body || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw) as Record<string, any>;
+    const msg = parsed?.error?.message
+      || (typeof parsed?.error === 'string' ? parsed.error : '')
+      || parsed?.message
+      || parsed?.detail
+      || parsed?.reason
+      || '';
+    if (typeof msg === 'string' && msg.trim()) return msg.trim().slice(0, 180);
+  } catch {
+    // Plain text error body
+  }
+  return raw.replace(/\s+/g, ' ').slice(0, 180);
+}
+
 export async function leaseMuseCloudBrowser(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+  opts?: { sessionId?: string; url?: string },
 ): Promise<{ taskId?: string }> {
-  const leaseId = `lease-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const body = JSON.stringify({ lease_id: leaseId });
-  const res = await museRequestWithFallback(
-    accountId,
-    [
-      { service: 'daemon', path: '/api/browser/lease', method: 'POST', body },
-      { service: 'daemon', path: '/browser/lease', method: 'POST', body },
-    ],
-    gatewayRequest,
-  );
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error(t('启动 Muse 云端浏览器失败（HTTP {0}）。', { '0': res.status || 0 }));
+  const leaseId = makeMuseUuid();
+  const cleanSession = String(opts?.sessionId || '').trim();
+  const validSession = cleanSession && !isMuseLazySessionId(cleanSession) ? cleanSession : '';
+  const targetUrl = String(opts?.url || '').trim();
+  const primaryBody = JSON.stringify({
+    lease_id: leaseId,
+    ...(validSession ? { session_id: validSession } : {}),
+    ...(targetUrl ? { url: targetUrl } : {}),
+  });
+  const bodyWithUrl = JSON.stringify({
+    lease_id: leaseId,
+    ...(validSession ? { session_id: validSession } : {}),
+    url: targetUrl || 'about:blank',
+  });
+  const bodyMinimal = JSON.stringify({
+    ...(validSession ? { session_id: validSession } : {}),
+  });
+  const candidates: Array<{ service: string; path: string; method: 'POST'; body: string }> = [
+    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: primaryBody },
+    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: bodyMinimal },
+    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: bodyWithUrl },
+    { service: 'daemon', path: '/api/browser-task', method: 'POST', body: bodyWithUrl },
+    { service: 'daemon', path: '/browser/lease', method: 'POST', body: primaryBody },
+  ];
+  let firstErrorRes: { status: number; body: string } | null = null;
+  let lastRes: { status: number; body: string } = { status: 0, body: '' };
+  for (const c of candidates) {
+    const res = await museServiceGatewayRequest(accountId, c.service, c.path, c.method, c.body, gatewayRequest);
+    lastRes = res;
+    if (res.status >= 200 && res.status < 300) {
+      const root = unwrapMuseObject(res.body) || {};
+      const taskObj = root.task && typeof root.task === 'object' ? root.task as Record<string, any> : {};
+      const leaseObj = root.lease && typeof root.lease === 'object' ? root.lease as Record<string, any> : {};
+      const taskId = String(
+        root.browser_task_id
+        || root.task_id
+        || taskObj.browser_task_id
+        || taskObj.task_id
+        || leaseObj.browser_task_id
+        || leaseObj.task_id
+        || '',
+      ).trim() || undefined;
+      return { taskId };
+    }
+    if (!firstErrorRes && res.status === 400 && res.body) {
+      firstErrorRes = res;
+    }
+    if (![400, 404, 405, 501].includes(res.status)) break;
   }
-  const root = unwrapMuseObject(res.body) || {};
-  const taskObj = root.task && typeof root.task === 'object' ? root.task as Record<string, any> : {};
-  const taskId = String(root.browser_task_id || root.task_id || taskObj.browser_task_id || taskObj.task_id || '').trim() || undefined;
-  return { taskId };
+  const reported = firstErrorRes || lastRes;
+  const detail = extractMuseHttpErrorDetail(reported.body);
+  const baseMsg = t('启动 Muse 云端浏览器失败（HTTP {0}）。', { '0': reported.status || 0 });
+  throw new Error(detail ? `${baseMsg} ${detail}` : baseMsg);
 }
 
 export async function presentMuseBrowserTask(

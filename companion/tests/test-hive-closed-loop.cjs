@@ -679,3 +679,158 @@ console.error('session id: 99999999-9999-9999-9999-999999999999');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('sendClaudeMessage parses stream-json progress, session_id, final result, and API errors', async () => {
+  const { sendClaudeMessage } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-claude-stream-'));
+  try {
+    const fakeClaudeOk = path.join(tmpDir, 'fake-claude-stream.js');
+    fs.writeFileSync(
+      fakeClaudeOk,
+      `const fs = require('node:fs');
+const args = process.argv.slice(2);
+const stdin = fs.readFileSync(0, 'utf8').trim();
+const sid = 'claude-stream-sess-42';
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid }));
+console.log(JSON.stringify({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: 128, session_id: sid }));
+console.log(JSON.stringify({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'a.ts' } }] } }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: '审查完成：' + stdin + ' | fmt=' + args.includes('stream-json') }));
+`,
+      'utf8',
+    );
+    const progressLines = [];
+    const okRes = await sendClaudeMessage({
+      threadId: '__new__',
+      prompt: '检查项目',
+      model: 'auto/deepseek-v4.1-flash[1m]',
+      claudeDir: tmpDir,
+      claudeCli: fakeClaudeOk,
+      onProgress: info => progressLines.push(info.lastLine),
+    });
+    assert.equal(okRes.status, 'sent');
+    assert.equal(okRes.sessionId, 'claude-stream-sess-42');
+    assert.match(okRes.reply, /审查完成：检查项目 \| fmt=true/);
+    assert.ok(progressLines.some(l => /深度思考/.test(l)));
+    assert.ok(progressLines.some(l => /正在调用 Read/.test(l)));
+
+    const fakeClaudeErr = path.join(tmpDir, 'fake-claude-err.js');
+    fs.writeFileSync(
+      fakeClaudeErr,
+      `console.log(JSON.stringify({ type: 'result', subtype: 'error', is_error: true, api_error_status: 502, result: 'Upstream 502 EOF' }));\n`,
+      'utf8',
+    );
+    await assert.rejects(
+      () => sendClaudeMessage({
+        threadId: '__new__',
+        prompt: '检查项目',
+        claudeDir: tmpDir,
+        claudeCli: fakeClaudeErr,
+      }),
+      /Upstream 502 EOF \(HTTP 502\)/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('sendCodexCliMessage auto-continues in a fresh session when thread/resume fails with source changed (-32600)', async () => {
+  const { sendCodexCliMessage } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-codex-src-changed-'));
+  try {
+    const sessionsDir = path.join(tmpDir, 'codex-sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const oldId = '01a26940-2042-7e71-83d6-a41c2d982929';
+    fs.writeFileSync(
+      path.join(sessionsDir, `rollout-2026-12-20T00-00-00-${oldId}.jsonl`),
+      JSON.stringify({ type: 'session_meta', payload: { id: oldId, cwd: tmpDir } }) + '\n' +
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '之前聊的软件评审' }] } }) + '\n',
+      'utf8',
+    );
+    const fakeCodex = path.join(tmpDir, 'fake-codex-src.js');
+    fs.writeFileSync(
+      fakeCodex,
+      `const fs = require('node:fs');
+const args = process.argv.slice(2);
+const stdin = fs.readFileSync(0, 'utf8');
+if (args[1] === 'resume') {
+  console.error('Error: thread/resume: thread/resume failed: thread source changed during resume; retry with the current thread ID or path (code -32600)');
+  process.exit(1);
+}
+const outIdx = args.indexOf('-o');
+if (outIdx >= 0 && args[outIdx + 1]) {
+  fs.writeFileSync(args[outIdx + 1], '来源切换后已续接：' + stdin.slice(-30).trim(), 'utf8');
+}
+console.error('session id: 88888888-8888-8888-8888-888888888888');
+`,
+      'utf8',
+    );
+
+    const res = await sendCodexCliMessage({
+      threadId: oldId,
+      prompt: '怎么样了',
+      codexCli: fakeCodex,
+      codexSessionsDir: sessionsDir,
+    });
+    assert.equal(res.status, 'sent');
+    assert.equal(res.continuedFrom, oldId);
+    assert.equal(res.sessionId, '88888888-8888-8888-8888-888888888888');
+    assert.match(res.reply, /来源切换后已续接/);
+    assert.match(res.reply, /怎么样了/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('deleteAgentSession removes Codex, Claude, DSH, and Antigravity sessions from local disk cleanly', () => {
+  const { deleteAgentSession } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-del-sess-'));
+  try {
+    // 1. Codex rollout + session_index.jsonl
+    const codexRoot = path.join(tmpDir, '.codex');
+    const codexSessDir = path.join(codexRoot, 'sessions', '2026', '12');
+    fs.mkdirSync(codexSessDir, { recursive: true });
+    const cid = '11111111-2222-3333-4444-555555555555';
+    const cFile1 = path.join(codexSessDir, `rollout-2026-12-20-${cid}.jsonl`);
+    const cFile2 = path.join(codexSessDir, `rollout-2026-12-20-${cid}_sub.jsonl`);
+    fs.writeFileSync(cFile1, '{}\n');
+    fs.writeFileSync(cFile2, '{}\n');
+    const idxFile = path.join(codexRoot, 'session_index.jsonl');
+    fs.writeFileSync(idxFile, JSON.stringify({ id: cid, thread_name: 'ToDelete' }) + '\n' + JSON.stringify({ id: 'keep-id', thread_name: 'Keep' }) + '\n');
+    const cRes = deleteAgentSession('codex', cid, { codexSessionsDir: path.join(codexRoot, 'sessions') });
+    assert.equal(cRes.deleted, true);
+    assert.equal(cRes.removedCount, 2);
+    assert.equal(fs.existsSync(cFile1), false);
+    assert.equal(fs.existsSync(cFile2), false);
+    assert.doesNotMatch(fs.readFileSync(idxFile, 'utf8'), new RegExp(cid));
+    assert.match(fs.readFileSync(idxFile, 'utf8'), /keep-id/);
+
+    // 2. Claude jsonl + sidecar dir
+    const claudeProj = path.join(tmpDir, 'claude', 'proj1');
+    fs.mkdirSync(path.join(claudeProj, 'claude-del-1'), { recursive: true });
+    const clFile = path.join(claudeProj, 'claude-del-1.jsonl');
+    fs.writeFileSync(clFile, '{}\n');
+    const clRes = deleteAgentSession('claude', 'claude-del-1', { claudeDir: path.join(tmpDir, 'claude') });
+    assert.equal(clRes.deleted, true);
+    assert.equal(fs.existsSync(clFile), false);
+    assert.equal(fs.existsSync(path.join(claudeProj, 'claude-del-1')), false);
+
+    // 3. DSH session dir
+    const dshSessDir = path.join(tmpDir, 'dsh', 'ws1', 'dsh-del-1');
+    fs.mkdirSync(dshSessDir, { recursive: true });
+    fs.writeFileSync(path.join(dshSessDir, 'session.v4.jsonl.zstd'), 'fake');
+    const dRes = deleteAgentSession('dsh', 'dsh-del-1', { dshDir: path.join(tmpDir, 'dsh') });
+    assert.equal(dRes.deleted, true);
+    assert.equal(fs.existsSync(dshSessDir), false);
+
+    // 4. Antigravity conversation dir
+    const agyDir = path.join(tmpDir, 'agy');
+    const agyConv = path.join(agyDir, 'agy-del-1');
+    fs.mkdirSync(agyConv, { recursive: true });
+    fs.writeFileSync(path.join(agyConv, 'meta.json'), '{}');
+    const aRes = deleteAgentSession('antigravity', 'agy-del-1', { antigravityDir: agyDir });
+    assert.equal(aRes.deleted, true);
+    assert.equal(fs.existsSync(agyConv), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

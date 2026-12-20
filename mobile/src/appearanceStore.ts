@@ -1,7 +1,17 @@
 export type ColorScheme = 'light' | 'dark';
-export type ThemeName = ColorScheme | 'ivory';
+export type ThemeName = ColorScheme | 'ivory' | 'mist' | 'dusk';
 export type AppearancePreference = ThemeName | 'system';
 type Snapshot = { preference: AppearancePreference; scheme: ColorScheme; saveError: boolean; ready: boolean };
+
+function resolveScheme(preference: AppearancePreference, system: ColorScheme): ColorScheme {
+  if (preference === 'system') return system;
+  if (preference === 'dark' || preference === 'dusk') return 'dark';
+  return 'light';
+}
+
+function isAppearancePreference(value: string | null): value is AppearancePreference {
+  return value === 'system' || value === 'light' || value === 'dark' || value === 'ivory' || value === 'mist' || value === 'dusk';
+}
 
 /** Device appearance is independent of the server's conversation preferences. */
 export function createAppearanceStore(storage: {
@@ -15,7 +25,7 @@ export function createAppearanceStore(storage: {
   const listeners = new Set<() => void>();
   function publish(next: Partial<Snapshot>) {
     const preference = next.preference ?? snapshot.preference;
-    snapshot = { ...snapshot, ...next, preference, scheme: preference === 'system' ? system : preference === 'ivory' ? 'light' : preference };
+    snapshot = { ...snapshot, ...next, preference, scheme: resolveScheme(preference, system) };
     listeners.forEach(listener => listener());
   }
   return {
@@ -25,7 +35,7 @@ export function createAppearanceStore(storage: {
       const initialRevision = revision;
       try {
         const saved = await storage.read();
-        if (revision === initialRevision && (saved === 'system' || saved === 'light' || saved === 'dark' || saved === 'ivory')) {
+        if (revision === initialRevision && isAppearancePreference(saved)) {
           publish({ preference: saved });
         }
       } finally { publish({ ready: true }); }

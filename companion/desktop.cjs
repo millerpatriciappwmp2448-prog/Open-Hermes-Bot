@@ -62,8 +62,11 @@ class DesktopClient {
       const pending = this.pending.get(message.id);
       if (!pending) continue;
       this.pending.delete(message.id);
-      if (message.error) pending.reject(new Error(String(message.error.message || 'Codex desktop refused the request.')));
-      else pending.resolve(message.result);
+      if (message.error) {
+        const rpcErr = new Error(String(message.error.message || 'Codex desktop refused the request.'));
+        rpcErr.explicitRefusal = true;
+        pending.reject(rpcErr);
+      } else pending.resolve(message.result);
     }
   }
 
@@ -79,7 +82,7 @@ class DesktopClient {
       let dispatched = false;
       const fail = error => {
         clearTimeout(timer);
-        if (mutation && dispatched) error.ambiguous = true;
+        if (mutation && dispatched && !error?.explicitRefusal) error.ambiguous = true;
         reject(error);
       };
       const timer = setTimeout(() => {

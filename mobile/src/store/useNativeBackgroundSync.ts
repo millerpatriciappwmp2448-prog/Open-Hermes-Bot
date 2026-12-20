@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { AppState } from 'react-native';
 import type { BridgeClient } from '../api';
 import type { ChatPreferences } from '../chatPreferences';
@@ -10,12 +10,20 @@ import {
   endBackgroundReplyKeepAlive,
   notificationAccess,
 } from '../notificationDevice';
+import { parseCueSocketEvent } from '../cueAdapter';
 import { detectNewNativeAssistantReply, type ReplyNotice } from '../replyNotifications';
 import {
   resumeNativePendingOnForeground,
   setWatchdogForegroundState,
 } from './helpers';
 import type { Saved } from './types';
+
+function isBotNotificationEnabled(
+  chatPreferences: Record<string, ChatPreferences>,
+  botId: string,
+): boolean {
+  return chatPreferences[botId]?.notifications !== false;
+}
 
 export function useNativeBackgroundSync(opts: {
   bots: Bot[];
@@ -29,6 +37,7 @@ export function useNativeBackgroundSync(opts: {
   museSubscriptionsRef: MutableRefObject<Set<string>>;
   chatPreferencesRef: MutableRefObject<Record<string, ChatPreferences>>;
   nativeHistoryLoader: MutableRefObject<(threadId: string) => Promise<void>>;
+  hermesThreadRefresher?: MutableRefObject<(threadId: string) => Promise<void>>;
   ensureMuseSubscription: (accountId: string) => Promise<string>;
   scheduleMuseHistoryBackfill: (requestId: string, accountId: string, sessionId: string, userMessageId: string, delayMs?: number) => void;
   startCueSocket: (accountId: string, sessionId: string) => Promise<void>;
@@ -50,6 +59,7 @@ export function useNativeBackgroundSync(opts: {
     museSubscriptionsRef,
     chatPreferencesRef,
     nativeHistoryLoader,
+    hermesThreadRefresher,
     ensureMuseSubscription,
     scheduleMuseHistoryBackfill,
     startCueSocket,
@@ -60,41 +70,75 @@ export function useNativeBackgroundSync(opts: {
     setAppActive,
   } = opts;
 
-  const museBgSyncAtRef = useRef<Record<string, number>>({});
+  const threadBgSyncAtRef = useRef<Record<string, number>>({});
 
   const syncAllNativeBotsInBackground = useCallback((force = false, allowBackground = false) => {
     const now = Date.now();
+    const prefs = chatPreferencesRef.current;
+
     const museBots = botsRef.current.filter(
-      bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId,
+      bot =>
+        bot.nativeBinding?.provider === 'muse' &&
+        bot.nativeBinding.accountId &&
+        (!allowBackground || isBotNotificationEnabled(prefs, bot.id)),
     );
-    if (!museBots.length) return;
-    const uniqueAccounts = Array.from(new Set(museBots.map(bot => bot.nativeBinding!.accountId)));
+    const cueBots = botsRef.current.filter(
+      bot =>
+        bot.nativeBinding?.provider === 'cue' &&
+        bot.nativeBinding.accountId &&
+        bot.nativeBinding.sessionId &&
+        (!allowBackground || isBotNotificationEnabled(prefs, bot.id)),
+    );
+
     const activeThread = viewingThreadRef.current
       ? threadsRef.current.find(row => row.id === viewingThreadRef.current)
       : undefined;
     const activeBinding = activeThread?.kind === 'bot'
       ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding
       : undefined;
-    const priorityAcc = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
-    const orderedAccounts = priorityAcc && uniqueAccounts.includes(priorityAcc)
-      ? [priorityAcc, ...uniqueAccounts.filter(id => id !== priorityAcc)]
-      : uniqueAccounts;
-    orderedAccounts.forEach((accId, index) => {
-      const delayMs = index === 0 ? 150 : 150 + index * 500;
-      setTimeout(() => {
-        if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
-        void ensureMuseSubscription(accId).catch(() => undefined);
-      }, delayMs);
-    });
-    const candidateThreads = threadsRef.current.filter(row => {
+
+    if (museBots.length) {
+      const uniqueAccounts = Array.from(new Set(museBots.map(bot => bot.nativeBinding!.accountId)));
+      const priorityAcc = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
+      const orderedAccounts = priorityAcc && uniqueAccounts.includes(priorityAcc)
+        ? [priorityAcc, ...uniqueAccounts.filter(id => id !== priorityAcc)]
+        : uniqueAccounts;
+      orderedAccounts.forEach((accId, index) => {
+        const delayMs = index === 0 ? 150 : 150 + index * 500;
+        setTimeout(() => {
+          if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
+          void ensureMuseSubscription(accId).catch(() => undefined);
+        }, delayMs);
+      });
+    }
+
+    if (cueBots.length) {
+      const seenCue = new Set<string>();
+      cueBots.forEach((bot, index) => {
+        const accId = bot.nativeBinding!.accountId;
+        const sid = bot.nativeBinding!.sessionId!;
+        const key = `${accId}:${sid}`;
+        if (seenCue.has(key)) return;
+        seenCue.add(key);
+        const delayMs = 200 + index * 400;
+        setTimeout(() => {
+          if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
+          void startCueSocket(accId, sid).catch(() => undefined);
+        }, delayMs);
+      });
+    }
+
+    const nativeCandidateThreads = threadsRef.current.filter(row => {
       if (row.kind !== 'bot' || row.typing) return false;
       const binding = botsRef.current.find(bot => bot.id === row.botId)?.nativeBinding;
-      if (binding?.provider !== 'muse' || !binding.accountId || !binding.sessionId) return false;
-      const lastAt = museBgSyncAtRef.current[row.id] || 0;
+      if (!binding || (binding.provider !== 'muse' && binding.provider !== 'cue')) return false;
+      if (!binding.accountId || !binding.sessionId) return false;
+      if (allowBackground && !isBotNotificationEnabled(prefs, row.botId)) return false;
+      const lastAt = threadBgSyncAtRef.current[row.id] || 0;
       return force || now - lastAt >= 15_000;
     });
-    candidateThreads.forEach((th, index) => {
-      museBgSyncAtRef.current[th.id] = now;
+    nativeCandidateThreads.forEach((th, index) => {
+      threadBgSyncAtRef.current[th.id] = now;
       const delayMs = 350 + index * 450;
       setTimeout(() => {
         if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
@@ -103,22 +147,51 @@ export function useNativeBackgroundSync(opts: {
         void nativeHistoryLoader.current(th.id).catch(() => undefined);
       }, delayMs);
     });
-  }, [botsRef, ensureMuseSubscription, nativeHistoryLoader, threadsRef, viewingThreadRef]);
 
-  const museAccountSignature = useMemo(
+    if (hermesThreadRefresher) {
+      const hermesCandidateThreads = threadsRef.current.filter(row => {
+        if (row.typing) return false;
+        if (row.kind === 'group') {
+          if (row.localGroup || !row.groupId) return false;
+          const members = row.members || [];
+          if (allowBackground && !members.some(id => isBotNotificationEnabled(prefs, id))) return false;
+        } else {
+          const bot = botsRef.current.find(item => item.id === row.botId);
+          if (!bot || bot.nativeBinding || !row.sessionId) return false;
+          if (allowBackground && !isBotNotificationEnabled(prefs, row.botId)) return false;
+        }
+        const lastAt = threadBgSyncAtRef.current[row.id] || 0;
+        return force || now - lastAt >= 20_000;
+      });
+      hermesCandidateThreads.forEach((th, index) => {
+        threadBgSyncAtRef.current[th.id] = now;
+        const delayMs = 450 + index * 500;
+        setTimeout(() => {
+          if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
+          const latest = threadsRef.current.find(row => row.id === th.id);
+          if (!latest || latest.typing) return;
+          void hermesThreadRefresher.current(th.id).catch(() => undefined);
+        }, delayMs);
+      });
+    }
+  }, [botsRef, chatPreferencesRef, ensureMuseSubscription, hermesThreadRefresher, nativeHistoryLoader, startCueSocket, threadsRef, viewingThreadRef]);
+
+  const syncedBotSignature = useMemo(
     () =>
       Array.from(
         new Set(
-          bots
-            .filter(bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId)
-            .map(bot => `${bot.id}:${bot.nativeBinding!.accountId}:${bot.nativeBinding!.sessionId || ''}`),
+          bots.map(bot =>
+            bot.nativeBinding
+              ? `${bot.nativeBinding.provider}:${bot.id}:${bot.nativeBinding.accountId}:${bot.nativeBinding.sessionId || ''}`
+              : `hermes:${bot.id}`,
+          ),
         ),
       ).sort().join('|'),
     [bots],
   );
 
   useEffect(() => {
-    if (!museAccountSignature) return;
+    if (!syncedBotSignature) return;
     const initTimer = setTimeout(() => {
       if (AppState.currentState && AppState.currentState !== 'active') return;
       syncAllNativeBotsInBackground(false);
@@ -126,7 +199,7 @@ export function useNativeBackgroundSync(opts: {
     const pollInterval = setInterval(() => {
       if (AppState.currentState && AppState.currentState !== 'active') return;
       syncAllNativeBotsInBackground(false);
-    }, 60_000);
+    }, 45_000);
     if (typeof pollInterval === 'object' && pollInterval && typeof (pollInterval as { unref?: () => void }).unref === 'function') {
       (pollInterval as { unref: () => void }).unref();
     }
@@ -134,7 +207,7 @@ export function useNativeBackgroundSync(opts: {
       clearTimeout(initTimer);
       clearInterval(pollInterval);
     };
-  }, [museAccountSignature, syncAllNativeBotsInBackground]);
+  }, [syncedBotSignature, syncAllNativeBotsInBackground]);
 
   useEffect(() => {
     let foregroundTimers: ReturnType<typeof setTimeout>[] = [];
@@ -163,7 +236,7 @@ export function useNativeBackgroundSync(opts: {
           Object.keys(nativePendingRef.current).length > 0 ||
           threadsRef.current.some(row => row.typing);
         const anyNotifEnabled = botsRef.current.some(
-          bot => chatPreferencesRef.current[bot.id]?.notifications !== false,
+          bot => isBotNotificationEnabled(chatPreferencesRef.current, bot.id),
         );
         if (hasInFlight || anyNotifEnabled) {
           // Acquire background keepalive immediately before iOS suspends the process,
@@ -288,7 +361,8 @@ export function useHermesSnapshotPersistence(opts: {
         ? threadsRef.current.filter(thread => !thread.localGroup && !botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding)
         : undefined;
       void writeHermesSnapshot({
-        ...(active ? { hostUrl, bots: serverBots, threads: serverThreads, modelPicks: picksRef.current, chatPreferences: chatPreferencesRef.current } : {}),
+        ...(active ? { hostUrl, bots: serverBots, threads: serverThreads, modelPicks: picksRef.current } : {}),
+        chatPreferences: chatPreferencesRef.current,
         messages: messagesRef.current,
         pinnedOrder: pinnedOrderRef.current,
         localPinned: localPinnedRef.current,
@@ -302,6 +376,58 @@ export function useHermesSnapshotPersistence(opts: {
     messages, messagesRef, modelPicks, picksRef, pinnedOrder, pinnedOrderRef,
     savedRef, snapshotCacheTimerRef, threads, threadsRef,
   ]);
+}
+
+export function handleIdleCuePacket(opts: {
+  accountId: string;
+  sessionId: string;
+  data: string;
+  bots: Bot[];
+  threads: Thread[];
+  messages: Record<string, Message[]>;
+  setMessages: Dispatch<SetStateAction<Record<string, Message[]>>>;
+  patchNativeThread: (threadId: string, text: string, finish?: boolean, activitySec?: number) => void;
+  complete: (notice: ReplyNotice) => Promise<unknown>;
+}): void {
+  const { accountId, sessionId, data, bots, threads, messages, setMessages, patchNativeThread, complete } = opts;
+  const parsed = parseCueSocketEvent(data, sessionId);
+  if (!parsed || parsed.kind !== 'message') return;
+  const text = parsed.text.trim();
+  if (!text) return;
+  const bot = bots.find(
+    item =>
+      item.nativeBinding?.provider === 'cue' &&
+      (!accountId || item.nativeBinding.accountId === accountId) &&
+      item.nativeBinding.sessionId === sessionId,
+  );
+  if (!bot) return;
+  const thread = threads.find(row => row.kind === 'bot' && row.botId === bot.id);
+  if (!thread || thread.typing) return;
+  const existing = messages[thread.id] || [];
+  const norm = text.replace(/\s+/g, ' ').trim();
+  const last = existing[existing.length - 1];
+  if (last && last.from === bot.id && last.text.replace(/\s+/g, ' ').trim() === norm) return;
+  const nowMs = Date.now();
+  const msgId = `cue-idle-${nowMs}-${norm.length}`;
+  setMessages(current => {
+    const rows = current[thread.id] || [];
+    const prev = rows[rows.length - 1];
+    if (prev && prev.from === bot.id && prev.text.replace(/\s+/g, ' ').trim() === norm) return current;
+    return {
+      ...current,
+      [thread.id]: [...rows, { id: msgId, from: bot.id, text, createdAt: nowMs }],
+    };
+  });
+  patchNativeThread(thread.id, text, true, Math.floor(nowMs / 1000));
+  void complete({
+    host: 'native:cue',
+    botId: bot.id,
+    threadId: thread.id,
+    sessionId,
+    requestId: `cue-idle:${msgId}`,
+    name: thread.name || bot.name,
+    preview: text,
+  });
 }
 
 export function notifyNativeHistoryDelta(opts: {
@@ -332,4 +458,61 @@ export function notifyNativeHistoryDelta(opts: {
     name: thread.name,
     preview: fresh.preview,
   });
+}
+
+export function notifyHermesHistoryDelta(opts: {
+  host: string;
+  thread?: Thread;
+  threadId: string;
+  bots: Bot[];
+  existingRows: Message[];
+  mergedRows: Message[];
+  complete: (notice: ReplyNotice) => Promise<unknown>;
+}): void {
+  const { host, thread, threadId, bots, existingRows, mergedRows, complete } = opts;
+  if (!host || !thread || thread.typing || !existingRows.length || !mergedRows.length) return;
+  if (thread.kind === 'bot') {
+    if (!thread.sessionId) return;
+    const fresh = detectNewNativeAssistantReply({
+      existingRows,
+      mergedRows,
+      botId: thread.botId,
+    });
+    if (!fresh) return;
+    void complete({
+      host,
+      botId: thread.botId,
+      threadId,
+      sessionId: thread.sessionId,
+      requestId: `history:${fresh.id}`,
+      name: thread.name,
+      preview: fresh.preview,
+    });
+    return;
+  }
+  if (thread.kind === 'group' && thread.groupId) {
+    const existingIds = new Set(existingRows.map(r => r.id));
+    for (let i = mergedRows.length - 1; i >= 0; i -= 1) {
+      const row = mergedRows[i];
+      if (!row || row.from === 'user' || row.notice || row.failed) continue;
+      if (existingIds.has(row.id)) break;
+      const text = (row.text || '').trim();
+      if (!text) continue;
+      const sessionId = thread.memberSessions?.[row.from];
+      if (!sessionId) continue;
+      const senderName = bots.find(b => b.id === row.from)?.name || thread.name;
+      void complete({
+        host,
+        botId: row.from,
+        threadId,
+        groupId: thread.groupId,
+        groupName: thread.name,
+        sessionId,
+        requestId: `history:${row.id}`,
+        name: senderName,
+        preview: text,
+      });
+      break;
+    }
+  }
 }

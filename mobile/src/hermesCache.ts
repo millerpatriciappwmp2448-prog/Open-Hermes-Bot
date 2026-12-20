@@ -124,7 +124,7 @@ export async function clearHermesHostSnapshot(): Promise<void> {
     threads: [],
     messages: Object.fromEntries(Object.entries(previous.messages).filter(([id]) => id.startsWith('bot:native:'))),
     modelPicks: {},
-    chatPreferences: {},
+    chatPreferences: Object.fromEntries(Object.entries(previous.chatPreferences).filter(([id]) => id.startsWith('native:'))),
   });
 }
 

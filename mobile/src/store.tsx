@@ -95,6 +95,8 @@ import {
   writeSaved,
 } from './store/helpers';
 import {
+  handleIdleCuePacket,
+  notifyHermesHistoryDelta,
   notifyNativeHistoryDelta,
   useHermesSnapshotPersistence,
   useNativeBackgroundSync,
@@ -407,6 +409,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         return next;
       });
+      if (Object.keys(hermesSnap.chatPreferences).length) {
+        chatPreferencesRef.current = { ...hermesSnap.chatPreferences, ...chatPreferencesRef.current };
+        setChatPreferences(chatPreferencesRef.current);
+      }
       setNativeGroupsHydrated(true);
       nativeGroupsRestored.current = true;
     }).catch(() => undefined);
@@ -514,7 +520,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (event.type !== 'packet' || !event.data || !event.sessionId) return;
       const pendingKey = cuePendingKey(event.accountId || '', event.sessionId);
       const pending = nativePendingRef.current[pendingKey];
-      if (!pending) return;
+      if (!pending) {
+        handleIdleCuePacket({
+          accountId: event.accountId || '', sessionId: event.sessionId, data: event.data,
+          bots: botsRef.current, threads: threadsRef.current, messages: messagesRef.current,
+          setMessages, patchNativeThread, complete: replyNotifier.complete,
+        });
+        return;
+      }
       const parsed = parseCueSocketEvent(event.data, event.sessionId);
       if (!parsed) return;
       if (parsed.kind === 'user-message') {
@@ -1517,7 +1530,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     picksRef.current = nextPicks;
     setModelOptions(nextOptions);
     setModelPicks(nextPicks);
-    chatPreferencesRef.current = Object.fromEntries(rawBots.map(raw => [raw.id, readChatPreferences(savedPrefs, raw.profile || 'default')]));
+    const nativePrefKeep = Object.fromEntries(Object.entries(chatPreferencesRef.current).filter(([id]) => botsRef.current.some(b => b.id === id && b.nativeBinding)));
+    chatPreferencesRef.current = { ...nativePrefKeep, ...Object.fromEntries(rawBots.map(raw => [raw.id, readChatPreferences(savedPrefs, raw.profile || 'default')])) };
     setChatPreferences(chatPreferencesRef.current);
     const canonicalBindings = canonicalNativeBindings(nativeBindings);
     const nativeBotsFromDisk = canonicalBindings
@@ -1987,9 +2001,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     picksRef.current = {};
     setModelOptions({});
     setModelPicks({});
-    chatPreferencesRef.current = {};
-    setChatPreferences({});
     const remainingNativeBots = botsRef.current.filter(bot => bot.nativeBinding);
+    const nativePrefKeep = Object.fromEntries(Object.entries(chatPreferencesRef.current).filter(([id]) => remainingNativeBots.some(b => b.id === id)));
+    chatPreferencesRef.current = nativePrefKeep;
+    setChatPreferences(nativePrefKeep);
     const remainingLocalThreads = threadsRef.current.filter(
       thread => thread.localGroup || remainingNativeBots.some(bot => bot.id === thread.botId),
     );
@@ -2044,8 +2059,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (sameCacheHost) {
         picksRef.current = hermesSnap.modelPicks;
         setModelPicks(hermesSnap.modelPicks);
-        chatPreferencesRef.current = hermesSnap.chatPreferences;
-        setChatPreferences(hermesSnap.chatPreferences);
+        chatPreferencesRef.current = { ...chatPreferencesRef.current, ...hermesSnap.chatPreferences };
+        setChatPreferences(chatPreferencesRef.current);
       }
       // Replace bundled demo bots immediately once a saved pairing exists,
       // showing cached real bots/groups/history while the bridge connects.
@@ -2115,9 +2130,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [adopt]);
 
+  const hermesThreadRefresherRef = useRef<(threadId: string) => Promise<void>>(async () => undefined);
   const { syncAllNativeBotsInBackground } = useNativeBackgroundSync({
     bots, botsRef, threadsRef, viewingThreadRef, savedRef, watchesRef, musePendingRef,
-    nativePendingRef, museSubscriptionsRef, chatPreferencesRef, nativeHistoryLoader, ensureMuseSubscription,
+    nativePendingRef, museSubscriptionsRef, chatPreferencesRef, nativeHistoryLoader,
+    hermesThreadRefresher: hermesThreadRefresherRef, ensureMuseSubscription,
     scheduleMuseHistoryBackfill, startCueSocket: cueNative.startSocket, cueRequest: cueNative.request,
     isLazySessionId: isMuseLazySessionId, retry, replySpeaker, setAppActive,
   });
@@ -3036,28 +3053,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const isNativeBot = Boolean(botsRef.current.find(bot => bot.id === thread.botId)?.nativeBinding);
     if (isNativeBot) return;
     if (thread.kind === 'group' && thread.groupId) {
+      const existingRows = messagesRef.current[threadId] || [];
       const rows = await active.groupMessages(thread.groupId).catch(() => undefined);
       if (!rows || client.current !== active) return;
       setMessages(current => ({ ...current, [threadId]: rows }));
       setThreads(current => current.map(row => row.id === threadId
         ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
+      notifyHermesHistoryDelta({ host: active.baseUrl, thread, threadId, bots: botsRef.current, existingRows, mergedRows: rows, complete: replyNotifier.complete });
       return;
     }
     if (thread.kind === 'bot' && thread.sessionId) {
+      const existingRows = messagesRef.current[threadId] || [];
       const raw = await active.messages(thread.botId, thread.sessionId, 80).catch(() => undefined);
       if (!raw || client.current !== active) return;
       if (threadsRef.current.find(row => row.id === threadId)?.sessionId !== thread.sessionId) return;
       const rows = toMessages(threadId, thread.botId, raw);
-      setMessages(current => ({
-        ...current,
-        [threadId]: mergeRefreshedBotMessages(current[threadId] || [], rows, {
-          hasActiveTurn: Boolean(turnsRef.current[threadId] || watchesRef.current[threadId]),
-        }),
-      }));
+      const merged = mergeRefreshedBotMessages(existingRows, rows, {
+        hasActiveTurn: Boolean(turnsRef.current[threadId] || watchesRef.current[threadId]),
+      });
+      setMessages(current => ({ ...current, [threadId]: merged }));
       setThreads(current => current.map(row => row.id === threadId
         ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
+      notifyHermesHistoryDelta({ host: active.baseUrl, thread, threadId, bots: botsRef.current, existingRows, mergedRows: merged, complete: replyNotifier.complete });
     }
-  }, []);
+  }, [replyNotifier]);
+  hermesThreadRefresherRef.current = refreshThreadMessages;
 
   const markRead = useCallback<Store['markRead']>((threadId) => patchThread(threadId, { unread: false, unreadCount: 0 }), [patchThread]);
   const markUnread = useCallback<Store['markUnread']>((threadId) => setThreads(current => current.map(row => row.id === threadId ? { ...row, unread: true, unreadCount: Math.max(1, row.unreadCount || 0) } : row)), []);
@@ -3565,6 +3585,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const memberBot = botsRef.current.find(bot => bot.id === member.id);
             return memberBot && !memberBot.nativeBinding && memberBot.permissions?.coordinator === true;
           })?.id;
+          const museWarmIds = [...new Set(recipients.map(m => nativeById.get(m.id)).filter(n => n?.provider === 'muse' && n.accountId).map(n => n!.accountId))];
+          if (museWarmIds.length > 1) {
+            void import('./museNative').then(({ warmupMuseChat }) => Promise.allSettled(museWarmIds.map(accId => warmupMuseChat(accId)))).catch(() => undefined);
+          }
           outcome = await runNativeGroupRound({
               groupName: thread.name,
               brief: body,

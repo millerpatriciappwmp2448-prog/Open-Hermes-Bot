@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { t } from './i18n';
 import {
+  addPilotPiPStopListener,
   DEFAULT_PHONE_PILOT_CONFIG,
   loadPhonePilotConfig,
   pilotNative,
@@ -63,7 +64,17 @@ let state: PhonePilotState = {
 let activeAbortController: AbortController | null = null;
 let pendingDecisionResolver: ((decision: PhonePilotUserDecision) => void) | null = null;
 let hydratePromise: Promise<void> | null = null;
+let pipStopSubscription: { remove(): void } | null = null;
 const listeners = new Set<() => void>();
+
+function ensurePiPStopListener(): void {
+  if (pipStopSubscription) return;
+  pipStopSubscription = addPilotPiPStopListener(() => {
+    if (state.status === 'running' || state.status === 'waiting_user') {
+      stopPhonePilotTask();
+    }
+  });
+}
 
 function emit(): void {
   for (const listener of listeners) {
@@ -158,6 +169,7 @@ export async function startPhonePilotTask(opts: {
 
   const controller = new AbortController();
   activeAbortController = controller;
+  ensurePiPStopListener();
 
   setState({
     status: 'running',
@@ -233,6 +245,7 @@ export function stopPhonePilotTask(): void {
     activeAbortController.abort();
     activeAbortController = null;
   }
+  void pilotNative.stopFloatingBubble().catch(() => false);
   void pilotNative.stopBackgroundKeepAlive().catch(() => false);
   setState({
     status: 'stopped',

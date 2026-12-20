@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.source         = { :path => '.' }
   s.source_files   = 'Sources/**/*.swift'
   s.swift_version  = '5.9'
-  s.frameworks     = 'AudioToolbox', 'AVFoundation', 'CoreGraphics', 'CoreVideo', 'Foundation', 'IOSurface', 'Network', 'QuartzCore', 'UIKit', 'UserNotifications'
+  s.frameworks     = 'AudioToolbox', 'AVFoundation', 'AVKit', 'CoreGraphics', 'CoreMedia', 'CoreVideo', 'Foundation', 'IOSurface', 'Network', 'QuartzCore', 'UIKit', 'UserNotifications', 'Vision'
   s.dependency 'ExpoModulesCore'
   s.dependency 'HermesCore'
 end

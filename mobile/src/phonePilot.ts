@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { requireNativeModule } from 'expo-modules-core';
+import { EventEmitter, requireNativeModule } from 'expo-modules-core';
 import * as SecureStore from 'expo-secure-store';
 import { t } from './i18n';
 
@@ -17,6 +17,9 @@ export type PhonePilotConfig = {
   jpegQuality: number;
   requireConfirmSensitive: boolean;
   isolateSession: boolean;
+  enableOcr: boolean;
+  smartSettle: boolean;
+  floatingPiPBubble: boolean;
 };
 
 export const DEFAULT_PHONE_PILOT_CONFIG: PhonePilotConfig = {
@@ -30,6 +33,9 @@ export const DEFAULT_PHONE_PILOT_CONFIG: PhonePilotConfig = {
   jpegQuality: 0.72,
   requireConfirmSensitive: true,
   isolateSession: true,
+  enableOcr: true,
+  smartSettle: true,
+  floatingPiPBubble: true,
 };
 
 export type PhonePilotProbeResult = {
@@ -54,6 +60,15 @@ export type PhonePilotProbeResult = {
   };
 };
 
+export type PhonePilotOcrElement = {
+  text: string;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  confidence?: number;
+};
+
 export type PhonePilotCaptureResult = {
   ok: boolean;
   engine: PhonePilotResolvedEngine;
@@ -62,9 +77,21 @@ export type PhonePilotCaptureResult = {
   imageWidth?: number;
   imageHeight?: number;
   jpegBase64?: string;
+  frameGrid?: string;
+  ocrElements?: PhonePilotOcrElement[];
+  ocrLatencyMs?: number;
   latencyMs?: number;
   serverName?: string;
   error?: string;
+};
+
+export type PhonePilotSettleResult = {
+  ok: boolean;
+  settled: boolean;
+  changed: boolean;
+  elapsedMs: number;
+  probes: number;
+  frame?: PhonePilotCaptureResult;
 };
 
 export type PhonePilotExecResult = {
@@ -93,6 +120,7 @@ export type PhonePilotKeyName =
 
 export type PhonePilotAction =
   | { type: 'tap'; x: number; y: number }
+  | { type: 'tap_text'; text: string; scrollIfMissing?: boolean }
   | { type: 'double_tap'; x: number; y: number }
   | { type: 'long_press'; x: number; y: number; durationMs?: number }
   | { type: 'swipe'; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
@@ -130,10 +158,23 @@ export type PhonePilotStepRecord = {
 type HermesPilotNativeModule = {
   probeEngines(config: Record<string, unknown>): Promise<PhonePilotProbeResult>;
   captureScreen(config: Record<string, unknown>): Promise<PhonePilotCaptureResult>;
+  waitForScreenSettle(
+    config: Record<string, unknown>,
+    baselineGrid: string,
+    timeoutMs: number,
+    quietMs: number,
+  ): Promise<PhonePilotSettleResult>;
   executeAction(config: Record<string, unknown>, action: Record<string, unknown>): Promise<PhonePilotExecResult>;
   startBackgroundKeepAlive(): Promise<boolean>;
   stopBackgroundKeepAlive(): Promise<boolean>;
   notifyPilotEvent(title: string, body: string, requiresUserAction: boolean): Promise<boolean>;
+  startFloatingBubble(title: string, detail: string, state: string): Promise<boolean>;
+  updateFloatingBubble(title: string, detail: string, state: string): Promise<boolean>;
+  stopFloatingBubble(): Promise<boolean>;
+};
+
+type HermesPilotEvents = {
+  onPilotPiPStopRequested: (payload: { reason?: string }) => void;
 };
 
 const unavailableError = 'Phone Pilot native module is only available on iOS.';
@@ -152,13 +193,18 @@ const fallbackNativeModule: HermesPilotNativeModule = {
     },
   }),
   captureScreen: async () => ({ ok: false, engine: 'auto', error: unavailableError }),
+  waitForScreenSettle: async () => ({ ok: false, settled: false, changed: false, elapsedMs: 0, probes: 0 }),
   executeAction: async () => ({ ok: false, engine: 'auto', error: unavailableError }),
   startBackgroundKeepAlive: async () => false,
   stopBackgroundKeepAlive: async () => false,
   notifyPilotEvent: async () => false,
+  startFloatingBubble: async () => false,
+  updateFloatingBubble: async () => false,
+  stopFloatingBubble: async () => false,
 };
 
 let cachedNativeModule: HermesPilotNativeModule | null = null;
+let cachedPilotEmitter: EventEmitter<HermesPilotEvents> | null = null;
 
 export function getPilotNative(): HermesPilotNativeModule {
   if (cachedNativeModule) return cachedNativeModule;
@@ -174,14 +220,41 @@ export function getPilotNative(): HermesPilotNativeModule {
   return cachedNativeModule;
 }
 
+export function addPilotPiPStopListener(
+  listener: HermesPilotEvents['onPilotPiPStopRequested'],
+): { remove(): void } {
+  if (Platform.OS !== 'ios') return { remove() {} };
+  const mod = getPilotNative();
+  if (mod === fallbackNativeModule) return { remove() {} };
+  try {
+    if (!cachedPilotEmitter) {
+      cachedPilotEmitter = new EventEmitter<HermesPilotEvents>(
+        mod as unknown as EventEmitter<HermesPilotEvents>,
+      );
+    }
+    return cachedPilotEmitter.addListener('onPilotPiPStopRequested', listener);
+  } catch {
+    return { remove() {} };
+  }
+}
+
 export const pilotNative: HermesPilotNativeModule = {
   probeEngines: config => getPilotNative().probeEngines(config),
   captureScreen: config => getPilotNative().captureScreen(config),
+  waitForScreenSettle: (config, baselineGrid, timeoutMs, quietMs) =>
+    getPilotNative().waitForScreenSettle?.(config, baselineGrid, timeoutMs, quietMs) ??
+    fallbackNativeModule.waitForScreenSettle(config, baselineGrid, timeoutMs, quietMs),
   executeAction: (config, action) => getPilotNative().executeAction(config, action),
   startBackgroundKeepAlive: () => getPilotNative().startBackgroundKeepAlive(),
   stopBackgroundKeepAlive: () => getPilotNative().stopBackgroundKeepAlive(),
   notifyPilotEvent: (title, body, requiresUserAction) =>
     getPilotNative().notifyPilotEvent(title, body, requiresUserAction),
+  startFloatingBubble: (title, detail, state) =>
+    getPilotNative().startFloatingBubble?.(title, detail, state) ?? Promise.resolve(false),
+  updateFloatingBubble: (title, detail, state) =>
+    getPilotNative().updateFloatingBubble?.(title, detail, state) ?? Promise.resolve(false),
+  stopFloatingBubble: () =>
+    getPilotNative().stopFloatingBubble?.() ?? Promise.resolve(false),
 };
 
 const PILOT_CONFIG_STORAGE_KEY = 'hermes.mobile.phone-pilot-config.v1';
@@ -269,6 +342,7 @@ export function isPhonePilotInternalPromptText(text: string): boolean {
 
 const PILOT_INTERNAL_ACTION_TYPES = new Set([
   'tap', 'click', 'press',
+  'tap_text', 'taptext', 'click_text',
   'double_tap', 'doubletap', 'double_click',
   'long_press', 'longpress', 'hold',
   'swipe', 'scroll', 'drag',
@@ -337,6 +411,9 @@ export function sanitizePhonePilotConfig(raw?: Partial<PhonePilotConfig> | null)
     jpegQuality,
     requireConfirmSensitive: raw?.requireConfirmSensitive !== false,
     isolateSession: raw?.isolateSession !== false,
+    enableOcr: raw?.enableOcr !== false,
+    smartSettle: raw?.smartSettle !== false,
+    floatingPiPBubble: raw?.floatingPiPBubble !== false,
   };
 }
 
@@ -404,12 +481,58 @@ export function clampNormCoord(value: unknown, fallback = 500): number {
   return Math.max(0, Math.min(1000, Math.round(num)));
 }
 
+function normalizeMatchToken(raw: string): string {
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Matches an OCR element by pipe-separated alternatives (e.g. "Battery | 电池 | 電池").
+ * Prefers exact normalized matches first, then shortest substring match.
+ */
+export function matchOcrElement(
+  elements: PhonePilotOcrElement[] | undefined,
+  query: string,
+): PhonePilotOcrElement | null {
+  if (!Array.isArray(elements) || !elements.length) return null;
+  const alternatives = String(query || '')
+    .split('|')
+    .map(part => normalizeMatchToken(part))
+    .filter(Boolean);
+  if (!alternatives.length) return null;
+
+  for (const alt of alternatives) {
+    const exact = elements.find(el => normalizeMatchToken(el.text) === alt);
+    if (exact) return exact;
+  }
+
+  let bestContain: PhonePilotOcrElement | null = null;
+  let bestLen = Infinity;
+  for (const alt of alternatives) {
+    if (alt.length < 2) continue;
+    for (const el of elements) {
+      const norm = normalizeMatchToken(el.text);
+      if (norm.includes(alt) || (norm.length >= 2 && alt.includes(norm))) {
+        if (norm.length < bestLen) {
+          bestLen = norm.length;
+          bestContain = el;
+        }
+      }
+    }
+  }
+  return bestContain;
+}
+
 export function buildPhonePilotStepPrompt(opts: {
   task: string;
   step: number;
   maxSteps: number;
   screenWidth?: number;
   screenHeight?: number;
+  ocrElements?: PhonePilotOcrElement[];
   history: PhonePilotStepRecord[];
 }): string {
   const recentHistory = opts.history.slice(-6).map(item => (
@@ -420,11 +543,19 @@ export function buildPhonePilotStepPrompt(opts: {
     ? `${opts.screenWidth}x${opts.screenHeight}`
     : 'unknown';
 
+  const ocrLines = Array.isArray(opts.ocrElements) && opts.ocrElements.length > 0
+    ? opts.ocrElements
+        .slice(0, 40)
+        .map(el => `- "${String(el.text).replace(/"/g, "'")}" (${el.x}, ${el.y})`)
+        .join('\n')
+    : '';
+
   return [
     'You are controlling an iPhone screen step-by-step via an attached screenshot.',
     `User goal: ${opts.task}`,
     `Progress: step ${opts.step} of ${opts.maxSteps}. Screen pixel size: ${sizeInfo}.`,
     recentHistory ? `Recent actions:\n${recentHistory}` : 'Recent actions: none yet.',
+    ...(ocrLines ? ['', 'On-screen OCR text elements (0-1000 center coords):', ocrLines] : []),
     '',
     'Coordinate system:',
     '- Normalized integer coordinates from 0 to 1000: (0, 0) is top-left, (1000, 1000) is bottom-right.',
@@ -433,7 +564,8 @@ export function buildPhonePilotStepPrompt(opts: {
     '{"thought":"brief observation of current screen and next intent","action":{"type":"...","..."}}',
     '',
     'Allowed action objects:',
-    '- {"type":"tap","x":500,"y":500}',
+    '- {"type":"tap_text","text":"Battery | General","scrollIfMissing":true}  (PREFERRED for labeled rows/buttons; supports pipe-separated alternatives in the screen language, matches on-screen OCR precisely, and scrolls if needed)',
+    '- {"type":"tap","x":500,"y":500}  (use for icon-only controls or exact OCR coordinates)',
     '- {"type":"double_tap","x":500,"y":500}',
     '- {"type":"long_press","x":500,"y":500,"durationMs":800}',
     '- {"type":"swipe","x1":500,"y1":760,"x2":500,"y2":260,"durationMs":380}',
@@ -447,10 +579,11 @@ export function buildPhonePilotStepPrompt(opts: {
     '',
     'Strict safety & anti-loop rules:',
     '1. If you see a payment sheet, bank/transfer confirmation, password/Face ID prompt, SMS/OTP verification code, login screen, CAPTCHA/human-check slider, or irreversible delete confirmation, NEVER tap confirm or bypass it — ALWAYS return {"type":"ask_user","reason":"..."}.',
-    '2. To type into a text field, first tap the input field if not focused, then on the next step use type_text.',
-    '3. If the screen shows the target goal is already achieved, immediately return {"type":"done","summary":"..."}.',
-    '4. Avoid repeating the exact same tap twice if the screen did not change; try scrolling, open_app, or ask_user.',
-    '5. If open_app did not leave the current app, do NOT repeat open_app again — use press_key {"key":"home"} and tap the target app icon, or return {"type":"ask_user","reason":"..."}.',
+    '2. Prefer tap_text when tapping a visible labeled button or setting row; use tap(x, y) only for unlabeled icons or precise positions.',
+    '3. To type into a text field, first tap the input field if not focused, then on the next step use type_text.',
+    '4. If the screen shows the target goal is already achieved, immediately return {"type":"done","summary":"..."}.',
+    '5. Avoid repeating the exact same tap twice if the screen did not change; try scrolling, open_app, or ask_user.',
+    '6. If open_app did not leave the current app, do NOT repeat open_app again — use press_key {"key":"home"} and tap the target app icon, or return {"type":"ask_user","reason":"..."}.',
   ].join('\n');
 }
 
@@ -527,6 +660,17 @@ function normalizePilotActionObject(raw: Record<string, any>): PhonePilotAction 
         x: clampNormCoord(raw.x ?? raw.cx ?? raw.point?.[0], 500),
         y: clampNormCoord(raw.y ?? raw.cy ?? raw.point?.[1], 500),
       };
+    case 'tap_text':
+    case 'taptext':
+    case 'click_text': {
+      const label = String(raw.text ?? raw.label ?? raw.target ?? '').trim();
+      if (!label) return null;
+      return {
+        type: 'tap_text',
+        text: label.slice(0, 80),
+        scrollIfMissing: raw.scrollIfMissing !== false && raw.scroll_if_missing !== false,
+      };
+    }
     case 'double_tap':
     case 'doubletap':
     case 'double_click':
@@ -688,6 +832,7 @@ export function classifySensitivePilotAction(
   }
   const combined = [
     thought,
+    action.type === 'tap_text' ? action.text : '',
     action.type === 'type_text' ? action.text : '',
     action.type === 'open_app' ? action.app : '',
   ].join(' ');
@@ -713,6 +858,8 @@ export function formatPilotActionLabel(action: PhonePilotAction): string {
   switch (action.type) {
     case 'tap':
       return t('点击 ({0}, {1})', { '0': String(action.x), '1': String(action.y) });
+    case 'tap_text':
+      return t('点击「{0}」', { '0': action.text.slice(0, 24) });
     case 'double_tap':
       return t('双击 ({0}, {1})', { '0': String(action.x), '1': String(action.y) });
     case 'long_press':

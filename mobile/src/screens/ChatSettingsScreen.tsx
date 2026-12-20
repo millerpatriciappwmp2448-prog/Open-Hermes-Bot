@@ -288,7 +288,12 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
     void Haptics.selectionAsync().catch(() => undefined);
     setSavingPreferences(true);
     setPreferencesError('');
-    try { await saveChatPreferences(thread.botId, { [key]: value }); }
+    try {
+      await saveChatPreferences(thread.botId, { [key]: value });
+      if (key === 'notifications' && value && access === 'undetermined') {
+        void allowNotifications();
+      }
+    }
     catch (error) { setPreferencesError(saveError(error)); }
     finally { setSavingPreferences(false); }
   }

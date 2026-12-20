@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { CheckIcon, CopyIcon } from './Icons';
 import type { Bot } from '../data';
 import { t } from '../i18n';
+import { highlightCodeBlock, SYNTAX_DARK_COLORS } from '../codeHighlight';
 import { parseDisplayMathLayout, renderLatexToUnicode } from '../latexMath';
 import { themedStyles } from '../theme';
 
@@ -297,6 +298,8 @@ function CodeBlock({
     }
   }
 
+  const highlightedLines = useMemo(() => highlightCodeBlock(content, lang), [content, lang]);
+
   return (
     <View style={styles.codeBlock}>
       <View style={styles.codeHeader}>
@@ -320,9 +323,31 @@ function CodeBlock({
         </Pressable>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.hScroll} contentContainerStyle={styles.codeScroll}>
-        <Text selectable style={styles.codeText}>
-          {content}
-        </Text>
+        {highlightedLines ? (
+          <Text selectable style={styles.codeText}>
+            {highlightedLines.map((tokens, lineIdx) => (
+              <Text key={lineIdx}>
+                {tokens.map((tok, tokIdx) => (
+                  <Text
+                    key={tokIdx}
+                    style={[
+                      { color: SYNTAX_DARK_COLORS[tok.kind] },
+                      tok.kind === 'comment' && styles.italic,
+                      tok.kind === 'keyword' && styles.bold,
+                    ]}
+                  >
+                    {tok.value}
+                  </Text>
+                ))}
+                {lineIdx < highlightedLines.length - 1 ? '\n' : ''}
+              </Text>
+            ))}
+          </Text>
+        ) : (
+          <Text selectable style={styles.codeText}>
+            {content}
+          </Text>
+        )}
       </ScrollView>
     </View>
   );
@@ -423,8 +448,8 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   onOpenLink,
   hideLocalMediaMarkdown = false,
 }: MarkdownMessageProps) {
-  const { styles, themeName } = useStyles();
-  const userBubbleIsLight = themeName === 'dark';
+  const { styles, scheme } = useStyles();
+  const userBubbleIsLight = scheme === 'dark';
   const mineTintBg = userBubbleIsLight ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.18)';
   const mineSubtleBg = userBubbleIsLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.12)';
   const mineDividerColor = userBubbleIsLight ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.28)';

@@ -147,7 +147,24 @@ export const TOKENS = {
 
 export type DesignTokens = typeof TOKENS;
 
-export type Palette = { C: typeof darkColors; INK: typeof darkInk; T: DesignTokens };
+export type BackdropAtmosphere = {
+  gradient: readonly [string, string, string];
+  orbs: readonly [
+    { cx: string; cy: string; r: string; color: string; opacity: number },
+    { cx: string; cy: string; r: string; color: string; opacity: number },
+    { cx: string; cy: string; r: string; color: string; opacity: number },
+  ];
+  glassSurface: string;
+  glassBorder: string;
+  specularHighlight: string;
+};
+
+export type Palette = {
+  C: typeof darkColors;
+  INK: typeof darkInk;
+  T: DesignTokens;
+  atmosphere?: BackdropAtmosphere;
+};
 export const palettes: Record<ThemeName, Palette> = {
   dark: { C: darkColors, INK: darkInk, T: TOKENS },
   light: {
@@ -192,11 +209,75 @@ export const palettes: Record<ThemeName, Palette> = {
     },
     T: TOKENS,
   },
+  mist: {
+    C: {
+      bg: '#eef3f9', sidebar: '#ecf2f8', divider: 'rgba(25,53,94,0.09)',
+      hover: 'rgba(25,53,94,0.045)', active: '#dde7f4', field: '#e4ecf6',
+      field2: '#d5e1f0', bubble: '#e7eef8', bean: '#dce6f4', paper: '#1a355b',
+      text: '#132036', text2: '#43536d', text3: '#5a6b86',
+      green: '#0b6e6e', blue: '#1d5fd1', red: '#c83232',
+      sheet: '#f4f8fc', sheet2: '#e9f0f8', card: '#f5f8fd', cardRaised: '#ffffff',
+      line: 'rgba(26,53,91,0.11)', hairline: 'rgba(26,53,91,0.075)',
+      border: 'rgba(26,53,91,0.18)', strongBorder: 'rgba(26,53,91,0.34)',
+      selected: '#dff3f5', selectedBorder: '#5eb8c4', warning: '#9a5a12',
+      recording: '#fbe9ec', recordingButton: '#f7d5dc', recordingInk: '#9f2842',
+      mention: 'rgba(255,255,255,0.16)', scrim: 'rgba(15,28,48,0.28)', handle: '#9fb2cc',
+    },
+    INK: {
+      title: '#0f1b2e', body: '#18263d', quiet: '#44546e', quiet2: '#556580',
+      label: '#556580', faint: '#6e7f9a', meta: '#60718c',
+      onPaper: '#f7fbff', onPaperQuiet: '#cde0f8',
+    },
+    T: TOKENS,
+    atmosphere: {
+      gradient: ['#e6f0fa', '#f1ecf8', '#f8efe8'],
+      orbs: [
+        { cx: '14%', cy: '12%', r: '46%', color: '#7dd3fc', opacity: 0.34 },
+        { cx: '88%', cy: '38%', r: '44%', color: '#c4b5fd', opacity: 0.28 },
+        { cx: '26%', cy: '86%', r: '48%', color: '#fdba74', opacity: 0.24 },
+      ],
+      glassSurface: 'rgba(255,255,255,0.74)',
+      glassBorder: 'rgba(255,255,255,0.88)',
+      specularHighlight: 'rgba(255,255,255,0.92)',
+    },
+  },
+  dusk: {
+    C: {
+      bg: '#0c1024', sidebar: '#0a0e1f', divider: 'rgba(186,204,255,0.10)',
+      hover: 'rgba(186,204,255,0.06)', active: '#1d2444', field: '#181e3b',
+      field2: '#252d54', bubble: '#1c2344', bean: '#242b52', paper: '#e8eeff',
+      text: '#f3f6ff', text2: '#a8b7d8', text3: '#8f9fc4',
+      green: '#5eead4', blue: '#7dd3fc', red: '#fb7185',
+      sheet: '#131832', sheet2: '#1b2242', card: '#161c38', cardRaised: '#1b2242',
+      line: 'rgba(186,204,255,0.12)', hairline: 'rgba(186,204,255,0.08)',
+      border: 'rgba(186,204,255,0.20)', strongBorder: 'rgba(199,210,254,0.38)',
+      selected: 'rgba(94,234,212,0.12)', selectedBorder: '#3b8c8b', warning: '#fbbf24',
+      recording: '#2d1a2c', recordingButton: '#3f223d', recordingInk: '#fda4af',
+      mention: 'rgba(12,16,36,0.14)', scrim: 'rgba(4,6,18,0.68)', handle: '#5b6894',
+    },
+    INK: {
+      title: '#f6f8ff', body: '#e9eefc', quiet: '#aebcd9', quiet2: '#95a5c7',
+      label: '#93a3c7', faint: '#7686ad', meta: '#8797bc',
+      onPaper: '#10152b', onPaperQuiet: '#4b5678',
+    },
+    T: TOKENS,
+    atmosphere: {
+      gradient: ['#070a1c', '#151233', '#23163c'],
+      orbs: [
+        { cx: '18%', cy: '14%', r: '48%', color: '#3b82f6', opacity: 0.30 },
+        { cx: '86%', cy: '42%', r: '46%', color: '#a855f7', opacity: 0.26 },
+        { cx: '32%', cy: '88%', r: '50%', color: '#f59e0b', opacity: 0.18 },
+      ],
+      glassSurface: 'rgba(23,28,54,0.72)',
+      glassBorder: 'rgba(199,210,254,0.18)',
+      specularHighlight: 'rgba(255,255,255,0.16)',
+    },
+  },
 };
 
 export function useTheme() {
   const appearance = useAppearance();
-  const themeName: ThemeName = appearance.preference === 'ivory' ? 'ivory' : appearance.scheme;
+  const themeName: ThemeName = appearance.preference === 'system' ? appearance.scheme : appearance.preference;
   return { ...appearance, themeName, ...palettes[themeName] };
 }
 
@@ -206,7 +287,13 @@ export function themedStyles<T extends Record<string, ViewStyle | TextStyle | Im
   scale = true,
 ) {
   const build = scale ? createStyles<T> : StyleSheet.create<T>;
-  const sheets = { light: build(factory(palettes.light)), dark: build(factory(palettes.dark)), ivory: build(factory(palettes.ivory)) };
+  const sheets = {
+    light: build(factory(palettes.light)),
+    dark: build(factory(palettes.dark)),
+    ivory: build(factory(palettes.ivory)),
+    mist: build(factory(palettes.mist)),
+    dusk: build(factory(palettes.dusk)),
+  };
   return function useStyles() {
     const theme = useTheme();
     return { ...theme, styles: sheets[theme.themeName] };

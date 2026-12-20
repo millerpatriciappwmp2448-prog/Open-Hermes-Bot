@@ -10,6 +10,7 @@ const { createReviewer } = require('./reviewer.cjs');
 const { extractMessages, extractRichMessages } = require('./messages.cjs');
 const {
   buildCodexDiskSidebar,
+  deleteAgentSession,
   discoverLocalAgents,
   hostName,
   listAgentSessions,
@@ -282,6 +283,16 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           throw Object.assign(new Error('Choose one valid local agent session.'), { status: 400 });
         }
         json(200, readAgentMessages(body.agent, body.threadId, agentOpts));
+        return;
+      }
+      if (route === 'POST /agent/delete') {
+        const deletableAgents = new Set(['codex', 'claude', 'dsh', 'antigravity']);
+        if (!deletableAgents.has(body.agent) || typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) ||
+            Object.keys(body).some(key => key !== 'agent' && key !== 'threadId')) {
+          throw Object.assign(new Error('Choose one valid local agent session to delete.'), { status: 400 });
+        }
+        const result = deleteAgentSession(body.agent, body.threadId, agentOpts);
+        json(200, result);
         return;
       }
       if (route === 'POST /agent/send') {

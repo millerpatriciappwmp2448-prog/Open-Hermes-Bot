@@ -28,6 +28,21 @@ TOOLS = {
         ["agent", "message"],
         False,
     ),
+    "list_groups": (
+        "List available Hermes group chats and cross-platform workrooms you can post messages to (by name or id). Always call this instead of asking the user for a room_id.",
+        {},
+        [],
+        True,
+    ),
+    "message_group": (
+        "Post a message (such as a daily news digest or update) directly into a Hermes group chat or workroom by group name or id from list_groups. Never ask the user for a room_id; look up the group via list_groups first.",
+        {
+            "group": {"type": "string", "minLength": 1, "maxLength": 160, "description": "Group name or id from list_groups."},
+            "message": {"type": "string", "minLength": 1, "maxLength": 16000},
+        },
+        ["group", "message"],
+        False,
+    ),
     "create_agent": (
         "Create a new Hermes agent that you manage. Give it a clear title and a description of its job.",
         {

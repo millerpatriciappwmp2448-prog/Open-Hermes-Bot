@@ -45,6 +45,7 @@ import { FileChangesCard } from '../components/hive/FileChangesCard';
 import { HiveConnectionModal } from '../components/hive/HiveConnectionModal';
 import { HiveDrawer } from '../components/hive/HiveDrawer';
 import { HiveRoomsModal } from '../components/hive/HiveRoomsModal';
+import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import {
   AgentBrandBadge,
   agentSubtitle,
@@ -86,6 +87,7 @@ import {
   browseDirectHiveWorkspaces,
   connectHive,
   createDirectDesktopHiveRoom,
+  deleteDirectAgentThread,
   deleteDirectDesktopHiveRoom,
   disconnectHive,
   getDirectDesktopHiveRoom,
@@ -205,6 +207,7 @@ export function HiveScreen() {
     taskActionDesktopHiveRoom,
     answerAskDesktopHiveRoom,
     runDesktopSecondLook,
+    deleteCodexAgentThread,
     deleteDesktopHiveRoom,
     sendCodexMessage,
   } = useStore();
@@ -1154,6 +1157,34 @@ export function HiveScreen() {
     [transport, answerAskDesktopHiveRoom],
   );
 
+  const handleDeleteSession = useCallback(
+    async (agentId: string, session: CodexChat) => {
+      try {
+        setError('');
+        if (transport === 'bridge') {
+          await deleteCodexAgentThread(agentId, session.id);
+        } else {
+          await deleteDirectAgentThread(agentId, session.id);
+        }
+        setSessionsByAgent(prev => ({
+          ...prev,
+          [agentId]: (prev[agentId] || []).filter(item => item.id !== session.id),
+        }));
+        if (selectedSession?.id === session.id) {
+          setSelectedSession(null);
+          setMessages([]);
+          setSessionFileChanges([]);
+          setSessionTools([]);
+          setTurnStatus(null);
+        }
+        setNotice(t('已同步删除电脑端会话'));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('删除电脑端会话失败'));
+      }
+    },
+    [transport, deleteCodexAgentThread, selectedSession],
+  );
+
   const handleOpenMemberChat = useCallback(
     (member: HiveRoomMember, room: { id: string; title: string }) => {
       setReturnRoom(room);
@@ -1273,6 +1304,7 @@ export function HiveScreen() {
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+      <ThemeBackdrop />
       {/* DSH Go Screenshot 4 Top Bar: ≡ | [Title / Host] | [Model ⌄] | [Hive Graph] */}
       <View style={styles.topBar}>
         <Pressable
@@ -1916,6 +1948,7 @@ export function HiveScreen() {
             setSelectedSession(session);
             setNotice('');
           }}
+          onDeleteSession={session => handleDeleteSession(activeAgentId, session)}
           onNewChat={handleStartNewChat}
           canNewChat
           workspaces={workspaces}

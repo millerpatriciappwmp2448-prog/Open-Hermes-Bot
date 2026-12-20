@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BackIcon } from './Icons';
+import { ThemeBackdrop } from './ThemeBackdrop';
 import { useAppNavigation } from '../nav';
 import { themedStyles } from '../theme';
 
@@ -28,6 +29,7 @@ export function Page({
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <ThemeBackdrop />
       {!immersive ? <View style={styles.nav}>
         <Pressable
           style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
@@ -44,7 +46,7 @@ export function Page({
   );
 }
 
-const useStyles = themedStyles(({ C }) => ({
+const useStyles = themedStyles(({ C, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   nav: {
     minHeight: 58,
@@ -56,7 +58,7 @@ const useStyles = themedStyles(({ C }) => ({
     paddingVertical: 9,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   navIcon: {
     width: 38,
@@ -64,9 +66,9 @@ const useStyles = themedStyles(({ C }) => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 19,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     shadowColor: '#0f172a',
     shadowOpacity: 0.05,
     shadowRadius: 10,

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
 import { chatProject, groupChatsByProject, type CodexChat, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
@@ -12,6 +13,7 @@ import {
   MonitorIcon,
   PlusIcon,
   SearchIcon,
+  TrashIcon,
 } from '../Icons';
 import { AgentBrandBadge, hiveStatusColors } from './HiveVisuals';
 
@@ -46,6 +48,7 @@ export function HiveDrawer({
   sessions,
   selectedSessionId,
   onSelectSession,
+  onDeleteSession,
   onNewChat,
   canNewChat,
   workspaces,
@@ -71,6 +74,7 @@ export function HiveDrawer({
   sessions: CodexChat[];
   selectedSessionId: string;
   onSelectSession: (session: CodexChat) => void;
+  onDeleteSession?: (session: CodexChat) => Promise<void> | void;
   onNewChat: () => void;
   canNewChat: boolean;
   workspaces: HiveWorkspace[];
@@ -92,6 +96,31 @@ export function HiveDrawer({
   const [query, setQuery] = useState('');
   const [groupByProject, setGroupByProject] = useState(true);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+  const [deletingId, setDeletingId] = useState('');
+
+  function confirmDeleteSession(item: CodexChat) {
+    if (!onDeleteSession || deletingId) return;
+    void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+    Alert.alert(
+      t('删除电脑端会话？'),
+      t('将同步删除电脑上的本地会话「{0}」，删除后无法恢复。', {
+        '0': (item.title || item.id).slice(0, 48),
+      }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('删除'),
+          style: 'destructive',
+          onPress: () => {
+            setDeletingId(item.id);
+            void Promise.resolve(onDeleteSession(item)).finally(() => {
+              setDeletingId(prev => (prev === item.id ? '' : prev));
+            });
+          },
+        },
+      ],
+    );
+  }
 
   const activeAgent = agents.find(item => item.agentId === activeAgentId) || agents[0];
 
@@ -140,18 +169,22 @@ export function HiveDrawer({
     const when = formatSessionTime(item.updatedAt);
     const isRunning = item.status?.type === 'active';
     const needsAttention = item.status?.type === 'needsAttention';
+    const isDeleting = deletingId === item.id;
     return (
       <Pressable
         key={item.id}
         accessibilityRole="button"
         accessibilityState={{ selected: active }}
+        disabled={isDeleting}
         onPress={() => {
           onSelectSession(item);
           onClose();
         }}
+        onLongPress={() => confirmDeleteSession(item)}
         style={({ pressed }) => [
           styles.sessionRow,
           active && styles.sessionRowActive,
+          isDeleting && { opacity: 0.45 },
           pressed && styles.pressed,
         ]}
       >
@@ -188,6 +221,18 @@ export function HiveDrawer({
               { backgroundColor: needsAttention ? statusPalette.waiting : statusPalette.online },
             ]}
           />
+        ) : null}
+        {onDeleteSession ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('删除会话')}
+            hitSlop={8}
+            disabled={isDeleting}
+            onPress={() => confirmDeleteSession(item)}
+            style={({ pressed }) => [styles.sessionDeleteBtn, pressed && styles.pressed]}
+          >
+            <TrashIcon size={13} color={C.text3} />
+          </Pressable>
         ) : null}
       </Pressable>
     );
@@ -795,6 +840,13 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     width: 8,
     height: 8,
     borderRadius: 4,
+  },
+  sessionDeleteBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   moreBtn: {
     marginTop: 8,

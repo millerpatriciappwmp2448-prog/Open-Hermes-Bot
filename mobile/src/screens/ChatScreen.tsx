@@ -33,6 +33,7 @@ import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, SearchIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
 import { MarkdownMessage } from '../components/MarkdownMessage';
+import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import { TaskDock } from '../components/TaskDock';
 import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
@@ -51,6 +52,7 @@ import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } 
 import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
+import { mentionedNativeGroupRecipients } from '../nativeGroup';
 import { connectMuseConnectorConsent, connectMuseConnectorDirect, getMuseConnectorConnectInfo, getMuseConnectorDetail, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
 import { unwrapMuseOutboundUrl } from '../museEvents';
 import { fetchMuseDocWithHints, inferDocumentExtBadge } from '../utils/museDocPreview';
@@ -740,6 +742,7 @@ export function ChatScreen({ route, navigation }: Props) {
   if (!thread) {
     return (
       <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+        <ThemeBackdrop />
         <View style={styles.nav} testID="chat-header">
           <Pressable style={styles.navIcon} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
             <BackIcon size={17} color={C.text} />
@@ -1399,6 +1402,7 @@ export function ChatScreen({ route, navigation }: Props) {
             ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
             : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
           isGroup && styles.bubbleGroup,
+          isGroup && !mine && styles.bubbleGroupBot,
           failed && styles.bubbleFailed,
           attachmentIsImage && styles.bubbleImage,
           pressed && styles.bubblePressed,
@@ -1522,7 +1526,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   provider={author.nativeBinding?.provider}
                   accountId={author.nativeBinding?.accountId}
                   avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle || (author.nativeBinding?.provider === 'muse' ? 'muse-live' : undefined)}
-                  size={24}
+                  size={30}
                   animated={liveFaces.has(message.id) || (author.nativeBinding?.provider === 'muse' && index >= turns.length - 4)}
                   ringColor={C.bg}
                 />
@@ -1530,7 +1534,7 @@ export function ChatScreen({ route, navigation }: Props) {
             )
           ) : isMuseBot && !mine && bot && nativeBinding ? (
             samePrev ? (
-              <View style={styles.msgAvatarSpacer} />
+              <View style={styles.msgMuseAvatarSpacer} />
             ) : (
               <View style={styles.msgMuseAvatar}>
                 <BotAvatar
@@ -1539,7 +1543,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   provider="muse"
                   accountId={nativeBinding.accountId}
                   avatarStyle={bot.avatarStyle || nativeBinding.avatarStyle || 'muse-live'}
-                  size={24}
+                  size={28}
                   animated={index >= turns.length - 4}
                   ringColor={C.bg}
                 />
@@ -1791,6 +1795,7 @@ export function ChatScreen({ route, navigation }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={[styles.root, { paddingTop: insets.top }]}>
+        <ThemeBackdrop />
         <View style={styles.nav} testID="chat-header">
           <View style={styles.navLeftGroup}>
             <Pressable style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]} onPress={() => navigation.goBack()} accessibilityLabel={t("返回")}>
@@ -2366,7 +2371,42 @@ export function ChatScreen({ route, navigation }: Props) {
             </View>
           ) : null}
 
-          {meta?.typing || thread.typing ? (
+          {meta?.typing || thread.typing ? (() => {
+            const workingReceipts = isGroup ? groupMemberReceipts.filter(r => r.state === 'working') : [];
+            const activeReceipts = workingReceipts.length > 0
+              ? workingReceipts
+              : (isGroup ? groupMemberReceipts.filter(r => r.state === 'received' || r.state === 'queued') : []);
+            const mentionedTargets = isGroup && activeReceipts.length === 0 && lastUserMessage?.text
+              ? mentionedNativeGroupRecipients(lastUserMessage.text, groupMembers)
+              : [];
+            const activeNames = activeReceipts.length > 0
+              ? activeReceipts.map(r => r.name).filter(Boolean)
+              : mentionedTargets.map(m => m.name).filter(Boolean);
+            const typingBot = isGroup
+              ? (activeReceipts[0]
+                  ? (groupMemberMap.get(activeReceipts[0].memberId) || botById(activeReceipts[0].memberId))
+                  : mentionedTargets[0])
+              : bot;
+            const typingProvider = typingBot?.nativeBinding?.provider ?? (!isGroup ? nativeBinding?.provider : undefined);
+            const typingAccountId = typingBot?.nativeBinding?.accountId ?? (!isGroup ? nativeBinding?.accountId : undefined);
+            const typingAvatarStyle = typingBot?.avatarStyle
+              || typingBot?.nativeBinding?.avatarStyle
+              || (typingProvider === 'muse' ? 'muse-live' : undefined);
+            const typingSubject = isGroup && activeNames.length > 0
+              ? (activeNames.length === 1
+                  ? activeNames[0]
+                  : activeNames.length === 2
+                    ? `${activeNames[0]}、${activeNames[1]}`
+                    : t('{0} 等 {1} 位成员', { 0: activeNames[0], 1: String(activeNames.length) }))
+              : thread.name;
+            const resolvedToolText = thread.tool ? toolLabel(thread.tool) : '';
+            const typingText = resolvedToolText
+              ? (isGroup && activeNames.length > 0 && !resolvedToolText.includes(activeNames[0])
+                  ? `${activeNames[0]} · ${resolvedToolText}`
+                  : resolvedToolText)
+              : `${typingSubject} ${t("正在思考")}`;
+
+            return (
             <View style={styles.typingWrap}>
               <Pressable
                 disabled={toolSteps.length === 0}
@@ -2381,20 +2421,18 @@ export function ChatScreen({ route, navigation }: Props) {
                 style={({ pressed }) => [styles.typing, pressed && toolSteps.length > 0 && styles.navPressed]}
               >
                 <BotAvatar
-                  shape={bot?.shape ?? 'capsule'}
-                  color={bot?.color ?? '#4f9d8f'}
-                  provider={nativeBinding?.provider}
-                  accountId={nativeBinding?.accountId}
-                  avatarStyle={bot?.avatarStyle || nativeBinding?.avatarStyle || (isMuseBot ? 'muse-live' : undefined)}
+                  shape={typingBot?.shape ?? 'capsule'}
+                  color={typingBot?.color ?? '#4f9d8f'}
+                  provider={typingProvider}
+                  accountId={typingAccountId}
+                  avatarStyle={typingAvatarStyle}
                   size={18}
                   animated
                   active
                   ringColor={C.bg}
                 />
                 <Text style={styles.typingLabel} numberOfLines={1}>
-                  {thread.tool
-                    ? toolLabel(thread.tool)
-                    : `${thread.name} ${t("正在思考")}`}
+                  {typingText}
                 </Text>
                 {toolSteps.length > 0 ? (
                   <View style={styles.toolStepBadge}>
@@ -2420,7 +2458,8 @@ export function ChatScreen({ route, navigation }: Props) {
                 </View>
               ) : null}
             </View>
-          ) : null}
+            );
+          })() : null}
         </ScrollView>
         {showScrollDown ? (
           <Pressable
@@ -2911,7 +2950,7 @@ export function ChatScreen({ route, navigation }: Props) {
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   missing: { color: INK.quiet, padding: 20, fontSize: 12 },
 
@@ -2922,7 +2961,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     gap: 6,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   navLeftGroup: {
     flexDirection: 'row',
@@ -3170,10 +3209,25 @@ const useStyles = themedStyles(({ C, INK }) => ({
   msgCompact: { marginBottom: 4 },
   msgUser: { alignItems: 'flex-end' },
   msgBot: { alignItems: 'flex-start' },
-  msgGroup: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
-  msgAvatar: { marginTop: 20 },
-  msgMuseAvatar: { marginTop: 4 },
-  msgAvatarSpacer: { width: 24 },
+  msgGroup: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  msgAvatar: {
+    width: 30,
+    height: 30,
+    marginTop: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  msgMuseAvatar: {
+    width: 28,
+    height: 28,
+    marginTop: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  msgAvatarSpacer: { width: 30, flexShrink: 0 },
+  msgMuseAvatarSpacer: { width: 28, flexShrink: 0 },
   notice: { alignItems: 'center', paddingHorizontal: 18, paddingVertical: 5 },
   noticeText: { color: C.text2, fontSize: 12, lineHeight: 18, textAlign: 'center' },
   bubbleWrap: { flexShrink: 1, minWidth: 0, maxWidth: '92%', alignItems: 'flex-start' },
@@ -3220,6 +3274,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   bubbleUserContTop: { borderTopRightRadius: 8 },
   bubbleUserContBottom: { borderBottomRightRadius: 8 },
   bubbleGroup: { maxWidth: '100%' },
+  bubbleGroupBot: { borderTopLeftRadius: 8 },
   bubbleBotText: { color: C.text, fontSize: 16, lineHeight: 23 },
   bubbleUserText: { color: C.bg, fontSize: 16, lineHeight: 23 },
   bubbleFailed: { borderWidth: 1, borderColor: C.border, backgroundColor: C.recording },
@@ -3260,7 +3315,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
   voice: { flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 130 },
   voiceTime: { color: INK.quiet, fontSize: 11, fontVariant: ['tabular-nums'] },
 
-  author: { marginLeft: 3, marginBottom: 5, color: INK.quiet, fontSize: 12, fontWeight: '500' },
+  author: { marginLeft: 2, marginBottom: 4, color: INK.quiet, fontSize: 11.5, lineHeight: 15, fontWeight: '600' },
   tapback: {
     flexDirection: 'row',
     alignItems: 'center',

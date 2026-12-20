@@ -9,6 +9,7 @@ import { clearMuseAvatarMemoryCache } from '../components/MuseLiveAvatar';
 import { clearMuseChatMediaMemoryCache } from '../museNative';
 import { PlatformIconTile } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon } from '../components/Icons';
+import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import { Toggle } from '../components/Toggle';
 import appConfig from '../../app.json';
 import { useStore } from '../store';
@@ -108,6 +109,7 @@ export function SettingsScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <ThemeBackdrop />
       <View style={styles.nav}>
         <Pressable
           style={({ pressed }) => [styles.navIcon, pressed && styles.navPressed]}
@@ -369,7 +371,23 @@ export function SettingsScreen() {
 
         <Text style={styles.groupLabel}>{t("应用")}</Text>
         <View style={styles.group}>
-          <Row name={t("外观")} value={appearance === 'system' ? t('跟随系统') : appearance === 'ivory' ? t('象牙金') : appearance === 'light' ? t('白天') : t('夜间')} onPress={() => navigation.navigate('Appearance')} />
+          <Row
+            name={t("外观")}
+            value={
+              appearance === 'system'
+                ? t('跟随系统')
+                : appearance === 'ivory'
+                  ? t('象牙金')
+                  : appearance === 'mist'
+                    ? t('雾岚琉璃')
+                    : appearance === 'dusk'
+                      ? t('暮光星海')
+                      : appearance === 'light'
+                        ? t('白天')
+                        : t('夜间')
+            }
+            onPress={() => navigation.navigate('Appearance')}
+          />
           <View style={[styles.row, styles.line]}>
             <Text style={styles.rowName}>{t("触感反馈")}</Text>
             <View style={styles.spacer} />
@@ -442,7 +460,7 @@ function Row({
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   nav: {
     minHeight: 54,
@@ -454,6 +472,7 @@ const useStyles = themedStyles(({ C, INK }) => ({
     paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   navIcon: {
     width: 36,
@@ -461,9 +480,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 18,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     shadowColor: '#0f172a',
     shadowOpacity: 0.05,
     shadowRadius: 8,
@@ -483,15 +502,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
     paddingHorizontal: 14,
     paddingVertical: 14,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     borderRadius: 18,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     shadowColor: '#000',
     shadowOpacity: 0.06,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 4 },
   },
-  pressed: { opacity: 0.76 },
+  pressed: { opacity: 0.78, transform: [{ scale: 0.985 }] },
   accountsCard: { marginTop: 10 },
   connectionCopy: { flex: 1, gap: 3 },
   connectionName: { color: C.text, fontSize: 14, fontWeight: '700', letterSpacing: -0.2 },
@@ -529,9 +548,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
   group: {
     overflow: 'hidden',
     borderRadius: 18,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     shadowColor: '#000',
     shadowOpacity: 0.05,
     shadowRadius: 14,

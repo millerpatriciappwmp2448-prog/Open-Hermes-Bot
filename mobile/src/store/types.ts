@@ -186,6 +186,7 @@ export type Store = {
   taskActionDesktopHiveRoom: (input: { roomId: string; taskId: string; action: 'reassign' | 'note'; assigneeSeatId?: string; note?: string }) => Promise<{ room: DesktopHiveRoom }>;
   answerAskDesktopHiveRoom: (input: { roomId: string; askId?: string; decision: 'allow' | 'allow_room' | 'deny' | 'answer' | 'allow_all'; text?: string }) => Promise<{ room: DesktopHiveRoom }>;
   runDesktopSecondLook: (input: { selfAgent: string; reviewers: string[]; contextSummary: string; focus?: string; cwd?: string }) => Promise<import('../codexSupervisor').SecondLookResult>;
+  deleteCodexAgentThread: (agent: string, threadId: string) => Promise<{ deleted: boolean; removedCount?: number }>;
   deleteDesktopHiveRoom: (roomId: string) => Promise<{ deleted: boolean }>;
   sendCodexMessage: (threadId: string, prompt: string) => Promise<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }>;
   startCodexWatch: (spec: CodexWatchSpec) => Promise<CodexSupervisorStatus>;
