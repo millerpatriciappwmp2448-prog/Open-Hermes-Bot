@@ -2484,7 +2484,6 @@ export function VoiceCallModal({
               />
               <View style={styles.miniCopy}>
                 <View style={styles.miniTitleRow}>
-                  <Text style={styles.miniTitle} numberOfLines={1}>{thread.name}</Text>
                   <View style={styles.miniEqRow} pointerEvents="none">
                     {[0, 1, 2].map(idx => (
                       <Animated.View
@@ -2499,10 +2498,10 @@ export function VoiceCallModal({
                       />
                     ))}
                   </View>
+                  <Text style={styles.miniSub} numberOfLines={1}>
+                    {captionText || statusLabel || t('通话中 · 点击返回')}
+                  </Text>
                 </View>
-                <Text style={styles.miniSub} numberOfLines={1}>
-                  {captionText || statusLabel || t('通话中 · 点击返回')}
-                </Text>
               </View>
             </Pressable>
             <View style={styles.miniActions}>
