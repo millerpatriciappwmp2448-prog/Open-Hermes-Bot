@@ -12,20 +12,20 @@ import UIKit
 /// - Live audio-reactive celebration bursts + manual salvo trigger for VoiceCallModal.
 @MainActor
 public final class HermesFireworksView: UIView {
-  private static let period = 320.0 / 60.0
-  private static let turn = 2.0 * Double.pi
+  nonisolated private static let period = 320.0 / 60.0
+  nonisolated private static let turn = 2.0 * Double.pi
 
-  private static func unit(_ x: Double) -> Double { min(1, max(0, x)) }
-  private static func ramp(_ a: Double, _ b: Double, _ x: Double) -> Double {
+  nonisolated private static func unit(_ x: Double) -> Double { min(1, max(0, x)) }
+  nonisolated private static func ramp(_ a: Double, _ b: Double, _ x: Double) -> Double {
     let u = unit((x - a) / (b - a))
     return u * u * (3 - 2 * u)
   }
 
-  private static func wrapPhase(_ time: Double) -> Double {
+  nonisolated private static func wrapPhase(_ time: Double) -> Double {
     time - floor(time / period) * period
   }
 
-  private static func springStep(_ time: Double, _ decay: Double, _ frequency: Double) -> Double {
+  nonisolated private static func springStep(_ time: Double, _ decay: Double, _ frequency: Double) -> Double {
     let t = max(0, time)
     return 1 - exp(-decay * t) * (cos(frequency * t) + decay / frequency * sin(frequency * t))
   }
@@ -259,7 +259,7 @@ public final class HermesFireworksView: UIView {
     }
   }
 
-  private static func cgColor(_ rgb: Int, _ opacity: Double = 1) -> CGColor {
+  nonisolated private static func cgColor(_ rgb: Int, _ opacity: Double = 1) -> CGColor {
     CGColor(
       red: CGFloat((rgb >> 16) & 255) / 255,
       green: CGFloat((rgb >> 8) & 255) / 255,
@@ -268,11 +268,11 @@ public final class HermesFireworksView: UIView {
     )
   }
 
-  private static func makeGradient(_ stops: [CGColor], _ locations: [CGFloat]) -> CGGradient? {
+  nonisolated private static func makeGradient(_ stops: [CGColor], _ locations: [CGFloat]) -> CGGradient? {
     CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: stops as CFArray, locations: locations)
   }
 
-  private static func makeRadialTexture(_ stops: [CGColor], _ locations: [CGFloat], _ side: Int) -> CGImage? {
+  nonisolated private static func makeRadialTexture(_ stops: [CGColor], _ locations: [CGFloat], _ side: Int) -> CGImage? {
     guard let context = CGContext(
       data: nil,
       width: side,
