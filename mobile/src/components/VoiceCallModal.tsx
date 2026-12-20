@@ -44,8 +44,8 @@ const VOICE_CALL_IOS_CATEGORY: DictationStartOptions['iosCategory'] = {
   mode: 'voiceChat',
 };
 
-const WAVE_HEIGHTS = [8, 14, 21, 27, 32, 27, 21, 14, 8];
-const WAVE_BAND_MAP = [0, 1, 2, 3, 3, 3, 2, 1, 0];
+const WAVE_HEIGHTS = [10, 18, 25, 30, 25, 18, 10];
+const WAVE_BAND_MAP = [0, 1, 2, 3, 2, 1, 0];
 
 function isTimestampOnlyCaption(raw: string): boolean {
   const s = (raw || '').trim();
@@ -2127,7 +2127,7 @@ export function VoiceCallModal({
                     {WAVE_HEIGHTS.map((barHeight, index) => {
                       const bandIdx = WAVE_BAND_MAP[index] ?? 0;
                       const bandVal = waveBands[bandIdx] ?? waveBands[0];
-                      const distFromCenter = Math.abs(index - 4);
+                      const distFromCenter = Math.abs(index - 3);
                       return (
                         <Animated.View
                           key={index}
@@ -2135,7 +2135,7 @@ export function VoiceCallModal({
                             styles.waveBar,
                             {
                               height: barHeight,
-                              opacity: distFromCenter === 0 ? 1 : distFromCenter === 1 ? 0.9 : distFromCenter === 2 ? 0.78 : distFromCenter === 3 ? 0.64 : 0.48,
+                              opacity: distFromCenter === 0 ? 1 : distFromCenter === 1 ? 0.88 : distFromCenter === 2 ? 0.74 : 0.56,
                               backgroundColor: activeBarColor,
                               shadowColor: activeBarColor,
                               shadowOpacity: 0.45,
