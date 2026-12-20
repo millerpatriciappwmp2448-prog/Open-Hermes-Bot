@@ -5,7 +5,11 @@ import type { ChatPreferences } from '../chatPreferences';
 import type { Bot, Message, Thread } from '../data';
 import { writeHermesSnapshot } from '../hermesCache';
 import type { ModelRef } from '../modelSelection';
-import { beginBackgroundReplyKeepAlive, endBackgroundReplyKeepAlive } from '../notificationDevice';
+import {
+  beginBackgroundReplyKeepAlive,
+  endBackgroundReplyKeepAlive,
+  notificationAccess,
+} from '../notificationDevice';
 import { detectNewNativeAssistantReply, type ReplyNotice } from '../replyNotifications';
 import {
   resumeNativePendingOnForeground,
@@ -23,6 +27,7 @@ export function useNativeBackgroundSync(opts: {
   musePendingRef: MutableRefObject<Record<string, { accountId: string; sessionId: string; userMessageId?: string; lastDeltaAt?: number }>>;
   nativePendingRef: MutableRefObject<Record<string, { assistantId: string; prompt: string; lastDeltaAt?: number; resolve?: (value: string) => void }>>;
   museSubscriptionsRef: MutableRefObject<Set<string>>;
+  chatPreferencesRef: MutableRefObject<Record<string, ChatPreferences>>;
   nativeHistoryLoader: MutableRefObject<(threadId: string) => Promise<void>>;
   ensureMuseSubscription: (accountId: string) => Promise<string>;
   scheduleMuseHistoryBackfill: (requestId: string, accountId: string, sessionId: string, userMessageId: string, delayMs?: number) => void;
@@ -43,6 +48,7 @@ export function useNativeBackgroundSync(opts: {
     musePendingRef,
     nativePendingRef,
     museSubscriptionsRef,
+    chatPreferencesRef,
     nativeHistoryLoader,
     ensureMuseSubscription,
     scheduleMuseHistoryBackfill,
@@ -56,7 +62,7 @@ export function useNativeBackgroundSync(opts: {
 
   const museBgSyncAtRef = useRef<Record<string, number>>({});
 
-  const syncAllNativeBotsInBackground = useCallback((force = false) => {
+  const syncAllNativeBotsInBackground = useCallback((force = false, allowBackground = false) => {
     const now = Date.now();
     const museBots = botsRef.current.filter(
       bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId,
@@ -76,7 +82,7 @@ export function useNativeBackgroundSync(opts: {
     orderedAccounts.forEach((accId, index) => {
       const delayMs = index === 0 ? 150 : 150 + index * 500;
       setTimeout(() => {
-        if (AppState.currentState && AppState.currentState !== 'active') return;
+        if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
         void ensureMuseSubscription(accId).catch(() => undefined);
       }, delayMs);
     });
@@ -91,7 +97,7 @@ export function useNativeBackgroundSync(opts: {
       museBgSyncAtRef.current[th.id] = now;
       const delayMs = 350 + index * 450;
       setTimeout(() => {
-        if (AppState.currentState && AppState.currentState !== 'active') return;
+        if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
         const latest = threadsRef.current.find(row => row.id === th.id);
         if (!latest || latest.typing) return;
         void nativeHistoryLoader.current(th.id).catch(() => undefined);
@@ -132,15 +138,15 @@ export function useNativeBackgroundSync(opts: {
 
   useEffect(() => {
     let foregroundTimers: ReturnType<typeof setTimeout>[] = [];
-    let backgroundPauseTimer: ReturnType<typeof setTimeout> | null = null;
+    let backgroundPollTimer: ReturnType<typeof setInterval> | null = null;
     const clearForegroundTimers = () => {
       for (const timer of foregroundTimers) clearTimeout(timer);
       foregroundTimers = [];
     };
-    const clearBackgroundPauseTimer = () => {
-      if (backgroundPauseTimer) {
-        clearTimeout(backgroundPauseTimer);
-        backgroundPauseTimer = null;
+    const clearBackgroundPoll = () => {
+      if (backgroundPollTimer) {
+        clearInterval(backgroundPollTimer);
+        backgroundPollTimer = null;
       }
     };
     const subscription = AppState.addEventListener('change', (state) => {
@@ -149,28 +155,38 @@ export function useNativeBackgroundSync(opts: {
       setWatchdogForegroundState(activeNow);
       if (!activeNow) {
         clearForegroundTimers();
-        clearBackgroundPauseTimer();
+        clearBackgroundPoll();
         replySpeaker.cancel();
         const hasInFlight =
           Object.keys(watchesRef.current).length > 0 ||
           Object.keys(musePendingRef.current).length > 0 ||
           Object.keys(nativePendingRef.current).length > 0 ||
           threadsRef.current.some(row => row.typing);
-        if (hasInFlight) {
-          // Request iOS background execution time (~28s) and keep active watches alive
-          // during a 24s grace window so replies arriving right after exiting the app
-          // still pop real iOS notifications!
+        const anyNotifEnabled = botsRef.current.some(
+          bot => chatPreferencesRef.current[bot.id]?.notifications !== false,
+        );
+        if (hasInFlight || anyNotifEnabled) {
+          // Acquire background keepalive immediately before iOS suspends the process,
+          // then verify OS notification permission asynchronously.
           void beginBackgroundReplyKeepAlive();
-          backgroundPauseTimer = setTimeout(() => {
-            backgroundPauseTimer = null;
-            if (AppState.currentState && AppState.currentState !== 'active') {
+          void notificationAccess(false).then(access => {
+            if (AppState.currentState === 'active') return;
+            if (access !== 'allowed' && !hasInFlight) {
+              clearBackgroundPoll();
               Object.values(watchesRef.current).forEach(watch => watch.pause());
               void endBackgroundReplyKeepAlive();
+              return;
             }
-          }, 24_000);
-          if (typeof backgroundPauseTimer === 'object' && backgroundPauseTimer && typeof (backgroundPauseTimer as { unref?: () => void }).unref === 'function') {
-            (backgroundPauseTimer as { unref: () => void }).unref();
-          }
+            if (access === 'allowed' && anyNotifEnabled && !backgroundPollTimer) {
+              backgroundPollTimer = setInterval(() => {
+                if (AppState.currentState === 'active') return;
+                syncAllNativeBotsInBackground(false, true);
+              }, 30_000);
+              if (typeof backgroundPollTimer === 'object' && backgroundPollTimer && typeof (backgroundPollTimer as { unref?: () => void }).unref === 'function') {
+                (backgroundPollTimer as { unref: () => void }).unref();
+              }
+            }
+          }).catch(() => undefined);
         } else {
           Object.values(watchesRef.current).forEach(watch => watch.pause());
         }
@@ -178,7 +194,7 @@ export function useNativeBackgroundSync(opts: {
       }
       if (activeNow) {
         clearForegroundTimers();
-        clearBackgroundPauseTimer();
+        clearBackgroundPoll();
         void endBackgroundReplyKeepAlive();
         Object.values(watchesRef.current).forEach(watch => watch.resume());
         if (savedRef.current) void retry();
@@ -223,12 +239,12 @@ export function useNativeBackgroundSync(opts: {
     });
     return () => {
       clearForegroundTimers();
-      clearBackgroundPauseTimer();
+      clearBackgroundPoll();
       void endBackgroundReplyKeepAlive();
       subscription.remove();
     };
   }, [
-    botsRef, cueRequest, ensureMuseSubscription, isLazySessionId, musePendingRef,
+    botsRef, chatPreferencesRef, cueRequest, ensureMuseSubscription, isLazySessionId, musePendingRef,
     museSubscriptionsRef, nativePendingRef, replySpeaker, retry, savedRef,
     scheduleMuseHistoryBackfill, setAppActive, startCueSocket, syncAllNativeBotsInBackground,
     threadsRef, viewingThreadRef, watchesRef,

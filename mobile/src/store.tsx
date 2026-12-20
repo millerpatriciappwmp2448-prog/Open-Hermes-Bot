@@ -9,7 +9,6 @@ import { watchTurn, type TurnWatch, type RunSnapshot } from './turnRecovery';
 import {
   attachReplyNotificationAvatar,
   createReplyNotifier,
-  emitForegroundReplyBanner,
   shouldNotifyFreshIdleReply,
   type ReplyNotice,
 } from './replyNotifications';
@@ -448,13 +447,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     present: notice => presentReplyNotification(attachReplyNotificationAvatar(notice, botsRef.current, getCachedMuseLiveAvatarAsset)),
     onUnread: notice => {
       setThreads(current => current.map(row => row.id === notice.threadId ? { ...row, unread: true, unreadCount: (row.unreadCount || 0) + 1 } : row));
-      if (
-        (!AppState.currentState || AppState.currentState === 'active') &&
-        viewingThreadRef.current !== notice.threadId &&
-        chatPreferencesRef.current[notice.botId]?.notifications !== false
-      ) {
-        emitForegroundReplyBanner(attachReplyNotificationAvatar(notice, botsRef.current, getCachedMuseLiveAvatarAsset));
-      }
     },
   }));
   useEffect(() => installReplyNotificationHandler(notice =>
@@ -2125,7 +2117,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const { syncAllNativeBotsInBackground } = useNativeBackgroundSync({
     bots, botsRef, threadsRef, viewingThreadRef, savedRef, watchesRef, musePendingRef,
-    nativePendingRef, museSubscriptionsRef, nativeHistoryLoader, ensureMuseSubscription,
+    nativePendingRef, museSubscriptionsRef, chatPreferencesRef, nativeHistoryLoader, ensureMuseSubscription,
     scheduleMuseHistoryBackfill, startCueSocket: cueNative.startSocket, cueRequest: cueNative.request,
     isLazySessionId: isMuseLazySessionId, retry, replySpeaker, setAppActive,
   });

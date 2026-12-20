@@ -122,27 +122,76 @@ public enum HermesCommunicationNotifier {
 
   @MainActor
   private static var replyBackgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+  @MainActor
+  private static var silentKeepAlivePlayer: AVAudioPlayer?
+
+  private static func makeSilentKeepAliveWavData() -> Data {
+    let sampleRate: UInt32 = 48000
+    let dataSize: UInt32 = sampleRate * 2
+    let chunkSize: UInt32 = 36 + dataSize
+    let byteRate: UInt32 = sampleRate * 2
+    func le32(_ v: UInt32) -> [UInt8] {
+      [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
+    }
+    var bytes: [UInt8] = []
+    bytes.append(contentsOf: Array("RIFF".utf8))
+    bytes.append(contentsOf: le32(chunkSize))
+    bytes.append(contentsOf: Array("WAVE".utf8))
+    bytes.append(contentsOf: Array("fmt ".utf8))
+    bytes.append(contentsOf: le32(16))
+    bytes.append(contentsOf: [1, 0, 1, 0])
+    bytes.append(contentsOf: le32(sampleRate))
+    bytes.append(contentsOf: le32(byteRate))
+    bytes.append(contentsOf: [2, 0, 16, 0])
+    bytes.append(contentsOf: Array("data".utf8))
+    bytes.append(contentsOf: le32(dataSize))
+    bytes.append(contentsOf: [UInt8](repeating: 0, count: Int(dataSize)))
+    return Data(bytes)
+  }
 
   @MainActor
   public static func beginBackgroundReplyTask() -> Bool {
-    if replyBackgroundTaskId != .invalid {
-      return true
-    }
-    var taskId: UIBackgroundTaskIdentifier = .invalid
-    taskId = UIApplication.shared.beginBackgroundTask(withName: "HermesPendingReply") {
-      if taskId != .invalid {
-        UIApplication.shared.endBackgroundTask(taskId)
+    if replyBackgroundTaskId == .invalid {
+      var taskId: UIBackgroundTaskIdentifier = .invalid
+      taskId = UIApplication.shared.beginBackgroundTask(withName: "HermesPendingReply") {
+        Task { @MainActor in
+          if taskId != .invalid {
+            UIApplication.shared.endBackgroundTask(taskId)
+          }
+          if replyBackgroundTaskId == taskId {
+            replyBackgroundTaskId = .invalid
+          }
+        }
       }
-      if replyBackgroundTaskId == taskId {
-        replyBackgroundTaskId = .invalid
+      replyBackgroundTaskId = taskId
+    }
+
+    let session = AVAudioSession.sharedInstance()
+    // Never disturb an active Muse / Cue WebRTC voice call (.playAndRecord).
+    if session.category != .playAndRecord {
+      if session.category != .playback || !session.categoryOptions.contains(.mixWithOthers) {
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+      }
+      try? session.setActive(true, options: [])
+      if silentKeepAlivePlayer == nil, let player = try? AVAudioPlayer(data: makeSilentKeepAliveWavData()) {
+        player.numberOfLoops = -1
+        // Non-zero volume with zero-sample PCM keeps iOS 17 background execution alive without any audible output.
+        player.volume = 0.01
+        player.prepareToPlay()
+        silentKeepAlivePlayer = player
+      }
+      if silentKeepAlivePlayer?.isPlaying == false {
+        silentKeepAlivePlayer?.play()
       }
     }
-    replyBackgroundTaskId = taskId
-    return taskId != .invalid
+
+    return replyBackgroundTaskId != .invalid || silentKeepAlivePlayer?.isPlaying == true
   }
 
   @MainActor
   public static func endBackgroundReplyTask() {
+    silentKeepAlivePlayer?.stop()
+    silentKeepAlivePlayer = nil
     let taskId = replyBackgroundTaskId
     replyBackgroundTaskId = .invalid
     if taskId != .invalid {

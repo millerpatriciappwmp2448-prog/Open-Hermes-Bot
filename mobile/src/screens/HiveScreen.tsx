@@ -907,9 +907,18 @@ export function HiveScreen() {
         }
         if (res?.reply) {
           setMessages(prev => [...prev, { role: 'assistant', phase: 'final', content: res.reply! }]);
-          setTimeout(() => {
-            void loadMessagesFor(targetSession, transport, true);
-          }, 800);
+          if (res.sessionId && res.sessionId !== targetSession.id) {
+            const nextSession: CodexChat = { ...targetSession, id: res.sessionId };
+            setSelectedSession(nextSession);
+            setTimeout(() => {
+              void loadAgentSessions('codex', transport);
+              void loadMessagesFor(nextSession, transport, true);
+            }, 800);
+          } else {
+            setTimeout(() => {
+              void loadMessagesFor(targetSession, transport, true);
+            }, 800);
+          }
         } else {
           setNotice(t('已发送到电脑 Codex，正在等待回复…'));
           setTimeout(() => {

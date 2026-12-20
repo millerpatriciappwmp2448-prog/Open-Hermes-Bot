@@ -563,3 +563,119 @@ test('HiveRoomStore seat rename keeps session uninterrupted and supports Chinese
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Antigravity CLI (agy) enables interactive mode and streams stream-json replies', async () => {
+  const { discoverLocalAgents, sendAntigravityMessage, listAgentSessions } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-agy-cli-'));
+  try {
+    const brainDir = path.join(tmpDir, 'brain');
+    const existingId = '44444444-4444-4444-4444-444444444444';
+    const logsDir = path.join(brainDir, existingId, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '已有会话' }) + '\n',
+      'utf8',
+    );
+    const fakeAgy = path.join(tmpDir, 'fake-agy.js');
+    fs.writeFileSync(
+      fakeAgy,
+      `const fs = require('node:fs');
+const args = process.argv.slice(2);
+const stdin = fs.readFileSync(0, 'utf8').trim();
+const input = JSON.parse(stdin);
+const convIdx = args.indexOf('--conversation');
+const convId = convIdx >= 0 ? args[convIdx + 1] : '55555555-5555-5555-5555-555555555555';
+console.log(JSON.stringify({ event: 'init', conversation_id: convId, init: { cwd: process.cwd() } }));
+console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: convId, state: 'ACTIVE', step_type: 'agent_response', text_delta: '收到：' } }));
+console.log(JSON.stringify({ event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: '收到：' + input.message.content + ' | args=' + args.join(' ') } }));
+`,
+      'utf8',
+    );
+
+    const discovered = discoverLocalAgents({
+      desktopAvailable: false,
+      claudeDir: path.join(tmpDir, 'empty-c'),
+      dshDir: path.join(tmpDir, 'empty-d'),
+      antigravityDir: brainDir,
+      claudeCli: null,
+      dshCli: null,
+      agyCli: fakeAgy,
+    });
+    const agyAgent = discovered.agents.find(a => a.agentId === 'antigravity');
+    assert.equal(agyAgent.online, true);
+    assert.equal(agyAgent.readOnly, false);
+
+    const listed = listAgentSessions('antigravity', { antigravityDir: brainDir, agyCli: fakeAgy });
+    assert.equal(listed.readOnly, false);
+    assert.equal(listed.threads[0].readOnly, false);
+
+    const progress = [];
+    const resumed = await sendAntigravityMessage({
+      threadId: existingId,
+      prompt: '继续优化',
+      model: 'gemini-4-neon-high',
+      permissionMode: 'fullAuto',
+      antigravityDir: brainDir,
+      agyCli: fakeAgy,
+      onProgress: info => progress.push(info),
+    });
+    assert.equal(resumed.status, 'sent');
+    assert.equal(resumed.sessionId, existingId);
+    assert.match(resumed.reply, /收到：继续优化/);
+    assert.match(resumed.reply, /--conversation 44444444-4444-4444-4444-444444444444/);
+    assert.match(resumed.reply, /--model gemini-4-neon-high/);
+    assert.match(resumed.reply, /--dangerously-skip-permissions/);
+    assert.ok(progress.length >= 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('sendCodexCliMessage auto-continues in a fresh session when Codex Desktop locks the thread store', async () => {
+  const { sendCodexCliMessage } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-codex-lock-'));
+  try {
+    const sessionsDir = path.join(tmpDir, 'codex-sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const lockedId = '01a145c1-447b-73e1-bda6-ca3768725a7f';
+    fs.writeFileSync(
+      path.join(sessionsDir, `rollout-2026-12-20T00-00-00-${lockedId}.jsonl`),
+      JSON.stringify({ type: 'session_meta', payload: { id: lockedId, cwd: tmpDir } }) + '\n' +
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '之前聊的 failover 问题' }] } }) + '\n',
+      'utf8',
+    );
+    const fakeCodex = path.join(tmpDir, 'fake-codex.js');
+    fs.writeFileSync(
+      fakeCodex,
+      `const fs = require('node:fs');
+const args = process.argv.slice(2);
+const stdin = fs.readFileSync(0, 'utf8');
+if (args[1] === 'resume') {
+  console.error('2026-12-20T02:19:34Z ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread ${lockedId} already has an active writer');
+  process.exit(1);
+}
+const outIdx = args.indexOf('-o');
+if (outIdx >= 0 && args[outIdx + 1]) {
+  fs.writeFileSync(args[outIdx + 1], '已自动续接：' + stdin.slice(-40).trim(), 'utf8');
+}
+console.error('session id: 99999999-9999-9999-9999-999999999999');
+`,
+      'utf8',
+    );
+
+    const res = await sendCodexCliMessage({
+      threadId: lockedId,
+      prompt: '测试看看还有什么问题',
+      codexCli: fakeCodex,
+      codexSessionsDir: sessionsDir,
+    });
+    assert.equal(res.status, 'sent');
+    assert.equal(res.continuedFrom, lockedId);
+    assert.equal(res.sessionId, '99999999-9999-9999-9999-999999999999');
+    assert.match(res.reply, /已自动续接/);
+    assert.match(res.reply, /测试看看还有什么问题/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

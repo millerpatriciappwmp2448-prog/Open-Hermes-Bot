@@ -37,7 +37,7 @@ const authorized = (actual, expected) => {
 const LOCAL_AGENTS = new Set(['claude', 'dsh', 'antigravity']);
 const SENDABLE_AGENTS = new Set(['codex', 'claude', 'dsh', 'antigravity']);
 
-function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, codexCli, hiveDirectory }) {
+function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, codexCli, agyCli, hiveDirectory }) {
   if (!token) throw new Error('A companion authentication token is required.');
   const agentOpts = {
     ...(claudeDir !== undefined ? { claudeDir } : {}),
@@ -46,6 +46,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     ...(claudeCli !== undefined ? { claudeCli } : {}),
     ...(dshCli !== undefined ? { dshCli } : {}),
     ...(codexCli !== undefined ? { codexCli } : {}),
+    ...(agyCli !== undefined ? { agyCli } : {}),
   };
   const hiveRooms = new HiveRoomStore({ directory: hiveDirectory, desktop, agentOpts });
   const workspaceStore = new WorkspaceStore({ directory: hiveDirectory });
@@ -293,6 +294,15 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             (threadId && threadId !== '__new__' && !THREAD_ID.test(threadId)) ||
             Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
+        }
+        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && (!permissionMode || permissionMode === 'default')) {
+          try {
+            await desktop.send(threadId, prompt, 'local');
+            json(200, { status: 'sent' });
+            return;
+          } catch (deskErr) {
+            if (deskErr?.ambiguous) { json(200, { status: 'ambiguous' }); return; }
+          }
         }
         const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode });
         json(200, result);
