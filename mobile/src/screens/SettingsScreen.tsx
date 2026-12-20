@@ -20,6 +20,8 @@ import { readDepartments } from '../departments';
 import { usePhonePilot } from '../phonePilotStore';
 import { formatCacheSize, getLocalCacheBytes, KEEP_RECENT_THREADS_ON_CLEAN } from '../hermesCache';
 import { notificationAccess, presentTestNotification, type NotificationAccess } from '../notificationDevice';
+import { useBubbleStyle } from '../bubbleStyleStore';
+import { bubbleStyleDisplayName } from './BubbleStyleScreen';
 
 /**
  * Where the host, the conversation and the app are set. Every row opens the
@@ -27,6 +29,7 @@ import { notificationAccess, presentTestNotification, type NotificationAccess } 
  */
 export function SettingsScreen() {
   const { styles, C, preference: appearance } = useStyles();
+  const { bubbleStyle } = useBubbleStyle();
   const { language, setPreference, saveError } = useTranslation();
   const [languageOpen, setLanguageOpen] = useState(false);
   const languageOptions: { id: Exclude<LanguagePreference, 'system'>; label: string }[] = [
@@ -380,13 +383,24 @@ export function SettingsScreen() {
                   ? t('象牙金')
                   : appearance === 'mist'
                     ? t('雾岚琉璃')
-                    : appearance === 'dusk'
-                      ? t('暮光星海')
-                      : appearance === 'light'
-                        ? t('白天')
-                        : t('夜间')
+                    : appearance === 'tide'
+                      ? t('潮汐暖瓷')
+                      : appearance === 'dusk'
+                        ? t('暮光星海')
+                        : appearance === 'jade'
+                          ? t('墨翠流光')
+                          : appearance === 'light'
+                            ? t('白天')
+                            : t('夜间')
             }
             onPress={() => navigation.navigate('Appearance')}
+          />
+          <Row
+            testID="settings-bubble-style-row"
+            name={t("气泡")}
+            value={bubbleStyleDisplayName(bubbleStyle)}
+            line
+            onPress={() => navigation.navigate('BubbleStyle')}
           />
           <View style={[styles.row, styles.line]}>
             <Text style={styles.rowName}>{t("触感反馈")}</Text>

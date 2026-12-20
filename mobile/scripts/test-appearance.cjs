@@ -41,6 +41,11 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
   assert.equal(restarted.getSnapshot().scheme, 'light');
   const ivoryRestart = createAppearanceStore(storage, 'dark'); await ivoryRestart.restore();
   assert.equal(ivoryRestart.getSnapshot().preference, 'ivory');
+  await restarted.setPreference('tide'); assert.equal(restarted.getSnapshot().scheme, 'light');
+  await restarted.setPreference('jade'); assert.equal(restarted.getSnapshot().scheme, 'dark');
+  const jadeRestart = createAppearanceStore(storage, 'light'); await jadeRestart.restore();
+  assert.equal(jadeRestart.getSnapshot().preference, 'jade');
+  assert.equal(jadeRestart.getSnapshot().scheme, 'dark');
 
   const read = deferred();
   const lateRead = createAppearanceStore({ read: () => read.promise, write: async () => {} }, 'light');

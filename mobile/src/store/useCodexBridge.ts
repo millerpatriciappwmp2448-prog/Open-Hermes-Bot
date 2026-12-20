@@ -24,8 +24,13 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     [bridgeCall],
   );
   const sendCodexAgentMessage = useCallback(
-    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode }) =>
+    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode; attachments?: Array<{ name: string; mime?: string; path: string }> }) =>
       bridgeCall(active => active.codexAgentSend(input)),
+    [bridgeCall],
+  );
+  const uploadDesktopHiveFile = useCallback(
+    (input: { name: string; mimeType: string; base64: string }) =>
+      bridgeCall(active => active.codexHiveUpload(input)),
     [bridgeCall],
   );
   const pollCodexAgentJob = useCallback(
@@ -46,7 +51,8 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
   );
   const getDesktopHiveRoom = useCallback((roomId: string) => bridgeCall(active => active.codexHiveRoomGet(roomId)), [bridgeCall]);
   const sayDesktopHiveRoom = useCallback(
-    (roomId: string, text: string, toSeatIds?: string[]) => bridgeCall(active => active.codexHiveRoomSay(roomId, text, toSeatIds)),
+    (roomId: string, text: string, toSeatIds?: string[], attachments?: Array<{ name: string; mime?: string; path: string }>) =>
+      bridgeCall(active => active.codexHiveRoomSay(roomId, text, toSeatIds, attachments)),
     [bridgeCall],
   );
   const addDesktopHiveRoomTask = useCallback(
@@ -99,6 +105,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,
+    uploadDesktopHiveFile,
     pollCodexAgentJob,
     loadDesktopHiveRooms,
     loadDesktopHiveWorkspaces,
@@ -126,6 +133,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,
+    uploadDesktopHiveFile,
     pollCodexAgentJob,
     loadDesktopHiveRooms,
     loadDesktopHiveWorkspaces,

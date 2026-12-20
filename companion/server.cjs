@@ -27,7 +27,50 @@ const { HiveRoomStore } = require('./hiveRooms.cjs');
 const { WorkspaceStore } = require('./workspaces.cjs');
 
 const MAX_BODY = 64 * 1024;
+const MAX_UPLOAD_BODY = 16 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_PROMPT = 8000;
+
+function formatHiveAttachmentsForPrompt(attachments) {
+  if (!Array.isArray(attachments) || !attachments.length) return '';
+  const lines = attachments
+    .filter(a => a && typeof a === 'object' && typeof a.name === 'string' && a.name.trim())
+    .slice(0, 6)
+    .map(a => {
+      const name = a.name.trim().slice(0, 120);
+      const mime = typeof a.mime === 'string' && a.mime.trim() ? ` (${a.mime.trim().slice(0, 80)})` : '';
+      const filePath = typeof a.path === 'string' && a.path.trim() ? `: ${a.path.trim().slice(0, 300)}` : '';
+      return `- ${name}${mime}${filePath}`;
+    });
+  if (!lines.length) return '';
+  return `\n\n[附件已保存到电脑本地，请直接读取查看：\n${lines.join('\n')}]`;
+}
+
+function saveUploadedHiveFile({ name, mimeType, base64 }, uploadRoot) {
+  const rawName = typeof name === 'string' ? path.basename(name.trim()) : '';
+  const safeName = (rawName || 'attachment.bin').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment.bin';
+  const cleanMime = typeof mimeType === 'string' ? mimeType.trim().slice(0, 100) : 'application/octet-stream';
+  if (typeof base64 !== 'string' || !base64.trim()) {
+    throw Object.assign(new Error('Provide a non-empty base64 file payload.'), { status: 400 });
+  }
+  const stripped = base64.includes(',') && base64.startsWith('data:')
+    ? base64.slice(base64.indexOf(',') + 1)
+    : base64.trim();
+  const buf = Buffer.from(stripped, 'base64');
+  if (!buf.length) {
+    throw Object.assign(new Error('Uploaded attachment is empty.'), { status: 400 });
+  }
+  if (buf.length > MAX_UPLOAD_BYTES) {
+    throw Object.assign(new Error('Attachment exceeds 12 MB limit.'), { status: 413 });
+  }
+  const dir = uploadRoot || path.join(stateDirectory(), 'uploads');
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const unique = `${stamp}-${randomBytes(4).toString('hex')}-${safeName}`;
+  const destPath = path.join(dir, unique);
+  fs.writeFileSync(destPath, buf);
+  return { ok: true, name: safeName, mime: cleanMime, path: destPath, size: buf.length };
+}
 const THREAD_ID = /^[a-zA-Z0-9_-]{1,160}$/;
 const HIVE_MARKER = /^\[hive-task:[a-zA-Z0-9_-]{1,160}\]$/;
 const authorized = (actual, expected) => {
@@ -38,8 +81,9 @@ const authorized = (actual, expected) => {
 const LOCAL_AGENTS = new Set(['claude', 'dsh', 'antigravity']);
 const SENDABLE_AGENTS = new Set(['codex', 'claude', 'dsh', 'antigravity']);
 
-function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, codexCli, agyCli, hiveDirectory }) {
+function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, codexCli, agyCli, hiveDirectory, uploadsDir }) {
   if (!token) throw new Error('A companion authentication token is required.');
+  const uploadRoot = uploadsDir || (hiveDirectory ? path.join(hiveDirectory, 'uploads') : path.join(stateDirectory(), 'uploads'));
   const agentOpts = {
     ...(claudeDir !== undefined ? { claudeDir } : {}),
     ...(dshDir !== undefined ? { dshDir } : {}),
@@ -192,15 +236,16 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       }
       if (![
         'POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send',
-        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/send', 'POST /agent/job', 'POST /agent/second-look',
+        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/delete', 'POST /agent/send', 'POST /agent/job', 'POST /agent/second-look',
         'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task',
         'POST /hive/room/task-action', 'POST /hive/room/stop', 'POST /hive/room/seat', 'POST /hive/room/ask',
-        'POST /hive/room/delete', 'POST /hive/workspaces',
+        'POST /hive/room/delete', 'POST /hive/workspaces', 'POST /hive/upload',
       ].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
+      const bodyLimit = route === 'POST /hive/upload' ? MAX_UPLOAD_BODY : MAX_BODY;
       let raw = '';
       for await (const chunk of request) {
         raw += chunk.toString('utf8');
-        if (Buffer.byteLength(raw) > MAX_BODY) { json(413, { error: { code: 'too_large', message: 'Request is too large.' } }); return; }
+        if (Buffer.byteLength(raw) > bodyLimit) { json(413, { error: { code: 'too_large', message: 'Request is too large.' } }); return; }
       }
       let body;
       try { body = JSON.parse(raw || '{}'); } catch { throw Object.assign(new Error('Send a JSON object.'), { status: 400 }); }
@@ -296,14 +341,17 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         return;
       }
       if (route === 'POST /agent/send') {
-        const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+        const rawPrompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
         const threadId = typeof body.threadId === 'string' ? body.threadId.trim() : '';
         const model = typeof body.model === 'string' ? body.model.trim() : '';
         const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
         const permissionMode = typeof body.permissionMode === 'string' ? body.permissionMode.trim() : '';
-        if (!SENDABLE_AGENTS.has(body.agent) || !prompt || prompt.length > MAX_PROMPT ||
+        const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+        const attachNote = formatHiveAttachmentsForPrompt(attachments);
+        const prompt = (rawPrompt || (attachNote ? '请查看附件' : '')) + attachNote;
+        if (!SENDABLE_AGENTS.has(body.agent) || !prompt || prompt.length > MAX_PROMPT + 2500 ||
             (threadId && threadId !== '__new__' && !THREAD_ID.test(threadId)) ||
-            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode'].includes(key))) {
+            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode', 'attachments'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
         }
         if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && (!permissionMode || permissionMode === 'default')) {
@@ -357,6 +405,15 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           return;
         }
         throw Object.assign(new Error('Choose browse, add, or remove for workspaces.'), { status: 400 });
+      }
+      if (route === 'POST /hive/upload') {
+        const savedFile = saveUploadedHiveFile({
+          name: body.name,
+          mimeType: body.mimeType || body.mime,
+          base64: body.base64,
+        }, uploadRoot);
+        json(200, savedFile);
+        return;
       }
       if (route === 'POST /hive/rooms') {
         json(200, { room: hiveRooms.create(body) });

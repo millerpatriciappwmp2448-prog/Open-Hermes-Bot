@@ -257,6 +257,16 @@ test('museEventArtifacts parses HTML, letter Image preview, and all Muse rich pr
       data: { originWidgetKind: 'custom_widget', markdown: '备用内容摘要' },
       expectedCardType: 'fallback',
     },
+    {
+      kind: 'fallback',
+      data: { originWidgetKind: 'end_call', markdown: '语音通话已结束' },
+      expectedCardType: 'call_status',
+    },
+    {
+      kind: 'end_call',
+      data: { markdown: '语音通话已结束' },
+      expectedCardType: 'call_status',
+    },
   ];
 
   for (let idx = 0; idx < cases.length; idx += 1) {

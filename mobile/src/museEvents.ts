@@ -1447,13 +1447,47 @@ function parseMuseRichCardPresentation(
     });
   }
 
+  if (
+    kind === 'end_call'
+    || kind === 'call_end'
+    || kind === 'call_ended'
+    || kind === 'voice_call_end'
+    || kind === 'call_in'
+    || kind === 'start_call'
+  ) {
+    const isStart = kind === 'call_in' || kind === 'start_call';
+    const rawDetail = String(data.markdown || data.summary || data.text || w.display_text || '').trim();
+    const defaultTitle = isStart ? '已开启语音通话' : '语音通话已结束';
+    const cleanedDetail = /^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|已开启语音通话)$/i.test(rawDetail)
+      ? ''
+      : rawDetail;
+    return base('call_status', defaultTitle, {
+      status: isStart ? 'started' : 'ended',
+      ...(cleanedDetail ? { summary: cleanedDetail } : {}),
+    }, {
+      ...(cleanedDetail ? { subtitle: cleanedDetail.slice(0, 120) } : {}),
+    });
+  }
+
   if (kind === 'fallback') {
     const md = String(data.markdown || w.display_text || '').trim();
     if (!md) return null;
-    return base('fallback', String(data.originWidgetKind || '富媒体卡片').trim(), {
+    const originKind = String(data.originWidgetKind || '').trim();
+    if (/^(?:end_call|call_end|call_ended|voice_call_end|call_in|start_call)$/i.test(originKind)) {
+      const isStart = /^(?:call_in|start_call)$/i.test(originKind);
+      const defaultTitle = isStart ? '已开启语音通话' : '语音通话已结束';
+      const cleanedDetail = /^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|已开启语音通话)$/i.test(md) ? '' : md;
+      return base('call_status', defaultTitle, {
+        status: isStart ? 'started' : 'ended',
+        ...(cleanedDetail ? { summary: cleanedDetail } : {}),
+      }, {
+        ...(cleanedDetail ? { subtitle: cleanedDetail.slice(0, 120) } : {}),
+      });
+    }
+    const cleanTitle = originKind && !/^[a-z0-9_]+$/i.test(originKind) ? originKind : '富媒体卡片';
+    return base('fallback', cleanTitle, {
       markdown: md,
-    }, {
-      subtitle: md.slice(0, 120),
+      ...(originKind ? { originWidgetKind: originKind } : {}),
     });
   }
 
@@ -1860,21 +1894,45 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         const fbUrl = String(data.url || data.href || nestedObject(data.action).url || nestedObject(data.data).url || '').trim() || undefined;
         if ((fbMarkdown || fbUrl || data.title || data.name) && !seenWidgetIds.has(widgetId)) {
           seenWidgetIds.add(widgetId);
-          found.push({
-            id: `fallback:${widgetId}`,
-            name: fbTitle || '提示卡片',
-            kind: 'rich_card',
-            cardType: 'fallback',
-            cardData: {
-              markdown: fbMarkdown || fbTitle,
-              originWidgetKind: kind,
+          const isCallMarker = /^(?:end_call|call_end|call_ended|voice_call_end|call_in|start_call)$/i.test(kind)
+            || /^(?:end_call|call_end|call_ended|voice_call_end|call_in|start_call)$/i.test(fbTitle);
+          if (isCallMarker) {
+            const isStart = /^(?:call_in|start_call)$/i.test(kind) || /^(?:call_in|start_call)$/i.test(fbTitle);
+            const defaultTitle = isStart ? '已开启语音通话' : '语音通话已结束';
+            const cleanedDetail = /^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|已开启语音通话)$/i.test(fbMarkdown)
+              ? ''
+              : fbMarkdown;
+            found.push({
+              id: `call_status:${widgetId}`,
+              name: defaultTitle,
+              kind: 'rich_card',
+              cardType: 'call_status',
+              cardData: {
+                status: isStart ? 'started' : 'ended',
+                ...(cleanedDetail ? { summary: cleanedDetail } : {}),
+              },
+              ...(cleanedDetail ? { subtitle: cleanedDetail.slice(0, 120) } : {}),
+              widgetId,
+              ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+            });
+          } else {
+            const humanTitle = fbTitle && !/^[a-z0-9_]+$/i.test(fbTitle) ? fbTitle : '提示卡片';
+            const bodyMd = fbMarkdown && fbMarkdown !== humanTitle ? fbMarkdown : '';
+            found.push({
+              id: `fallback:${widgetId}`,
+              name: humanTitle,
+              kind: 'rich_card',
+              cardType: 'fallback',
+              cardData: {
+                markdown: bodyMd || fbMarkdown || humanTitle,
+                originWidgetKind: kind,
+                ...(fbUrl ? { url: fbUrl } : {}),
+              },
               ...(fbUrl ? { url: fbUrl } : {}),
-            },
-            ...(fbUrl ? { url: fbUrl } : {}),
-            subtitle: (fbMarkdown || fbTitle).slice(0, 120),
-            widgetId,
-            ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
-          });
+              widgetId,
+              ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+            });
+          }
         }
       }
       continue;

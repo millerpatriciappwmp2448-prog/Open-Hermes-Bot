@@ -147,7 +147,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("POST", re.compile(r"^/v1/codex/agent$"), "_codex_agent", False),
     ("POST", re.compile(r"^/v1/codex/agent/tool$"), "_codex_agent_tool", False),
     ("POST", re.compile(r"^/v1/codex/(?P<operation>watch|pause)$"), "_codex_write", False),
-    ("POST", re.compile(r"^/v1/codex/(?P<operation>threads|messages|send|agent/threads|agent/messages|agent/send|agent/delete|agent/job|agent/second-look|hive/rooms|hive/room/get|hive/room/say|hive/room/task|hive/room/task-action|hive/room/stop|hive/room/seat|hive/room/ask|hive/room/delete|hive/workspaces)$"), "_codex_chat", False),
+    ("POST", re.compile(r"^/v1/codex/(?P<operation>threads|messages|send|agent/threads|agent/messages|agent/send|agent/delete|agent/job|agent/second-look|hive/rooms|hive/room/get|hive/room/say|hive/room/task|hive/room/task-action|hive/room/stop|hive/room/seat|hive/room/ask|hive/room/delete|hive/workspaces|hive/upload)$"), "_codex_chat", False),
     ("POST", re.compile(r"^/v1/codex/review$"), "_codex_review", False),
     ("GET", re.compile(r"^/v1/jobs$"), "_jobs", False),
     ("POST", re.compile(r"^/v1/jobs$"), "_job_create", False),
@@ -419,11 +419,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise ApiError(400, "bad_length", "The request has no usable length.")
 
-    def _json_body(self) -> dict:
+    def _json_body(self, limit: int = MAX_JSON) -> dict:
         length = self._length()
         if length == 0:
             return {}
-        if length > MAX_JSON:
+        if length > limit:
             raise ApiError(413, "too_large", "That request is too large.")
         raw = self.rfile.read(length)
         try:
@@ -857,7 +857,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _codex_chat(self, match, query) -> int:
         operation = param(match, 'operation')
-        return self._json(200, self.bridge.codex.call('POST', '/' + operation, self._json_body()))
+        limit = 16 * 1024 * 1024 if operation == 'hive/upload' else MAX_JSON
+        return self._json(200, self.bridge.codex.call('POST', '/' + operation, self._json_body(limit=limit)))
 
     def _codex_review(self, match, query) -> int:
         body = self._json_body()

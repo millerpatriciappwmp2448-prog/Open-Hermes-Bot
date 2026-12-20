@@ -12,7 +12,7 @@ import UIKit
 /// - Live audio-reactive celebration bursts + manual salvo trigger for VoiceCallModal.
 @MainActor
 public final class HermesFireworksView: UIView {
-  nonisolated private static let period = 320.0 / 60.0
+  nonisolated private static let period = 15.5
   nonisolated private static let turn = 2.0 * Double.pi
 
   nonisolated private static func unit(_ x: Double) -> Double { min(1, max(0, x)) }
@@ -131,66 +131,66 @@ public final class HermesFireworksView: UIView {
       let count: Int
       let drag, duration, tail, fall: Double
       switch flower {
-      case .crown:   (count, drag, duration, tail, fall) = (96, 3.15, 1.92, 0.305, 0.45)
-      case .peony:   (count, drag, duration, tail, fall) = (72, 3.68, 1.76, 0.255, 0.56)
-      case .willow:  (count, drag, duration, tail, fall) = (68, 2.45, 2.55, 0.57, 0.69)
-      case .crackle: (count, drag, duration, tail, fall) = (44, 3.82, 1.55, 0.165, 0.62)
+      case .crown:   (count, drag, duration, tail, fall) = (54, 2.45, 2.75, 0.36, 0.34)
+      case .peony:   (count, drag, duration, tail, fall) = (44, 2.85, 2.45, 0.31, 0.40)
+      case .willow:  (count, drag, duration, tail, fall) = (44, 1.95, 3.45, 0.64, 0.48)
+      case .crackle: (count, drag, duration, tail, fall) = (30, 2.95, 2.15, 0.21, 0.46)
       }
       life = duration
-      let outer = live ? count / 2 : count
-      let inner = live ? 11 : (flower == .crown ? 34 : 22)
+      let outer = live ? max(22, count * 2 / 3) : count
+      let inner = live ? 9 : (flower == .crown ? 18 : 13)
       let rotation = rng.between(0, HermesFireworksView.turn)
-      let wind = rng.between(-0.034, 0.034)
+      let wind = rng.between(-0.024, 0.024)
       var grains: [Star] = []
-      grains.reserveCapacity(outer + inner + 48)
+      grains.reserveCapacity(outer + inner + 32)
       for i in 0..<(outer + inner) {
         let core = i >= outer
         let u = (Double(i % outer) + 0.5) / Double(outer)
         let z = core ? rng.between(-1, 1) : 1 - 2 * u
         let a = rotation + Double(i) * 2.39996323 + rng.between(-0.072, 0.072)
-        let speed = core ? rng.between(0.28, 0.55) : rng.between(0.90, 1.035)
+        let speed = core ? rng.between(0.28, 0.54) : rng.between(0.88, 1.03)
         let radial = sqrt(max(0, 1 - z * z)) * speed
-        let k = (core && flower == .willow ? 4.6 : drag) * rng.between(0.89, 1.12)
-        let heartDelay = flower == .willow ? 0.39 : (flower == .crown ? 0.19 : 0.135)
-        let delay = core ? rng.between(heartDelay, heartDelay + 0.11) : rng.between(0, 0.036)
-        let lift = flower == .willow && !core ? -0.095 : -0.025
+        let k = (core && flower == .willow ? 3.8 : drag) * rng.between(0.90, 1.10)
+        let heartDelay = flower == .willow ? 0.48 : (flower == .crown ? 0.24 : 0.18)
+        let delay = core ? rng.between(heartDelay, heartDelay + 0.14) : rng.between(0, 0.05)
+        let lift = flower == .willow && !core ? -0.085 : -0.022
         let v = Vec(cos(a) * radial, sin(a) * radial + lift) * k
-        let terminal = Vec(wind, fall * rng.between(0.85, 1.13))
-        let sparkLife = ((core ? min(duration, 1.88) : duration) - delay) * rng.between(core ? 0.48 : 0.68, core ? 0.76 : 1.0)
+        let terminal = Vec(wind, fall * rng.between(0.86, 1.12))
+        let sparkLife = ((core ? min(duration, 2.35) : duration) - delay) * rng.between(core ? 0.52 : 0.72, core ? 0.80 : 1.0)
         let secondary = flower == .crackle && !core && i.isMultiple(of: 3)
-        let fuse = rng.between(0.37, 0.65)
+        let fuse = rng.between(0.50, 0.85)
         let grain = Star(
           origin: Vec(0, 0),
           velocity: v,
           terminal: terminal,
           drag: k,
           delay: delay,
-          life: secondary ? fuse + 0.07 : sparkLife,
-          width: rng.between(1.32, 2.25) * (core ? 0.76 : 1),
+          life: secondary ? fuse + 0.09 : sparkLife,
+          width: rng.between(1.40, 2.35) * (core ? 0.78 : 1),
           depth: z,
-          trail: tail * rng.between(0.72, 1.25) * (core ? 0.54 : 1),
+          trail: tail * rng.between(0.75, 1.24) * (core ? 0.56 : 1),
           phase: rng.between(0, HermesFireworksView.turn),
           hue: core ? heart : hue,
-          dust: !core && (flower == .willow || i.isMultiple(of: 3)),
+          dust: !core && (flower == .willow || i.isMultiple(of: 4)),
           split: false
         )
         grains.append(grain)
         if secondary {
           let inherited = terminal + (v - terminal) * exp(-k * fuse)
-          for j in 0..<4 {
-            let angle = a + Double(j) * HermesFireworksView.turn / 4 + rng.between(-0.28, 0.28)
-            let kick = Vec(cos(angle), sin(angle)) * rng.between(0.49, 0.78)
+          for j in 0..<3 {
+            let angle = a + Double(j) * HermesFireworksView.turn / 3 + rng.between(-0.28, 0.28)
+            let kick = Vec(cos(angle), sin(angle)) * rng.between(0.45, 0.72)
             grains.append(
               Star(
                 origin: grain.offset(fuse),
                 velocity: inherited + kick,
                 terminal: terminal,
-                drag: 5.6,
+                drag: 4.5,
                 delay: delay + fuse,
-                life: rng.between(0.33, 0.65),
-                width: 1.45,
+                life: rng.between(0.46, 0.86),
+                width: 1.5,
                 depth: z,
-                trail: 0.085,
+                trail: 0.11,
                 phase: angle,
                 hue: heart,
                 dust: false,
@@ -205,15 +205,13 @@ public final class HermesFireworksView: UIView {
 
     static func score() -> [Shell] {
       [
-        Shell(-0.34, 210, 0.237, 176, 152, 0.96, .crown,   .champagne, .amber, 11),
-        Shell( 0.43, 120, 0.343, 161, 100, 0.98, .peony,   .rose,      .lilac, 27),
-        Shell( 0.71, 298, 0.250, 258, 102, 1.04, .peony,   .jade,      .pearl, 31),
-        Shell( 1.69, 186, 0.245, 225, 154, 1.12, .willow,  .champagne, .pearl, 44),
-        Shell( 2.36, 300, 0.395, 249,  92, 0.94, .crackle, .rose,      .pearl, 51),
-        Shell( 2.98, 118, 0.260, 156,  98, 1.06, .peony,   .jade,      .blue, 64),
-        Shell( 3.40, 247, 0.341, 205, 142, 0.98, .crown,   .amber,     .champagne, 73),
-        Shell( 4.10, 301, 0.212, 269,  98, 1.06, .peony,   .lilac,     .rose, 88),
-        Shell( 4.52, 132, 0.404, 187,  94, 0.88, .crackle, .blue,      .pearl, 97)
+        Shell( 0.40, 210, 0.240, 182, 146, 1.55, .crown,   .champagne, .amber,     11),
+        Shell( 2.55, 118, 0.340, 158, 102, 1.50, .peony,   .rose,      .lilac,     27),
+        Shell( 4.65, 300, 0.250, 260, 106, 1.62, .peony,   .jade,      .pearl,     31),
+        Shell( 7.10, 188, 0.235, 224, 152, 1.78, .willow,  .champagne, .pearl,     44),
+        Shell( 9.85, 298, 0.380, 250,  94, 1.48, .crackle, .rose,      .pearl,     51),
+        Shell(11.95, 124, 0.270, 162, 104, 1.60, .peony,   .blue,      .lilac,     64),
+        Shell(13.85, 246, 0.320, 206, 138, 1.58, .crown,   .amber,     .champagne, 73),
       ]
     }
   }
@@ -452,18 +450,18 @@ public final class HermesFireworksView: UIView {
         [0, 0.17, 0.53, 1]
       )
       var rng = RNG(seed: 872)
-      stars = (0..<120).map { i in
+      stars = (0..<72).map { i in
         let p = Vec(rng.next() * 420, rng.next() * 0.736)
-        return (p, i % 21 == 0 ? 1.04 : rng.between(0.28, 0.74), rng.next() * HermesFireworksView.turn)
+        return (p, i % 18 == 0 ? 1.06 : rng.between(0.32, 0.76), rng.next() * HermesFireworksView.turn)
       }
-      waves = (0..<132).map { _ in
+      waves = (0..<48).map { _ in
         let d = rng.next()
-        return (rng.between(-1, 1), d * d, rng.between(0.8, 5), rng.next() * HermesFireworksView.turn)
+        return (rng.between(-1, 1), d * d, rng.between(1.4, 5.8), rng.next() * HermesFireworksView.turn)
       }
       var lamps: [Vec] = []
-      for i in 0..<60 {
-        let x = Double(i) * 7.1 + rng.between(-1.7, 1.7)
-        if rng.next() > 0.32 { lamps.append(Vec(x, rng.between(0.36, 1))) }
+      for i in 0..<42 {
+        let x = Double(i) * 10.1 + rng.between(-2.2, 2.2)
+        if rng.next() > 0.26 { lamps.append(Vec(x, rng.between(0.40, 1))) }
       }
       pier = lamps
     }
@@ -552,7 +550,7 @@ public final class HermesFireworksView: UIView {
       c.restoreGState()
     }
 
-    private func drawHarbour(_ c: CGContext, _ cues: [Cue], _ angle: Double, _ h: Double, _ g: Double, _ audioBoost: Double) {
+    private func drawHarbour(_ c: CGContext, _ cues: [Cue], _ wheelAngle: Double, _ waterAngle: Double, _ h: Double, _ g: Double, _ audioBoost: Double) {
       c.saveGState()
       c.translateBy(x: 0, y: g)
       c.setBlendMode(.normal)
@@ -560,13 +558,13 @@ public final class HermesFireworksView: UIView {
       city[0].paint(c, exposure)
       city[1].paint(c, exposure)
       c.setBlendMode(.plusLighter)
-      for cue in cues where cue.energy > 0.01 {
+      for cue in cues where cue.energy > 0.015 {
         let light = self[cue.shell.hue]
         let intensity = cue.energy * (0.19 + cue.center.y / h * 0.30)
         stamp(c, light.halo, Vec(cue.center.x, -42), cue.radius * 1.8, 143, intensity)
       }
       c.setBlendMode(.normal)
-      drawWheel(c, angle, exposure)
+      drawWheel(c, wheelAngle, exposure)
       city[2].paint(c, exposure)
       if let water {
         c.drawLinearGradient(water, start: .zero, end: Vec(0, h - g).point, options: [.drawsAfterEndLocation])
@@ -576,17 +574,17 @@ public final class HermesFireworksView: UIView {
       for (i, lamp) in pier.enumerated() {
         dot(c, Vec(lamp.x, -2.2), lamp.y, 0.86)
         stamp(c, self[.amber].halo, Vec(lamp.x, -2), 6, 4, lamp.y * 0.42)
-        for j in 0..<5 {
+        for j in 0..<3 {
           let k = Double(j)
-          let wave = sin(Double(i) * 9.7 + k * 6.8 + angle * 2)
-          let length = (1 + 0.3 * k) * (1.4 + wave)
+          let wave = sin(Double(i) * 9.7 + k * 6.8 + waterAngle * 1.4)
+          let length = (1.15 + 0.38 * k) * (1.45 + wave)
           let x = lamp.x + wave * (1 + k) - length / 2
-          c.setAlpha((0.34 - 0.065 * k) * lamp.y)
-          c.fill(CGRect(x: x, y: 1 + k * k * 1.06, width: length, height: 0.8))
+          c.setAlpha((0.32 - 0.08 * k) * lamp.y)
+          c.fill(CGRect(x: x, y: 1.2 + k * k * 1.65, width: length, height: 0.9))
         }
       }
       c.clip(to: CGRect(x: 0, y: 0, width: 420, height: max(1, h - g)))
-      for cue in cues where cue.energy > 0.025 {
+      for cue in cues where cue.energy > 0.03 {
         let light = self[cue.shell.hue]
         let strength = cue.energy
         let r = cue.radius
@@ -596,13 +594,13 @@ public final class HermesFireworksView: UIView {
         c.setFillColor(light.tint)
         for wave in waves {
           let d = wave.depth
-          let sway = sin(wave.phase + angle * 3 + d * 11)
-          let b = strength * (1 - d) * (1 - abs(wave.x)) * (0.53 + 0.29 * sway)
-          if b < 0.017 { continue }
-          let xx = x + wave.x * r * (0.42 + 0.46 * d) + 4 * sway
+          let sway = sin(wave.phase + waterAngle * 1.8 + d * 9)
+          let b = strength * (1 - d) * (1 - abs(wave.x)) * (0.55 + 0.27 * sway)
+          if b < 0.02 { continue }
+          let xx = x + wave.x * r * (0.42 + 0.46 * d) + 3.5 * sway
           let yy = d * (h - g) * 0.41
           c.setAlpha(b)
-          c.fill(CGRect(x: xx, y: yy, width: wave.width * (1.15 + d + 0.48 * sway), height: 0.55 + 0.52 * d))
+          c.fill(CGRect(x: xx, y: yy, width: wave.width * (1.2 + d + 0.45 * sway), height: 0.65 + 0.55 * d))
         }
       }
       c.restoreGState()
@@ -650,14 +648,14 @@ public final class HermesFireworksView: UIView {
         ribbon(c, cue.rocket(u - f * 0.19, ground), cue.rocket(u - f * 0.095, ground), tip, 1.03, tailGain)
       }
 
-      let n = s.live ? 32 : 52
+      let n = s.live ? 18 : 28
       for i in 1..<n {
         let sample = Double(i) / Double(n)
         let t = elapsed - sample * s.flight
-        if t < 0 || t >= 0.49 { continue }
+        if t < 0 || t >= 0.58 { continue }
         let seed = Double(i) * 24.2 + s.bend
-        let p = cue.rocket(sample, ground) + Vec(32 * t * sin(seed * 4.62), t * (42 + 87 * t + 26 * cos(seed)))
-        let a = (1 - t / 0.49) * gain * (0.70 + 0.29 * cos(seed * 2.85))
+        let p = cue.rocket(sample, ground) + Vec(24 * t * sin(seed * 4.62), t * (32 + 64 * t + 20 * cos(seed)))
+        let a = (1 - t / 0.58) * gain * (0.68 + 0.28 * cos(seed * 2.85))
         stamp(c, i % 3 == 0 ? hot.bead : gold.bead, p, 4.4, 5.4, a)
       }
       guard cue.age < 0.055 else { return }
@@ -702,13 +700,13 @@ public final class HermesFireworksView: UIView {
         let t = cue.age - star.delay
         if t <= 0 || t >= star.life { continue }
         let u = t / star.life
-        let shimmer = 0.5 + 0.5 * sin(t * 23 + star.phase)
-        let sparkle = 1 - HermesFireworksView.ramp(0.37, 0.90, u) * 0.68 * shimmer
-        let fade = (1 - HermesFireworksView.ramp(0.26, 1, u)) * sparkle
-        let start = HermesFireworksView.ramp(0, star.split ? 0.027 : 0.085, t)
-        let exposure = star.split ? 1.0 : 0.54 + 0.46 * separation
+        let shimmer = 0.5 + 0.5 * sin(t * 10.5 + star.phase)
+        let sparkle = 1 - HermesFireworksView.ramp(0.37, 0.90, u) * 0.58 * shimmer
+        let fade = (1 - HermesFireworksView.ramp(0.30, 1, u)) * sparkle
+        let start = HermesFireworksView.ramp(0, star.split ? 0.04 : 0.11, t)
+        let exposure = star.split ? 1.0 : 0.56 + 0.44 * separation
         let alpha = brightness * fade * start * exposure * (0.93 + star.depth * 0.15)
-        if alpha < 0.015 { continue }
+        if alpha < 0.02 { continue }
         let tip = center + star.offset(t) * r
         let focus = HermesFireworksView.ramp(-0.91, -0.46, star.depth)
         let light = self[star.hue]
@@ -733,19 +731,19 @@ public final class HermesFireworksView: UIView {
           let line = strength * (willow ? 0.58 : 0.46) * HermesFireworksView.ramp(6, 14, length)
           ribbon(c, mid, close, tip, size * 0.44, line)
         }
-        if star.dust && length > 4 {
-          let dt = willow ? 0.095 : 0.072
+        if star.dust && length > 5 {
+          let dt = willow ? 0.145 : 0.115
           var lag = t - floor(t / dt) * dt
           c.setFillColor(willow ? self[.champagne].tint : light.tint)
           while lag < span {
             let d = lag / span
             let loc = center + star.offset(t - lag) * r
-            let jitter = sin((t - lag) * 89 + star.phase)
-            let p = loc + Vec(jitter * d * 1.75, lag * lag * 28)
-            let b = strength * (1 - d * d) * (0.58 + jitter * 0.35) * HermesFireworksView.ramp(4, 9, length)
-            if b > 0.045 {
+            let jitter = sin((t - lag) * 42 + star.phase)
+            let p = loc + Vec(jitter * d * 1.5, lag * lag * 20)
+            let b = strength * (1 - d * d) * (0.56 + jitter * 0.30) * HermesFireworksView.ramp(5, 10, length)
+            if b > 0.055 {
               c.setAlpha(HermesFireworksView.unit(b))
-              c.fill(CGRect(x: p.x - 0.63, y: p.y - 0.74, width: 1.26, height: 1.48))
+              c.fill(CGRect(x: p.x - 0.65, y: p.y - 0.75, width: 1.3, height: 1.5))
             }
             lag += dt
           }
@@ -767,13 +765,15 @@ public final class HermesFireworksView: UIView {
       guard scale > 0 else { return }
       let h = Double(size.height) / scale
       let ground = h * 0.795
-      let angle = HermesFireworksView.wrapPhase(time) * HermesFireworksView.turn / HermesFireworksView.period
+      let starAngle = time * HermesFireworksView.turn / 16.0
+      let wheelAngle = time * HermesFireworksView.turn / 48.0
+      let waterAngle = time * HermesFireworksView.turn / 12.0
       c.saveGState()
       c.scaleBy(x: scale, y: scale)
       c.interpolationQuality = .low
-      drawBackdrop(c, angle, h, ground, audioBoost)
-      for cue in cues where cue.energy > 0.001 { drawBreakLight(c, cue) }
-      drawHarbour(c, cues, angle, h, ground, audioBoost)
+      drawBackdrop(c, starAngle, h, ground, audioBoost)
+      for cue in cues where cue.energy > 0.005 { drawBreakLight(c, cue) }
+      drawHarbour(c, cues, wheelAngle, waterAngle, h, ground, audioBoost)
       c.clip(to: CGRect(x: 0, y: 0, width: 420, height: ground))
       for cue in cues { drawLift(c, cue, ground) }
       for cue in cues where cue.age > 0 { drawBloom(c, cue) }
@@ -783,11 +783,12 @@ public final class HermesFireworksView: UIView {
 
   private lazy var night = NightRenderer()
   private let baseScore = Shell.score()
-  private let startUptime = ProcessInfo.processInfo.systemUptime
+  private var animTime: Double = 0.0
+  private var lastFrameTimestamp: CFTimeInterval = 0
   private var liveShells: [Shell] = []
   private var rng = RNG(seed: 5320)
   private var serial: UInt64 = 500
-  private var lastVoiceBurstAt = -2.0
+  private var lastVoiceBurstAt = -4.0
   private var lastSalvoAt = -5.0
 
   private var displayLink: CADisplayLink?
@@ -798,18 +799,21 @@ public final class HermesFireworksView: UIView {
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
-    isOpaque = true
-    backgroundColor = UIColor(red: 0.012, green: 0.020, blue: 0.078, alpha: 1.0)
-    isUserInteractionEnabled = false
-    contentMode = .redraw
+    configureSurface()
   }
 
   public required init?(coder: NSCoder) {
     super.init(coder: coder)
+    configureSurface()
+  }
+
+  private func configureSurface() {
     isOpaque = true
     backgroundColor = UIColor(red: 0.012, green: 0.020, blue: 0.078, alpha: 1.0)
     isUserInteractionEnabled = false
     contentMode = .redraw
+    // Cap CPU CoreGraphics backing store to 1.5x (4x fewer pixels than @3x) for rock-solid 60fps on main thread.
+    contentScaleFactor = 1.5
   }
 
   deinit {
@@ -818,6 +822,9 @@ public final class HermesFireworksView: UIView {
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
+    if let screenScale = window?.screen.scale {
+      contentScaleFactor = min(screenScale, 1.5)
+    }
     updateDisplayLink()
   }
 
@@ -835,30 +842,29 @@ public final class HermesFireworksView: UIView {
   }
 
   public func triggerSalvo() {
-    let t = ProcessInfo.processInfo.systemUptime - startUptime
+    let t = animTime
     pruneLive(t)
-    guard t - lastSalvoAt > 0.9, liveShells.count <= 6 else { return }
+    guard t - lastSalvoAt > 2.2, liveShells.count <= 3 else { return }
     lastSalvoAt = t
     let fan: [(Double, Double, Hue)] = [
-      (84, 0.39, .rose),
-      (336, 0.39, .jade),
-      (142, 0.29, .champagne),
-      (278, 0.29, .blue),
-      (210, 0.20, .pearl),
+      (94,  0.37, .rose),
+      (326, 0.37, .jade),
+      (152, 0.27, .champagne),
+      (210, 0.21, .pearl),
     ]
     for (i, entry) in fan.enumerated() {
-      let flight = 0.58 + 0.065 * Double(i)
-      let beat = t + 0.105 + 0.095 * Double(i) + flight
+      let flight = 1.25 + 0.10 * Double(i)
+      let beat = t + 0.14 + 0.24 * Double(i) + flight
       let x = entry.0
       liveShells.append(
         Shell(
           beat,
           x,
           entry.1,
-          210 + (x - 210) * 0.17,
-          i == 4 ? 104 : 64,
+          210 + (x - 210) * 0.22,
+          i == 3 ? 116 : 78,
           flight,
-          i == 4 ? .crown : .peony,
+          i == 3 ? .crown : .peony,
           entry.2,
           .champagne,
           serial,
@@ -874,22 +880,22 @@ public final class HermesFireworksView: UIView {
   }
 
   private func maybeLaunchVoiceReactiveBurst(_ now: Double) {
-    guard isSpeakingPhase || smoothedAudioLevel > 0.32 else { return }
-    guard now - lastVoiceBurstAt > 1.35, liveShells.count < 5 else { return }
+    guard smoothedAudioLevel > 0.42 || (isSpeakingPhase && smoothedAudioLevel > 0.20) else { return }
+    guard now - lastVoiceBurstAt > 3.6, liveShells.count < 3 else { return }
     lastVoiceBurstAt = now
-    let x = rng.between(86, 334)
-    let y = rng.between(0.18, 0.42)
-    let flight = rng.between(0.55, 0.78)
+    let x = rng.between(88, 332)
+    let y = rng.between(0.20, 0.40)
+    let flight = rng.between(1.28, 1.56)
     let hues: [Hue] = [.champagne, .jade, .rose, .lilac, .blue]
     let hue = hues[Int(serial % UInt64(hues.count))]
-    let flower: Flower = serial % 3 == 0 ? .crackle : .peony
+    let flower: Flower = serial % 3 == 0 ? .willow : .peony
     liveShells.append(
       Shell(
-        now + 0.105 + flight,
+        now + 0.12 + flight,
         x,
         y,
-        210 + (x - 210) * 0.45,
-        rng.between(72, 102),
+        210 + (x - 210) * 0.42,
+        rng.between(82, 108),
         flight,
         flower,
         hue,
@@ -905,27 +911,40 @@ public final class HermesFireworksView: UIView {
     let shouldRun = activeRendering && window != nil && !isHidden && alpha > 0.01
     if shouldRun {
       if displayLink == nil {
-        let link = CADisplayLink(target: self, selector: #selector(handleFrame))
-        link.preferredFramesPerSecond = 60
+        let link = CADisplayLink(target: self, selector: #selector(handleFrame(_:)))
+        if #available(iOS 15.0, *) {
+          link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        } else {
+          link.preferredFramesPerSecond = 60
+        }
         link.add(to: .main, forMode: .common)
         displayLink = link
       }
+      lastFrameTimestamp = 0
       displayLink?.isPaused = false
     } else {
+      lastFrameTimestamp = 0
       displayLink?.isPaused = true
     }
   }
 
-  @objc private func handleFrame() {
-    smoothedAudioLevel += (targetAudioLevel - smoothedAudioLevel) * 0.16
+  @objc private func handleFrame(_ link: CADisplayLink) {
+    let ts = link.timestamp
+    if lastFrameTimestamp > 0 {
+      let rawDt = ts - lastFrameTimestamp
+      // Clamp delta so brief UI/audio stalls never cause abrupt particle jumps.
+      animTime += min(max(rawDt, 0.0), 1.0 / 24.0)
+    }
+    lastFrameTimestamp = ts
+    smoothedAudioLevel += (targetAudioLevel - smoothedAudioLevel) * 0.12
+    pruneLive(animTime)
+    maybeLaunchVoiceReactiveBurst(animTime)
     setNeedsDisplay()
   }
 
   public override func draw(_ rect: CGRect) {
     guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 1, bounds.height > 1 else { return }
-    let now = ProcessInfo.processInfo.systemUptime - startUptime
-    pruneLive(now)
-    maybeLaunchVoiceReactiveBurst(now)
+    let now = animTime
     let stageHeight = 420.0 * Double(bounds.height / bounds.width)
     var cues = baseScore.compactMap { Cue($0, time: now, height: stageHeight) }
     for shell in liveShells {

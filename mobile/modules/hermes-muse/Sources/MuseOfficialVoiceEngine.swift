@@ -790,6 +790,8 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       if (/^\\d+(?:\\.\\d+)?$/.test(s)) return true;
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
       if (/^(?:otid|resp|bot|msg)[_-]?[0-9a-zA-Z-]{6,}$/i.test(s)) return true;
+      var stripped = s.replace(/^[\\[\\(\\{<「【\\s]+|[\\]\\)\\}>」】.!！。·…\\s]+$/g, '').trim();
+      if (/^(?:call[\\s_-]*in(?:\\s+progress)?|calling[\\s_-]*in|call[\\s_-]*out|in[\\s_-]*call|voice[\\s_-]*call|call[\\s_-]*(?:started|connected|ended)|joined[\\s_-]*call|通话已接通|通话开始|语音通话)$/i.test(stripped)) return true;
       return false;
     }
 
@@ -877,6 +879,8 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           var capText = typeof obj.caption === 'string' ? obj.caption : (obj.caption && obj.caption.text ? obj.caption.text : '');
           var userText = String(obj.user_text || obj.userText || obj.user_transcript || obj.userTranscript || userObjText || asrObjText || (role === 'user' ? (obj.text || obj.transcript || capText || obj.content || '') : '')).trim();
           var botText = String(obj.assistant_text || obj.assistantText || obj.bot_text || obj.botText || botObjText || (role && role !== 'user' ? (obj.text || obj.transcript || capText || obj.content || '') : '')).trim();
+          if (isNonCaptionTimestampOrId(userText)) userText = '';
+          if (isNonCaptionTimestampOrId(botText)) botText = '';
           var isFinal = Boolean(obj.is_final || obj.isFinal || obj.final);
           if (userText && userText !== lastUserText) {
             lastUserText = userText;

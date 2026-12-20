@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   FlatList,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -21,7 +22,7 @@ import {
 } from 'react-native';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import {
@@ -59,6 +60,8 @@ import { SessionOverviewModal } from '../components/hive/SessionOverviewModal';
 import { WorkspacePickerModal, type WorkspaceBrowseResult } from '../components/hive/WorkspacePickerModal';
 import {
   ArrowUpIcon,
+  AttachIcon,
+  BackIcon,
   BugIcon,
   CheckIcon,
   ChecklistIcon,
@@ -68,11 +71,13 @@ import {
   CopyIcon,
   CpuIcon,
   ExportIcon,
+  FileIcon,
   FolderIcon,
   GitDiffIcon,
   HiveIcon,
   LightbulbIcon,
   MenuIcon,
+  PhotoIcon,
   PlusIcon,
 } from '../components/Icons';
 import { MarkdownMessage } from '../components/MarkdownMessage';
@@ -111,8 +116,17 @@ import {
   stopDirectDesktopHiveRoom,
   taskActionDirectDesktopHiveRoom,
   updateDirectDesktopHiveSeat,
+  uploadDirectHiveFile,
   type HiveStatus,
 } from '../hive';
+import {
+  MAX_HIVE_ATTACHMENTS,
+  pickHiveDocument,
+  pickHivePhoto,
+  uploadHivePendingAttachments,
+  type HivePendingAttachment,
+  type HiveUploadedAttachment,
+} from '../hiveAttachments';
 
 const DEFAULT_CODEX_AGENT: HostAgentInfo = {
   agentId: 'codex',
@@ -184,6 +198,7 @@ export function HiveScreen() {
   useTranslation();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const focused = useIsFocused();
+  const insets = useSafeAreaInsets();
   const { styles, C, INK, scheme } = useStyles();
   const {
     connection,
@@ -209,6 +224,7 @@ export function HiveScreen() {
     runDesktopSecondLook,
     deleteCodexAgentThread,
     deleteDesktopHiveRoom,
+    uploadDesktopHiveFile,
     sendCodexMessage,
   } = useStore();
 
@@ -265,6 +281,7 @@ export function HiveScreen() {
   });
   const [quickOpen, setQuickOpen] = useState(false);
   const [draft, setDraft] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<HivePendingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [liveJobDoing, setLiveJobDoing] = useState('');
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
@@ -770,6 +787,7 @@ export function HiveScreen() {
 
   async function handleSelectAgent(agentId: string, keepWelcome = false) {
     setActiveAgentId(agentId);
+    setReturnRoom(null);
     setError('');
     setNotice('');
     if (keepWelcome) {
@@ -793,6 +811,7 @@ export function HiveScreen() {
   }
 
   function handleStartNewChat() {
+    setReturnRoom(null);
     setSelectedSession({
       id: '__new__',
       title: t('新对话'),
@@ -833,9 +852,62 @@ export function HiveScreen() {
     }
   }
 
+  const uploadHiveFile = useCallback(
+    async (input: { name: string; mimeType: string; base64: string }) => {
+      if (transport === 'bridge') {
+        return uploadDesktopHiveFile(input);
+      }
+      return uploadDirectHiveFile(input);
+    },
+    [transport, uploadDesktopHiveFile],
+  );
+
+  const handlePickPhoto = useCallback(async () => {
+    if (sending) return;
+    if (pendingAttachments.length >= MAX_HIVE_ATTACHMENTS) {
+      setError(t('最多可同时附加 {0} 个文件。', { '0': String(MAX_HIVE_ATTACHMENTS) }));
+      return;
+    }
+    try {
+      setError('');
+      const picked = await pickHivePhoto();
+      if (picked) {
+        setPendingAttachments(prev => [...prev, picked].slice(0, MAX_HIVE_ATTACHMENTS));
+        setQuickOpen(false);
+        void Haptics.selectionAsync?.().catch(() => undefined);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('选择图片失败，请重试。'));
+    }
+  }, [sending, pendingAttachments.length]);
+
+  const handlePickFile = useCallback(async () => {
+    if (sending) return;
+    if (pendingAttachments.length >= MAX_HIVE_ATTACHMENTS) {
+      setError(t('最多可同时附加 {0} 个文件。', { '0': String(MAX_HIVE_ATTACHMENTS) }));
+      return;
+    }
+    try {
+      setError('');
+      const picked = await pickHiveDocument();
+      if (picked) {
+        setPendingAttachments(prev => [...prev, picked].slice(0, MAX_HIVE_ATTACHMENTS));
+        setQuickOpen(false);
+        void Haptics.selectionAsync?.().catch(() => undefined);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('选择文件失败，请重试。'));
+    }
+  }, [sending, pendingAttachments.length]);
+
+  const removePendingAttachment = useCallback((id: string) => {
+    setPendingAttachments(prev => prev.filter(item => item.id !== id));
+  }, []);
+
   async function handleSendPrompt(rawText: string, clearDraft = true) {
     const prompt = rawText.trim();
-    if (!prompt || isReadOnly || transport === 'none' || sendLockRef.current) return;
+    const attachmentsToSend = clearDraft ? pendingAttachments.slice() : [];
+    if ((!prompt && attachmentsToSend.length === 0) || isReadOnly || transport === 'none' || sendLockRef.current) return;
     sendLockRef.current = true;
     setSending(true);
     setLiveJobDoing('');
@@ -887,10 +959,22 @@ export function HiveScreen() {
     };
 
     try {
-      if (agentId === 'codex' && selectedSession && selectedSession.id !== '__new__') {
+      let uploaded: HiveUploadedAttachment[] = [];
+      if (attachmentsToSend.length > 0) {
+        setLiveJobDoing(t('正在上传附件到电脑…'));
+        uploaded = await uploadHivePendingAttachments(attachmentsToSend, uploadHiveFile);
+        setLiveJobDoing('');
+      }
+      const attachmentSummary = uploaded.length
+        ? `${prompt ? '\n' : ''}[${t('附件')}: ${uploaded.map(a => a.name).join('、')}]`
+        : '';
+      const optimisticUserText = `${prompt}${attachmentSummary}`.trim();
+      const titleSeed = prompt || uploaded[0]?.name || t('新对话');
+
+      if (agentId === 'codex' && selectedSession && selectedSession.id !== '__new__' && uploaded.length === 0) {
         const targetSession = selectedSession;
         const prevCount = messages.length;
-        appendOptimisticUser(prompt);
+        appendOptimisticUser(optimisticUserText);
         if (clearDraft) setDraft('');
         setQuickOpen(false);
         userNearBottomRef.current = true;
@@ -931,17 +1015,20 @@ export function HiveScreen() {
       } else {
         const activeSess: CodexChat = selectedSession || {
           id: '__new__',
-          title: prompt.slice(0, 26),
+          title: titleSeed.slice(0, 26),
           agentId,
           cwd: selectedWorkspacePath || undefined,
           readOnly: false,
         };
         if (!selectedSession || selectedSession.id === '__new__') {
-          setSelectedSession({ ...activeSess, id: '__new__', title: prompt.slice(0, 26) });
+          setSelectedSession({ ...activeSess, id: '__new__', title: titleSeed.slice(0, 26) });
         }
 
-        appendOptimisticUser(prompt);
-        if (clearDraft) setDraft('');
+        appendOptimisticUser(optimisticUserText);
+        if (clearDraft) {
+          setDraft('');
+          if (attachmentsToSend.length > 0) setPendingAttachments([]);
+        }
         setQuickOpen(false);
         userNearBottomRef.current = true;
         scheduleScrollToBottom(true);
@@ -953,6 +1040,9 @@ export function HiveScreen() {
           ...(currentModel && currentModel !== 'default' ? { model: currentModel } : {}),
           ...(activeSess.cwd || selectedWorkspacePath ? { cwd: activeSess.cwd || selectedWorkspacePath } : {}),
           ...(permissionMode !== 'default' ? { permissionMode } : {}),
+          ...(uploaded.length
+            ? { attachments: uploaded.map(({ name, mime, path }) => ({ name, mime, path })) }
+            : {}),
         };
         let res = transport === 'bridge'
           ? await sendCodexAgentMessage(payload)
@@ -978,7 +1068,7 @@ export function HiveScreen() {
             setSelectedSession({
               ...activeSess,
               id: res.sessionId,
-              title: prompt.slice(0, 32),
+              title: titleSeed.slice(0, 32),
             });
           } else if (rows[0]) {
             setSelectedSession(rows[0]);
@@ -1001,8 +1091,11 @@ export function HiveScreen() {
       }
       scheduleScrollToBottom(true);
     } catch (err) {
-      if (clearDraft) setDraft(prompt);
-      setFailedPrompt(prompt);
+      if (clearDraft) {
+        if (prompt) setDraft(prompt);
+        if (attachmentsToSend.length > 0) setPendingAttachments(attachmentsToSend);
+      }
+      if (prompt) setFailedPrompt(prompt);
       setError(err instanceof Error ? err.message : t('消息发送失败，请重试。'));
     } finally {
       sendLockRef.current = false;
@@ -1072,10 +1165,15 @@ export function HiveScreen() {
   );
 
   const handleSayDesktopRoom = useCallback(
-    async (roomId: string, text: string, toSeatIds?: string[]): Promise<DesktopHiveRoom> => {
+    async (
+      roomId: string,
+      text: string,
+      toSeatIds?: string[],
+      attachments?: Array<{ name: string; mime?: string; path: string }>,
+    ): Promise<DesktopHiveRoom> => {
       const res = transport === 'bridge'
-        ? await sayDesktopHiveRoom(roomId, text, toSeatIds)
-        : await sayDirectDesktopHiveRoom(roomId, text, toSeatIds);
+        ? await sayDesktopHiveRoom(roomId, text, toSeatIds, attachments)
+        : await sayDirectDesktopHiveRoom(roomId, text, toSeatIds, attachments);
       return res.room;
     },
     [transport, sayDesktopHiveRoom],
@@ -1303,7 +1401,7 @@ export function HiveScreen() {
   const isRunningTurn = turnStatus === 'inProgress' || selectedSession?.status?.type === 'active';
 
   return (
-    <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+    <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <ThemeBackdrop />
       {/* DSH Go Screenshot 4 Top Bar: ≡ | [Title / Host] | [Model ⌄] | [Hive Graph] */}
       <View style={styles.topBar}>
@@ -1373,23 +1471,22 @@ export function HiveScreen() {
         </Pressable>
       </View>
 
-      {/* Return-to-Room Banner when navigated from a Hive Room member */}
+      {/* Return-to-Room floating pill when navigated from a Hive Room member */}
       {returnRoom ? (
-        <View style={styles.returnRoomBar}>
+        <View style={styles.returnRoomRow}>
           <Pressable
+            accessibilityRole="button"
             onPress={() => {
               setReopenRoomId(returnRoom.id);
               setRoomsOpen(true);
             }}
-            style={({ pressed }) => [styles.returnRoomBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.returnRoomPill, pressed && styles.pressed]}
           >
+            <BackIcon size={12} color={C.blue} />
             <HiveIcon size={13} color={C.blue} />
             <Text style={styles.returnRoomText} numberOfLines={1}>
               {t('回到群「{0}」', { '0': returnRoom.title })}
             </Text>
-          </Pressable>
-          <Pressable onPress={() => setReturnRoom(null)} hitSlop={8}>
-            <Text style={styles.returnRoomClose}>×</Text>
           </Pressable>
         </View>
       ) : null}
@@ -1844,6 +1941,28 @@ export function HiveScreen() {
                   <Text style={styles.permFloatChevron}>›</Text>
                 </Pressable>
 
+                <Pressable
+                  testID="hive-attach-photo-pill"
+                  accessibilityRole="button"
+                  disabled={sending}
+                  onPress={() => void handlePickPhoto()}
+                  style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
+                >
+                  <PhotoIcon size={13} color={C.text2} />
+                  <Text style={styles.quickChipText}>{t('图片')}</Text>
+                </Pressable>
+
+                <Pressable
+                  testID="hive-attach-file-pill"
+                  accessibilityRole="button"
+                  disabled={sending}
+                  onPress={() => void handlePickFile()}
+                  style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
+                >
+                  <FileIcon size={13} color={C.text2} />
+                  <Text style={styles.quickChipText}>{t('文件')}</Text>
+                </Pressable>
+
                 {!isWelcomeView && messages.length > 0 ? (
                   <Pressable
                     testID="hive-second-look-pill"
@@ -1884,6 +2003,38 @@ export function HiveScreen() {
                   : null}
               </ScrollView>
 
+              {pendingAttachments.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.pendingAttachRow}
+                >
+                  {pendingAttachments.map(item => (
+                    <View key={item.id} style={styles.pendingAttachChip}>
+                      {item.isImage ? (
+                        <Image source={{ uri: item.uri }} style={styles.pendingAttachThumb} />
+                      ) : (
+                        <View style={styles.pendingAttachIconBox}>
+                          <AttachIcon size={13} color={C.text2} />
+                        </View>
+                      )}
+                      <Text style={styles.pendingAttachName} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('移除附件')}
+                        onPress={() => removePendingAttachment(item.id)}
+                        hitSlop={6}
+                        style={({ pressed }) => [styles.pendingAttachRemove, pressed && styles.pressed]}
+                      >
+                        <CloseIcon size={10} color={C.text2} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : null}
+
               <View style={styles.composerPill}>
                 <Pressable
                   accessibilityRole="button"
@@ -1913,11 +2064,11 @@ export function HiveScreen() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('发送')}
-                  disabled={sending || !draft.trim()}
+                  disabled={sending || (!draft.trim() && pendingAttachments.length === 0)}
                   onPress={() => void handleSendPrompt(draft, true)}
                   style={({ pressed }) => [
                     styles.sendBtn,
-                    (!draft.trim() || sending) && styles.sendBtnDisabled,
+                    ((!draft.trim() && pendingAttachments.length === 0) || sending) && styles.sendBtnDisabled,
                     pressed && styles.pressed,
                   ]}
                 >
@@ -1945,6 +2096,7 @@ export function HiveScreen() {
           sessions={currentSessions}
           selectedSessionId={selectedSession?.id || ''}
           onSelectSession={session => {
+            setReturnRoom(null);
             setSelectedSession(session);
             setNotice('');
           }}
@@ -2012,6 +2164,7 @@ export function HiveScreen() {
           onCreateRoom={handleCreateDesktopRoom}
           onGetRoom={handleGetDesktopRoom}
           onSayRoom={handleSayDesktopRoom}
+          onUploadAttachment={uploadHiveFile}
           onAddTask={handleAddDesktopRoomTask}
           onStopRoom={handleStopDesktopRoom}
           onUpdateSeat={handleUpdateDesktopSeat}
@@ -2272,11 +2425,11 @@ export function HiveScreen() {
           onClose={() => setDiffModal(prev => ({ ...prev, visible: false }))}
         />
       ) : null}
-    </SafeAreaView>
+    </View>
   );
 }
 
-const useStyles = themedStyles(({ C, INK, T }) => ({
+const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
   root: {
     flex: 1,
     backgroundColor: C.bg,
@@ -2291,15 +2444,15 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingHorizontal: 14,
     paddingVertical: 8,
     gap: 8,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   circleBtn: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     alignItems: 'center',
     justifyContent: 'center',
     ...T.shadow.card,
@@ -2327,9 +2480,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     justifyContent: 'center',
     ...T.shadow.card,
   },
@@ -2360,9 +2513,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     height: 40,
     paddingHorizontal: 13,
     borderRadius: 999,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     maxWidth: 122,
     ...T.shadow.card,
   },
@@ -2505,9 +2658,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingHorizontal: 11,
     paddingVertical: 13,
     borderRadius: 18,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     ...T.shadow.card,
   },
   starterIconBox: {
@@ -2850,7 +3003,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingTop: 6,
     paddingBottom: 10,
     gap: 8,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   floatingChips: {
     gap: 8,
@@ -2864,9 +3017,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 99,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     ...T.shadow.card,
   },
   permFloatIcon: {
@@ -2889,6 +3042,64 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.border,
+  },
+  attachFloatPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
+    ...T.shadow.card,
+  },
+  pendingAttachRow: {
+    gap: 8,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+  },
+  pendingAttachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingLeft: 5,
+    paddingRight: 8,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    maxWidth: 196,
+  },
+  pendingAttachThumb: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    backgroundColor: C.field,
+  },
+  pendingAttachIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingAttachName: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '500',
+    flexShrink: 1,
+  },
+  pendingAttachRemove: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   quickChipText: {
     color: C.text,
@@ -2915,9 +3126,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingHorizontal: 8,
     paddingVertical: 6,
     borderRadius: 28,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     ...T.shadow.card,
   },
   plusBtn: {
@@ -3073,34 +3284,30 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   pressed: {
     opacity: 0.68,
   },
-  returnRoomBar: {
+  returnRoomRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginHorizontal: 14,
-    marginBottom: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 12,
-    backgroundColor: '#2563eb14',
-    borderWidth: 1,
-    borderColor: '#2563eb33',
+    paddingHorizontal: 14,
+    paddingBottom: 4,
   },
-  returnRoomBtn: {
-    flex: 1,
+  returnRoomPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    maxWidth: '100%',
+    paddingHorizontal: 12,
+    paddingVertical: 6.5,
+    borderRadius: 999,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : '#2563eb14',
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : '#2563eb33',
+    ...T.shadow.card,
   },
   returnRoomText: {
     color: C.blue,
     fontSize: 12.5,
     fontWeight: '600',
-  },
-  returnRoomClose: {
-    color: C.text2,
-    fontSize: 16,
-    paddingLeft: 8,
+    flexShrink: 1,
   },
   secondLookCard: {
     borderRadius: 18,

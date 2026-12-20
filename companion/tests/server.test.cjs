@@ -225,3 +225,94 @@ test('enriched messages return file changes and local Claude sessions are read-o
   })).json();
   assert.equal(del.deleted, true);
 });
+
+test('hive upload stores sanitized attachments and injects local paths into agent and room messages', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-hive-upload-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const sentPrompts = [];
+  const server = createServer({
+    token: 'private',
+    hiveDirectory: tmpDir,
+    claudeDir: path.join(tmpDir, 'empty-claude'),
+    claudeCli: null,
+    dshCli: null,
+    dshDir: path.join(tmpDir, 'empty-dsh'),
+    antigravityDir: path.join(tmpDir, 'empty-agy'),
+    desktop: {
+      send: async (id, prompt) => {
+        sentPrompts.push({ id, prompt });
+        return { status: 'sent' };
+      },
+    },
+    supervisor: {},
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer private', 'Content-Type': 'application/json' };
+
+  const sampleText = 'hello hive attachment';
+  const uploadRes = await fetch(`${base}/hive/upload`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      name: '../report 2026.txt',
+      mimeType: 'text/plain',
+      base64: Buffer.from(sampleText, 'utf8').toString('base64'),
+    }),
+  });
+  assert.equal(uploadRes.status, 200);
+  const uploaded = await uploadRes.json();
+  assert.equal(uploaded.ok, true);
+  assert.equal(uploaded.mime, 'text/plain');
+  assert.equal(uploaded.size, Buffer.byteLength(sampleText));
+  assert.equal(fs.existsSync(uploaded.path), true);
+  assert.equal(fs.readFileSync(uploaded.path, 'utf8'), sampleText);
+  assert.equal(uploaded.path.startsWith(path.join(tmpDir, 'uploads')), true);
+
+  // Send attachment-only message to Codex via /agent/send
+  const agentSend = await fetch(`${base}/agent/send`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      agent: 'codex',
+      threadId: 'chat-1',
+      prompt: '',
+      attachments: [{ name: uploaded.name, mime: uploaded.mime, path: uploaded.path }],
+    }),
+  });
+  assert.equal(agentSend.status, 200);
+  assert.equal(sentPrompts.length, 1);
+  assert.equal(sentPrompts[0].id, 'chat-1');
+  assert.match(sentPrompts[0].prompt, /请查看附件/);
+  assert.equal(sentPrompts[0].prompt.includes(uploaded.path), true);
+
+  // Create a room and post attachment-only message
+  const roomCreated = await (await fetch(`${base}/hive/rooms`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      title: '附件群测试',
+      mode: 'each',
+      members: [
+        { agentId: 'codex', sessionId: 'chat-1', sessionTitle: 'Codex Chat' },
+        { agentId: 'claude', label: 'Claude' },
+      ],
+    }),
+  })).json();
+  const roomSay = await fetch(`${base}/hive/room/say`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      roomId: roomCreated.room.id,
+      text: '',
+      attachments: [{ name: uploaded.name, mime: uploaded.mime, path: uploaded.path }],
+    }),
+  });
+  assert.equal(roomSay.status, 200);
+  const said = await roomSay.json();
+  const lastMsg = said.room.messages.at(-1);
+  assert.equal(lastMsg.attachments.length, 1);
+  assert.equal(lastMsg.attachments[0].path, uploaded.path);
+  assert.equal(lastMsg.text, '请查看附件');
+});

@@ -9,7 +9,7 @@ import { readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnap
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
-import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, ShieldIcon } from './Icons';
+import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, PhoneIcon, PhoneOffIcon, ShieldIcon } from './Icons';
 import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
 
 function getWebViewComponent(): ComponentType<any> | null {
@@ -673,7 +673,8 @@ function cardBadgeText(cardType: string): string {
     case 'browser_task': return t('浏览器任务');
     case 'node_card': return t('信息卡片');
     case 'generic_list': return t('列表');
-    case 'fallback': return t('卡片摘要');
+    case 'call_status': return '';
+    case 'fallback': return '';
     default: return '';
   }
 }
@@ -759,7 +760,11 @@ export const MuseRichCard = memo(function MuseRichCard({
   const cardType = artifact.cardType || 'fallback';
   const data = artifact.cardData || {};
   const NativeImage = Image;
-  const isMapCard = cardType === 'local_map' || cardType === 'maps_navigation';
+  const originKind = String(data.originWidgetKind || '').trim();
+  const isCallStatusCard = cardType === 'call_status'
+    || /^(?:end_call|call_end|call_ended|voice_call_end|call_in|start_call)$/i.test(originKind)
+    || /^(?:end_call|call_end|call_ended|voice_call_end|call_in|call\s+in|start_call)$/i.test(String(artifact.name || '').trim());
+  const isMapCard = !isCallStatusCard && (cardType === 'local_map' || cardType === 'maps_navigation');
   const mapDestName = String(data.destinationName || data.destination || artifact.name || '').trim();
   const mapLat = typeof data.latitude === 'number' ? data.latitude : undefined;
   const mapLng = typeof data.longitude === 'number' ? data.longitude : undefined;
@@ -794,6 +799,35 @@ export const MuseRichCard = memo(function MuseRichCard({
         mapUrl: String(data.mapUrl || artifact.url || '').trim() || undefined,
       }
     : null;
+
+  if (isCallStatusCard) {
+    const isStarted = data.status === 'started'
+      || /^(?:call_in|call\s+in|start_call)$/i.test(originKind)
+      || /^(?:call_in|call\s+in|start_call)$/i.test(String(artifact.name || '').trim());
+    const callTitle = isStarted ? t('语音通话已接通') : t('语音通话已结束');
+    const rawExtra = String(data.summary || data.duration || '').trim();
+    const extraDetail = rawExtra
+      && !/^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|语音通话已接通|已开启语音通话)$/i.test(rawExtra)
+      ? rawExtra
+      : '';
+    return (
+      <View testID={`muse-call-status-${artifact.id}`} style={styles.callStatusPill}>
+        <View style={[styles.callStatusIconWrap, isStarted && styles.callStatusIconStart]}>
+          {isStarted ? (
+            <PhoneIcon size={12} color={C.green} />
+          ) : (
+            <PhoneOffIcon size={12} color={C.text2} />
+          )}
+        </View>
+        <View style={styles.callStatusCopy}>
+          <Text style={styles.callStatusTitle}>{callTitle}</Text>
+          {extraDetail ? (
+            <Text style={styles.callStatusMeta} numberOfLines={2}>{extraDetail}</Text>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
 
   if (cardType === 'text_with_button') {
     const btn = data.button;
@@ -924,6 +958,21 @@ export const MuseRichCard = memo(function MuseRichCard({
     extraBullets.push(String(data.markdown).slice(0, 360));
   }
 
+  const normalizedTitle = String(artifact.name || '').trim().toLowerCase();
+  const normalizedSub = String(artifact.subtitle || '').trim().toLowerCase();
+  const dedupedBullets = extraBullets.filter((line, idx, arr) => {
+    const norm = line.trim().toLowerCase();
+    if (!norm) return false;
+    if (norm === normalizedTitle || norm === normalizedSub) return false;
+    return arr.findIndex(other => other.trim().toLowerCase() === norm) === idx;
+  });
+  const displayTitle = /^[a-z0-9_]+$/i.test(String(artifact.name || '').trim()) && artifact.subtitle
+    ? artifact.subtitle
+    : artifact.name;
+  const displaySubtitle = artifact.subtitle && artifact.subtitle.trim().toLowerCase() !== String(displayTitle || '').trim().toLowerCase()
+    ? artifact.subtitle
+    : undefined;
+
   return (
     <View testID={`muse-rich-card-${artifact.id}`} style={styles.card}>
       <View style={styles.cardHeaderRow}>
@@ -936,22 +985,22 @@ export const MuseRichCard = memo(function MuseRichCard({
         )}
         <View style={styles.headerMeta}>
           <View style={styles.titleLine}>
-            <Text numberOfLines={2} style={styles.cardTitle}>{artifact.name}</Text>
+            <Text numberOfLines={2} style={styles.cardTitle}>{displayTitle}</Text>
             {badge ? (
               <View style={styles.badge}>
                 <Text style={styles.badgeText}>{badge}</Text>
               </View>
             ) : null}
           </View>
-          {artifact.subtitle ? (
-            <Text numberOfLines={2} style={styles.cardSubtitle}>{artifact.subtitle}</Text>
+          {displaySubtitle ? (
+            <Text numberOfLines={2} style={styles.cardSubtitle}>{displaySubtitle}</Text>
           ) : null}
         </View>
       </View>
 
-      {extraBullets.length > 0 ? (
+      {dedupedBullets.length > 0 ? (
         <View style={styles.bullets}>
-          {extraBullets.map((line, i) => (
+          {dedupedBullets.map((line, i) => (
             <Text key={i} style={styles.bodyText}>{line}</Text>
           ))}
         </View>
@@ -1067,18 +1116,65 @@ export const MuseRichCard = memo(function MuseRichCard({
   );
 });
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
+  callStatusPill: {
+    marginTop: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 8,
+    paddingVertical: 7,
+    paddingLeft: 8,
+    paddingRight: 13,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    shadowColor: '#0f172a',
+    shadowOpacity: atmosphere ? 0.06 : 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  callStatusIconWrap: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  callStatusIconStart: {
+    backgroundColor: C.selected,
+  },
+  callStatusCopy: {
+    flexShrink: 1,
+    gap: 1,
+  },
+  callStatusTitle: {
+    color: C.text2,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  callStatusMeta: {
+    color: INK.quiet,
+    fontSize: 11.5,
+    lineHeight: 15,
+  },
   card: {
     marginTop: 6,
     width: '100%',
     alignSelf: 'stretch',
     maxWidth: 312,
-    borderRadius: 16,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: C.line,
-    backgroundColor: C.cardRaised,
-    padding: 12,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    padding: 13,
     gap: 10,
+    shadowColor: '#0f172a',
+    shadowOpacity: atmosphere ? 0.07 : 0.05,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
   },
   cardHeaderRow: {
     flexDirection: 'row',

@@ -1,16 +1,25 @@
 export type ColorScheme = 'light' | 'dark';
-export type ThemeName = ColorScheme | 'ivory' | 'mist' | 'dusk';
+export type ThemeName = ColorScheme | 'ivory' | 'mist' | 'dusk' | 'tide' | 'jade';
 export type AppearancePreference = ThemeName | 'system';
 type Snapshot = { preference: AppearancePreference; scheme: ColorScheme; saveError: boolean; ready: boolean };
 
 function resolveScheme(preference: AppearancePreference, system: ColorScheme): ColorScheme {
   if (preference === 'system') return system;
-  if (preference === 'dark' || preference === 'dusk') return 'dark';
+  if (preference === 'dark' || preference === 'dusk' || preference === 'jade') return 'dark';
   return 'light';
 }
 
 function isAppearancePreference(value: string | null): value is AppearancePreference {
-  return value === 'system' || value === 'light' || value === 'dark' || value === 'ivory' || value === 'mist' || value === 'dusk';
+  return (
+    value === 'system'
+    || value === 'light'
+    || value === 'dark'
+    || value === 'ivory'
+    || value === 'mist'
+    || value === 'dusk'
+    || value === 'tide'
+    || value === 'jade'
+  );
 }
 
 /** Device appearance is independent of the server's conversation preferences. */

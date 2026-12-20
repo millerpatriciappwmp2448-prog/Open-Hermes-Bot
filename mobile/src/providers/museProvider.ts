@@ -245,7 +245,8 @@ export async function loadMuseThreadHistory(
     const rawContent = museEventText(textMode, { ...event, ...payload });
     if (isUser && isPhonePilotInternalPromptText(rawContent)) continue;
     if (isAssistant && isPhonePilotInternalReplyText(rawContent)) continue;
-    const content = isUser ? redactEphemeralSecretText(rawContent) : rawContent;
+    const isRawCallMarker = /^(?:end_call|call_end|call_ended|voice_call_end|call_in|call\s+in|start_call|\[call\s*in\]|\[end_call\])$/i.test(rawContent.trim());
+    const content = isRawCallMarker ? '' : (isUser ? redactEphemeralSecretText(rawContent) : rawContent);
     const artifacts = museEventArtifacts({ ...event, ...payload });
     if (!content && !artifacts.length) continue;
     const msgId = museEventMessageId(event);

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Keyboard,
   Modal,
   PanResponder,
   Platform,
   Pressable,
   ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   View,
@@ -42,11 +44,20 @@ import {
   ChevronDownIcon,
   CloseIcon,
   CopyIcon,
+  FileIcon,
   FolderIcon,
   HiveIcon,
+  PhotoIcon,
   PlusIcon,
   StopIcon,
 } from '../Icons';
+import {
+  MAX_HIVE_ATTACHMENTS,
+  pickHiveDocument,
+  pickHivePhoto,
+  uploadHivePendingAttachments,
+  type HivePendingAttachment,
+} from '../../hiveAttachments';
 import { MarkdownMessage } from '../MarkdownMessage';
 import { FileChangesCard } from './FileChangesCard';
 import {
@@ -105,6 +116,7 @@ export function HiveRoomsModal({
   onCreateRoom,
   onGetRoom,
   onSayRoom,
+  onUploadAttachment,
   onAddTask,
   onStopRoom,
   onUpdateSeat,
@@ -132,7 +144,19 @@ export function HiveRoomsModal({
   onRefreshRooms: () => Promise<void>;
   onCreateRoom: (input: CreateDesktopHiveRoomInput) => Promise<DesktopHiveRoom>;
   onGetRoom: (roomId: string) => Promise<DesktopHiveRoom>;
-  onSayRoom: (roomId: string, text: string, toSeatIds?: string[]) => Promise<DesktopHiveRoom>;
+  onSayRoom: (
+    roomId: string,
+    text: string,
+    toSeatIds?: string[],
+    attachments?: Array<{ name: string; mime?: string; path: string }>,
+  ) => Promise<DesktopHiveRoom>;
+  onUploadAttachment?: (input: { name: string; mimeType: string; base64: string }) => Promise<{
+    ok?: boolean;
+    name: string;
+    mime?: string;
+    path: string;
+    size?: number;
+  }>;
   onAddTask: (roomId: string, title: string, assigneeSeatId?: string, details?: string) => Promise<DesktopHiveRoom>;
   onStopRoom: (roomId: string) => Promise<DesktopHiveRoom>;
   onUpdateSeat: (input: {
@@ -191,6 +215,8 @@ export function HiveRoomsModal({
   // Active room composer & task state
   const [targetSeatIds, setTargetSeatIds] = useState<string[]>([]);
   const [draftMsg, setDraftMsg] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<HivePendingAttachment[]>([]);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskAssignee, setTaskAssignee] = useState('');
   const [busy, setBusy] = useState(false);
@@ -284,6 +310,8 @@ export function HiveRoomsModal({
       const full = await onGetRoom(roomId);
       setActiveRoom(full);
       setTargetSeatIds([]);
+      setPendingAttachments([]);
+      setAttachMenuOpen(false);
       setTaskAssignee(full.members[0]?.seatId || '');
       setBoardExpanded(false);
       setExpandedTaskId('');
@@ -426,18 +454,71 @@ export function HiveRoomsModal({
     }
   }
 
+  async function handlePickRoomPhoto() {
+    if (busy) return;
+    if (pendingAttachments.length >= MAX_HIVE_ATTACHMENTS) {
+      setError(t('最多可同时附加 {0} 个文件。', { '0': String(MAX_HIVE_ATTACHMENTS) }));
+      return;
+    }
+    try {
+      setError('');
+      const picked = await pickHivePhoto();
+      if (picked) {
+        setPendingAttachments(prev => [...prev, picked].slice(0, MAX_HIVE_ATTACHMENTS));
+        setAttachMenuOpen(false);
+        void Haptics.selectionAsync?.().catch(() => undefined);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('选择图片失败，请重试。'));
+    }
+  }
+
+  async function handlePickRoomFile() {
+    if (busy) return;
+    if (pendingAttachments.length >= MAX_HIVE_ATTACHMENTS) {
+      setError(t('最多可同时附加 {0} 个文件。', { '0': String(MAX_HIVE_ATTACHMENTS) }));
+      return;
+    }
+    try {
+      setError('');
+      const picked = await pickHiveDocument();
+      if (picked) {
+        setPendingAttachments(prev => [...prev, picked].slice(0, MAX_HIVE_ATTACHMENTS));
+        setAttachMenuOpen(false);
+        void Haptics.selectionAsync?.().catch(() => undefined);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('选择文件失败，请重试。'));
+    }
+  }
+
+  function removeRoomAttachment(id: string) {
+    setPendingAttachments(prev => prev.filter(item => item.id !== id));
+  }
+
   async function sendRoomMessage() {
-    if (!activeRoom || !draftMsg.trim() || busy) return;
+    if (!activeRoom || (!draftMsg.trim() && pendingAttachments.length === 0) || busy) return;
     setBusy(true);
     setError('');
     try {
+      let uploaded: Array<{ name: string; mime?: string; path: string }> | undefined;
+      if (pendingAttachments.length > 0) {
+        if (!onUploadAttachment) {
+          throw new Error(t('当前连接暂不支持上传附件。'));
+        }
+        const items = await uploadHivePendingAttachments(pendingAttachments, onUploadAttachment);
+        uploaded = items.map(({ name, mime, path }) => ({ name, mime, path }));
+      }
       const updated = await onSayRoom(
         activeRoom.id,
         draftMsg.trim(),
         targetSeatIds.length ? targetSeatIds : undefined,
+        uploaded,
       );
       setActiveRoom(updated);
       setDraftMsg('');
+      setPendingAttachments([]);
+      setAttachMenuOpen(false);
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('发送群消息失败。'));
@@ -661,23 +742,22 @@ export function HiveRoomsModal({
         {/* Header */}
         <View style={styles.header}>
           <View style={styles.headerLeft}>
-            {view !== 'list' ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('返回')}
+              onPress={() => {
+                if (view !== 'list') {
                   setView('list');
                   setError('');
                   void onRefreshRooms();
-                }}
-                style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
-              >
-                <BackIcon size={16} color={C.text} />
-              </Pressable>
-            ) : (
-              <View style={styles.brandIcon}>
-                <HiveIcon size={16} color={INK.onPaper} />
-              </View>
-            )}
+                } else {
+                  onClose();
+                }
+              }}
+              style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
+            >
+              <BackIcon size={16} color={C.text} />
+            </Pressable>
             <View style={styles.headerCopy}>
               <Text style={styles.headerTitle} numberOfLines={1}>
                 {view === 'list'
@@ -749,15 +829,6 @@ export function HiveRoomsModal({
                 </Pressable>
               </>
             ) : null}
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('关闭')}
-              onPress={onClose}
-              style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
-            >
-              <CloseIcon size={14} color={C.text} />
-            </Pressable>
           </View>
         </View>
 
@@ -1709,7 +1780,80 @@ export function HiveRoomsModal({
                   ) : null}
                 </ScrollView>
 
+                {attachMenuOpen ? (
+                  <View style={styles.attachMenuRow}>
+                    <Pressable
+                      testID="hive-room-attach-photo"
+                      disabled={busy}
+                      onPress={() => void handlePickRoomPhoto()}
+                      style={({ pressed }) => [styles.attachMenuPill, pressed && styles.pressed]}
+                    >
+                      <PhotoIcon size={14} color={C.text} />
+                      <Text style={styles.attachMenuText}>{t('相册图片')}</Text>
+                    </Pressable>
+                    <Pressable
+                      testID="hive-room-attach-file"
+                      disabled={busy}
+                      onPress={() => void handlePickRoomFile()}
+                      style={({ pressed }) => [styles.attachMenuPill, pressed && styles.pressed]}
+                    >
+                      <FileIcon size={14} color={C.text} />
+                      <Text style={styles.attachMenuText}>{t('选择文件')}</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
+                {pendingAttachments.length > 0 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                    contentContainerStyle={styles.pendingAttachRow}
+                  >
+                    {pendingAttachments.map(item => (
+                      <View key={item.id} style={styles.pendingAttachChip}>
+                        {item.isImage ? (
+                          <Image source={{ uri: item.uri }} style={styles.pendingAttachThumb} />
+                        ) : (
+                          <View style={styles.pendingAttachIconBox}>
+                            <AttachIcon size={13} color={C.text2} />
+                          </View>
+                        )}
+                        <Text style={styles.pendingAttachName} numberOfLines={1}>
+                          {item.name}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('移除附件')}
+                          onPress={() => removeRoomAttachment(item.id)}
+                          hitSlop={6}
+                          style={({ pressed }) => [styles.pendingAttachRemove, pressed && styles.pressed]}
+                        >
+                          <CloseIcon size={10} color={C.text2} />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </ScrollView>
+                ) : null}
+
                 <View style={[styles.composerPill, composerFocused && styles.composerPillFocused]}>
+                  <Pressable
+                    testID="hive-room-attach-btn"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('添加图片或文件')}
+                    disabled={busy}
+                    onPress={() => setAttachMenuOpen(prev => !prev)}
+                    style={({ pressed }) => [
+                      styles.roomAttachBtn,
+                      (attachMenuOpen || pendingAttachments.length > 0) && styles.roomAttachBtnActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <AttachIcon
+                      size={16}
+                      color={attachMenuOpen || pendingAttachments.length > 0 ? INK.onPaper : C.text}
+                    />
+                  </Pressable>
                   <TextInput
                     testID="hive-room-composer-input"
                     value={draftMsg}
@@ -1730,9 +1874,9 @@ export function HiveRoomsModal({
                     style={styles.composerInput}
                   />
                   <Pressable
-                    disabled={busy || !draftMsg.trim()}
+                    disabled={busy || (!draftMsg.trim() && pendingAttachments.length === 0)}
                     onPress={() => void sendRoomMessage()}
-                    style={[styles.sendBtn, (!draftMsg.trim() || busy) && styles.btnDisabled]}
+                    style={[styles.sendBtn, ((!draftMsg.trim() && pendingAttachments.length === 0) || busy) && styles.btnDisabled]}
                   >
                     {busy ? (
                       <ActivityIndicator size="small" color={INK.onPaper} />
@@ -1807,7 +1951,7 @@ export function HiveRoomsModal({
   );
 }
 
-const useStyles = themedStyles(({ C, INK, T }) => ({
+const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   flex: { flex: 1 },
   sheetHandle: {
@@ -1825,8 +1969,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderBottomWidth: 1,
+    borderBottomWidth: atmosphere ? StyleSheet.hairlineWidth : 1,
     borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
     gap: 8,
   },
   headerLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -1841,8 +1986,12 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     alignItems: 'center', justifyContent: 'center',
   },
   circleBtn: {
-    width: 34, height: 34, borderRadius: 17, backgroundColor: C.field,
+    width: 36, height: 36, borderRadius: 18,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     alignItems: 'center', justifyContent: 'center',
+    ...T.shadow.card,
   },
   wheelTriggerPill: {
     flexDirection: 'row',
@@ -2508,9 +2657,9 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingTop: 8,
     paddingBottom: 10,
     gap: 8,
-    borderTopWidth: 1,
+    borderTopWidth: atmosphere ? 0 : 1,
     borderTopColor: C.hairline,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   recipientRow: { gap: 6, paddingHorizontal: 2, alignItems: 'center' },
   seatPill: {
@@ -2534,17 +2683,96 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     alignItems: 'flex-end',
     gap: 8,
     minHeight: 48,
-    paddingLeft: 14,
+    paddingLeft: 8,
     paddingRight: 7,
     paddingVertical: 6,
     borderRadius: 24,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1.25,
-    borderColor: C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     shadowColor: '#000',
     shadowOpacity: 0.06,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
+  },
+  roomAttachBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  roomAttachBtnActive: {
+    backgroundColor: C.paper,
+  },
+  attachMenuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  attachMenuPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  attachMenuText: {
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  pendingAttachRow: {
+    gap: 8,
+    paddingHorizontal: 2,
+    alignItems: 'center',
+  },
+  pendingAttachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingLeft: 5,
+    paddingRight: 8,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    maxWidth: 196,
+  },
+  pendingAttachThumb: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    backgroundColor: C.field,
+  },
+  pendingAttachIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingAttachName: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '500',
+    flexShrink: 1,
+  },
+  pendingAttachRemove: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   composerPillFocused: {
     borderColor: C.paper,

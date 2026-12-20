@@ -51,7 +51,7 @@ const VOICE_CALL_IOS_CATEGORY: DictationStartOptions['iosCategory'] = {
 const WAVE_HEIGHTS = [10, 18, 25, 30, 25, 18, 10];
 const WAVE_BAND_MAP = [0, 1, 2, 3, 2, 1, 0];
 
-function isTimestampOnlyCaption(raw: string): boolean {
+function isNonSpeechCallCaption(raw: string): boolean {
   const s = (raw || '').trim();
   if (!s) return true;
   // Pure time: 12:34, 12:34:56, 12:34:56.78
@@ -63,6 +63,11 @@ function isTimestampOnlyCaption(raw: string): boolean {
   if (/^\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?)?$/.test(s)) return true;
   if (/^(?:今天|昨天|前天|刚刚|Today|Yesterday)\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?$/i.test(s)) return true;
   if (/^[A-Za-z]{3,9}\s+\d{1,2}(?:,\s*\d{4})?(?:\s+(?:at\s+)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?)?$/i.test(s)) return true;
+  // Synthetic call-state markers emitted by Muse / WebRTC upon connect/disconnect (e.g. "call in", "[call in]", "Call connected")
+  const stripped = s.replace(/^[\[\(\{<「【\s]+|[\]\)\}>」】.!！。·…\s]+$/g, '').trim();
+  if (/^(?:call[\s_-]*in(?:\s+progress)?|calling[\s_-]*in|call[\s_-]*out|in[\s_-]*call|voice[\s_-]*call|call[\s_-]*(?:started|connected|ended)|joined[\s_-]*call|通话已接通|通话开始|语音通话)$/i.test(stripped)) {
+    return true;
+  }
   return false;
 }
 
@@ -1107,7 +1112,7 @@ export function VoiceCallModal({
       }
       if ((event.type === 'transcript' || event.type === 'caption') && event.text?.trim()) {
         const cleanTranscript = event.text.trim();
-        if (isTimestampOnlyCaption(cleanTranscript)) {
+        if (isNonSpeechCallCaption(cleanTranscript)) {
           return;
         }
         lastWebRtcCaptionAtRef.current = Date.now();
@@ -1204,7 +1209,7 @@ export function VoiceCallModal({
       if (newestUser.id !== mirrored.userId || uText.length > mirrored.userLen) {
         mirrored.userId = newestUser.id;
         mirrored.userLen = uText.length;
-        if (!recentWebRtc || !userCaptionText) {
+        if ((!recentWebRtc || !userCaptionText) && !isNonSpeechCallCaption(uText)) {
           setUserCaptionText(uText);
           setUserCaptionFinal(true);
           if (!newestAssistant) {
@@ -1219,7 +1224,7 @@ export function VoiceCallModal({
       if (newestAssistant.id !== mirrored.assistantId || aText.length > mirrored.assistantLen) {
         mirrored.assistantId = newestAssistant.id;
         mirrored.assistantLen = aText.length;
-        if ((!recentWebRtc || !assistantCaptionText) && !isTimestampOnlyCaption(aText)) {
+        if ((!recentWebRtc || !assistantCaptionText) && !isNonSpeechCallCaption(aText)) {
           setAssistantCaptionText(aText);
           setCaptionRole('assistant');
           setCaptionText(aText);
@@ -1397,7 +1402,7 @@ export function VoiceCallModal({
           replyFinishedRef.current = false;
         }
         const partialReply = newestAssistant.text.trim();
-        if (!isTimestampOnlyCaption(partialReply)) {
+        if (!isNonSpeechCallCaption(partialReply)) {
           setCaptionRole('assistant');
           setCaptionText(partialReply);
           setAssistantCaptionText(partialReply);
@@ -1428,7 +1433,7 @@ export function VoiceCallModal({
       }
       replyFinishedRef.current = true;
       const finalReply = newestAssistant.text.trim();
-      if (!isTimestampOnlyCaption(finalReply)) {
+      if (!isNonSpeechCallCaption(finalReply)) {
         setCaptionRole('assistant');
         setCaptionText(finalReply);
         setAssistantCaptionText(finalReply);

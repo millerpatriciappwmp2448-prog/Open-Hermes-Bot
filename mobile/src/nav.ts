@@ -63,6 +63,7 @@ export type RootStackParamList = {
   Voice: undefined;
   Updates: undefined;
   Appearance: undefined;
+  BubbleStyle: undefined;
   Departments: undefined;
   Tools: { botId?: string } | undefined;
   Automations: undefined;

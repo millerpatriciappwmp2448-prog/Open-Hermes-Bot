@@ -69,8 +69,15 @@ import { useStore } from '../store';
 import { musePromptDismissAliases } from '../store/useMusePrompts';
 import type { RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
+import { resolveBubbleVisual, useBubbleStyle } from '../bubbleStyleStore';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
+
+function isRawMuseCallMarkerText(text?: string): boolean {
+  const clean = (text || '').trim();
+  if (!clean) return false;
+  return /^(?:end_call|call_end|call_ended|voice_call_end|call_in|call\s+in|start_call|\[call\s*in\]|\[end_call\])$/i.test(clean);
+}
 
 function isNativeAuthFailure(text?: string): boolean {
   if (!text) return false;
@@ -120,7 +127,8 @@ function BubbleEntrance({ animate, children }: { animate: boolean; children: Rea
 }
 
 export function ChatScreen({ route, navigation }: Props) {
-  const { styles, C } = useStyles();
+  const { styles, C, INK, T, atmosphere, scheme } = useStyles();
+  const { bubbleStyle } = useBubbleStyle();
   useTranslation();
   const insets = useSafeAreaInsets();
   const {
@@ -1108,9 +1116,26 @@ export function ChatScreen({ route, navigation }: Props) {
       </View>
     </View>;
     const mine = message.from === 'user';
+    const rawCallMarker = isRawMuseCallMarkerText(message.text);
+    const hasAnyArtifacts = Boolean(message.artifacts && message.artifacts.length > 0);
+    if (rawCallMarker && !hasAnyArtifacts && message.kind !== 'attachment' && message.kind !== 'voice') {
+      return null;
+    }
     const author = mine ? null : groupMemberMap.get(message.from) || botById(message.from);
     const failed = !mine && message.failed;
-    const ink = mine ? styles.bubbleUserText : failed ? styles.bubbleFailedText : styles.bubbleBotText;
+    const bubbleVisual = resolveBubbleVisual(
+      bubbleStyle,
+      { C, INK, T, atmosphere },
+      scheme,
+      author?.color || bot?.color,
+    );
+    const ink = mine
+      ? [styles.bubbleUserText, { color: bubbleVisual.userTextColor }]
+      : failed
+        ? styles.bubbleFailedText
+        : [styles.bubbleBotText, { color: bubbleVisual.botTextColor }];
+    const userIconColor = bubbleVisual.userTextColor;
+    const userSubStyle = [styles.onPaperQuiet, { color: bubbleVisual.userMutedTextColor }];
     const NativeImage = Image;
     const attachmentIsImage = Boolean(
       message.kind === 'attachment' &&
@@ -1179,8 +1204,10 @@ export function ChatScreen({ route, navigation }: Props) {
       failed
       || message.kind === 'attachment'
       || message.kind === 'voice'
-      || (regularMediaArtifacts.length === 0 && imageOptionArtifacts.length === 0 && htmlArtifacts.length === 0 && richCardArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0 && docCardArtifacts.length === 0)
-      || message.text.trim().length > 0,
+      || (!rawCallMarker && (
+        (regularMediaArtifacts.length === 0 && imageOptionArtifacts.length === 0 && htmlArtifacts.length === 0 && richCardArtifacts.length === 0 && actionCardArtifacts.length === 0 && optionGroupArtifacts.length === 0 && docCardArtifacts.length === 0)
+        || message.text.trim().length > 0
+      )),
     );
 
     const openActionCard = (art: MessageArtifact) => {
@@ -1398,11 +1425,12 @@ export function ChatScreen({ route, navigation }: Props) {
         style={({ pressed }) => [
           styles.bubble,
           mine ? styles.bubbleUser : styles.bubbleBot,
+          mine ? bubbleVisual.userContainer : bubbleVisual.botContainer,
           mine
             ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
             : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
           isGroup && styles.bubbleGroup,
-          isGroup && !mine && styles.bubbleGroupBot,
+          isGroup && !mine && bubbleStyle !== 'editorial' && styles.bubbleGroupBot,
           failed && styles.bubbleFailed,
           attachmentIsImage && styles.bubbleImage,
           pressed && styles.bubblePressed,
@@ -1449,10 +1477,10 @@ export function ChatScreen({ route, navigation }: Props) {
                 resizeMode="cover"
               />
               <View style={styles.attachImageFoot}>
-                <Text style={[styles.attachImageName, mine && { color: C.bg }]} numberOfLines={1}>
+                <Text style={[styles.attachImageName, mine && { color: userIconColor }]} numberOfLines={1}>
                   {message.attachment.name}
                 </Text>
-                <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
+                <Text style={[styles.attachmentSize, mine ? userSubStyle : null]}>
                   {message.attachment.size}
                 </Text>
               </View>
@@ -1460,15 +1488,15 @@ export function ChatScreen({ route, navigation }: Props) {
           ) : (
             <View style={styles.attachment}>
               {isImageAttachment(message.attachment) ? (
-                <PhotoIcon color={mine ? C.bg : C.text} />
+                <PhotoIcon color={mine ? userIconColor : C.text} />
               ) : (
-                <FileIcon color={mine ? C.bg : C.text} />
+                <FileIcon color={mine ? userIconColor : C.text} />
               )}
               <View style={styles.attachmentCopy}>
                 <Text style={ink} numberOfLines={1}>
                   {message.attachment.name}
                 </Text>
-                <Text style={[styles.attachmentSize, mine ? styles.onPaperQuiet : null]}>
+                <Text style={[styles.attachmentSize, mine ? userSubStyle : null]}>
                   {message.attachment.size}
                 </Text>
               </View>
@@ -1476,9 +1504,9 @@ export function ChatScreen({ route, navigation }: Props) {
           )
         ) : message.kind === 'voice' ? (
           <View style={styles.voice}>
-            <MicIcon size={14} color={mine ? C.bg : C.text} />
+            <MicIcon size={14} color={mine ? userIconColor : C.text} />
             <Text style={ink}>{t("语音消息")}</Text>
-            <Text style={[styles.voiceTime, mine ? styles.onPaperQuiet : null]}>
+            <Text style={[styles.voiceTime, mine ? userSubStyle : null]}>
               {message.duration ?? '0:07'}
             </Text>
           </View>
@@ -2971,7 +2999,9 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   },
   navIcon: {
     width: 40, height: 40, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderRadius: 20,
-    backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 },
   },
   navBackUnreadDot: {
@@ -3010,7 +3040,9 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   chatId: {
     flexShrink: 1, minWidth: 0, maxWidth: '100%', minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 7,
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999,
-    backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 },
   },
   chatTitles: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
@@ -3024,9 +3056,9 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: 999,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     overflow: 'hidden',
     shadowColor: '#000',
     shadowOpacity: 0.06,
@@ -3387,7 +3419,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   codexBarWrap: {
     paddingHorizontal: 14,
     paddingBottom: 8,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   codexBar: {
     flexDirection: 'row',
@@ -3620,9 +3652,9 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   },
   groupStatusStripScroll: {
     flexGrow: 0,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: atmosphere ? 0 : StyleSheet.hairlineWidth,
     borderBottomColor: C.hairline,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   groupStatusStrip: {
     flexDirection: 'row',

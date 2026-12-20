@@ -173,6 +173,20 @@ test('VoiceCallModal handles mic_status/audio_level, mirrors chat-stream caption
     assert.equal(tree.root.findAllByProps({ testID: 'voice-user-caption' }).length, 0);
     assert.equal(tree.root.findAllByProps({ testID: 'voice-assistant-caption' }).length, 0);
 
+    // Synthetic connect markers like "call in" / "[Call in]" must NEVER surface in captions
+    await act(async () => {
+      listener({ type: 'transcript', role: 'user', text: 'call in', isFinal: true });
+      listener({ type: 'transcript', role: 'assistant', text: '[Call in]', isFinal: true });
+      tree.update(
+        makeEl([
+          ...preExistingMessages,
+          { id: 'msg-call-in-marker', from: 'user', text: 'Call in' },
+        ]),
+      );
+    });
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-user-caption' }).length, 0);
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-assistant-caption' }).length, 0);
+
     // Chat-stream fallback mirrors newly arrived user + assistant turns cleanly when WebRTC omits captions
     const textOf = node => node.findAllByType('Text').map(n => String(n.props.children ?? '')).join(' ');
     await act(async () => {

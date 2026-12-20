@@ -817,10 +817,6 @@ class HiveRoomStore {
 
   say(roomId, { text, toSeatIds, attachments } = {}) {
     const room = this._requireRoom(roomId);
-    const cleanText = typeof text === 'string' ? text.trim() : '';
-    if (!cleanText || cleanText.length > 6000) {
-      throw Object.assign(new Error('Write a message up to 6,000 characters.'), { status: 400 });
-    }
     const cleanAttachments = Array.isArray(attachments)
       ? attachments
           .filter(a => a && typeof a === 'object' && typeof a.name === 'string' && a.name.trim())
@@ -832,6 +828,11 @@ class HiveRoomStore {
             ...(typeof a.summary === 'string' && a.summary.trim() ? { summary: a.summary.trim().slice(0, 400) } : {}),
           }))
       : [];
+    const rawText = typeof text === 'string' ? text.trim() : '';
+    const cleanText = rawText || (cleanAttachments.length ? '请查看附件' : '');
+    if (!cleanText || cleanText.length > 6000) {
+      throw Object.assign(new Error('Write a message up to 6,000 characters.'), { status: 400 });
+    }
 
     room.paused = false;
     let explicitTarget = false;
@@ -898,13 +899,17 @@ class HiveRoomStore {
       if (room.tasks.length > MAX_TASKS) room.tasks = room.tasks.slice(-MAX_TASKS);
     }
 
+    const attachBlock = cleanAttachments.length
+      ? `\n\n[附件已保存到电脑本地，请直接读取查看：\n${cleanAttachments.map(a => `- ${a.name}${a.mime ? ` (${a.mime})` : ''}${a.path ? `: ${a.path}` : ''}`).join('\n')}]`
+      : '';
+    const dispatchPrompt = `${cleanText}${attachBlock}`;
     for (const member of targets) {
       const allowDelegate =
         room.mode === 'collaborate' &&
         !explicitTarget &&
         member.seatId === (room.leaderSeatId || room.members[0]?.seatId);
       const task = eachTasksBySeat.get(member.seatId) || null;
-      this._dispatchToSeat(room, member, cleanText, task, { allowDelegate, roundId, peerHop: 0 });
+      this._dispatchToSeat(room, member, dispatchPrompt, task, { allowDelegate, roundId, peerHop: 0 });
     }
     this.save();
     return structuredClone(room);

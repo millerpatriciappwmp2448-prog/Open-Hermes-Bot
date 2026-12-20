@@ -415,6 +415,19 @@ export async function saveCustomHiveWorkspaces(rows: HiveWorkspace[]): Promise<v
   }
 }
 
+export async function uploadDirectHiveFile(input: {
+  name: string;
+  mimeType: string;
+  base64: string;
+}): Promise<{ ok: boolean; name: string; mime: string; path: string; size: number }> {
+  const config = await requireConfig();
+  return request(config, '/hive/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, 60000);
+}
+
 export async function sendDirectAgentMessage(input: {
   agent: string;
   threadId?: string;
@@ -422,9 +435,11 @@ export async function sendDirectAgentMessage(input: {
   model?: string;
   cwd?: string;
   permissionMode?: HivePermissionMode;
+  attachments?: Array<{ name: string; mime?: string; path: string }>;
 }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> {
   const clean = input.prompt.trim();
-  if (!clean || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
+  const hasAtt = Boolean(input.attachments?.length);
+  if ((!clean && !hasAtt) || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
   const config = await requireConfig();
   return request(config, '/agent/send', {
     method: 'POST',
@@ -436,6 +451,7 @@ export async function sendDirectAgentMessage(input: {
       ...(input.model && input.model !== 'default' ? { model: input.model } : {}),
       ...(input.cwd ? { cwd: input.cwd } : {}),
       ...(input.permissionMode && input.permissionMode !== 'default' ? { permissionMode: input.permissionMode } : {}),
+      ...(hasAtt ? { attachments: input.attachments } : {}),
     }),
   }, 60000);
 }
@@ -522,12 +538,22 @@ export async function getDirectDesktopHiveRoom(roomId: string): Promise<{ room: 
   });
 }
 
-export async function sayDirectDesktopHiveRoom(roomId: string, text: string, toSeatIds?: string[]): Promise<{ room: DesktopHiveRoom }> {
+export async function sayDirectDesktopHiveRoom(
+  roomId: string,
+  text: string,
+  toSeatIds?: string[],
+  attachments?: Array<{ name: string; mime?: string; path: string }>,
+): Promise<{ room: DesktopHiveRoom }> {
   const config = await requireConfig();
   return request(config, '/hive/room/say', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ roomId, text, ...(toSeatIds?.length ? { toSeatIds } : {}) }),
+    body: JSON.stringify({
+      roomId,
+      text,
+      ...(toSeatIds?.length ? { toSeatIds } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+    }),
   });
 }
 

@@ -31,6 +31,7 @@ import { ModelsScreen } from './src/screens/ModelsScreen';
 import { VoiceScreen } from './src/screens/VoiceScreen';
 import { UpdatesScreen } from './src/screens/UpdatesScreen';
 import { AppearanceScreen } from './src/screens/AppearanceScreen';
+import { BubbleStyleScreen } from './src/screens/BubbleStyleScreen';
 import { DepartmentsScreen } from './src/screens/DepartmentsScreen';
 import { ToolsScreen } from './src/screens/ToolsScreen';
 import { AutomationsScreen } from './src/screens/AutomationsScreen';
@@ -118,6 +119,7 @@ function AppRoot() {
               <Stack.Screen name="Voice" component={VoiceScreen} />
               <Stack.Screen name="Updates" component={UpdatesScreen} />
               <Stack.Screen name="Appearance" component={AppearanceScreen} />
+              <Stack.Screen name="BubbleStyle" component={BubbleStyleScreen} />
               <Stack.Screen name="Departments" component={DepartmentsScreen} />
               <Stack.Screen name="Tools" component={ToolsScreen} />
               <Stack.Screen name="Automations" component={AutomationsScreen} />

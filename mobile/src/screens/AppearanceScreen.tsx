@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { t, useTranslation } from '../i18n';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import Svg, { Circle, Defs, Line, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, Line, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { Page } from '../components/Page';
 import { CheckIcon, SparklesIcon } from '../components/Icons';
 import { SpringPressable } from '../components/SpringPressable';
@@ -14,7 +14,9 @@ import { useVoiceCallStyle, type VoiceCallVisualStyle } from '../voiceStyleStore
 function themeDisplayName(mode: ThemeName): string {
   switch (mode) {
     case 'mist': return t('雾岚琉璃');
+    case 'tide': return t('潮汐暖瓷');
     case 'dusk': return t('暮光星海');
+    case 'jade': return t('墨翠流光');
     case 'ivory': return t('象牙金');
     case 'light': return t('白天');
     case 'dark': return t('夜间');
@@ -52,7 +54,11 @@ export function AppearanceScreen() {
         </View>
         <View style={styles.previews}>
           <ThemePreview mode="mist" selected={preference === 'mist'} onPress={() => { void setAppearance('mist'); }} />
+          <ThemePreview mode="tide" selected={preference === 'tide'} onPress={() => { void setAppearance('tide'); }} />
+        </View>
+        <View style={styles.previews}>
           <ThemePreview mode="dusk" selected={preference === 'dusk'} onPress={() => { void setAppearance('dusk'); }} />
+          <ThemePreview mode="jade" selected={preference === 'jade'} onPress={() => { void setAppearance('jade'); }} />
         </View>
 
         <View style={styles.sectionHeader}>
@@ -135,16 +141,24 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
     ? t('暖象牙白 · 香槟金')
     : mode === 'mist'
       ? t('冰川雾蓝 · 暮霞柔光')
-      : mode === 'dusk'
-        ? t('深空星海 · 极光流影')
-        : null;
+      : mode === 'tide'
+        ? t('天青潮汐 · 暖瓷晨曦')
+        : mode === 'dusk'
+          ? t('深空星海 · 极光流影')
+          : mode === 'jade'
+            ? t('墨翠幽林 · 冷雾琉璃')
+            : null;
   const avatarTint = mode === 'ivory'
     ? '#b68d4c'
     : mode === 'mist'
       ? '#0b6e6e'
-      : mode === 'dusk'
-        ? '#7dd3fc'
-        : '#8b5cf6';
+      : mode === 'tide'
+        ? '#d9714e'
+        : mode === 'dusk'
+          ? '#7dd3fc'
+          : mode === 'jade'
+            ? '#4be38a'
+            : '#8b5cf6';
 
   return (
     <View style={featured ? undefined : styles.regular}>
@@ -323,23 +337,59 @@ function VoiceStyleCard({
           ) : (
             <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
               <Defs>
-                <LinearGradient id={`${prefix}-nbg`} x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor="#070917" />
-                  <Stop offset="50%" stopColor="#121530" />
-                  <Stop offset="100%" stopColor="#070a18" />
+                <LinearGradient id={`${prefix}-nbg`} x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0%" stopColor="#050714" />
+                  <Stop offset="52%" stopColor="#0b1026" />
+                  <Stop offset="100%" stopColor="#040610" />
                 </LinearGradient>
-                <RadialGradient id={`${prefix}-orb`} cx="50%" cy="48%" r="48%">
-                  <Stop offset="0%" stopColor="#c4b5fd" stopOpacity="0.92" />
-                  <Stop offset="42%" stopColor="#6366f1" stopOpacity="0.62" />
-                  <Stop offset="75%" stopColor="#38bdf8" stopOpacity="0.24" />
-                  <Stop offset="100%" stopColor="#070917" stopOpacity="0" />
+                <LinearGradient id={`${prefix}-silk1`} x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0%" stopColor="#38bdf8" stopOpacity="0.82" />
+                  <Stop offset="52%" stopColor="#818cf8" stopOpacity="0.72" />
+                  <Stop offset="100%" stopColor="#f472b6" stopOpacity="0.58" />
+                </LinearGradient>
+                <LinearGradient id={`${prefix}-silk2`} x1="1" y1="0" x2="0" y2="1">
+                  <Stop offset="0%" stopColor="#a855f7" stopOpacity="0.74" />
+                  <Stop offset="55%" stopColor="#6366f1" stopOpacity="0.55" />
+                  <Stop offset="100%" stopColor="#38bdf8" stopOpacity="0.35" />
+                </LinearGradient>
+                <RadialGradient id={`${prefix}-orb`} cx="50%" cy="48%" r="46%">
+                  <Stop offset="0%" stopColor="#e0e7ff" stopOpacity="0.78" />
+                  <Stop offset="36%" stopColor="#818cf8" stopOpacity="0.46" />
+                  <Stop offset="72%" stopColor="#38bdf8" stopOpacity="0.18" />
+                  <Stop offset="100%" stopColor="#050714" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
               <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-nbg)`} />
-              <Circle cx="80" cy="54" r="46" fill={`url(#${prefix}-orb)`} />
-              <Circle cx="80" cy="54" r="24" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
-              <Circle cx="80" cy="54" r="34" fill="none" stroke="rgba(165,180,252,0.18)" strokeWidth="1" strokeDasharray="3 4" />
-              <Circle cx="80" cy="54" r="14" fill="#1e1b4b" stroke="rgba(199,210,254,0.45)" strokeWidth="1.2" />
+              <Circle cx="80" cy="54" r="48" fill={`url(#${prefix}-orb)`} />
+              {/* Flowing liquid silk aurora ribbons */}
+              <Path
+                d="M -12 72 Q 36 28, 82 54 T 174 36"
+                fill="none"
+                stroke={`url(#${prefix}-silk1)`}
+                strokeWidth="12"
+                strokeLinecap="round"
+                opacity="0.52"
+              />
+              <Path
+                d="M -10 42 Q 44 82, 92 52 T 172 74"
+                fill="none"
+                stroke={`url(#${prefix}-silk2)`}
+                strokeWidth="10"
+                strokeLinecap="round"
+                opacity="0.48"
+              />
+              <Path
+                d="M -8 62 Q 46 38, 86 56 T 170 46"
+                fill="none"
+                stroke="#f5d0fe"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                opacity="0.65"
+              />
+              <Circle cx="30" cy="24" r="1.1" fill="#e0f2fe" opacity="0.7" />
+              <Circle cx="132" cy="28" r="1.0" fill="#fde68a" opacity="0.65" />
+              <Circle cx="118" cy="86" r="0.9" fill="#ddd6fe" opacity="0.6" />
+              <Circle cx="80" cy="54" r="13" fill="#0f172a" stroke="rgba(224,231,255,0.52)" strokeWidth="1.2" />
             </Svg>
           )}
         </View>

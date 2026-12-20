@@ -23,7 +23,7 @@ OPERATIONS = {
     ('POST', '/messages'), ('POST', '/send'),
     ('POST', '/agent/threads'), ('POST', '/agent/messages'), ('POST', '/agent/send'),
     ('POST', '/agent/delete'), ('POST', '/agent/job'), ('POST', '/agent/second-look'),
-    ('POST', '/hive/workspaces'),
+    ('POST', '/hive/workspaces'), ('POST', '/hive/upload'),
     ('POST', '/hive/rooms'), ('POST', '/hive/room/get'), ('POST', '/hive/room/say'),
     ('POST', '/hive/room/task'), ('POST', '/hive/room/task-action'),
     ('POST', '/hive/room/stop'), ('POST', '/hive/room/seat'),
