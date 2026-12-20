@@ -509,27 +509,35 @@ export function ChatScreen({ route, navigation }: Props) {
       return activeMusePrompts.find(item => {
         if (item.kind === 'approval') return false;
         if (item.kind === 'options' && item.widgetId && inlineWidgetIds.has(item.widgetId)) return false;
-        if ((item.kind === 'api_key' || item.kind === 'credentials') && latestUserIdx >= 0) {
-          let lastMatchIdx = -1;
-          const targetUrl = item.kind === 'api_key' ? item.url : item.pageUrl;
-          for (let i = activeTurns.length - 1; i >= 0; i -= 1) {
-            const msg = activeTurns[i];
-            if (!msg) continue;
-            const hostMatch = Boolean(item.hostMessageId && msg.id === item.hostMessageId);
-            const artMatch = (msg.artifacts || []).some(art =>
-              (Boolean(item.widgetId) && art.widgetId === item.widgetId)
-              || art.promptId === item.id
-              || (Boolean(item.hostMessageId) && art.hostMessageId === item.hostMessageId)
-              || (Boolean(targetUrl) && art.url === targetUrl),
-            );
-            const urlInText = Boolean(targetUrl && typeof msg.text === 'string' && msg.text.includes(targetUrl));
-            if (hostMatch || artMatch || urlInText) {
-              lastMatchIdx = i;
-              break;
+        if (item.kind === 'api_key' || item.kind === 'credentials') {
+          // Historical password / API key cards already render inline in their original message bubble;
+          // never resurface them as a floating bottom banner on chat entry or history refresh.
+          if (item.fromHistory) return false;
+          if (latestUserIdx >= 0) {
+            let lastMatchIdx = -1;
+            const targetUrl = item.kind === 'api_key' ? item.url : item.pageUrl;
+            const histHostId = item.hostMessageId ? `muse-history:${item.hostMessageId}` : '';
+            for (let i = activeTurns.length - 1; i >= 0; i -= 1) {
+              const msg = activeTurns[i];
+              if (!msg) continue;
+              const hostMatch = Boolean(
+                item.hostMessageId && (msg.id === item.hostMessageId || msg.id === histHostId),
+              );
+              const artMatch = (msg.artifacts || []).some(art =>
+                (Boolean(item.widgetId) && art.widgetId === item.widgetId)
+                || art.promptId === item.id
+                || (Boolean(item.hostMessageId) && art.hostMessageId === item.hostMessageId)
+                || (Boolean(targetUrl) && art.url === targetUrl),
+              );
+              const urlInText = Boolean(targetUrl && typeof msg.text === 'string' && msg.text.includes(targetUrl));
+              if (hostMatch || artMatch || urlInText) {
+                lastMatchIdx = i;
+                break;
+              }
             }
-          }
-          if (lastMatchIdx >= 0 && lastMatchIdx < latestUserIdx) {
-            return false;
+            if (lastMatchIdx < 0 || lastMatchIdx < latestUserIdx) {
+              return false;
+            }
           }
         }
         return true;
@@ -656,19 +664,16 @@ export function ChatScreen({ route, navigation }: Props) {
     if (!focused || !activeMusePrompts.length) return;
     const autoCandidate = activeMusePrompts.find(item => {
       if (seenMusePromptIdsRef.current.has(item.id)) return false;
+      // Never auto-popup credentials / API key modals unexpectedly while browsing chats;
+      // users can tap the inline card or banner when they actually want to enter credentials.
       if (item.kind === 'approval') return Boolean(item.credentialSelectionRequired);
-      if (item.kind === 'credentials' || item.kind === 'api_key') {
-        // Never auto-popup historical replay cards on chat entry; users can tap the inline card directly.
-        if (item.fromHistory) return false;
-        return bannerMusePrompt?.id === item.id;
-      }
       return false;
     });
     if (autoCandidate) {
       seenMusePromptIdsRef.current.add(autoCandidate.id);
       setMusePromptModalId(autoCandidate.id);
     }
-  }, [activeMusePrompts, bannerMusePrompt, focused]);
+  }, [activeMusePrompts, focused]);
 
   useEffect(() => {
     if (!focused || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || typeof refreshMusePrompts !== 'function') return;

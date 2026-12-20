@@ -14,6 +14,7 @@ const MAX_SESSION_BYTES = 2 * 1024 * 1024;
 const MAX_META_READ_BYTES = 128 * 1024;
 const MAX_MESSAGE_CHARS = 4000;
 const CLI_TIMEOUT_MS = 300_000;
+const CLI_MAX_RUNTIME_MS = 900_000;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const SESSION_SUMMARY_CACHE = new Map();
 const MAX_SUMMARY_CACHE_ENTRIES = 500;
@@ -262,7 +263,8 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
     let stderr = '';
     let settled = false;
     const cleanup = () => {
-      clearTimeout(timer);
+      clearTimeout(idleTimer);
+      clearTimeout(hardTimer);
       if (signal && onAbort) {
         try { signal.removeEventListener('abort', onAbort); } catch {}
       }
@@ -278,13 +280,21 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    const timer = setTimeout(() => {
+    const onTimeout = () => {
       if (settled) return;
       settled = true;
       cleanup();
       killProcessTree(child);
       reject(Object.assign(new Error('Agent CLI timed out while processing the message.'), { ambiguous: true }));
-    }, timeoutMs);
+    };
+    let idleTimer = setTimeout(onTimeout, timeoutMs);
+    const hardLimitMs = Math.max(timeoutMs, CLI_MAX_RUNTIME_MS);
+    const hardTimer = setTimeout(onTimeout, hardLimitMs);
+    const touchActivity = () => {
+      if (settled) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(onTimeout, timeoutMs);
+    };
 
     const emitProgress = (rawChunk, source) => {
       if (typeof onProgress !== 'function') return;
@@ -304,11 +314,13 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
     };
 
     child.stdout.on('data', chunk => {
+      touchActivity();
       const str = chunk.toString('utf8');
       if (stdout.length < 256 * 1024) stdout += str;
       emitProgress(str, 'stdout');
     });
     child.stderr.on('data', chunk => {
+      touchActivity();
       const str = chunk.toString('utf8');
       if (stderr.length < 64 * 1024) stderr += str;
       emitProgress(str, 'stderr');
