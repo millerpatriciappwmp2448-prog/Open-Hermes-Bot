@@ -44,8 +44,8 @@ const VOICE_CALL_IOS_CATEGORY: DictationStartOptions['iosCategory'] = {
   mode: 'voiceChat',
 };
 
-const WAVE_HEIGHTS = [10, 18, 25, 30, 25, 18, 10];
-const WAVE_BAND_MAP = [0, 1, 2, 3, 2, 1, 0];
+const WAVE_HEIGHTS = [8, 14, 21, 27, 32, 27, 21, 14, 8];
+const WAVE_BAND_MAP = [0, 1, 2, 3, 3, 3, 2, 1, 0];
 
 function isTimestampOnlyCaption(raw: string): boolean {
   const s = (raw || '').trim();
@@ -235,8 +235,18 @@ export function VoiceCallModal({
   const replyFinishedRef = useRef(false);
 
   const coreBreathAnim = useRef(new Animated.Value(1)).current;
+  const orbPressAnim = useRef(new Animated.Value(1)).current;
+  const stageEntryAnim = useRef(new Animated.Value(1)).current;
+  const orbitSpinAnim = useRef(new Animated.Value(0)).current;
+  const liveDotPulseAnim = useRef(new Animated.Value(0)).current;
+  const drift1Anim = useRef(new Animated.Value(0)).current;
+  const drift2Anim = useRef(new Animated.Value(0)).current;
+  const drift3Anim = useRef(new Animated.Value(0)).current;
+  const statusEntryAnim = useRef(new Animated.Value(1)).current;
+  const captionEntryAnim = useRef(new Animated.Value(1)).current;
   const ripple1Anim = useRef(new Animated.Value(0)).current;
   const ripple2Anim = useRef(new Animated.Value(0)).current;
+  const ripple3Anim = useRef(new Animated.Value(0)).current;
   const waveBands = useRef([
     new Animated.Value(0.42),
     new Animated.Value(0.55),
@@ -675,13 +685,99 @@ export function VoiceCallModal({
     return () => clearInterval(timer);
   }, [visible, preferOfficialMode, clearTimer]);
 
-  // Ambient stage animations: gentle core breath, dual staggered ripples, and 4-band staggered waveform
+  // E16 Blur-scale spring entry when opening or expanding full-screen voice modal
+  useEffect(() => {
+    if (!visible || minimized) return;
+    stageEntryAnim.setValue(0);
+    Animated.spring(stageEntryAnim, {
+      toValue: 1,
+      tension: 180,
+      friction: 14,
+      useNativeDriver: true,
+    }).start();
+  }, [visible, minimized, stageEntryAnim]);
+
+  // E16 3-layer async ambient aurora drift (13s / 16s / 19s) + orbital spin + E17 live dot pulse
+  useEffect(() => {
+    if (!visible) return;
+    const easeInOut = typeof Easing?.inOut === 'function' ? Easing.inOut(Easing.ease) : undefined;
+    const easeOut = typeof Easing?.out === 'function' ? Easing.out(Easing.ease) : undefined;
+    const linear = typeof Easing?.linear === 'function' ? Easing.linear : undefined;
+
+    const makeDrift = (val: Animated.Value, ms: number) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(val, { toValue: 1, duration: ms, ...(easeInOut ? { easing: easeInOut } : {}), useNativeDriver: true }),
+          Animated.timing(val, { toValue: 0, duration: ms, ...(easeInOut ? { easing: easeInOut } : {}), useNativeDriver: true }),
+        ]),
+      );
+
+    const d1 = makeDrift(drift1Anim, 13000);
+    const d2 = makeDrift(drift2Anim, 16000);
+    const d3 = makeDrift(drift3Anim, 19000);
+    d1.start();
+    d2.start();
+    d3.start();
+
+    orbitSpinAnim.setValue(0);
+    const orbitLoop = Animated.loop(
+      Animated.timing(orbitSpinAnim, {
+        toValue: 1,
+        duration: 28000,
+        ...(linear ? { easing: linear } : {}),
+        useNativeDriver: true,
+      }),
+    );
+    orbitLoop.start();
+
+    liveDotPulseAnim.setValue(0);
+    const dotPulseLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(liveDotPulseAnim, { toValue: 1, duration: 1300, ...(easeOut ? { easing: easeOut } : {}), useNativeDriver: true }),
+        Animated.timing(liveDotPulseAnim, { toValue: 0, duration: 0, useNativeDriver: true }),
+      ]),
+    );
+    dotPulseLoop.start();
+
+    return () => {
+      d1.stop();
+      d2.stop();
+      d3.stop();
+      orbitLoop.stop();
+      dotPulseLoop.stop();
+    };
+  }, [visible, drift1Anim, drift2Anim, drift3Anim, orbitSpinAnim, liveDotPulseAnim]);
+
+  // E17 / B03 subtle glide-in whenever caption role or error/muted surface switches
+  useEffect(() => {
+    if (!visible) return;
+    const easeOut = typeof Easing?.out === 'function' && (Easing.cubic || Easing.ease)
+      ? Easing.out(Easing.cubic || Easing.ease)
+      : undefined;
+    captionEntryAnim.setValue(0);
+    Animated.timing(captionEntryAnim, {
+      toValue: 1,
+      duration: 280,
+      ...(easeOut ? { easing: easeOut } : {}),
+      useNativeDriver: true,
+    }).start();
+  }, [visible, captionRole, Boolean(captionText), Boolean(errorText), muted, captionEntryAnim]);
+
+  // Ambient stage animations: gentle core breath, triple staggered sonar ripples, and 4-band waveform
   useEffect(() => {
     if (!visible) return;
     if (phase === 'speaking' || phase === 'thinking') {
       setAvatarReactionKey(k => k + 1);
     }
-  }, [visible, phase]);
+    const easeOut = typeof Easing?.out === 'function' ? Easing.out(Easing.ease) : undefined;
+    statusEntryAnim.setValue(0);
+    Animated.timing(statusEntryAnim, {
+      toValue: 1,
+      duration: 260,
+      ...(easeOut ? { easing: easeOut } : {}),
+      useNativeDriver: true,
+    }).start();
+  }, [visible, phase, statusEntryAnim]);
 
   useEffect(() => {
     if (!visible) return;
@@ -689,18 +785,18 @@ export function VoiceCallModal({
     const easeOut = typeof Easing?.out === 'function' ? Easing.out(Easing.ease) : undefined;
 
     // 1. Subtle container breathing (decoupled from 220ms audio_level ticks so ripples never reset mid-cycle)
-    const targetBreath = phase === 'speaking' ? 1.028 : 1.012;
+    const targetBreath = phase === 'speaking' ? 1.032 : phase === 'thinking' ? 1.018 : 1.012;
     const breathLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(coreBreathAnim, {
           toValue: targetBreath,
-          duration: phase === 'speaking' ? 760 : 1450,
+          duration: phase === 'speaking' ? 740 : 1450,
           ...(easeInOut ? { easing: easeInOut } : {}),
           useNativeDriver: true,
         }),
         Animated.timing(coreBreathAnim, {
           toValue: 1,
-          duration: phase === 'speaking' ? 760 : 1450,
+          duration: phase === 'speaking' ? 740 : 1450,
           ...(easeInOut ? { easing: easeInOut } : {}),
           useNativeDriver: true,
         }),
@@ -708,13 +804,15 @@ export function VoiceCallModal({
     );
     breathLoop.start();
 
-    // 2. Dual staggered ambient ripple rings during active call states
+    // 2. Triple staggered sonar ripple rings during active call states (W3_23 / W2_24)
     let ripple1Loop: Animated.CompositeAnimation | null = null;
     let ripple2Loop: Animated.CompositeAnimation | null = null;
+    let ripple3Loop: Animated.CompositeAnimation | null = null;
     let ripple2DelayTimer: ReturnType<typeof setTimeout> | null = null;
+    let ripple3DelayTimer: ReturnType<typeof setTimeout> | null = null;
     const ripplesActive = phase === 'listening' || phase === 'speaking' || phase === 'thinking';
     if (ripplesActive) {
-      const rippleMs = phase === 'speaking' ? 1750 : 2300;
+      const rippleMs = phase === 'speaking' ? 1800 : 2400;
       const makeRippleLoop = (val: Animated.Value) =>
         Animated.loop(
           Animated.sequence([
@@ -740,19 +838,29 @@ export function VoiceCallModal({
         if (!visibleRef.current) return;
         ripple2Loop = makeRippleLoop(ripple2Anim);
         ripple2Loop.start();
-      }, Math.round(rippleMs / 2));
+      }, Math.round(rippleMs / 3));
+
+      ripple3Anim.setValue(0);
+      ripple3DelayTimer = setTimeout(() => {
+        if (!visibleRef.current) return;
+        ripple3Loop = makeRippleLoop(ripple3Anim);
+        ripple3Loop.start();
+      }, Math.round((rippleMs * 2) / 3));
     } else {
       ripple1Anim.setValue(0);
       ripple2Anim.setValue(0);
+      ripple3Anim.setValue(0);
     }
 
     return () => {
       breathLoop.stop();
       ripple1Loop?.stop();
       ripple2Loop?.stop();
+      ripple3Loop?.stop();
       if (ripple2DelayTimer) clearTimeout(ripple2DelayTimer);
+      if (ripple3DelayTimer) clearTimeout(ripple3DelayTimer);
     };
-  }, [visible, phase, coreBreathAnim, ripple1Anim, ripple2Anim]);
+  }, [visible, phase, coreBreathAnim, ripple1Anim, ripple2Anim, ripple3Anim]);
 
   useEffect(() => {
     if (!visible) return;
@@ -1609,19 +1717,34 @@ export function VoiceCallModal({
     (voiceMode !== 'official' || officialConnected) &&
     (phase === 'listening' || phase === 'speaking' || phase === 'thinking');
 
-  const liveDotColor = phase === 'muted' ? '#94a3b8' : phase === 'error' ? '#f59e0b' : phase === 'speaking' ? '#38bdf8' : phase === 'thinking' ? '#818cf8' : '#34d399';
+  const liveDotColor = phase === 'muted' ? '#94a3b8' : phase === 'error' ? '#fcad54' : phase === 'speaking' ? '#4dccff' : phase === 'thinking' ? '#b366c7' : '#34d399';
   const phaseGlow = phase === 'speaking'
-    ? { primary: '#38bdf8', secondary: '#6366f1', bottom: '#2563eb', opacity: 0.34, ring: 'rgba(56,189,248,0.44)' }
+    ? { primary: '#1a73f2', secondary: '#4dccff', bottom: '#1438b3', opacity: 0.36, ring: 'rgba(77,204,255,0.48)' }
     : phase === 'listening'
-      ? { primary: '#34d399', secondary: '#3b82f6', bottom: '#059669', opacity: 0.26, ring: 'rgba(52,211,153,0.42)' }
+      ? { primary: '#34d399', secondary: '#1a73f2', bottom: '#0d7a53', opacity: 0.28, ring: 'rgba(52,211,153,0.44)' }
       : phase === 'thinking'
-        ? { primary: '#818cf8', secondary: '#3b82f6', bottom: '#4f46e5', opacity: 0.28, ring: 'rgba(129,140,248,0.42)' }
+        ? { primary: '#704dcc', secondary: '#b366c7', bottom: '#212e7a', opacity: 0.30, ring: 'rgba(179,102,199,0.46)' }
         : phase === 'error'
-          ? { primary: '#f59e0b', secondary: '#ef4444', bottom: '#b45309', opacity: 0.24, ring: 'rgba(245,158,11,0.45)' }
-          : { primary: '#64748b', secondary: '#334155', bottom: '#1e293b', opacity: 0.18, ring: 'rgba(148,163,184,0.28)' };
+          ? { primary: '#fcad54', secondary: '#e67385', bottom: '#b4422a', opacity: 0.26, ring: 'rgba(252,173,84,0.46)' }
+          : { primary: '#5a6078', secondary: '#272a36', bottom: '#15171e', opacity: 0.20, ring: 'rgba(148,163,184,0.28)' };
 
   const isConnectedHint = statusHint === t('通话已接通') || statusHint === t('麦克风已恢复');
-  const activeBarColor = phase === 'speaking' ? '#38bdf8' : phase === 'thinking' ? '#818cf8' : '#34d399';
+  const activeBarColor = phase === 'speaking' ? '#4dccff' : phase === 'thinking' ? '#b366c7' : '#34d399';
+  const handleOrbPressIn = () => {
+    Animated.timing(orbPressAnim, {
+      toValue: 0.935,
+      duration: 90,
+      useNativeDriver: true,
+    }).start();
+  };
+  const handleOrbPressOut = () => {
+    Animated.spring(orbPressAnim, {
+      toValue: 1,
+      tension: 260,
+      friction: 7,
+      useNativeDriver: true,
+    }).start();
+  };
   const topSideWidth = voiceMode === 'local' ? 92 : onOpenChat ? 84 : 44;
   const orbTouchSize = keyboardOpen ? 136 : 254;
   const orbCoreSize = keyboardOpen ? 116 : 198;
@@ -1657,27 +1780,28 @@ export function VoiceCallModal({
           ]}
           testID="voice-call-modal"
         >
-          {/* Velvety 3-lobe SVG aurora backdrop & orbital hairline halo */}
+          {/* Velvety 3-lobe SVG aurora backdrop + E16/W2_06 living ambient drift orbs */}
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
             <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
               <Defs>
                 <LinearGradient id={baseBgId} x1="0%" y1="0%" x2="0%" y2="100%">
-                  <Stop offset="0%" stopColor="#040711" stopOpacity="1" />
-                  <Stop offset="48%" stopColor="#0b1224" stopOpacity="1" />
-                  <Stop offset="100%" stopColor="#040711" stopOpacity="1" />
+                  <Stop offset="0%" stopColor="#05070e" stopOpacity="1" />
+                  <Stop offset="48%" stopColor="#090d1a" stopOpacity="1" />
+                  <Stop offset="100%" stopColor="#05070e" stopOpacity="1" />
                 </LinearGradient>
                 <RadialGradient id={topGlowId} cx="50%" cy="32%" r="60%" fx="50%" fy="32%">
-                  <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.96).toFixed(2)))} />
-                  <Stop offset="48%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.34).toFixed(2)))} />
-                  <Stop offset="100%" stopColor="#040711" stopOpacity="0" />
+                  <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.92).toFixed(2)))} />
+                  <Stop offset="48%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.32).toFixed(2)))} />
+                  <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id={sideGlowId} cx="78%" cy="22%" r="44%" fx="78%" fy="22%">
-                  <Stop offset="0%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.32).toFixed(2)))} />
-                  <Stop offset="100%" stopColor="#040711" stopOpacity="0" />
+                  <Stop offset="0%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.30).toFixed(2)))} />
+                  <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
-                <RadialGradient id={bottomGlowId} cx="50%" cy="94%" r="52%" fx="50%" fy="94%">
-                  <Stop offset="0%" stopColor={phaseGlow.bottom} stopOpacity="0.18" />
-                  <Stop offset="100%" stopColor="#040711" stopOpacity="0" />
+                <RadialGradient id={bottomGlowId} cx="50%" cy="96%" r="58%" fx="50%" fy="96%">
+                  <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.72).toFixed(2)))} />
+                  <Stop offset="55%" stopColor={phaseGlow.bottom} stopOpacity="0.16" />
+                  <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${baseBgId})`} />
@@ -1685,6 +1809,58 @@ export function VoiceCallModal({
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${sideGlowId})`} />
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${bottomGlowId})`} />
             </Svg>
+            <Animated.View
+              style={[
+                styles.ambientDriftOrb,
+                {
+                  top: '10%',
+                  left: -60,
+                  width: 280,
+                  height: 280,
+                  borderRadius: 140,
+                  backgroundColor: phaseGlow.primary,
+                  opacity: phaseGlow.opacity * 0.28,
+                  transform: [
+                    { translateX: drift1Anim.interpolate({ inputRange: [0, 1], outputRange: [-18, 28] }) },
+                    { translateY: drift1Anim.interpolate({ inputRange: [0, 1], outputRange: [-14, 22] }) },
+                    { scale: drift1Anim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1.12] }) },
+                  ],
+                },
+              ]}
+            />
+            <Animated.View
+              style={[
+                styles.ambientDriftOrb,
+                {
+                  top: '22%',
+                  right: -70,
+                  width: 250,
+                  height: 250,
+                  borderRadius: 125,
+                  backgroundColor: phaseGlow.secondary,
+                  opacity: phaseGlow.opacity * 0.24,
+                  transform: [
+                    { translateX: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [18, -26] }) },
+                    { translateY: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [-20, 18] }) },
+                    { scale: drift2Anim.interpolate({ inputRange: [0, 1], outputRange: [1.06, 0.92] }) },
+                  ],
+                },
+              ]}
+            />
+            <Animated.View
+              style={[
+                styles.bottomEdgeAurora,
+                {
+                  backgroundColor: phaseGlow.primary,
+                  shadowColor: phaseGlow.secondary,
+                  opacity: phase === 'muted' ? 0.14 : 0.34,
+                  transform: [
+                    { translateX: drift3Anim.interpolate({ inputRange: [0, 1], outputRange: [-22, 22] }) },
+                    { scaleX: coreBreathAnim.interpolate({ inputRange: [1, 1.04], outputRange: [0.96, 1.14] }) },
+                  ],
+                },
+              ]}
+            />
           </View>
 
           {/* Balanced 3-column iOS Header */}
@@ -1704,7 +1880,22 @@ export function VoiceCallModal({
             <View style={styles.topCopy}>
               <Text style={styles.botTitle} numberOfLines={1}>{thread.name}</Text>
               <View style={styles.timerRow}>
-                <View style={[styles.liveDot, { backgroundColor: liveDotColor }]} />
+                <View style={styles.liveDotWrap}>
+                  {phase !== 'muted' ? (
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.liveDotRing,
+                        {
+                          borderColor: liveDotColor,
+                          opacity: liveDotPulseAnim.interpolate({ inputRange: [0, 0.3, 1], outputRange: [0.65, 0.45, 0] }),
+                          transform: [{ scale: liveDotPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 2.3] }) }],
+                        },
+                      ]}
+                    />
+                  ) : null}
+                  <View style={[styles.liveDot, { backgroundColor: liveDotColor }]} />
+                </View>
                 <Text style={styles.timerText}>{formatCallDuration(elapsedSec)}</Text>
                 {canOfficialVoice ? (
                   <Pressable
@@ -1783,24 +1974,49 @@ export function VoiceCallModal({
           </View>
 
           {/* Center living orb stage + stable caption zone */}
-          <View style={styles.stage}>
+          <Animated.View
+            style={[
+              styles.stage,
+              {
+                opacity: stageEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] }),
+                transform: [{ scale: stageEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }],
+              },
+            ]}
+          >
             <View style={[styles.heroZone, keyboardOpen && styles.heroZoneCompact]}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={statusLabel}
                 onPress={handleInterruptOrPrimary}
+                onPressIn={handleOrbPressIn}
+                onPressOut={handleOrbPressOut}
                 style={[styles.orbTouch, { width: orbTouchSize, height: orbTouchSize }]}
               >
-                <View pointerEvents="none" style={styles.orbHalosSvg}>
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.orbHalosSvg,
+                    {
+                      transform: [
+                        {
+                          rotate: orbitSpinAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: ['0deg', '360deg'],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                >
                   <Svg
                     width={orbHaloSvgSize}
                     height={orbHaloSvgSize}
                     viewBox="0 0 320 320"
                   >
-                    <Circle cx="160" cy="160" r="118" fill="none" stroke="rgba(255,255,255,0.085)" strokeWidth="1" />
-                    <Circle cx="160" cy="160" r="150" fill="none" stroke="rgba(255,255,255,0.045)" strokeWidth="1" strokeDasharray="3 5" />
+                    <Circle cx="160" cy="160" r="118" fill="none" stroke="rgba(255,255,255,0.09)" strokeWidth="1" />
+                    <Circle cx="160" cy="160" r="150" fill="none" stroke="rgba(255,255,255,0.055)" strokeWidth="1" strokeDasharray="3 6" />
                   </Svg>
-                </View>
+                </Animated.View>
                 <Animated.View
                   pointerEvents="none"
                   style={[
@@ -1811,14 +2027,14 @@ export function VoiceCallModal({
                       borderRadius: orbCoreSize / 2,
                       borderColor: phaseGlow.ring,
                       opacity: ripple1Anim.interpolate({
-                        inputRange: [0, 0.35, 1],
-                        outputRange: [0, 0.44, 0],
+                        inputRange: [0, 0.3, 1],
+                        outputRange: [0, 0.48, 0],
                       }),
                       transform: [
                         {
                           scale: ripple1Anim.interpolate({
                             inputRange: [0, 1],
-                            outputRange: [1, 1.4],
+                            outputRange: [1, 1.46],
                           }),
                         },
                       ],
@@ -1835,14 +2051,38 @@ export function VoiceCallModal({
                       borderRadius: orbCoreSize / 2,
                       borderColor: phaseGlow.ring,
                       opacity: ripple2Anim.interpolate({
-                        inputRange: [0, 0.35, 1],
-                        outputRange: [0, 0.36, 0],
+                        inputRange: [0, 0.3, 1],
+                        outputRange: [0, 0.38, 0],
                       }),
                       transform: [
                         {
                           scale: ripple2Anim.interpolate({
                             inputRange: [0, 1],
-                            outputRange: [1, 1.4],
+                            outputRange: [1, 1.46],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                />
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.rippleRing,
+                    {
+                      width: orbCoreSize,
+                      height: orbCoreSize,
+                      borderRadius: orbCoreSize / 2,
+                      borderColor: phaseGlow.ring,
+                      opacity: ripple3Anim.interpolate({
+                        inputRange: [0, 0.3, 1],
+                        outputRange: [0, 0.32, 0],
+                      }),
+                      transform: [
+                        {
+                          scale: ripple3Anim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [1, 1.46],
                           }),
                         },
                       ],
@@ -1859,23 +2099,25 @@ export function VoiceCallModal({
                     },
                   ]}
                 >
-                  <View style={[styles.orbRingOuter, { borderColor: phaseGlow.ring, shadowColor: phaseGlow.primary }]}>
-                    <View style={styles.orbRing}>
-                      <BotAvatar
-                        shape={bot?.shape ?? 'cercle'}
-                        color={accent}
-                        provider={bot?.nativeBinding?.provider}
-                        accountId={bot?.nativeBinding?.accountId}
-                        avatarStyle={isMuse ? 'muse-live' : (bot?.avatarStyle || bot?.nativeBinding?.avatarStyle)}
-                        surface="dark"
-                        size={avatarRenderSize}
-                        animated
-                        active={phase === 'thinking' || phase === 'speaking'}
-                        reactionKey={avatarReactionKey}
-                        ringColor={isMuse ? 'transparent' : 'rgba(255,255,255,0.12)'}
-                      />
+                  <Animated.View style={{ transform: [{ scale: orbPressAnim }] }}>
+                    <View style={[styles.orbRingOuter, { borderColor: phaseGlow.ring, shadowColor: phaseGlow.primary }]}>
+                      <View style={styles.orbRing}>
+                        <BotAvatar
+                          shape={bot?.shape ?? 'cercle'}
+                          color={accent}
+                          provider={bot?.nativeBinding?.provider}
+                          accountId={bot?.nativeBinding?.accountId}
+                          avatarStyle={isMuse ? 'muse-live' : (bot?.avatarStyle || bot?.nativeBinding?.avatarStyle)}
+                          surface="dark"
+                          size={avatarRenderSize}
+                          animated
+                          active={phase === 'thinking' || phase === 'speaking'}
+                          reactionKey={avatarReactionKey}
+                          ringColor={isMuse ? 'transparent' : 'rgba(255,255,255,0.12)'}
+                        />
+                      </View>
                     </View>
-                  </View>
+                  </Animated.View>
                 </Animated.View>
               </Pressable>
 
@@ -1885,7 +2127,7 @@ export function VoiceCallModal({
                     {WAVE_HEIGHTS.map((barHeight, index) => {
                       const bandIdx = WAVE_BAND_MAP[index] ?? 0;
                       const bandVal = waveBands[bandIdx] ?? waveBands[0];
-                      const distFromCenter = Math.abs(index - 3);
+                      const distFromCenter = Math.abs(index - 4);
                       return (
                         <Animated.View
                           key={index}
@@ -1893,7 +2135,7 @@ export function VoiceCallModal({
                             styles.waveBar,
                             {
                               height: barHeight,
-                              opacity: distFromCenter === 0 ? 1 : distFromCenter === 1 ? 0.88 : distFromCenter === 2 ? 0.74 : 0.56,
+                              opacity: distFromCenter === 0 ? 1 : distFromCenter === 1 ? 0.9 : distFromCenter === 2 ? 0.78 : distFromCenter === 3 ? 0.64 : 0.48,
                               backgroundColor: activeBarColor,
                               shadowColor: activeBarColor,
                               shadowOpacity: 0.45,
@@ -1911,7 +2153,7 @@ export function VoiceCallModal({
                 )
               ) : null}
 
-              <View
+              <Animated.View
                 style={[
                   styles.statusLine,
                   voiceMode === 'official' && !officialConnected && styles.statusLineConnecting,
@@ -1919,6 +2161,10 @@ export function VoiceCallModal({
                   phase === 'error' && styles.statusPillError,
                   isConnectedHint && styles.statusPillSuccess,
                   micRecovering && styles.statusPillWarn,
+                  {
+                    opacity: statusEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.35, 1] }),
+                    transform: [{ translateY: statusEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [4, 0] }) }],
+                  },
                 ]}
               >
                 <View style={[styles.statusPillDot, { backgroundColor: micRecovering ? '#f59e0b' : liveDotColor }]} />
@@ -1932,10 +2178,19 @@ export function VoiceCallModal({
                 >
                   {statusLabel}
                 </Text>
-              </View>
+              </Animated.View>
             </View>
 
-            <View style={[styles.captionZone, keyboardOpen && styles.captionZoneCompact]}>
+            <Animated.View
+              style={[
+                styles.captionZone,
+                keyboardOpen && styles.captionZoneCompact,
+                {
+                  opacity: captionEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.2, 1] }),
+                  transform: [{ translateY: captionEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
+                },
+              ]}
+            >
               {errorText ? (
                 <View style={styles.errorCard}>
                   <Text style={styles.errorText}>{errorText}</Text>
@@ -2040,8 +2295,8 @@ export function VoiceCallModal({
                   {t('直接说话即可自动发送，也可点右上角键盘打字交流，回复时轻点头像可打断。')}
                 </Text>
               )}
-            </View>
-          </View>
+            </Animated.View>
+          </Animated.View>
 
           {keyboardOpen ? (
             <View style={styles.textInputBar}>
@@ -2228,6 +2483,23 @@ export function VoiceCallModal({
                 ringColor="#141822"
               />
               <View style={styles.miniCopy}>
+                <View style={styles.miniTitleRow}>
+                  <Text style={styles.miniTitle} numberOfLines={1}>{thread.name}</Text>
+                  <View style={styles.miniEqRow} pointerEvents="none">
+                    {[0, 1, 2].map(idx => (
+                      <Animated.View
+                        key={idx}
+                        style={[
+                          styles.miniEqBar,
+                          {
+                            backgroundColor: liveDotColor,
+                            transform: [{ scaleY: waveBands[idx] ?? waveBands[0] }],
+                          },
+                        ]}
+                      />
+                    ))}
+                  </View>
+                </View>
                 <Text style={styles.miniSub} numberOfLines={1}>
                   {captionText || statusLabel || t('通话中 · 点击返回')}
                 </Text>
@@ -2316,10 +2588,37 @@ const styles = StyleSheet.create({
     gap: 6,
     flexWrap: 'wrap',
   },
+  liveDotWrap: {
+    width: 10,
+    height: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  liveDotRing: {
+    position: 'absolute',
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    borderWidth: 1.2,
+  },
   liveDot: {
     width: 7,
     height: 7,
     borderRadius: 3.5,
+  },
+  ambientDriftOrb: {
+    position: 'absolute',
+  },
+  bottomEdgeAurora: {
+    position: 'absolute',
+    left: '10%',
+    right: '10%',
+    bottom: -56,
+    height: 112,
+    borderRadius: 999,
+    shadowOpacity: 0.65,
+    shadowRadius: 44,
+    shadowOffset: { width: 0, height: -8 },
   },
   timerText: {
     color: '#cbd5e1',
@@ -2576,15 +2875,16 @@ const styles = StyleSheet.create({
     width: '100%',
     maxHeight: 168,
     borderRadius: 24,
-    backgroundColor: 'rgba(13, 20, 38, 0.66)',
+    backgroundColor: 'rgba(18, 20, 28, 0.78)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.13)',
+    borderColor: 'rgba(255,255,255,0.12)',
+    borderTopColor: 'rgba(255,255,255,0.22)',
     paddingHorizontal: 18,
     paddingVertical: 14,
     shadowColor: '#000000',
-    shadowOpacity: 0.28,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.34,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 10 },
   },
   userCaptionCard: {
     gap: 6,
@@ -2759,13 +3059,14 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
     paddingHorizontal: 20,
     borderRadius: 999,
-    backgroundColor: 'rgba(22, 22, 26, 0.82)',
+    backgroundColor: 'rgba(18, 20, 28, 0.84)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.12)',
+    borderTopColor: 'rgba(255,255,255,0.22)',
     shadowColor: '#000000',
-    shadowOpacity: 0.44,
-    shadowRadius: 28,
-    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.48,
+    shadowRadius: 30,
+    shadowOffset: { width: 0, height: 14 },
   },
   controls: {
     flexDirection: 'row',
@@ -2929,6 +3230,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  miniEqRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2.5,
+    height: 12,
+  },
+  miniEqBar: {
+    width: 2.5,
+    height: 10,
+    borderRadius: 2,
   },
   miniTitle: {
     color: '#f9fafb',
