@@ -535,7 +535,10 @@ export function ChatScreen({ route, navigation }: Props) {
                 break;
               }
             }
-            if (lastMatchIdx < 0 || lastMatchIdx < latestUserIdx) {
+            if (lastMatchIdx >= 0 && lastMatchIdx < latestUserIdx) {
+              return false;
+            }
+            if (lastMatchIdx < 0) {
               return false;
             }
           }
