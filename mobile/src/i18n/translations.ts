@@ -2732,5 +2732,16 @@ export const english: Readonly<Record<string, string>> = {
   "自由选择文字": "Select Text",
   "长按或拖动光标，精确选中任意一句话复制": "Touch and drag handles to select and copy any sentence",
   "复制全文": "Copy All",
-  "复制所选 ({0}字)": "Copy Selection ({0})"
+  "复制所选 ({0}字)": "Copy Selection ({0})",
+  "原文": "Source",
+  "退出全屏": "Exit",
+  "横屏": "Wide",
+  "竖屏": "Portrait",
+  "交还": "Release",
+  "接管": "Control",
+  "拖拽": "Drag",
+  "滚动": "Scroll",
+  "输入": "Type",
+  "输入文字后点发送即可填入云端页面…": "Type text to send into the cloud browser…",
+  "双指捏合可局部放大与平移 · 双指轻点还原 · 点右上角「全屏 / 横屏」获得大视野": "Pinch with 2 fingers to zoom & pan · 2-finger tap to reset · Tap Full / Wide for landscape view"
 };

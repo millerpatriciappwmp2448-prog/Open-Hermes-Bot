@@ -2451,9 +2451,18 @@ extension HermesMuseModule {
         let rel = String(gatewayPath.dropFirst("/fs/raw/".count))
         if !rel.hasPrefix("workspace/") {
           candidates.append("/fs/raw/workspace/\(rel)")
+          if !rel.hasPrefix("artifacts/") {
+            candidates.append("/fs/raw/workspace/artifacts/\(rel)")
+          }
+          candidates.append("/api/artifacts/\(rel)")
         } else {
           let stripped = String(rel.dropFirst("workspace/".count))
-          if !stripped.isEmpty { candidates.append("/fs/raw/\(stripped)") }
+          if !stripped.isEmpty {
+            candidates.append("/fs/raw/\(stripped)")
+            if !stripped.hasPrefix("artifacts/") {
+              candidates.append("/fs/raw/workspace/artifacts/\(stripped)")
+            }
+          }
         }
         candidates.append("/media/raw/\(rel)")
       }

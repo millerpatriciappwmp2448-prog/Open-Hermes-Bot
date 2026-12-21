@@ -1288,18 +1288,17 @@ export function MuseWorkspaceSheet({
       }
       if (loaded.text !== undefined) {
         setEditDraft(loaded.text);
+        const resolvedName = loaded.name || item.name;
+        const extBadge = fileBadgeFor({ name: resolvedName, isDir: false, kind: 'artifact', mimeType: loaded.mimeType }).label;
         setReader({
           path: loaded.path,
-          name: loaded.name,
+          name: resolvedName,
           mimeType: loaded.mimeType,
           loading: false,
           text: loaded.text,
           sizeBytes: loaded.sizeBytes,
         });
-        if (/\.(html?|svg)$/i.test(loaded.name || item.name)) {
-          const extBadge = fileBadgeFor({ name: loaded.name || item.name, isDir: false, kind: 'artifact', mimeType: loaded.mimeType }).label;
-          setDocViewer({ title: loaded.name || item.name, extBadge, text: loaded.text, path: loaded.path });
-        }
+        setDocViewer({ title: resolvedName, extBadge, text: loaded.text, path: loaded.path });
         return;
       }
       let resolvedLocalUri: string | undefined;
@@ -1351,6 +1350,7 @@ export function MuseWorkspaceSheet({
         if (b64) {
           const decodedText = decodeBase64ToUtf8(b64);
           setEditDraft(decodedText);
+          const extBadge = fileBadgeFor({ name: resolvedName, isDir: false, kind: 'artifact', mimeType: resolvedMime }).label;
           setReader({
             path: unwrapped && !/^https?:\/\//i.test(unwrapped) ? unwrapped : filePath,
             name: resolvedName,
@@ -1360,10 +1360,7 @@ export function MuseWorkspaceSheet({
             localUri: cached.localUri,
             sizeBytes: cached.sizeBytes,
           });
-          if (/\.(html?|svg)$/i.test(resolvedName)) {
-            const extBadge = fileBadgeFor({ name: resolvedName, isDir: false, kind: 'artifact', mimeType: resolvedMime }).label;
-            setDocViewer({ title: resolvedName, extBadge, text: decodedText, localUri: cached.localUri, path: filePath });
-          }
+          setDocViewer({ title: resolvedName, extBadge, text: decodedText, localUri: cached.localUri, path: filePath });
           return;
         }
       }
@@ -1684,7 +1681,39 @@ export function MuseWorkspaceSheet({
   const bodyHeight = Math.min(560, Math.max(300, Math.round(winHeight * 0.53)));
 
   return (
-    <Sheet visible={visible} onClose={onClose} height="90%" avoidKeyboard>
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      height="90%"
+      avoidKeyboard
+      fullScreenOverlay={
+        docViewer ? (
+          <MuseDocumentViewerModal
+            visible
+            inline
+            fullScreenSafeArea
+            title={docViewer.title}
+            extBadge={docViewer.extBadge}
+            localUri={docViewer.localUri}
+            text={docViewer.text}
+            onOpenQuickLook={docViewer.localUri ? () => {
+              void presentMuseNativeFilePreview(docViewer.localUri!, docViewer.title);
+            } : undefined}
+            onSummarize={() => {
+              const targetLabel = docViewer.path || docViewer.title;
+              setDocViewer(null);
+              setReader(null);
+              onClose();
+              onSendPrompt(t('请帮我总结工作区文件 {0} 的核心要点：', { '0': targetLabel }));
+            }}
+            onClose={() => {
+              setDocViewer(null);
+              setReader(null);
+            }}
+          />
+        ) : null
+      }
+    >
       <View style={styles.container} testID="muse-workspace-sheet">
         <View style={styles.headerCard}>
           <View style={[styles.avatarHalo, vmOnline && styles.avatarHaloOnline]}>
@@ -4673,26 +4702,6 @@ export function MuseWorkspaceSheet({
               setConnectorAuthOverlay(null);
               void getMuseConnectorDetail(accountId, targetId, sessionId).catch(() => null).finally(() => void loadPermissions());
             }}
-          />
-        ) : null}
-        {docViewer ? (
-          <MuseDocumentViewerModal
-            visible
-            inline
-            title={docViewer.title}
-            extBadge={docViewer.extBadge}
-            localUri={docViewer.localUri}
-            text={docViewer.text}
-            onOpenQuickLook={docViewer.localUri ? () => {
-              void presentMuseNativeFilePreview(docViewer.localUri!, docViewer.title);
-            } : undefined}
-            onSummarize={() => {
-              const targetLabel = docViewer.path || docViewer.title;
-              setDocViewer(null);
-              onClose();
-              onSendPrompt(t('请帮我总结工作区文件 {0} 的核心要点：', { '0': targetLabel }));
-            }}
-            onClose={() => setDocViewer(null)}
           />
         ) : null}
       </View>

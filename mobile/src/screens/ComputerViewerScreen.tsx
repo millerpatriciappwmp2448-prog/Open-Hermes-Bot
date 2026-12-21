@@ -12,13 +12,14 @@ import {
   Share,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { requireNativeViewManager } from 'expo-modules-core';
 import { BotAvatar } from '../components/BotAvatar';
-import { BackIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, MonitorIcon, PhotoIcon, PlusIcon, RefreshIcon } from '../components/Icons';
+import { BackIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, KeyboardIcon, MonitorIcon, PhotoIcon, PlusIcon, RefreshIcon } from '../components/Icons';
 import { MuseDocumentViewerModal } from '../components/MuseRichCards';
 import { Card, Field, Hint, PrimaryButton, SectionLabel } from '../components/UI';
 import {
@@ -215,6 +216,10 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   const [museLaunchingBrowser, setMuseLaunchingBrowser] = useState(false);
   const [museClosingBrowser, setMuseClosingBrowser] = useState(false);
   const [museBrowserTextDraft, setMuseBrowserTextDraft] = useState('');
+  const [museBrowserKeyboardOpen, setMuseBrowserKeyboardOpen] = useState(false);
+  const [museBrowserFullscreen, setMuseBrowserFullscreen] = useState(false);
+  const [museBrowserLandscape, setMuseBrowserLandscape] = useState(false);
+  const { width: winWidth, height: winHeight } = useWindowDimensions?.() ?? { width: 390, height: 844 };
   const [museBrowserState, setMuseBrowserState] = useState<{ state: string; hasVideo?: boolean; width?: number; height?: number; message?: string }>({ state: 'idle' });
   const [museWaking, setMuseWaking] = useState(false);
   const [museUploading, setMuseUploading] = useState(false);
@@ -489,12 +494,42 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
     }
   }
 
+  async function ensureBrowserTakeover(): Promise<string> {
+    if (museTakeoverId) return museTakeoverId;
+    if (!museAccountId || !activeBrowserTaskId) return '';
+    setMuseTakeoverBusy(true);
+    try {
+      await presentMuseBrowserTask(museAccountId, activeBrowserTaskId).catch(() => undefined);
+      const res = await takeoverMuseBrowserTask(museAccountId, activeBrowserTaskId);
+      const id = res.takeoverId || 'active';
+      setMuseTakeoverId(id);
+      return id;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('切换 Muse 云端浏览器控制权失败。'));
+      return '';
+    } finally {
+      setMuseTakeoverBusy(false);
+    }
+  }
+
+  async function handleOpenBrowserKeyboard() {
+    if (!activeBrowserTaskId) return;
+    if (museBrowserKeyboardOpen) {
+      setMuseBrowserKeyboardOpen(false);
+      return;
+    }
+    const tkId = await ensureBrowserTakeover();
+    if (tkId) setMuseBrowserKeyboardOpen(true);
+  }
+
   async function handleSendCloudBrowserText() {
     const clean = museBrowserTextDraft.trim();
-    if (!clean || !activeBrowserTaskId || !museTakeoverId) return;
+    if (!clean || !activeBrowserTaskId) return;
+    const tkId = museTakeoverId || (await ensureBrowserTakeover());
+    if (!tkId) return;
     setMuseBrowserTextDraft('');
     const pasted = museAccountId
-      ? await pasteMuseBrowserClipboard(museAccountId, activeBrowserTaskId, clean, museTakeoverId).catch(() => false)
+      ? await pasteMuseBrowserClipboard(museAccountId, activeBrowserTaskId, clean, tkId).catch(() => false)
       : false;
     if (!pasted) {
       await museNative.sendCloudBrowserText?.(activeBrowserTaskId, clean).catch(() => undefined);
@@ -502,7 +537,9 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
   }
 
   async function handlePasteClipboardToCloudBrowser() {
-    if (!activeBrowserTaskId || !museTakeoverId) return;
+    if (!activeBrowserTaskId) return;
+    const tkId = museTakeoverId || (await ensureBrowserTakeover());
+    if (!tkId) return;
     let clipText = '';
     try {
       const mod = require('expo-clipboard') as { getStringAsync?: () => Promise<string> };
@@ -515,7 +552,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
       return;
     }
     const pasted = museAccountId
-      ? await pasteMuseBrowserClipboard(museAccountId, activeBrowserTaskId, clipText, museTakeoverId).catch(() => false)
+      ? await pasteMuseBrowserClipboard(museAccountId, activeBrowserTaskId, clipText, tkId).catch(() => false)
       : false;
     if (!pasted) {
       await museNative.sendCloudBrowserText?.(activeBrowserTaskId, clipText).catch(() => undefined);
@@ -614,17 +651,13 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
           return;
         }
         if (loaded.text !== undefined) {
-          if (isRichDoc && /\.(html?|svg|md|markdown)$/i.test(loaded.name || entry.name)) {
-            setMuseReader(null);
-            setMuseDocViewer({
-              title: loaded.name || entry.name,
-              extBadge: inferDocumentExtBadge({ name: loaded.name || entry.name, path: entry.path, mimeType: loaded.mimeType || mime }),
-              text: loaded.text,
-              path: entry.path,
-            });
-            return;
-          }
-          setMuseReader({ path: loaded.path, name: loaded.name, loading: false, text: loaded.text });
+          setMuseReader(null);
+          setMuseDocViewer({
+            title: loaded.name || entry.name,
+            extBadge: inferDocumentExtBadge({ name: loaded.name || entry.name, path: entry.path, mimeType: loaded.mimeType || mime }),
+            text: loaded.text,
+            path: entry.path,
+          });
           return;
         }
         if (loaded.dataBase64 && typeof museNative.cacheChatDocument === 'function') {
@@ -739,9 +772,14 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
         ? t('Muse 云端主机控制台')
         : t('Hermes 远程桌面');
 
+  const isBrowserImmersive = provider === 'muse' && museTab === 'browser' && museBrowserFullscreen && Boolean(activeBrowserTaskId);
+  const rotatedStageW = Math.max(240, winHeight - insets.top - insets.bottom - 96);
+  const rotatedStageH = Math.max(240, winWidth - 16);
+
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      {!isBrowserImmersive ? (
       <View style={styles.header}>
         <Pressable
           accessibilityRole="button"
@@ -815,6 +853,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
           ) : null}
         </View>
       </View>
+      ) : null}
 
       {provider === 'cue' ? (
         <View style={styles.subBar}>
@@ -1040,6 +1079,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
             </View>
           ) : null}
 
+          {!isBrowserImmersive ? (
           <View style={styles.museTabRow}>
             {([
               ['browser', t('浏览器')],
@@ -1064,6 +1104,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
               );
             })}
           </View>
+          ) : null}
 
           {museReader ? (
             <View style={styles.museReaderCard} testID="muse-console-reader">
@@ -1134,13 +1175,26 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                   </Text>
                 </View>
                 <View style={styles.museBrowserControls}>
-                  <Pressable
-                    disabled={museLaunchingBrowser || !museAccountId}
-                    onPress={() => void handleLaunchMuseBrowser()}
-                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.subPillText}>{museLaunchingBrowser ? t('正在启动…') : t('新建')}</Text>
-                  </Pressable>
+                  {isBrowserImmersive ? (
+                    <Pressable
+                      testID="muse-browser-exit-fullscreen"
+                      onPress={() => {
+                        setMuseBrowserFullscreen(false);
+                        setMuseBrowserLandscape(false);
+                      }}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.subPillText}>{t('退出全屏')}</Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      disabled={museLaunchingBrowser || !museAccountId}
+                      onPress={() => void handleLaunchMuseBrowser()}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.subPillText}>{museLaunchingBrowser ? t('正在启动…') : t('新建')}</Text>
+                    </Pressable>
+                  )}
                   {activeBrowserTaskId ? (
                     <>
                       <Pressable
@@ -1154,8 +1208,19 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                         ]}
                       >
                         <Text style={styles.subPillText}>
-                          {museTakeoverBusy ? t('处理中…') : museTakeoverId ? t('交还 Muse') : t('接管操作')}
+                          {museTakeoverBusy ? t('处理中…') : museTakeoverId ? t('交还') : t('接管')}
                         </Text>
+                      </Pressable>
+                      <Pressable
+                        testID="muse-browser-kbd-toggle"
+                        onPress={() => void handleOpenBrowserKeyboard()}
+                        style={({ pressed }) => [
+                          styles.subPill,
+                          museBrowserKeyboardOpen && { borderColor: C.blue },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <KeyboardIcon size={13} color={museBrowserKeyboardOpen ? C.blue : C.text} />
                       </Pressable>
                       {museTakeoverId ? (
                         <Pressable
@@ -1168,19 +1233,44 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                           ]}
                         >
                           <Text style={styles.subPillText}>
-                            {museBrowserInteractionMode === 'drag' ? t('拖拽/滑块') : t('滚动网页')}
+                            {museBrowserInteractionMode === 'drag' ? t('拖拽') : t('滚动')}
                           </Text>
                         </Pressable>
                       ) : null}
-                      <Pressable
-                        disabled={museClosingBrowser}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('关闭浏览器')}
-                        onPress={() => void handleCloseActiveBrowser()}
-                        style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                      >
-                        <CloseIcon size={11} color={INK.quiet} />
-                      </Pressable>
+                      {isBrowserImmersive ? (
+                        <Pressable
+                          testID="muse-browser-landscape-toggle"
+                          onPress={() => setMuseBrowserLandscape(v => !v)}
+                          style={({ pressed }) => [
+                            styles.subPill,
+                            museBrowserLandscape && { borderColor: C.blue },
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.subPillText}>
+                            {museBrowserLandscape ? t('竖屏') : t('横屏')}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          testID="muse-browser-fullscreen-btn"
+                          onPress={() => setMuseBrowserFullscreen(true)}
+                          style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.subPillText}>{t('全屏')}</Text>
+                        </Pressable>
+                      )}
+                      {!isBrowserImmersive ? (
+                        <Pressable
+                          disabled={museClosingBrowser}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('关闭浏览器')}
+                          onPress={() => void handleCloseActiveBrowser()}
+                          style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                        >
+                          <CloseIcon size={11} color={INK.quiet} />
+                        </Pressable>
+                      ) : null}
                     </>
                   ) : null}
                 </View>
@@ -1208,7 +1298,7 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                 </ScrollView>
               ) : null}
 
-              <View style={styles.museBrowserViewport}>
+              <View style={[styles.museBrowserViewport, isBrowserImmersive && styles.museBrowserViewportImmersive]}>
                 {activeBrowserTaskId ? (
                   Platform.OS === 'ios' && MuseCloudBrowserView ? (
                     <>
@@ -1220,31 +1310,43 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                           pointerEvents="none"
                         />
                       ) : null}
-                      <MuseCloudBrowserView
-                        key={`${museAccountId}:${activeBrowserTaskId}`}
-                        style={styles.webview}
-                        accountId={museAccountId}
-                        taskId={activeBrowserTaskId}
-                        viewOnly={!museTakeoverId}
-                        interactionMode={museBrowserInteractionMode}
-                        reloadSignal={reloadSignal}
-                        onBrowserState={event => {
-                          const ev = event?.nativeEvent;
-                          if (!ev) return;
-                          setMuseBrowserState({
-                            state: ev.state || 'idle',
-                            hasVideo: Boolean(ev.hasVideo),
-                            width: ev.width,
-                            height: ev.height,
-                            message: ev.message,
-                          });
-                          if (ev.state === 'error' && ev.message) {
-                            setError(ev.message);
-                          } else if (ev.state === 'streaming') {
-                            setError('');
-                          }
-                        }}
-                      />
+                      <View
+                        style={
+                          isBrowserImmersive && museBrowserLandscape
+                            ? {
+                                width: rotatedStageW,
+                                height: rotatedStageH,
+                                transform: [{ rotate: '90deg' }],
+                              }
+                            : styles.webview
+                        }
+                      >
+                        <MuseCloudBrowserView
+                          key={`${museAccountId}:${activeBrowserTaskId}`}
+                          style={styles.webview}
+                          accountId={museAccountId}
+                          taskId={activeBrowserTaskId}
+                          viewOnly={!museTakeoverId}
+                          interactionMode={museBrowserInteractionMode}
+                          reloadSignal={reloadSignal}
+                          onBrowserState={event => {
+                            const ev = event?.nativeEvent;
+                            if (!ev) return;
+                            setMuseBrowserState({
+                              state: ev.state || 'idle',
+                              hasVideo: Boolean(ev.hasVideo),
+                              width: ev.width,
+                              height: ev.height,
+                              message: ev.message,
+                            });
+                            if (ev.state === 'error' && ev.message && !ev.hasVideo) {
+                              setError(ev.message);
+                            } else if (ev.state === 'streaming') {
+                              setError('');
+                            }
+                          }}
+                        />
+                      </View>
                       {museBrowserState.state === 'connecting' && !museBrowserState.hasVideo ? (
                         <View style={styles.loadingPill}>
                           <ActivityIndicator size="small" color={C.blue} />
@@ -1316,56 +1418,71 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
                 )}
               </View>
 
-              {activeBrowserTaskId && museTakeoverId ? (
+              {activeBrowserTaskId && museBrowserKeyboardOpen ? (
                 <View style={styles.browserInputBar}>
-                  <TextInput
-                    testID="muse-browser-keyboard-input"
-                    value={museBrowserTextDraft}
-                    onChangeText={setMuseBrowserTextDraft}
-                    placeholder={t('输入文字到云端浏览器…')}
-                    placeholderTextColor={INK.meta}
-                    style={styles.browserTextInput}
-                    returnKeyType="send"
-                    onSubmitEditing={() => void handleSendCloudBrowserText()}
-                  />
-                  <Pressable
-                    onPress={() => void handleSendCloudBrowserText()}
-                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.subPillText}>{t('发送')}</Text>
-                  </Pressable>
-                  <Pressable
-                    testID="muse-browser-paste-btn"
-                    onPress={() => void handlePasteClipboardToCloudBrowser()}
-                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.subPillText}>{t('粘贴剪贴板')}</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff09).catch(() => undefined)}
-                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.subPillText}>Tab</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff1b).catch(() => undefined)}
-                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.subPillText}>Esc</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff08).catch(() => undefined)}
-                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.subPillText}>{t('退格')}</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff0d).catch(() => undefined)}
-                    style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.subPillText}>{t('回车')}</Text>
-                  </Pressable>
+                  <View style={styles.browserInputRow}>
+                    <TextInput
+                      testID="muse-browser-keyboard-input"
+                      autoFocus
+                      value={museBrowserTextDraft}
+                      onChangeText={setMuseBrowserTextDraft}
+                      placeholder={t('输入文字后点发送即可填入云端页面…')}
+                      placeholderTextColor={INK.meta}
+                      style={styles.browserTextInput}
+                      returnKeyType="send"
+                      onSubmitEditing={() => void handleSendCloudBrowserText()}
+                    />
+                    <Pressable
+                      onPress={() => void handleSendCloudBrowserText()}
+                      style={({ pressed }) => [styles.primaryPillBtn, { paddingVertical: 6, paddingHorizontal: 12 }, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.primaryPillText}>{t('输入')}</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setMuseBrowserKeyboardOpen(false)}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <CloseIcon size={11} color={INK.quiet} />
+                    </Pressable>
+                  </View>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                    <Pressable
+                      testID="muse-browser-paste-btn"
+                      onPress={() => void handlePasteClipboardToCloudBrowser()}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.subPillText}>{t('粘贴剪贴板')}</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff0d).catch(() => undefined)}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.subPillText}>{t('回车')}</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff08).catch(() => undefined)}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.subPillText}>{t('退格')}</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff09).catch(() => undefined)}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.subPillText}>Tab</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void museNative.sendCloudBrowserKey?.(activeBrowserTaskId, 0xff1b).catch(() => undefined)}
+                      style={({ pressed }) => [styles.subPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.subPillText}>Esc</Text>
+                    </Pressable>
+                  </ScrollView>
                 </View>
+              ) : activeBrowserTaskId && museBrowserState.hasVideo && !isBrowserImmersive ? (
+                <Text style={styles.browserGestureTip}>
+                  {t('双指捏合可局部放大与平移 · 双指轻点还原 · 点右上角「全屏 / 横屏」获得大视野')}
+                </Text>
               ) : null}
             </View>
           ) : (
@@ -1560,7 +1677,6 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
           {museDocViewer ? (
             <MuseDocumentViewerModal
               visible
-              inline
               title={museDocViewer.title}
               extBadge={museDocViewer.extBadge}
               localUri={museDocViewer.localUri}
@@ -1896,6 +2012,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderColor: C.line,
     backgroundColor: '#08080a',
     position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  museBrowserViewportImmersive: {
+    borderRadius: 10,
+    borderWidth: 0,
   },
   previewOverlay: {
     position: 'absolute',
@@ -1928,16 +2050,24 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   primaryPillText: { color: INK.onPaper, fontSize: 12.5, fontWeight: '600' },
   browserInputBar: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 6,
+    gap: 8,
     paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 12,
+    paddingVertical: 8,
+    borderRadius: 14,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
+  },
+  browserInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  browserGestureTip: {
+    color: INK.quiet,
+    fontSize: 11,
+    textAlign: 'center',
+    paddingVertical: 2,
   },
   browserTextInput: {
     flex: 1,

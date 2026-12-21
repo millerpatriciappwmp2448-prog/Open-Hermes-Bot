@@ -35,9 +35,11 @@ type SheetProps = {
   /** The most of the window a sheet may take: it fits its content below that. */
   height?: DimensionValue;
   avoidKeyboard?: boolean;
+  /** Optional full-screen overlay rendered inside the sheet's own Modal (avoids nested iOS Modals). */
+  fullScreenOverlay?: ReactNode;
 };
 
-export function Sheet({ visible, onClose, onDismiss, children, height = '90%', avoidKeyboard = false }: SheetProps) {
+export function Sheet({ visible, onClose, onDismiss, children, height = '90%', avoidKeyboard = false, fullScreenOverlay }: SheetProps) {
   const { styles } = useStyles();
   useTranslation();
   const insets = useSafeAreaInsets();
@@ -222,6 +224,11 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
           </View>
           {content}
         </Animated.View>
+        {fullScreenOverlay ? (
+          <View style={styles.fullScreenOverlay} pointerEvents="box-none">
+            {fullScreenOverlay}
+          </View>
+        ) : null}
       </View>
     </Modal>
   );
@@ -239,6 +246,14 @@ const useStyles = themedStyles(({ C }) => ({
   scrim: {
     flex: 1,
     backgroundColor: C.scrim,
+  },
+  fullScreenOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 100,
   },
   sheet: {
     marginHorizontal: SPACE.sm,

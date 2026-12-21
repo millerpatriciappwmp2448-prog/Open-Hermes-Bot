@@ -1134,11 +1134,13 @@ export function VoiceCallModal({
           setCaptionText(cleanTranscript);
           setUserCaptionText(cleanTranscript);
           setUserCaptionFinal(Boolean(event.isFinal));
+          setAssistantCaptionText('');
           recordTranscriptTurn('user', cleanTranscript);
         } else {
           setCaptionRole('assistant');
           setCaptionText(cleanTranscript);
           setAssistantCaptionText(cleanTranscript);
+          setUserCaptionText('');
           recordTranscriptTurn('assistant', cleanTranscript);
         }
         return;
@@ -2371,16 +2373,11 @@ export function VoiceCallModal({
                   </View>
                 ) : (
                   <View style={styles.transcriptStack}>
-                    {userCaptionText ? (
-                      <View style={styles.userQuoteChip} testID="voice-user-quote">
-                        <View style={styles.userQuoteDot} />
-                        <Text style={styles.userQuotePrefix}>{t('我')}</Text>
-                        <Text style={styles.userQuoteText} numberOfLines={2}>
-                          {userCaptionText}
-                        </Text>
-                      </View>
-                    ) : null}
                     <View style={[styles.captionCard, styles.assistantCaptionCard]} testID="voice-assistant-caption">
+                      <View style={styles.userCaptionHeader}>
+                        <View style={[styles.userSpeakerDot, { backgroundColor: '#7dd3fc' }]} />
+                        <Text style={styles.assistantSpeakerLabel}>{displayNameRef.current}</Text>
+                      </View>
                       <ScrollView
                         ref={captionScrollRef}
                         style={styles.captionScroll}
@@ -3068,6 +3065,14 @@ const styles = StyleSheet.create({
   },
   userSpeakerLabel: {
     color: 'rgba(167, 243, 208, 0.90)',
+    fontSize: 12,
+    fontWeight: '600',
+    textShadowColor: 'rgba(0,0,0,0.65)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
+  assistantSpeakerLabel: {
+    color: 'rgba(186, 230, 253, 0.90)',
     fontSize: 12,
     fontWeight: '600',
     textShadowColor: 'rgba(0,0,0,0.65)',

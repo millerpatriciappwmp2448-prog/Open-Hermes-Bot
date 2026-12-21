@@ -923,7 +923,7 @@ final class MuseCloudBrowserView: ExpoView {
   private var connectTask: Task<Void, Never>?
   private var reconnectTask: Task<Void, Never>?
   private var reconnectAttempt = 0
-  private let maxReconnectAttempts = 3
+  private let maxReconnectAttempts = 6
   private var rfbClient: MuseRfbClient?
   private var chunkBuffer: MuseChunkBuffer?
   private var loadedKey = ""
@@ -1055,8 +1055,10 @@ final class MuseCloudBrowserView: ExpoView {
       reconnectAttempt += 1
       let delayNs: UInt64
       switch reconnectAttempt {
-      case 1: delayNs = 1_500_000_000
-      case 2: delayNs = 3_000_000_000
+      case 1: delayNs = 1_000_000_000
+      case 2: delayNs = 2_000_000_000
+      case 3: delayNs = 3_000_000_000
+      case 4: delayNs = 4_000_000_000
       default: delayNs = 5_000_000_000
       }
       onBrowserState(["state": "connecting", "hasVideo": imageView.image != nil, "title": ""])
@@ -1104,7 +1106,14 @@ final class MuseCloudBrowserView: ExpoView {
                   errorMessage: err.localizedDescription
                 )
               } else {
-                self.onBrowserState(["state": "ended", "hasVideo": false])
+                // Gateway/proxy WebSockets often close cleanly on idle; silently reconnect instead of dropping the view.
+                self.scheduleReconnectOrError(
+                  currentKey: currentKey,
+                  accountId: accountId,
+                  taskId: taskId,
+                  opener: opener,
+                  errorMessage: nil
+                )
               }
             }
           }

@@ -1572,15 +1572,22 @@ export async function readMuseWorkspaceFile(
     ? ''
     : `workspace/${cleanPath.replace(/^\/+/, '')}`;
   const pathVariants = Array.from(new Set([cleanPath, altPath, workspaceAlt].filter(Boolean)));
-  const candidates: Array<{ variant: string; path: string; method: 'GET' | 'POST'; body: string | null }> = [];
+  const candidates: Array<{ variant: string; path: string; method: 'GET' | 'POST'; body: string | null; raw?: boolean }> = [];
   for (const variant of pathVariants) {
     if (/^https?:\/\//i.test(variant)) continue;
     const encoded = encodeURIComponent(variant);
+    const rawPath = variant
+      .replace(/^\/+/, '')
+      .split('/')
+      .filter(Boolean)
+      .map(seg => encodeURIComponent(seg))
+      .join('/');
     candidates.push(
       { variant, path: '/fs/read', method: 'POST', body: JSON.stringify({ path: variant }) },
       { variant, path: `/fs/read?path=${encoded}`, method: 'GET', body: null },
       { variant, path: '/api/fs/read', method: 'POST', body: JSON.stringify({ path: variant }) },
       { variant, path: `/api/fs/read?path=${encoded}`, method: 'GET', body: null },
+      ...(rawPath ? [{ variant, path: `/fs/raw/${rawPath}`, method: 'GET' as const, body: null, raw: true }] : []),
     );
   }
   let lastStatus = 0;
@@ -1588,8 +1595,23 @@ export async function readMuseWorkspaceFile(
     const res = await gatewayRequest(accountId, candidate.path, candidate.method, candidate.body);
     lastStatus = res.status;
     if (res.status < 200 || res.status >= 300) {
-      if ([400, 404, 405, 501].includes(res.status)) continue;
+      if ([400, 404, 405, 422, 501].includes(res.status)) continue;
       break;
+    }
+    const resolvedPath = candidate.variant;
+    const name = resolvedPath.split('/').pop() || cleanPath;
+    if (candidate.raw) {
+      const mimeType = inferMuseAttachmentMime({ name, mimeType: '' });
+      if (typeof res.body === 'string' && res.body.length > 0 && looksTextReadable(name, mimeType)) {
+        return {
+          path: resolvedPath,
+          name,
+          mimeType,
+          text: res.body,
+          sizeBytes: res.body.length,
+        };
+      }
+      continue;
     }
     const parsed = museJson(res.body);
     if (parsed.ok === false || parsed.success === false) continue;
@@ -1599,8 +1621,6 @@ export async function readMuseWorkspaceFile(
       : parsed.data && typeof parsed.data === 'object'
         ? parsed.data
         : parsed) as Record<string, any>;
-    const resolvedPath = candidate.variant;
-    const name = resolvedPath.split('/').pop() || cleanPath;
     const mimeType = String(root.mime_type || root.mimeType || inferMuseAttachmentMime({ name, mimeType: '' }));
     const encodingLower = String(root.encoding || '').trim().toLowerCase();
     const rawContent = typeof root.content === 'string'

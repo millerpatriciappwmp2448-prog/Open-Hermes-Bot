@@ -9,7 +9,8 @@ import { readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnap
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
-import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, PhoneIcon, ShieldIcon } from './Icons';
+import { BackIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, PhoneIcon, ShieldIcon } from './Icons';
+import { MarkdownMessage } from './MarkdownMessage';
 import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
 
 function getWebViewComponent(): ComponentType<any> | null {
@@ -153,6 +154,7 @@ export function MuseHtmlViewerModal({
 export function MuseDocumentViewerModal({
   visible,
   inline,
+  fullScreenSafeArea,
   title,
   extBadge,
   loading,
@@ -165,6 +167,7 @@ export function MuseDocumentViewerModal({
 }: {
   visible: boolean;
   inline?: boolean;
+  fullScreenSafeArea?: boolean;
   title: string;
   extBadge?: string;
   loading?: boolean;
@@ -197,8 +200,15 @@ export function MuseDocumentViewerModal({
   const isHtmlDoc = Boolean(
     extBadge === 'HTML' || extBadge === 'SVG' || /\.(html?|svg)(\?|#|$)/i.test(localUri || title || ''),
   );
+  const isMarkdownDoc = Boolean(
+    extBadge === 'MD' || /\.(md|markdown|mdx)(\?|#|$)/i.test(localUri || title || ''),
+  );
+  const isImageDoc = Boolean(
+    localUri && typeof text !== 'string' && /\.(png|jpe?g|webp|gif|heic|heif|bmp)(\?|#|$)/i.test(localUri || title || ''),
+  );
+  const [mdMode, setMdMode] = useState<'rendered' | 'raw'>('rendered');
   const isWebViewRenderable = Boolean(
-    localUri && /^file:\/\//i.test(localUri) && typeof text !== 'string' && NativeWebView,
+    localUri && /^file:\/\//i.test(localUri) && typeof text !== 'string' && !isImageDoc && NativeWebView,
   );
   const readAccessDir = localUri && /^file:\/\//i.test(localUri)
     ? localUri.slice(0, Math.max(7, localUri.lastIndexOf('/') + 1))
@@ -306,16 +316,29 @@ export function MuseDocumentViewerModal({
 
   if (!visible) return null;
 
+  const showSafeInsets = !inline || fullScreenSafeArea;
   const content = (
       <View
         style={[
           styles.modalRoot,
-          inline
-            ? styles.inlineOverlayRoot
-            : { paddingTop: Math.max(6, insets.top), paddingBottom: Math.max(6, insets.bottom) },
+          inline ? styles.inlineOverlayRoot : null,
+          showSafeInsets
+            ? { paddingTop: Math.max(12, insets.top + 6), paddingBottom: Math.max(8, insets.bottom) }
+            : null,
         ]}
       >
         <View style={styles.modalHeader}>
+          <Pressable
+            testID="muse-doc-modal-back"
+            accessibilityRole="button"
+            accessibilityLabel={t('返回')}
+            onPress={onClose}
+            hitSlop={8}
+            style={({ pressed }) => [styles.modalBackBtn, pressed && styles.pressed]}
+          >
+            <BackIcon size={15} color={C.text} />
+            <Text style={styles.modalBackText}>{t('返回')}</Text>
+          </Pressable>
           <Text numberOfLines={1} style={styles.modalTitle}>{title || t('文档预览')}</Text>
           {extBadge ? (
             <View style={styles.docModalBadge}>
@@ -327,11 +350,35 @@ export function MuseDocumentViewerModal({
             accessibilityRole="button"
             accessibilityLabel={t('关闭')}
             onPress={onClose}
+            hitSlop={8}
             style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
           >
             <CloseIcon size={16} color={C.text} />
           </Pressable>
         </View>
+
+        {isMarkdownDoc && typeof text === 'string' && !loading ? (
+          <View style={styles.docTabBar}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setMdMode('rendered')}
+              style={({ pressed }) => [styles.docTabBtn, mdMode === 'rendered' && styles.docTabBtnActive, pressed && styles.pressed]}
+            >
+              <Text style={[styles.docTabText, mdMode === 'rendered' && styles.docTabTextActive]}>
+                {t('排版浏览')}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setMdMode('raw')}
+              style={({ pressed }) => [styles.docTabBtn, mdMode === 'raw' && styles.docTabBtnActive, pressed && styles.pressed]}
+            >
+              <Text style={[styles.docTabText, mdMode === 'raw' && styles.docTabTextActive]}>
+                {t('原文')}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {showModeTabs ? (
           <View style={styles.docTabBar}>
@@ -386,9 +433,17 @@ export function MuseDocumentViewerModal({
             scalesPageToFit
             style={styles.modalWebView}
           />
+        ) : isImageDoc && localUri ? (
+          <View style={styles.docImageStage}>
+            <Image source={{ uri: localUri }} style={styles.docImageFull} resizeMode="contain" />
+          </View>
         ) : typeof text === 'string' ? (
           <ScrollView style={styles.docModalScroll} contentContainerStyle={styles.docModalBody}>
-            <Text selectable style={styles.docModalText}>{text}</Text>
+            {isMarkdownDoc && mdMode === 'rendered' ? (
+              <MarkdownMessage text={text} users={[]} baseStyle={styles.docModalText} />
+            ) : (
+              <Text selectable style={styles.docModalText}>{text}</Text>
+            )}
           </ScrollView>
         ) : showSlidesBody ? (
           <ScrollView style={styles.docModalScroll} contentContainerStyle={styles.docSlidesList}>
@@ -1521,11 +1576,36 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     borderBottomColor: C.line,
     gap: 10,
   },
+  modalBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: C.field,
+  },
+  modalBackText: {
+    color: C.text,
+    fontSize: 13,
+    fontWeight: '600',
+  },
   modalTitle: {
     flex: 1,
     color: C.text,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
+  },
+  docImageStage: {
+    flex: 1,
+    backgroundColor: '#0b0d12',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 12,
+  },
+  docImageFull: {
+    width: '100%',
+    height: '100%',
   },
   modalCloseBtn: {
     width: 32,
