@@ -120,7 +120,7 @@ export function VoiceCallModal({
   visible: boolean;
   expandNonce?: number;
   onClose: () => void;
-  onCallEnded?: () => void;
+  onCallEnded?: (summary?: { durationSec: number; turns: Array<{ role: 'user' | 'assistant'; text: string }> }) => void;
   onOpenChat?: () => void;
   thread: Thread;
   bot?: Bot;
@@ -240,6 +240,19 @@ export function VoiceCallModal({
   });
   const lastWebRtcCaptionAtRef = useRef(0);
   const captionScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const callTranscriptRef = useRef<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
+  const recordTranscriptTurn = (role: 'user' | 'assistant', rawText: string) => {
+    const clean = String(rawText || '').trim();
+    if (!clean) return;
+    const list = callTranscriptRef.current;
+    const last = list[list.length - 1];
+    if (last && last.role === role) {
+      last.text = clean;
+    } else {
+      list.push({ role, text: clean });
+      if (list.length > 80) list.splice(0, list.length - 80);
+    }
+  };
 
   const speakGenRef = useRef(0);
   const speechQueueRef = useRef<string[]>([]);
@@ -1121,10 +1134,12 @@ export function VoiceCallModal({
           setCaptionText(cleanTranscript);
           setUserCaptionText(cleanTranscript);
           setUserCaptionFinal(Boolean(event.isFinal));
+          recordTranscriptTurn('user', cleanTranscript);
         } else {
           setCaptionRole('assistant');
           setCaptionText(cleanTranscript);
           setAssistantCaptionText(cleanTranscript);
+          recordTranscriptTurn('assistant', cleanTranscript);
         }
         return;
       }
@@ -1673,8 +1688,13 @@ export function VoiceCallModal({
     stopSpeechSafely();
     void officialVoice?.stop().catch(() => undefined);
     void prepareCallVoiceAudio('idle', true);
+    const snapshot = {
+      durationSec: elapsedSec,
+      turns: callTranscriptRef.current.map(item => ({ ...item })),
+    };
+    callTranscriptRef.current = [];
     onClose();
-    onCallEndedRef.current?.();
+    onCallEndedRef.current?.(snapshot);
   }
 
   function handleToggleSpeaker() {
@@ -2063,7 +2083,7 @@ export function VoiceCallModal({
             >
               <SparklesIcon size={11} color={isFireworksStyle ? '#ffcf78' : '#a5b4fc'} />
               <Text style={[styles.scenePillText, isFireworksStyle && styles.scenePillTextFireworks]}>
-                {isFireworksStyle ? t('午夜星城烟花') : t('星云流体')}
+                {isFireworksStyle ? t('午夜星城烟花') : t('极光微澜')}
               </Text>
             </Pressable>
             {isFireworksStyle ? (
@@ -3024,26 +3044,21 @@ const styles = StyleSheet.create({
   captionCard: {
     width: '100%',
     maxHeight: 168,
-    borderRadius: 24,
-    backgroundColor: 'rgba(18, 20, 28, 0.78)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
-    borderTopColor: 'rgba(255,255,255,0.22)',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    shadowColor: '#000000',
-    shadowOpacity: 0.34,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
+    borderRadius: 18,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
   userCaptionCard: {
-    gap: 6,
-    backgroundColor: 'rgba(16, 185, 129, 0.09)',
-    borderColor: 'rgba(52, 211, 153, 0.24)',
+    gap: 4,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
   },
   userCaptionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
   },
   userSpeakerDot: {
@@ -3052,41 +3067,51 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   userSpeakerLabel: {
-    color: 'rgba(209, 250, 229, 0.86)',
+    color: 'rgba(167, 243, 208, 0.90)',
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
+    textShadowColor: 'rgba(0,0,0,0.65)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
   },
   userCaptionContent: {
     paddingBottom: 2,
+    alignItems: 'center',
   },
   userCaptionText: {
     color: '#f8fafc',
-    fontSize: 15.5,
-    lineHeight: 23.5,
+    fontSize: 16,
+    lineHeight: 24,
     fontWeight: '500',
     letterSpacing: -0.15,
-    textAlign: 'left',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,0.72)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 10,
   },
   assistantCaptionCard: {
     gap: 6,
-    backgroundColor: 'rgba(22, 22, 26, 0.76)',
-    borderColor: 'rgba(255, 255, 255, 0.11)',
-    alignItems: 'flex-start',
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    alignItems: 'center',
   },
   assistantCaptionContent: {
-    alignItems: 'flex-start',
+    alignItems: 'center',
     paddingBottom: 2,
   },
   captionScroll: {
     width: '100%',
   },
   captionText: {
-    color: '#f8fafc',
-    fontSize: 15.5,
-    lineHeight: 23.5,
+    color: '#ffffff',
+    fontSize: 17,
+    lineHeight: 26,
     fontWeight: '500',
-    letterSpacing: -0.15,
-    textAlign: 'left',
+    letterSpacing: -0.2,
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,0.78)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 12,
   },
   officialIdleCaptionPill: {
     paddingHorizontal: 16,

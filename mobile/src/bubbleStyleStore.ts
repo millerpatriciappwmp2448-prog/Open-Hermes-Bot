@@ -1,44 +1,46 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { Platform } from 'react-native';
+import { Platform, type ImageSourcePropType } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { ColorScheme } from './appearance';
 import type { Palette } from './theme';
 
-export type ChatBubbleStyle = 'minimal' | 'glass' | 'editorial' | 'linear' | 'ink' | 'cobalt';
+export type ChatBubbleStyle = 'sakura' | 'starlight' | 'celadon' | 'pet' | 'aurora' | 'minimal';
 
 export const CHAT_BUBBLE_STYLES: readonly ChatBubbleStyle[] = [
+  'sakura',
+  'starlight',
+  'celadon',
+  'pet',
+  'aurora',
   'minimal',
-  'glass',
-  'editorial',
-  'linear',
-  'ink',
-  'cobalt',
 ] as const;
 
 const STORAGE_KEY = 'hermes.interface.bubble_style';
 
-let currentBubbleStyle: ChatBubbleStyle = 'minimal';
+// Default to Sakura Petals so the new boutique illustrated skins shine immediately.
+let currentBubbleStyle: ChatBubbleStyle = 'sakura';
 let hydrated = false;
 const listeners = new Set<() => void>();
 
 function normalizeChatBubbleStyle(raw: string | null): ChatBubbleStyle | null {
   if (!raw) return null;
   if (
-    raw === 'minimal'
-    || raw === 'glass'
-    || raw === 'editorial'
-    || raw === 'linear'
-    || raw === 'ink'
-    || raw === 'cobalt'
+    raw === 'sakura'
+    || raw === 'starlight'
+    || raw === 'celadon'
+    || raw === 'pet'
+    || raw === 'aurora'
+    || raw === 'minimal'
   ) {
     return raw;
   }
   // Smooth migration from earlier bubble style IDs
   if (raw === 'wechat' || raw === 'classic') return 'minimal';
-  if (raw === 'aurora') return 'glass';
-  if (raw === 'porcelain' || raw === 'celadon' || raw === 'sakura') return 'editorial';
-  if (raw === 'starlight') return 'ink';
-  if (raw === 'cloud') return 'cobalt';
+  if (raw === 'glass') return 'aurora';
+  if (raw === 'porcelain' || raw === 'editorial') return 'celadon';
+  if (raw === 'ink') return 'starlight';
+  if (raw === 'cobalt' || raw === 'cloud') return 'pet';
+  if (raw === 'linear') return 'minimal';
   return null;
 }
 
@@ -95,10 +97,28 @@ export function useBubbleStyle() {
   return { bubbleStyle, setBubbleStyle };
 }
 
+export type BubbleCharmPlacement = {
+  source: ImageSourcePropType;
+  size: number;
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+  /** Subtle extra top margin when a peeking mascot (like the Ragdoll kitten) perches above the bubble. */
+  reserveTop?: number;
+};
+
 export type BubbleSurfaceSpec = {
-  gradient: readonly [string, string];
+  /** High-resolution 960x480 painted texture image (omitted for minimal adaptive mode). */
+  bgImage?: ImageSourcePropType;
+  /** Fallback flat background fill color while decoding or for minimal mode. */
+  fallbackColor: string;
+  /** Crisp border around the rounded bubble frame. */
   borderColor: string;
   borderWidth: number;
+  /** Optional inner gilded/pearl hairline accent ring. */
+  innerBorderColor?: string;
+  /** Subtle liquid-glass highlight strip opacity along the top rim. */
   sheenOpacity: number;
   radius: number;
   clusterRadius: number;
@@ -106,6 +126,8 @@ export type BubbleSurfaceSpec = {
   shadowOpacity: number;
   textColor: string;
   mutedTextColor: string;
+  /** Optional high-resolution 512x512 transparent RGBA PNG corner ornament / peeking mascot. */
+  charm?: BubbleCharmPlacement;
 };
 
 export type ResolvedBubbleTheme = {
@@ -114,10 +136,52 @@ export type ResolvedBubbleTheme = {
   user: BubbleSurfaceSpec;
 };
 
+const BUBBLE_ASSETS = {
+  sakura: {
+    userLight: require('../assets/bubbles/sakura/user-light.jpg'),
+    userDark: require('../assets/bubbles/sakura/user-dark.jpg'),
+    botLight: require('../assets/bubbles/sakura/bot-light.jpg'),
+    botDark: require('../assets/bubbles/sakura/bot-dark.jpg'),
+    charmUser: require('../assets/bubbles/sakura/charm-user.png'),
+    charmBot: require('../assets/bubbles/sakura/charm-bot.png'),
+  },
+  starlight: {
+    userLight: require('../assets/bubbles/starlight/user-light.jpg'),
+    userDark: require('../assets/bubbles/starlight/user-dark.jpg'),
+    botLight: require('../assets/bubbles/starlight/bot-light.jpg'),
+    botDark: require('../assets/bubbles/starlight/bot-dark.jpg'),
+    charmUser: require('../assets/bubbles/starlight/charm-user.png'),
+    charmBot: require('../assets/bubbles/starlight/charm-bot.png'),
+  },
+  celadon: {
+    userLight: require('../assets/bubbles/celadon/user-light.jpg'),
+    userDark: require('../assets/bubbles/celadon/user-dark.jpg'),
+    botLight: require('../assets/bubbles/celadon/bot-light.jpg'),
+    botDark: require('../assets/bubbles/celadon/bot-dark.jpg'),
+    charmUser: require('../assets/bubbles/celadon/charm-user.png'),
+    charmBot: require('../assets/bubbles/celadon/charm-bot.png'),
+  },
+  pet: {
+    userLight: require('../assets/bubbles/pet/user-light.jpg'),
+    userDark: require('../assets/bubbles/pet/user-dark.jpg'),
+    botLight: require('../assets/bubbles/pet/bot-light.jpg'),
+    botDark: require('../assets/bubbles/pet/bot-dark.jpg'),
+    charmUser: require('../assets/bubbles/pet/charm-user.png'),
+    charmBot: require('../assets/bubbles/pet/charm-bot.png'),
+  },
+  aurora: {
+    userLight: require('../assets/bubbles/aurora/user-light.jpg'),
+    userDark: require('../assets/bubbles/aurora/user-dark.jpg'),
+    botLight: require('../assets/bubbles/aurora/bot-light.jpg'),
+    botDark: require('../assets/bubbles/aurora/bot-dark.jpg'),
+    charmUser: require('../assets/bubbles/aurora/charm-user.png'),
+    charmBot: require('../assets/bubbles/aurora/charm-bot.png'),
+  },
+} as const;
+
 /**
- * Resolves clean, modern iOS-native bubble surface tokens (Crisp Minimal,
- * Liquid Glass, Editorial Paper, Linear Crisp, Ink & Chalk, Cobalt Pill)
- * tuned for both light and dark themes with zero decorative clutter.
+ * Resolves HD illustrated bubble theme skins (960x480 painted textures + 512x512
+ * transparent PNG corner ornaments & peeking kitten) tuned for both light & dark modes.
  */
 export function resolveBubbleTheme(
   styleId: ChatBubbleStyle,
@@ -128,266 +192,225 @@ export function resolveBubbleTheme(
   const { C, INK, atmosphere } = palette;
 
   switch (styleId) {
-    case 'glass':
-      return {
-        styleId,
-        user: isDark
-          ? {
-              gradient: ['rgba(255,255,255,0.16)', 'rgba(255,255,255,0.10)'],
-              borderColor: 'rgba(255,255,255,0.24)',
-              borderWidth: 1,
-              sheenOpacity: 0.22,
-              radius: 20,
-              clusterRadius: 7,
-              shadowColor: '#000000',
-              shadowOpacity: 0.26,
-              textColor: '#f8fafc',
-              mutedTextColor: 'rgba(241,245,249,0.72)',
-            }
-          : {
-              gradient: ['rgba(255,255,255,0.82)', 'rgba(244,248,255,0.68)'],
-              borderColor: 'rgba(255,255,255,0.92)',
-              borderWidth: 1,
-              sheenOpacity: 0.65,
-              radius: 20,
-              clusterRadius: 7,
-              shadowColor: '#0f172a',
-              shadowOpacity: 0.08,
-              textColor: '#0f172a',
-              mutedTextColor: 'rgba(51,65,85,0.76)',
-            },
-        bot: isDark
-          ? {
-              gradient: ['rgba(255,255,255,0.08)', 'rgba(255,255,255,0.04)'],
-              borderColor: 'rgba(255,255,255,0.14)',
-              borderWidth: 1,
-              sheenOpacity: 0.14,
-              radius: 20,
-              clusterRadius: 7,
-              shadowColor: '#000000',
-              shadowOpacity: 0.20,
-              textColor: INK.body,
-              mutedTextColor: INK.quiet,
-            }
-          : {
-              gradient: [atmosphere?.glassSurface ?? 'rgba(255,255,255,0.72)', 'rgba(255,255,255,0.56)'],
-              borderColor: atmosphere?.glassBorder ?? 'rgba(255,255,255,0.85)',
-              borderWidth: 1,
-              sheenOpacity: 0.55,
-              radius: 20,
-              clusterRadius: 7,
-              shadowColor: '#0f172a',
-              shadowOpacity: 0.06,
-              textColor: INK.body,
-              mutedTextColor: INK.quiet,
-            },
-      };
-
-    case 'editorial':
-      return {
-        styleId,
-        user: isDark
-          ? {
-              gradient: ['#2a2622', '#25211d'],
-              borderColor: 'rgba(231,222,208,0.18)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 17,
-              clusterRadius: 6,
-              shadowColor: '#000000',
-              shadowOpacity: 0.20,
-              textColor: '#f5efe6',
-              mutedTextColor: 'rgba(229,220,206,0.72)',
-            }
-          : {
-              gradient: ['#f3ede2', '#ede5d7'],
-              borderColor: 'rgba(92,74,48,0.16)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 17,
-              clusterRadius: 6,
-              shadowColor: '#43341d',
-              shadowOpacity: 0.05,
-              textColor: '#2d251b',
-              mutedTextColor: 'rgba(92,78,59,0.76)',
-            },
-        bot: isDark
-          ? {
-              gradient: ['#1d1c1a', '#191816'],
-              borderColor: 'rgba(255,255,255,0.10)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 17,
-              clusterRadius: 6,
-              shadowColor: '#000000',
-              shadowOpacity: 0.16,
-              textColor: '#ece7df',
-              mutedTextColor: 'rgba(214,207,197,0.68)',
-            }
-          : {
-              gradient: ['#fffdf8', '#fcf9f2'],
-              borderColor: 'rgba(92,74,48,0.12)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 17,
-              clusterRadius: 6,
-              shadowColor: '#43341d',
-              shadowOpacity: 0.04,
-              textColor: '#25211b',
-              mutedTextColor: 'rgba(98,88,73,0.74)',
-            },
-      };
-
-    case 'linear':
-      return {
-        styleId,
-        user: isDark
-          ? {
-              gradient: ['#232733', '#1d202a'],
-              borderColor: 'rgba(255,255,255,0.16)',
-              borderWidth: 1,
-              sheenOpacity: 0.12,
-              radius: 14,
-              clusterRadius: 5,
-              shadowColor: '#000000',
-              shadowOpacity: 0.22,
-              textColor: '#f8fafc',
-              mutedTextColor: 'rgba(226,232,240,0.72)',
-            }
-          : {
-              gradient: ['#eef1f6', '#e7ebf2'],
-              borderColor: 'rgba(15,23,42,0.12)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 14,
-              clusterRadius: 5,
-              shadowColor: '#0f172a',
-              shadowOpacity: 0.04,
-              textColor: '#0f172a',
-              mutedTextColor: 'rgba(51,65,85,0.74)',
-            },
-        bot: isDark
-          ? {
-              gradient: ['#151820', '#12151c'],
-              borderColor: 'rgba(255,255,255,0.10)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 14,
-              clusterRadius: 5,
-              shadowColor: '#000000',
-              shadowOpacity: 0.16,
-              textColor: '#eef2f6',
-              mutedTextColor: 'rgba(148,163,184,0.78)',
-            }
-          : {
-              gradient: ['#ffffff', '#fafbfc'],
-              borderColor: 'rgba(15,23,42,0.10)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 14,
-              clusterRadius: 5,
-              shadowColor: '#0f172a',
-              shadowOpacity: 0.03,
-              textColor: '#111827',
-              mutedTextColor: 'rgba(75,85,99,0.76)',
-            },
-      };
-
-    case 'ink':
-      return {
-        styleId,
-        user: isDark
-          ? {
-              gradient: ['#f4f5f7', '#e7e9ee'],
-              borderColor: 'rgba(255,255,255,0.22)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 19,
-              clusterRadius: 6,
-              shadowColor: '#000000',
-              shadowOpacity: 0.24,
-              textColor: '#0b0c0e',
-              mutedTextColor: 'rgba(15,17,21,0.68)',
-            }
-          : {
-              gradient: ['#14161a', '#0d0e11'],
-              borderColor: 'rgba(255,255,255,0.10)',
-              borderWidth: 1,
-              sheenOpacity: 0.08,
-              radius: 19,
-              clusterRadius: 6,
-              shadowColor: '#000000',
-              shadowOpacity: 0.14,
-              textColor: '#ffffff',
-              mutedTextColor: 'rgba(229,231,235,0.74)',
-            },
-        bot: isDark
-          ? {
-              gradient: ['#181a20', '#14161b'],
-              borderColor: 'rgba(255,255,255,0.11)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 19,
-              clusterRadius: 6,
-              shadowColor: '#000000',
-              shadowOpacity: 0.18,
-              textColor: '#f3f4f6',
-              mutedTextColor: 'rgba(156,163,175,0.76)',
-            }
-          : {
-              gradient: ['#ffffff', '#fbfcfd'],
-              borderColor: 'rgba(17,24,39,0.10)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 19,
-              clusterRadius: 6,
-              shadowColor: '#000000',
-              shadowOpacity: 0.04,
-              textColor: '#111827',
-              mutedTextColor: 'rgba(107,114,128,0.80)',
-            },
-      };
-
-    case 'cobalt':
+    case 'sakura':
       return {
         styleId,
         user: {
-          gradient: ['#2563eb', '#1d4ed8'],
-          borderColor: 'rgba(147,197,253,0.34)',
-          borderWidth: 1,
-          sheenOpacity: 0.18,
-          radius: 20,
-          clusterRadius: 6,
-          shadowColor: '#1d4ed8',
-          shadowOpacity: isDark ? 0.30 : 0.16,
-          textColor: '#ffffff',
-          mutedTextColor: 'rgba(224,238,255,0.82)',
+          bgImage: isDark ? BUBBLE_ASSETS.sakura.userDark : BUBBLE_ASSETS.sakura.userLight,
+          fallbackColor: isDark ? '#5d1c3f' : '#ffe0ed',
+          borderColor: isDark ? 'rgba(255,196,225,0.44)' : 'rgba(244,114,182,0.40)',
+          borderWidth: 1.1,
+          innerBorderColor: isDark ? 'rgba(255,228,240,0.18)' : 'rgba(255,255,255,0.72)',
+          sheenOpacity: isDark ? 0.20 : 0.45,
+          radius: 21,
+          clusterRadius: 7,
+          shadowColor: '#ec4899',
+          shadowOpacity: isDark ? 0.26 : 0.14,
+          textColor: isDark ? '#fff5f9' : '#3d1629',
+          mutedTextColor: isDark ? 'rgba(255,232,243,0.78)' : 'rgba(98,37,66,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.sakura.charmUser,
+            size: 32,
+            top: -12,
+            right: -10,
+          },
         },
-        bot: isDark
-          ? {
-              gradient: ['#182032', '#141b2b'],
-              borderColor: 'rgba(148,163,184,0.16)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 20,
-              clusterRadius: 6,
-              shadowColor: '#000000',
-              shadowOpacity: 0.18,
-              textColor: '#f1f5f9',
-              mutedTextColor: 'rgba(148,163,184,0.78)',
-            }
-          : {
-              gradient: ['#f8fafc', '#f1f5f9'],
-              borderColor: 'rgba(15,23,42,0.08)',
-              borderWidth: 1,
-              sheenOpacity: 0,
-              radius: 20,
-              clusterRadius: 6,
-              shadowColor: '#0f172a',
-              shadowOpacity: 0.04,
-              textColor: '#0f172a',
-              mutedTextColor: 'rgba(71,85,105,0.78)',
-            },
+        bot: {
+          bgImage: isDark ? BUBBLE_ASSETS.sakura.botDark : BUBBLE_ASSETS.sakura.botLight,
+          fallbackColor: isDark ? '#251a26' : '#fff8fb',
+          borderColor: isDark ? 'rgba(249,168,212,0.28)' : 'rgba(244,114,182,0.28)',
+          borderWidth: 1,
+          sheenOpacity: isDark ? 0.12 : 0.50,
+          radius: 21,
+          clusterRadius: 7,
+          shadowColor: '#db2777',
+          shadowOpacity: isDark ? 0.22 : 0.08,
+          textColor: isDark ? '#fdf2f8' : '#2d1623',
+          mutedTextColor: isDark ? 'rgba(249,213,231,0.72)' : 'rgba(103,66,86,0.78)',
+          charm: {
+            source: BUBBLE_ASSETS.sakura.charmBot,
+            size: 25,
+            top: -9,
+            left: -9,
+          },
+        },
+      };
+
+    case 'starlight':
+      return {
+        styleId,
+        user: {
+          bgImage: isDark ? BUBBLE_ASSETS.starlight.userDark : BUBBLE_ASSETS.starlight.userLight,
+          fallbackColor: '#1e225c',
+          borderColor: '#e5be6d',
+          borderWidth: 1.25,
+          innerBorderColor: 'rgba(255,236,184,0.32)',
+          sheenOpacity: 0.24,
+          radius: 20,
+          clusterRadius: 7,
+          shadowColor: '#312e81',
+          shadowOpacity: isDark ? 0.36 : 0.22,
+          textColor: '#fff9ec',
+          mutedTextColor: 'rgba(255,243,214,0.80)',
+          charm: {
+            source: BUBBLE_ASSETS.starlight.charmUser,
+            size: 31,
+            top: -13,
+            right: -10,
+          },
+        },
+        bot: {
+          bgImage: isDark ? BUBBLE_ASSETS.starlight.botDark : BUBBLE_ASSETS.starlight.botLight,
+          fallbackColor: isDark ? '#1a1c3a' : '#fafbff',
+          borderColor: isDark ? 'rgba(235,198,118,0.38)' : 'rgba(198,155,72,0.34)',
+          borderWidth: 1,
+          sheenOpacity: isDark ? 0.14 : 0.45,
+          radius: 20,
+          clusterRadius: 7,
+          shadowColor: '#1e1b4b',
+          shadowOpacity: isDark ? 0.26 : 0.08,
+          textColor: isDark ? '#f5f6ff' : '#1b1d3d',
+          mutedTextColor: isDark ? 'rgba(199,210,254,0.74)' : 'rgba(67,72,112,0.78)',
+          charm: {
+            source: BUBBLE_ASSETS.starlight.charmBot,
+            size: 24,
+            top: -9,
+            left: -8,
+          },
+        },
+      };
+
+    case 'celadon':
+      return {
+        styleId,
+        user: {
+          bgImage: isDark ? BUBBLE_ASSETS.celadon.userDark : BUBBLE_ASSETS.celadon.userLight,
+          fallbackColor: isDark ? '#17312d' : '#dff0ea',
+          borderColor: isDark ? 'rgba(167,227,211,0.36)' : 'rgba(182,148,88,0.44)',
+          borderWidth: 1.15,
+          innerBorderColor: isDark ? 'rgba(218,245,238,0.16)' : 'rgba(255,255,255,0.68)',
+          sheenOpacity: isDark ? 0.16 : 0.42,
+          radius: 19,
+          clusterRadius: 6,
+          shadowColor: '#0f4c45',
+          shadowOpacity: isDark ? 0.28 : 0.12,
+          textColor: isDark ? '#effaf7' : '#16332e',
+          mutedTextColor: isDark ? 'rgba(199,235,227,0.76)' : 'rgba(42,84,76,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.celadon.charmUser,
+            size: 32,
+            top: -12,
+            right: -10,
+          },
+        },
+        bot: {
+          bgImage: isDark ? BUBBLE_ASSETS.celadon.botDark : BUBBLE_ASSETS.celadon.botLight,
+          fallbackColor: isDark ? '#15201f' : '#fafcf9',
+          borderColor: isDark ? 'rgba(167,227,211,0.22)' : 'rgba(148,176,166,0.34)',
+          borderWidth: 1,
+          sheenOpacity: isDark ? 0.10 : 0.42,
+          radius: 19,
+          clusterRadius: 6,
+          shadowColor: '#0f3d37',
+          shadowOpacity: isDark ? 0.22 : 0.07,
+          textColor: isDark ? '#eaf4f1' : '#1e302c',
+          mutedTextColor: isDark ? 'rgba(179,212,204,0.72)' : 'rgba(67,92,86,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.celadon.charmBot,
+            size: 26,
+            bottom: -7,
+            left: -9,
+          },
+        },
+      };
+
+    case 'pet':
+      return {
+        styleId,
+        user: {
+          bgImage: isDark ? BUBBLE_ASSETS.pet.userDark : BUBBLE_ASSETS.pet.userLight,
+          fallbackColor: isDark ? '#4c3524' : '#fde8cc',
+          borderColor: isDark ? 'rgba(246,204,158,0.40)' : 'rgba(198,142,92,0.44)',
+          borderWidth: 1.2,
+          innerBorderColor: isDark ? 'rgba(255,235,212,0.18)' : 'rgba(255,255,255,0.68)',
+          sheenOpacity: isDark ? 0.18 : 0.46,
+          radius: 22,
+          clusterRadius: 7,
+          shadowColor: '#9a5a2b',
+          shadowOpacity: isDark ? 0.26 : 0.14,
+          textColor: isDark ? '#fff7ee' : '#3d2616',
+          mutedTextColor: isDark ? 'rgba(252,226,198,0.78)' : 'rgba(110,72,44,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.pet.charmUser,
+            size: 38,
+            top: -27,
+            right: 12,
+            reserveTop: 15,
+          },
+        },
+        bot: {
+          bgImage: isDark ? BUBBLE_ASSETS.pet.botDark : BUBBLE_ASSETS.pet.botLight,
+          fallbackColor: isDark ? '#241e19' : '#fffdf8',
+          borderColor: isDark ? 'rgba(242,202,164,0.26)' : 'rgba(196,154,116,0.34)',
+          borderWidth: 1,
+          sheenOpacity: isDark ? 0.10 : 0.44,
+          radius: 22,
+          clusterRadius: 7,
+          shadowColor: '#784824',
+          shadowOpacity: isDark ? 0.22 : 0.08,
+          textColor: isDark ? '#fcf4eb' : '#332216',
+          mutedTextColor: isDark ? 'rgba(232,206,182,0.74)' : 'rgba(108,82,60,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.pet.charmBot,
+            size: 23,
+            top: -8,
+            left: -8,
+          },
+        },
+      };
+
+    case 'aurora':
+      return {
+        styleId,
+        user: {
+          bgImage: isDark ? BUBBLE_ASSETS.aurora.userDark : BUBBLE_ASSETS.aurora.userLight,
+          fallbackColor: isDark ? '#152248' : '#e4f2ff',
+          borderColor: isDark ? 'rgba(125,211,252,0.44)' : 'rgba(125,180,255,0.46)',
+          borderWidth: 1.15,
+          innerBorderColor: isDark ? 'rgba(224,242,254,0.24)' : 'rgba(255,255,255,0.82)',
+          sheenOpacity: isDark ? 0.30 : 0.62,
+          radius: 21,
+          clusterRadius: 7,
+          shadowColor: isDark ? '#38bdf8' : '#6366f1',
+          shadowOpacity: isDark ? 0.26 : 0.13,
+          textColor: isDark ? '#f8fbff' : '#10213d',
+          mutedTextColor: isDark ? 'rgba(207,232,255,0.78)' : 'rgba(42,68,108,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.aurora.charmUser,
+            size: 32,
+            top: -13,
+            right: -10,
+          },
+        },
+        bot: {
+          bgImage: isDark ? BUBBLE_ASSETS.aurora.botDark : BUBBLE_ASSETS.aurora.botLight,
+          fallbackColor: isDark ? '#131b31' : '#f9fcff',
+          borderColor: isDark ? 'rgba(147,197,253,0.26)' : 'rgba(165,202,245,0.42)',
+          borderWidth: 1,
+          sheenOpacity: isDark ? 0.18 : 0.56,
+          radius: 21,
+          clusterRadius: 7,
+          shadowColor: '#3b82f6',
+          shadowOpacity: isDark ? 0.24 : 0.08,
+          textColor: isDark ? '#f1f6ff' : '#14223b',
+          mutedTextColor: isDark ? 'rgba(186,210,248,0.74)' : 'rgba(62,84,118,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.aurora.charmBot,
+            size: 25,
+            top: -10,
+            left: -9,
+          },
+        },
       };
 
     case 'minimal':
@@ -395,7 +418,7 @@ export function resolveBubbleTheme(
       return {
         styleId: 'minimal',
         user: {
-          gradient: [C.paper, C.paper],
+          fallbackColor: C.paper,
           borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.06)',
           borderWidth: 1,
           sheenOpacity: 0,
@@ -407,7 +430,7 @@ export function resolveBubbleTheme(
           mutedTextColor: INK.onPaperQuiet,
         },
         bot: {
-          gradient: [C.bubble, C.bubble],
+          fallbackColor: C.bubble,
           borderColor: atmosphere?.glassBorder ?? C.line,
           borderWidth: 1,
           sheenOpacity: 0,

@@ -48,6 +48,7 @@ import {
   FolderIcon,
   HiveIcon,
   PhotoIcon,
+  PlanListIcon,
   PlusIcon,
   StopIcon,
 } from '../Icons';
@@ -1506,6 +1507,9 @@ export function HiveRoomsModal({
                     const targetNames = (msg.toSeatIds || [])
                       .map(id => activeRoom.members.find(m => m.seatId === id)?.label)
                       .filter(Boolean);
+                    const rawUserText = String(msg.text || '');
+                    const isTaskNotice = /^[📋💬]\s*/.test(rawUserText) || /^(?:将任务「|分配任务给 @|关于「.+」补一句给)/.test(rawUserText);
+                    const cleanUserText = rawUserText.replace(/^[📋💬]\s*/, '');
                     return (
                       <View key={msg.id} style={styles.userMsgRow}>
                         <View style={styles.userMsgBubble}>
@@ -1518,7 +1522,14 @@ export function HiveRoomsModal({
                               ))}
                             </View>
                           ) : null}
-                          <Text selectable style={styles.userMsgText}>{msg.text}</Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
+                            {isTaskNotice ? (
+                              <View style={{ marginTop: 3 }}>
+                                <PlanListIcon size={13} color={INK.onPaper} />
+                              </View>
+                            ) : null}
+                            <Text selectable style={[styles.userMsgText, { flexShrink: 1 }]}>{cleanUserText}</Text>
+                          </View>
                           {Array.isArray(msg.attachments) && msg.attachments.length ? (
                             <View style={styles.attachRow}>
                               {msg.attachments.map((att, aIdx) => (

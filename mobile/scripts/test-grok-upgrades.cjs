@@ -1999,8 +1999,11 @@ test('Muse live cloud browser streaming, browser_task takeover RPCs, and top-rig
 
   const detail = await getMuseBrowserTask('acc-b', 'btask-2', mockGateway);
   assert.equal(detail?.activeTabUrl, 'https://news.ycombinator.com');
-  const leased = await leaseMuseCloudBrowser('acc-b', mockGateway);
+  const leased = await leaseMuseCloudBrowser('acc-b', mockGateway, { sessionId: 'sess-should-not-send', url: 'https://example.com' });
   assert.equal(leased.taskId, 'btask-leased-1');
+  const leaseCall = calls.find(c => c.reqPath === '/api/browser/lease' && c.method === 'POST');
+  assert.ok(leaseCall);
+  assert.equal(leaseCall.body?.session_id, undefined, '/api/browser/lease must never send unknown field session_id');
   await presentMuseBrowserTask('acc-b', 'btask-2', mockGateway);
   await resizeMuseBrowserViewer('acc-b', 'btask-2', 1280, 800, 2, mockGateway);
   const tk = await takeoverMuseBrowserTask('acc-b', 'btask-2', mockGateway);

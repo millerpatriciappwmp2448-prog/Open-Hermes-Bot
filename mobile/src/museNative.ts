@@ -3121,31 +3121,37 @@ function extractMuseHttpErrorDetail(body: string): string {
 export async function leaseMuseCloudBrowser(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
-  opts?: { sessionId?: string; url?: string },
+  opts?: { sessionId?: string; url?: string; viewer?: { width: number; height: number; device_pixel_ratio?: number } },
 ): Promise<{ taskId?: string }> {
   const leaseId = makeMuseUuid();
-  const cleanSession = String(opts?.sessionId || '').trim();
-  const validSession = cleanSession && !isMuseLazySessionId(cleanSession) ? cleanSession : '';
   const targetUrl = String(opts?.url || '').trim();
-  const primaryBody = JSON.stringify({
+  const viewerSpec = opts?.viewer && opts.viewer.width > 0 && opts.viewer.height > 0
+    ? {
+        width: Math.round(opts.viewer.width),
+        height: Math.round(opts.viewer.height),
+        ...(opts.viewer.device_pixel_ratio ? { device_pixel_ratio: opts.viewer.device_pixel_ratio } : {}),
+      }
+    : undefined;
+  // Muse daemon `/api/browser/lease` strictly rejects unknown fields like `session_id` or `url`
+  // (only accepts `lease_id` and/or `viewer`). Keep alternate body shapes strictly compliant.
+  const leaseBodyWithViewer = JSON.stringify({
     lease_id: leaseId,
-    ...(validSession ? { session_id: validSession } : {}),
-    ...(targetUrl ? { url: targetUrl } : {}),
+    ...(viewerSpec ? { viewer: viewerSpec } : {}),
   });
-  const bodyWithUrl = JSON.stringify({
+  const leaseBodyIdOnly = JSON.stringify({
     lease_id: leaseId,
-    ...(validSession ? { session_id: validSession } : {}),
+  });
+  const leaseBodyEmpty = JSON.stringify({});
+  const taskFallbackBody = JSON.stringify({
+    lease_id: leaseId,
     url: targetUrl || 'about:blank',
   });
-  const bodyMinimal = JSON.stringify({
-    ...(validSession ? { session_id: validSession } : {}),
-  });
   const candidates: Array<{ service: string; path: string; method: 'POST'; body: string }> = [
-    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: primaryBody },
-    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: bodyMinimal },
-    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: bodyWithUrl },
-    { service: 'daemon', path: '/api/browser-task', method: 'POST', body: bodyWithUrl },
-    { service: 'daemon', path: '/browser/lease', method: 'POST', body: primaryBody },
+    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: leaseBodyWithViewer },
+    ...(viewerSpec ? [{ service: 'daemon', path: '/api/browser/lease', method: 'POST' as const, body: leaseBodyIdOnly }] : []),
+    { service: 'daemon', path: '/api/browser/lease', method: 'POST', body: leaseBodyEmpty },
+    { service: 'daemon', path: '/api/browser-task', method: 'POST', body: taskFallbackBody },
+    { service: 'daemon', path: '/browser/lease', method: 'POST', body: leaseBodyIdOnly },
   ];
   let firstErrorRes: { status: number; body: string } | null = null;
   let lastRes: { status: number; body: string } = { status: 0, body: '' };

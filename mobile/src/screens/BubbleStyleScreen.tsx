@@ -15,23 +15,23 @@ import {
 
 export function bubbleStyleDisplayName(styleId: ChatBubbleStyle): string {
   switch (styleId) {
+    case 'sakura': return t('绯樱花瓣');
+    case 'starlight': return t('星月鎏金');
+    case 'celadon': return t('青瓷山岚');
+    case 'pet': return t('奶霜萌宠');
+    case 'aurora': return t('极光冰晶');
     case 'minimal': return t('原生极简');
-    case 'glass': return t('液态玻璃');
-    case 'editorial': return t('手稿纸感');
-    case 'linear': return t('锐利极客');
-    case 'ink': return t('深墨对比');
-    case 'cobalt': return t('晴空钴蓝');
   }
 }
 
 function bubbleStyleDescription(styleId: ChatBubbleStyle): string {
   switch (styleId) {
-    case 'minimal': return t('随当前主题自适应配色，干净利落的圆角层次，零多余装饰');
-    case 'glass': return t('通透磨砂质感配顶部高光细线，轻盈融入主题光影');
-    case 'editorial': return t('温润哑光纸面与细腻 1px 描边，适合长文阅读与深度思考');
-    case 'linear': return t('紧凑几何圆角与高对比细框，兼具工程感与秩序感');
-    case 'ink': return t('纯粹黑白墨色反差，利落专注、毫不拖泥带水');
-    case 'cobalt': return t('经典 iOS 钴蓝对话气泡，清晰区分主次消息');
+    case 'sakura': return t('高清粉霞和纸底纹配手绘五瓣樱花角饰，浪漫通透');
+    case 'starlight': return t('深邃星尘丝绒底纹配鎏金弯月与星芒徽章，精致奢华');
+    case 'celadon': return t('宋瓷青釉远山底纹配工笔祥云翠竹角饰，雅致清逸');
+    case 'pet': return t('暖奶油棉纸底纹配探头布偶小猫与粉嫩肉球角标，治愈可爱');
+    case 'aurora': return t('幻彩极光琉璃底纹配棱镜冰晶角饰，高光灵动');
+    case 'minimal': return t('随当前主题自适应配色，干净利落的圆角层次');
   }
 }
 
@@ -46,7 +46,7 @@ export function BubbleStyleScreen() {
     <Page title={t('气泡')}>
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
         <Text style={styles.title}>{t('选择聊天对话气泡')}</Text>
-        <Text style={styles.description}>{t('精选现代高质感对话气泡与材质层次，实时作用于全部单聊与群聊。')}</Text>
+        <Text style={styles.description}>{t('高清插画纹理贴图与精致透明角饰，实时作用于全部单聊与群聊。')}</Text>
 
         {/* Live stage preview over the active theme backdrop */}
         <View testID="bubble-live-stage" style={styles.liveStage}>
@@ -97,7 +97,7 @@ export function BubbleStyleScreen() {
 
         <View style={styles.sectionHeader}>
           <SparklesIcon size={13} color={C.green} />
-          <Text style={styles.sectionTitle}>{t('精选气泡风格')}</Text>
+          <Text style={styles.sectionTitle}>{t('精选插画气泡皮肤')}</Text>
         </View>
 
         <View style={styles.list}>
@@ -198,8 +198,9 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     fontWeight: '600',
   },
   liveConversation: {
-    gap: 13,
-    paddingTop: 4,
+    gap: 15,
+    paddingTop: 10,
+    paddingHorizontal: 8,
   },
   liveBotRow: {
     alignItems: 'flex-start',
@@ -250,17 +251,17 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     shadowOpacity: 0.12,
   },
   miniStage: {
-    width: 102,
-    height: 72,
-    borderRadius: 14,
+    width: 108,
+    height: 78,
+    borderRadius: 15,
     overflow: 'hidden',
     backgroundColor: C.bg,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: C.line,
-    paddingHorizontal: 9,
-    paddingVertical: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
     justifyContent: 'center',
-    gap: 7,
+    gap: 8,
   },
   miniBotRow: {
     alignItems: 'flex-start',

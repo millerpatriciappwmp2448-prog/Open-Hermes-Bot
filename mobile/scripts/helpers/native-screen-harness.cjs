@@ -216,6 +216,9 @@ let store;
 const originalLoad = Module._load;
 const storeFile = path.resolve(__dirname, '../../src/store.tsx');
 Module._load = function (request, parent, isMain) {
+  if (typeof request === 'string' && /\.(?:png|jpe?g|webp|gif)$/i.test(request)) {
+    return { uri: `mock-asset://${request}` };
+  }
   if (Object.hasOwn(modules, request)) return modules[request];
   if (request === '../store' && Module._resolveFilename(request, parent) === storeFile) {
     return { useStore: () => store };

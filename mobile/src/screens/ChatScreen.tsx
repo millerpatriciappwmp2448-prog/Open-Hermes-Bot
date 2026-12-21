@@ -40,6 +40,7 @@ import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
+import { VoiceCallSummaryCard, type VoiceCallSummaryPayload } from '../components/VoiceCallSummaryCard';
 import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard, MuseYoloAuditCapsule } from '../components/MuseInlineCards';
 import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { MusePromptModal } from '../components/MusePromptModal';
@@ -77,7 +78,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 function isRawMuseCallMarkerText(text?: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return false;
-  return /^(?:end_call|call_end|call_ended|voice_call_end|call_in|call\s+in|start_call|\[call\s*in\]|\[end_call\])$/i.test(clean);
+  return /^(?:end_call|call_end|call_ended|voice_call_end|call_in|call\s+in|start_call|\[call\s*in\]|\[end_call\]|语音通话已结束|语音通话已接通|已开启语音通话|voice call ended|voice call connected|voice call started)$/i.test(clean);
 }
 
 function isNativeAuthFailure(text?: string): boolean {
@@ -162,6 +163,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const [codexSheetOpen, setCodexSheetOpen] = useState(false);
   const [codexSheetInitial, setCodexSheetInitial] = useState<CodexChat | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [callSummaries, setCallSummaries] = useState<Array<VoiceCallSummaryPayload & { id: string }>>([]);
   const [voiceExpandNonce, setVoiceExpandNonce] = useState(0);
   const [museSheetOpen, setMuseSheetOpen] = useState(false);
   const openOrExpandVoiceCall = () => {
@@ -1692,6 +1694,10 @@ export function ChatScreen({ route, navigation }: Props) {
                   path: filePath,
                   kind: 'artifact',
                 })}
+                onOpenBrowser={() => {
+                  if (!thread) return;
+                  navigation.navigate('ComputerViewer', { threadId: thread.id });
+                }}
               />
             )) : null}
 
@@ -2381,6 +2387,17 @@ export function ChatScreen({ route, navigation }: Props) {
 
           {turns.map((turn, idx) => renderMessage(turn, idx))}
 
+          {callSummaries.map(item => (
+            <View key={item.id} style={[styles.msg, styles.msgUser]}>
+              <VoiceCallSummaryCard
+                durationSec={item.durationSec}
+                turns={item.turns}
+                endedAt={item.endedAt}
+                mine
+              />
+            </View>
+          ))}
+
           {showAuthCheckpoint && nativeBinding ? (
             <View testID="native-auth-checkpoint" style={styles.checkpointCard}>
               <View style={styles.checkpointHeader}>
@@ -2679,7 +2696,18 @@ export function ChatScreen({ route, navigation }: Props) {
           visible={voiceCallOpen}
           expandNonce={voiceExpandNonce}
           onClose={() => setVoiceCallOpen(false)}
-          onCallEnded={() => {
+          onCallEnded={summary => {
+            if (summary && (summary.durationSec > 0 || summary.turns.length > 0)) {
+              setCallSummaries(prev => [
+                ...prev.slice(-9),
+                {
+                  id: `callsum-${Date.now()}`,
+                  durationSec: summary.durationSec,
+                  turns: summary.turns,
+                  endedAt: Date.now(),
+                },
+              ]);
+            }
             if ((isMuseBot || isCueBot) && nativeBinding?.accountId) {
               void loadNativeHistory(threadId).catch(() => undefined);
             }

@@ -335,44 +335,68 @@ public final class HermesFireworksView: UIView {
       let spacing = [2.5, 3.3, 4.5][index]
       var x = -6.0
       while x < 420 {
-        var w = rng.between(10, 24) * [0.80, 1.04, 1.12][index]
-        var h = rng.between(0.40, 1) * [78.0, 66, 35][index]
-        if index == 1 && (34.0...48.0).contains(x) { h = 89; w = 24 }
-        if index == 1 && (138.0...156.0).contains(x) { h = 82 }
-        if index == 1 && (342.0...368.0).contains(x) { h = 80 }
-        if x > 238 && x < 326 { h *= index == 2 ? 0.71 : 0.54 }
-        let roof = Int(rng.next() * 5)
-        body.addRect(CGRect(x: x, y: -h, width: w, height: h))
-        let ledge = w * rng.between(0.18, 0.39)
-        side.addRect(CGRect(x: x + w - ledge, y: -h, width: ledge, height: h))
-        trim.move(to: CGPoint(x: x, y: -h))
-        trim.addLine(to: CGPoint(x: x + w, y: -h))
-        trim.addLine(to: CGPoint(x: x + w, y: -0.64 * h))
-        if roof < 2 {
-          body.addRect(CGRect(x: x + w * 0.18, y: -h - 4, width: w * 0.64, height: 5))
-          if roof == 1 {
-            body.addRect(CGRect(x: x + w * 0.35, y: -h - 9, width: w * 0.30, height: 6))
-            body.addRect(CGRect(x: x + w * 0.5, y: -h - 18, width: 0.85, height: 10))
-            gold.addEllipse(in: CGRect(x: x + w * 0.5 - 0.4, y: -h - 18.8, width: 1.6, height: 1.6))
-          }
-        } else if roof == 2 {
-          body.move(to: CGPoint(x: x, y: -h))
-          body.addLine(to: CGPoint(x: x + w, y: -h - w * 0.52))
-          body.addLine(to: CGPoint(x: x + w, y: -h))
+        var w = rng.between(10, 22) * [0.82, 1.00, 1.08][index]
+        var h = rng.between(0.36, 0.96) * [72.0, 58.0, 30.0][index]
+        // Gently frame the illuminated Ferris wheel pier around x=240..336
+        if x > 240 && x < 336 { h *= index == 2 ? 0.36 : 0.44 }
+        // Iconic slender landmark towers for a graceful architectural skyline
+        if index == 1 && (44.0...66.0).contains(x) { h = 88; w = 20 }
+        if index == 1 && (146.0...170.0).contains(x) { h = 84; w = 18 }
+        if index == 1 && (356.0...382.0).contains(x) { h = 76; w = 20 }
+        let style = Int(rng.next() * 5)
+        if style == 0 && w >= 11 {
+          // Slender stepped spire skyscraper
+          let p1 = h * 0.62
+          let p2 = h * 0.84
+          body.addRect(CGRect(x: x, y: -p1, width: w, height: p1))
+          body.addRect(CGRect(x: x + w * 0.14, y: -p2, width: w * 0.72, height: p2 - p1))
+          body.addRect(CGRect(x: x + w * 0.28, y: -h, width: w * 0.44, height: h - p2))
+          body.addRect(CGRect(x: x + w * 0.48, y: -h - 14, width: 0.9, height: 14))
+          gold.addEllipse(in: CGRect(x: x + w * 0.48 - 0.8, y: -h - 15.6, width: 2.2, height: 2.2))
+          trim.move(to: CGPoint(x: x + w * 0.14, y: -p2))
+          trim.addLine(to: CGPoint(x: x + w * 0.86, y: -p2))
+          trim.move(to: CGPoint(x: x + w * 0.28, y: -h))
+          trim.addLine(to: CGPoint(x: x + w * 0.72, y: -h))
+        } else if style == 1 && w >= 12 {
+          // Curved glass arch crown tower
+          body.move(to: CGPoint(x: x, y: 0))
+          body.addLine(to: CGPoint(x: x, y: -h * 0.82))
+          body.addQuadCurve(to: CGPoint(x: x + w, y: -h * 0.82), control: CGPoint(x: x + w * 0.5, y: -h * 1.06))
+          body.addLine(to: CGPoint(x: x + w, y: 0))
           body.closeSubpath()
+          trim.move(to: CGPoint(x: x, y: -h * 0.82))
+          trim.addQuadCurve(to: CGPoint(x: x + w, y: -h * 0.82), control: CGPoint(x: x + w * 0.5, y: -h * 1.06))
+        } else {
+          // Sleek slanted-crown modern glass tower
+          let slant = style == 2 ? w * 0.42 : (style == 3 ? -w * 0.34 : 0)
+          let leftTop = -h + max(0, slant)
+          let rightTop = -h + max(0, -slant)
+          body.move(to: CGPoint(x: x, y: 0))
+          body.addLine(to: CGPoint(x: x, y: leftTop))
+          body.addLine(to: CGPoint(x: x + w, y: rightTop))
+          body.addLine(to: CGPoint(x: x + w, y: 0))
+          body.closeSubpath()
+          trim.move(to: CGPoint(x: x, y: leftTop))
+          trim.addLine(to: CGPoint(x: x + w, y: rightTop))
         }
-        let cols = max(2, Int(w / spacing))
-        for row in 1...max(1, Int((h - 1) / (spacing + 1))) {
-          let band = rng.next() < 0.09
+        let ledge = w * 0.26
+        side.addRect(CGRect(x: x + w - ledge, y: -h * 0.84, width: ledge, height: h * 0.84))
+        // Crisp minimal architectural curtain-wall lights
+        let cols = max(2, Int(w / (spacing * 1.15)))
+        let rows = max(1, Int((h * 0.80) / (spacing + 1.8)))
+        for row in 1...rows {
+          let litBand = rng.next() < 0.08
+          let wy = -Double(row) * (spacing + 1.8)
           for col in 0..<cols {
-            if rng.next() > (band ? 0.68 : 0.17) { continue }
-            let wx = x + (Double(col) + 0.31) * w / Double(cols)
-            let wy = -h + Double(row) * (spacing + 1) - 1.7
-            let window = CGRect(x: wx, y: wy, width: spacing * 0.38, height: spacing * 0.46)
-            if rng.next() < 0.55 { gold.addRect(window) } else { blue.addRect(window) }
+            if rng.next() > (litBand ? 0.52 : 0.14) { continue }
+            let wx = x + (Double(col) + 0.34) * w / Double(cols)
+            let winW = max(0.8, spacing * 0.32)
+            let winH = max(0.7, spacing * 0.28)
+            let window = CGRect(x: wx, y: wy, width: winW, height: winH)
+            if rng.next() < 0.58 { gold.addRect(window) } else { blue.addRect(window) }
           }
         }
-        x += w + rng.between(0.1, 2.5)
+        x += w + rng.between(0.8, 3.6)
       }
       let img: CGImage?
       if let c = CGContext(
@@ -521,32 +545,60 @@ public final class HermesFireworksView: UIView {
 
     private func drawWheel(_ c: CGContext, _ angle: Double, _ exposure: Double) {
       c.saveGState()
-      c.translateBy(x: 291, y: -51)
+      // Prominent harbour-front placement clearly above the foreground skyline
+      c.translateBy(x: 290, y: -62)
+      let outerR = 46.0
+      let innerR = 40.5
+      // Soft halo aura behind the illuminated wheel
+      c.setBlendMode(.plusLighter)
+      stamp(c, self[.lilac].halo, Vec(0, 0), 66, 66, 0.22 + exposure * 0.14)
+      c.setBlendMode(.normal)
+      // Elegant A-frame support legs
       c.setAlpha(1)
-      c.setStrokeColor(HermesFireworksView.cgColor(0x9986b8, 0.71))
-      c.setLineWidth(1.9)
-      c.move(to: CGPoint(x: -22, y: 51))
+      c.setStrokeColor(HermesFireworksView.cgColor(0xa89bc9, 0.85))
+      c.setLineWidth(2.1)
+      c.move(to: CGPoint(x: -26, y: 62))
       c.addLine(to: .zero)
-      c.addLine(to: CGPoint(x: 22, y: 51))
+      c.addLine(to: CGPoint(x: 26, y: 62))
+      c.move(to: CGPoint(x: -16, y: 38))
+      c.addLine(to: CGPoint(x: 16, y: 38))
       c.strokePath()
-      c.setLineWidth(0.82)
-      c.strokeEllipse(in: CGRect(x: -41, y: -41, width: 82, height: 82))
-      c.strokeEllipse(in: CGRect(x: -37, y: -37, width: 74, height: 74))
-      c.setLineWidth(0.52)
-      c.setFillColor(HermesFireworksView.cgColor(0xffd89b))
-      for i in 0..<18 {
-        let a = (HermesFireworksView.turn * Double(i) + angle) / 18
-        let p = Vec(cos(a), sin(a)) * 41
-        c.setAlpha(0.66)
+      // Crisp double rim rings
+      c.setStrokeColor(HermesFireworksView.cgColor(0xdcd3f7, 0.86))
+      c.setLineWidth(1.25)
+      c.strokeEllipse(in: CGRect(x: -outerR, y: -outerR, width: outerR * 2, height: outerR * 2))
+      c.setStrokeColor(HermesFireworksView.cgColor(0xf6d594, 0.65))
+      c.setLineWidth(0.75)
+      c.strokeEllipse(in: CGRect(x: -innerR, y: -innerR, width: innerR * 2, height: innerR * 2))
+      // Rotating spokes + upright swinging illuminated glass gondola cabins
+      c.setBlendMode(.plusLighter)
+      let gondolaCount = 12
+      for i in 0..<gondolaCount {
+        let a = angle + HermesFireworksView.turn * Double(i) / Double(gondolaCount)
+        let p = Vec(cos(a), sin(a)) * outerR
+        // Primary spoke
+        c.setStrokeColor(HermesFireworksView.cgColor(0xc4b5fd, 0.58))
+        c.setLineWidth(0.7)
         c.move(to: .zero)
         c.addLine(to: p.point)
         c.strokePath()
-        let b = 0.68 + 0.17 * cos(3 * a) + exposure * 0.14
-        stamp(c, self[.champagne].halo, p, 4.6, 4.6, b * 0.64)
-        dot(c, p, 1.26, b)
+        // Gondola cabin hanging vertically upright from pivot p
+        let sway = sin(angle * 2.0 + Double(i) * 0.9) * 0.7
+        let cabinTop = Vec(p.x + sway, p.y + 1.5)
+        let chasing = 0.62 + 0.38 * sin(angle * 3.0 - Double(i) * 0.8)
+        let glowAlpha = 0.58 + 0.34 * chasing + exposure * 0.14
+        let isWarm = i % 2 == 0
+        c.setFillColor(HermesFireworksView.cgColor(isWarm ? 0xffdd9e : 0xbae6fd, glowAlpha))
+        c.fill(CGRect(x: cabinTop.x - 2.4, y: cabinTop.y - 1.0, width: 4.8, height: 4.2))
+        stamp(c, self[isWarm ? .champagne : .blue].halo, Vec(cabinTop.x, cabinTop.y + 1.1), 6.2, 6.2, glowAlpha * 0.58)
+        // Bright marquee bead right on the rim
+        c.setFillColor(HermesFireworksView.cgColor(0xfff5dc))
+        dot(c, p, 1.5, 0.75 + 0.25 * chasing)
       }
-      dot(c, Vec(0, 0), 2.35, 0.96)
-      stamp(c, self[.champagne].halo, Vec(0, 0), 9, 9, 0.58)
+      // Glowing rotating axle hub
+      c.setFillColor(HermesFireworksView.cgColor(0xffe6b0))
+      dot(c, Vec(0, 0), 3.1, 1.0)
+      stamp(c, self[.champagne].halo, Vec(0, 0), 13, 13, 0.72)
       c.restoreGState()
     }
 
@@ -564,8 +616,9 @@ public final class HermesFireworksView: UIView {
         stamp(c, light.halo, Vec(cue.center.x, -42), cue.radius * 1.8, 143, intensity)
       }
       c.setBlendMode(.normal)
-      drawWheel(c, wheelAngle, exposure)
       city[2].paint(c, exposure)
+      // Draw the illuminated rotating Ferris wheel in front of the pier so it is always sharp & clearly visible
+      drawWheel(c, wheelAngle, exposure)
       if let water {
         c.drawLinearGradient(water, start: .zero, end: Vec(0, h - g).point, options: [.drawsAfterEndLocation])
       }
@@ -765,9 +818,10 @@ public final class HermesFireworksView: UIView {
       guard scale > 0 else { return }
       let h = Double(size.height) / scale
       let ground = h * 0.795
-      let starAngle = time * HermesFireworksView.turn / 16.0
-      let wheelAngle = time * HermesFireworksView.turn / 48.0
-      let waterAngle = time * HermesFireworksView.turn / 12.0
+      let starAngle = time * HermesFireworksView.turn / 14.0
+      // Clearly, gracefully rotating Ferris wheel (1 full turn every 15s)
+      let wheelAngle = time * HermesFireworksView.turn / 15.0
+      let waterAngle = time * HermesFireworksView.turn / 10.5
       c.saveGState()
       c.scaleBy(x: scale, y: scale)
       c.interpolationQuality = .low
@@ -932,8 +986,8 @@ public final class HermesFireworksView: UIView {
     let ts = link.timestamp
     if lastFrameTimestamp > 0 {
       let rawDt = ts - lastFrameTimestamp
-      // Clamp delta so brief UI/audio stalls never cause abrupt particle jumps.
-      animTime += min(max(rawDt, 0.0), 1.0 / 24.0)
+      // Gentle ~25% livelier pacing for crisp fireworks & smooth Ferris wheel motion
+      animTime += min(max(rawDt, 0.0), 1.0 / 24.0) * 1.25
     }
     lastFrameTimestamp = ts
     smoothedAudioLevel += (targetAudioLevel - smoothedAudioLevel) * 0.12

@@ -834,3 +834,68 @@ test('deleteAgentSession removes Codex, Claude, DSH, and Antigravity sessions fr
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('HiveRoomStore retries bare OK reply from resumed thread in a fresh session and saves fresh sessionId', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-bare-ok-'));
+  try {
+    const binDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeCodex = path.join(binDir, 'fake-codex.cjs');
+    const callsLog = path.join(tmpDir, 'calls.log');
+    const poisonedId = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const freshId = 'bbbbbbbb-2222-4222-8222-222222222222';
+    fs.writeFileSync(fakeCodex, `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify(args) + '\\n');
+const outIdx = args.indexOf('-o');
+const outFile = outIdx >= 0 ? args[outIdx + 1] : '';
+const isResume = args.includes('resume');
+if (isResume) {
+  if (outFile) fs.writeFileSync(outFile, 'OK', 'utf8');
+  console.error('session id: ${poisonedId}');
+  console.log('OK');
+} else {
+  if (outFile) fs.writeFileSync(outFile, '结论：已完成全面项目审查，发现 2 处边界问题。', 'utf8');
+  console.error('session id: ${freshId}');
+  console.log('结论：已完成全面项目审查，发现 2 处边界问题。');
+}
+`, 'utf8');
+    const wrapper = process.platform === 'win32'
+      ? path.join(binDir, 'codex.cmd')
+      : path.join(binDir, 'codex');
+    if (process.platform === 'win32') {
+      fs.writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${fakeCodex}" %*\r\n`, 'utf8');
+    } else {
+      fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${fakeCodex}" "$@"\n`, 'utf8');
+      fs.chmodSync(wrapper, 0o755);
+    }
+
+    const store = new HiveRoomStore({
+      directory: tmpDir,
+      agentOpts: { codexCli: wrapper },
+    });
+    const room = store.create({
+      title: 'OK 自愈测试',
+      mode: 'each',
+      members: [
+        { agentId: 'codex', label: 'Codex', sessionId: 'aaaaaaaa-1111-4111-8111-111111111111', sessionSource: 'cli', permissionMode: 'autoEdit' },
+        { agentId: 'claude', label: 'Claude', permissionMode: 'autoEdit' },
+      ],
+    });
+    const codexSeat = room.members[0];
+    store._dispatchToSeat(room, codexSeat, '请全面审查项目代码并列出所有关键问题与修复建议', null, {});
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && codexSeat.status === 'working') {
+      await new Promise(r => setTimeout(r, 80));
+    }
+    const calls = fs.readFileSync(callsLog, 'utf8').trim().split('\n').filter(Boolean);
+    assert.equal(calls.length, 2, 'Expected initial resume call + 1 clean fresh-session retry');
+    assert.equal(codexSeat.sessionId, 'bbbbbbbb-2222-4222-8222-222222222222');
+    const lastAgentMsg = [...room.messages].reverse().find(m => m.senderType === 'agent');
+    assert.match(lastAgentMsg?.text || '', /全面项目审查/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

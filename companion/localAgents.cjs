@@ -367,7 +367,16 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
       if (code === 0) {
         resolve({ stdout: stdout.trim(), stderr: stderr.trim() });
       } else {
-        const detail = (stderr || stdout || `exit code ${code}`).trim().slice(0, 300);
+        let readable = '';
+        if (stdout.includes('"type"')) {
+          const parsed = parseClaudeStreamOutput(stdout);
+          if (parsed.sawJsonEvent && parsed.reply) {
+            readable = parsed.apiErrorStatus
+              ? `${parsed.reply} (HTTP ${parsed.apiErrorStatus})`
+              : parsed.reply;
+          }
+        }
+        const detail = (readable || stderr || stdout || `exit code ${code}`).trim().slice(0, 300);
         reject(new Error(detail));
       }
     });

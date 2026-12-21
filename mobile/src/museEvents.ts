@@ -1420,16 +1420,45 @@ function parseMuseRichCardPresentation(
 
   if (kind === 'browser_task' || kind === 'browser_activity') {
     const taskObj = nestedObject(data.browserTask || data.browser_task || data);
-    const title = String(taskObj.title || w.display_text || '浏览器操作记录').trim();
-    const summary = String(taskObj.summary || taskObj.description || taskObj.status || '').trim() || undefined;
-    const url = String(taskObj.url || data.url || '').trim() || undefined;
+    const rawStatus = String(taskObj.status || data.status || '').trim();
+    const rawTitle = String(
+      taskObj.title || taskObj.label || taskObj.goal || taskObj.task_title || taskObj.name || '',
+    ).trim();
+    const displayRaw = String(w.display_text || '').trim();
+    const isStatusOnly = (s: string) => /^(?:completed|done|succeeded|success|superseded|needs[_\s-]?user|needs[_\s-]?input|running|in[_\s-]?progress|failed|error|cancelled|canceled|stopped)$/i.test(s.trim());
+    const title = (rawTitle && !isStatusOnly(rawTitle) ? rawTitle : '')
+      || (displayRaw && !isStatusOnly(displayRaw) ? displayRaw : '')
+      || '浏览器任务';
+    const statusLabel = rawStatus || (isStatusOnly(displayRaw) ? displayRaw : (isStatusOnly(rawTitle) ? rawTitle : ''));
+    const summary = String(taskObj.summary || taskObj.description || '').trim() || undefined;
+    const url = String(taskObj.url || nestedObject(taskObj.current_site).url || data.url || '').trim() || undefined;
+    const siteDomain = String(nestedObject(taskObj.current_site).domain || data.domain || '').trim() || undefined;
+    const taskId = String(
+      taskObj.browser_task_id || taskObj.browserTaskId || taskObj.task_id || taskObj.id || data.browser_task_id || '',
+    ).trim() || undefined;
+    const previewPath = String(
+      taskObj.screenshot_path || taskObj.preview_path || taskObj.image_path ||
+      nestedObject(taskObj.screenshot).path || nestedObject(taskObj.preview).path ||
+      data.screenshot_path || data.image_path || '',
+    ).trim() || undefined;
+    const previewUrl = String(
+      taskObj.screenshot_url || taskObj.preview_url || taskObj.image_url ||
+      nestedObject(taskObj.screenshot).url || nestedObject(taskObj.preview).url ||
+      data.screenshot_url || data.image_url || '',
+    ).trim() || undefined;
     return base('browser_task', title, {
-      status: String(taskObj.status || '').trim() || undefined,
+      status: statusLabel || undefined,
+      taskId,
       summary,
       url,
+      siteDomain,
+      previewPath,
+      previewUrl,
     }, {
       ...(url ? { url } : {}),
-      subtitle: summary,
+      ...(previewUrl ? { imageUrl: previewUrl } : {}),
+      ...(previewPath ? { path: previewPath } : {}),
+      subtitle: summary || siteDomain,
     });
   }
 

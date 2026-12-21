@@ -9,7 +9,7 @@ import { readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnap
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
-import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, PhoneIcon, PhoneOffIcon, ShieldIcon } from './Icons';
+import { ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, PhoneIcon, ShieldIcon } from './Icons';
 import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
 
 function getWebViewComponent(): ComponentType<any> | null {
@@ -744,6 +744,7 @@ export const MuseRichCard = memo(function MuseRichCard({
   onOpenLiveMap,
   onOpenWorkspaceTab,
   onOpenFile,
+  onOpenBrowser,
 }: {
   artifact: MessageArtifact;
   onOpenUrl: (url: string) => void;
@@ -752,6 +753,7 @@ export const MuseRichCard = memo(function MuseRichCard({
   onOpenLiveMap?: (target: MuseLiveMapTarget) => void;
   onOpenWorkspaceTab?: (tab: 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more') => void;
   onOpenFile?: (path: string, name: string) => void;
+  onOpenBrowser?: (url?: string) => void;
 }) {
   useTranslation();
   const { styles, C } = useStyles();
@@ -801,30 +803,109 @@ export const MuseRichCard = memo(function MuseRichCard({
     : null;
 
   if (isCallStatusCard) {
-    const isStarted = data.status === 'started'
-      || /^(?:call_in|call\s+in|start_call)$/i.test(originKind)
-      || /^(?:call_in|call\s+in|start_call)$/i.test(String(artifact.name || '').trim());
-    const callTitle = isStarted ? t('语音通话已接通') : t('语音通话已结束');
+    // Suppress bare "语音通话已结束" / "end_call" / "call_in" clutter in the chat stream;
+    // real call records are shown cleanly via the compact tappable VoiceCallSummaryCard.
     const rawExtra = String(data.summary || data.duration || '').trim();
-    const extraDetail = rawExtra
+    const meaningfulExtra = rawExtra
       && !/^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|语音通话已接通|已开启语音通话)$/i.test(rawExtra)
       ? rawExtra
       : '';
+    if (!meaningfulExtra) return null;
     return (
       <View testID={`muse-call-status-${artifact.id}`} style={styles.callStatusPill}>
-        <View style={[styles.callStatusIconWrap, isStarted && styles.callStatusIconStart]}>
-          {isStarted ? (
-            <PhoneIcon size={12} color={C.green} />
-          ) : (
-            <PhoneOffIcon size={12} color={C.text2} />
-          )}
+        <View style={styles.callStatusIconWrap}>
+          <PhoneIcon size={12} color={C.blue} />
         </View>
         <View style={styles.callStatusCopy}>
-          <Text style={styles.callStatusTitle}>{callTitle}</Text>
-          {extraDetail ? (
-            <Text style={styles.callStatusMeta} numberOfLines={2}>{extraDetail}</Text>
-          ) : null}
+          <Text style={styles.callStatusTitle}>{t('语音通话')}</Text>
+          <Text style={styles.callStatusMeta} numberOfLines={2}>{meaningfulExtra}</Text>
         </View>
+      </View>
+    );
+  }
+
+  if (cardType === 'browser_task') {
+    const rawStatus = String(data.status || '').trim().toLowerCase();
+    const isCompleted = /^(completed|done|succeeded|success)$/.test(rawStatus);
+    const isNeedsUser = /^(needs[_\s-]?user|needs[_\s-]?input|waiting|paused)$/.test(rawStatus);
+    const isRunning = /^(running|in[_\s-]?progress|active|started)$/.test(rawStatus);
+    const isSuperseded = /^(superseded|replaced|obsolete|cancelled|canceled|stopped)$/.test(rawStatus);
+    const statusZh = isCompleted
+      ? t('已完成')
+      : isNeedsUser
+        ? t('待你操作')
+        : isRunning
+          ? t('执行中')
+          : isSuperseded
+            ? t('已更新')
+            : (data.status ? String(data.status) : t('浏览器任务'));
+    const rawTitle = String(artifact.name || '').trim();
+    const cleanTaskTitle = rawTitle && !/^(completed|done|superseded|needs[_\s-]?user|running|浏览器任务|browser task)$/i.test(rawTitle)
+      ? rawTitle
+      : (data.siteDomain ? String(data.siteDomain) : '');
+    const subtitleLine = cleanTaskTitle ? `${statusZh} · ${cleanTaskTitle}` : statusZh;
+    const previewImg = String(artifact.imageUrl || data.previewUrl || '').trim();
+    const iconBg = isCompleted
+      ? 'rgba(34,197,94,0.16)'
+      : isNeedsUser
+        ? 'rgba(245,158,11,0.16)'
+        : isRunning
+          ? 'rgba(59,130,246,0.16)'
+          : C.field;
+    const iconFg = isCompleted
+      ? '#22c55e'
+      : isNeedsUser
+        ? '#f59e0b'
+        : isRunning
+          ? '#3b82f6'
+          : C.text2;
+
+    return (
+      <View testID={`muse-browser-card-${artifact.id}`} style={styles.browserCard}>
+        <View style={styles.browserHeadRow}>
+          <View style={[styles.browserIconBox, { backgroundColor: iconBg }]}>
+            <MonitorIcon size={17} color={iconFg} />
+          </View>
+          <View style={styles.browserHeadCopy}>
+            <Text style={styles.browserBrand}>Browser</Text>
+            <Text style={styles.browserStatusLine} numberOfLines={2}>
+              {subtitleLine}
+            </Text>
+          </View>
+        </View>
+
+        {previewImg && NativeImage ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('打开预览')}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              if (onOpenBrowser) onOpenBrowser(data.url || artifact.url);
+              else if (data.url || artifact.url) onOpenUrl(String(data.url || artifact.url));
+            }}
+            style={({ pressed }) => [styles.browserThumbWrap, pressed && styles.pressed]}
+          >
+            <NativeImage
+              source={{ uri: previewImg }}
+              style={styles.browserThumb}
+              resizeMode="cover"
+            />
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          testID={`muse-browser-open-${artifact.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={t('打开预览')}
+          onPress={() => {
+            void Haptics.selectionAsync?.().catch(() => undefined);
+            if (onOpenBrowser) onOpenBrowser(data.url || artifact.url);
+            else if (data.url || artifact.url) onOpenUrl(String(data.url || artifact.url));
+          }}
+          style={({ pressed }) => [styles.browserPreviewBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.browserPreviewBtnText}>{t('打开预览')}</Text>
+        </Pressable>
       </View>
     );
   }
@@ -1189,6 +1270,75 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 1,
+  },
+  browserCard: {
+    marginTop: 6,
+    width: '100%',
+    maxWidth: 312,
+    borderRadius: 18,
+    padding: 13,
+    gap: 11,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    shadowColor: '#0f172a',
+    shadowOpacity: atmosphere ? 0.08 : 0.05,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  browserHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  browserIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  browserHeadCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  browserBrand: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  browserStatusLine: {
+    color: C.text2,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  browserThumbWrap: {
+    width: '100%',
+    height: 148,
+    borderRadius: 12,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: C.line,
+    backgroundColor: C.field,
+  },
+  browserThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  browserPreviewBtn: {
+    width: '100%',
+    height: 38,
+    borderRadius: 999,
+    backgroundColor: C.field2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  browserPreviewBtnText: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '600',
   },
   headerThumb: {
     width: 36,

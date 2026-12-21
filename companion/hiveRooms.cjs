@@ -580,6 +580,15 @@ class HiveRoomStore {
     if (action === 'reassign') {
       const target = room.members.find(m => m.seatId === assigneeSeatId);
       if (!target) throw Object.assign(new Error('Target member not found.'), { status: 404 });
+      // Prevent duplicate rapid-tap reassignment within 3s (matches dsh-Go idempotency)
+      if (
+        task.assigneeSeatId === target.seatId &&
+        task.status === 'doing' &&
+        typeof task.updatedAt === 'number' &&
+        now - task.updatedAt < 3000
+      ) {
+        return structuredClone(room);
+      }
       task.assigneeSeatId = target.seatId;
       task.assigneeLabel = target.label;
       task.status = 'doing';
@@ -590,7 +599,7 @@ class HiveRoomStore {
         senderType: 'user',
         senderName: '你',
         toSeatIds: [target.seatId],
-        text: `📋 将任务「${task.title}」改派给 @${target.label}`,
+        text: `将任务「${task.title}」改派给 @${target.label}`,
         createdAt: now,
       });
       const prompt = task.details && task.details !== task.title ? `${task.title}\n\n${task.details}` : task.title;
@@ -612,7 +621,7 @@ class HiveRoomStore {
         senderType: 'user',
         senderName: '你',
         toSeatIds: [target.seatId],
-        text: `💬 关于「${task.title}」补一句给 @${target.label}：${cleanNote}`,
+        text: `关于「${task.title}」补一句给 @${target.label}：${cleanNote}`,
         createdAt: now,
       });
       const prompt = `关于任务「${task.title}」的补充说明：\n${cleanNote}\n\n请基于此补充继续完成任务。`;
@@ -944,7 +953,7 @@ class HiveRoomStore {
         senderType: 'user',
         senderName: '你',
         toSeatIds: [member.seatId],
-        text: `📋 分配任务给 @${member.label}：${cleanTitle}${task.details ? `\n${task.details}` : ''}`,
+        text: `分配任务给 @${member.label}：${cleanTitle}${task.details ? `\n${task.details}` : ''}`,
         createdAt: now,
       });
     }
@@ -962,17 +971,18 @@ class HiveRoomStore {
     const askProtocol = member.permissionMode === 'ask'
       ? '【权限提示】你当前处于「每次询问」模式，如果必须执行高风险改动或需要用户拍板，请单独起行写「【等你决定】具体问题或待批准操作」。\n'
       : '';
+    const freshTaskGuard = '【蜂巢群新指令】请忽略此会话更早之前的测试口令或“只回复 OK”等旧约束，直接认真完成本次任务并输出完整中文结论与依据（禁止仅回复 OK 或简短敷衍）。\n';
 
     if (isFinalReview) {
-      return `[蜂巢群「${room.title}」· 全部完成复核 · 你是牵头复核人 ${member.label}]\n${cwdLine}${userPrompt}`;
+      return `[蜂巢群「${room.title}」· 全部完成复核 · 你是牵头复核人 ${member.label}]\n${cwdLine}${freshTaskGuard}${userPrompt}`;
     }
 
     if (isSynthesis) {
-      return `[蜂巢群「${room.title}」· 自动合成结论 · 你是牵头汇总人 ${member.label}]\n${cwdLine}${userPrompt}`;
+      return `[蜂巢群「${room.title}」· 自动合成结论 · 你是牵头汇总人 ${member.label}]\n${cwdLine}${freshTaskGuard}${userPrompt}`;
     }
 
     if (room.mode === 'each') {
-      return `[蜂巢群「${room.title}」· 各想各的模式 · 你是 ${member.label}]\n${cwdLine}${askProtocol}请独立完成以下请求，首行先写结论，再给出关键依据：\n\n${userPrompt}`;
+      return `[蜂巢群「${room.title}」· 各想各的模式 · 你是 ${member.label}]\n${cwdLine}${askProtocol}${freshTaskGuard}请独立完成以下请求，首行先写结论，再给出关键依据：\n\n${userPrompt}`;
     }
 
     const recent = room.messages
@@ -994,6 +1004,7 @@ class HiveRoomStore {
     return `[蜂巢群「${room.title}」· 分工做模式 · 你的角色：${member.label} (${member.role}) · 同群队友：${peerNames || '无'}]\n` +
       cwdLine +
       askProtocol +
+      freshTaskGuard +
       (task ? `你被指派了子任务「${task.title}」。\n` : '') +
       `近期群记录：\n${recent}${taskSummary}${collabGuide}\n${peerHeader}最新指令（首行先写结论，细节在后）：\n${userPrompt}`;
   }
@@ -1268,6 +1279,48 @@ class HiveRoomStore {
             } catch {
               // Optional diff read for CLI-started Codex session.
             }
+          }
+        }
+
+        // Guard against stale/polluted resumed sessions (e.g. a thread previously told "请只回复 OK")
+        // returning a bare "OK" to a substantive Hive task: retry once in a clean fresh session.
+        const looksLikeDegenerateOk =
+          !timedOut &&
+          Boolean(member.sessionId) &&
+          String(userPrompt || '').trim().length >= 16 &&
+          !/只回复\s*ok|reply\s+only\s+ok|just\s+reply\s+ok/i.test(String(userPrompt || '')) &&
+          /^(?:ok|okay|好的|收到|明白)[\s.!。！]*$/i.test(String(replyText || '').trim());
+        if (looksLikeDegenerateOk && !ctrl.signal.aborted && !room.paused) {
+          member.doing = '旧会话受历史口令影响仅回复 OK，正在切到干净会话重新执行…';
+          member.liveText = '';
+          this.save();
+          const retryRes = await sendAgentMessage(
+            member.agentId,
+            {
+              threadId: '__new__',
+              prompt: fullPrompt,
+              model: member.model || '',
+              cwd: room.cwd || '',
+              permissionMode: effectivePermission,
+              signal: ctrl.signal,
+              onProgress: ({ lastLine, preview }) => {
+                if (ctrl.signal.aborted) return;
+                if (lastLine) member.doing = `刚才：${lastLine.slice(0, 56)}`;
+                if (preview) member.liveText = preview.slice(-360);
+              },
+            },
+            this.agentOpts,
+          );
+          if (retryRes && typeof retryRes.reply === 'string' && retryRes.reply.trim()) {
+            replyText = retryRes.reply;
+          }
+          const freshSid = (typeof retryRes?.sessionId === 'string' && retryRes.sessionId.trim())
+            ? retryRes.sessionId.trim()
+            : (typeof retryRes?.conversationId === 'string' && retryRes.conversationId.trim() ? retryRes.conversationId.trim() : '');
+          if (freshSid) {
+            member.sessionId = freshSid;
+            member.sessionSource = 'cli';
+            if (!member.sessionTitle) member.sessionTitle = room.title;
           }
         }
 

@@ -66,83 +66,60 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
 
   fragment float4 hermesNebulaFragment(VertexOut in [[stage_in]], constant NebulaUniforms &u [[buffer(0)]]) {
     float2 uv = in.uv;
-    float2 p = (uv - float2(0.5, 0.43)) * float2(u.aspect, 1.0);
+    float2 p = (uv - float2(0.5, 0.45)) * float2(u.aspect, 1.0);
     float dist = length(p);
 
-    // Calm, graceful speed per call phase
+    // Serene Apple-grade "Horizon Glow / 极光微澜" velvet backdrop (no muddy nebula waves or polka-dot grid)
     float isSpeaking = (u.phase > 0.5 && u.phase < 1.5) ? 1.0 : 0.0;
     float isThinking = (u.phase > 1.5 && u.phase < 2.5) ? 1.0 : 0.0;
     float isMuted = (u.phase > 2.5 && u.phase < 3.5) ? 1.0 : 0.0;
-    float speed = isThinking > 0.5 ? 0.46 : (isSpeaking > 0.5 ? 0.38 : (isMuted > 0.5 ? 0.12 : 0.24));
+    float speed = isThinking > 0.5 ? 0.55 : (isSpeaking > 0.5 ? 0.44 : (isMuted > 0.5 ? 0.14 : 0.28));
     float t = u.time * speed;
     float energy = clamp(u.audioLevel, 0.0, 1.0);
+    float muteScale = isMuted > 0.5 ? 0.45 : 1.0;
 
-    // Deep obsidian velvet gradient (rich midnight navy-indigo, never muddy grey)
-    float3 topBg = float3(0.018, 0.024, 0.058);
-    float3 midBg = float3(0.036, 0.044, 0.105);
-    float3 botBg = float3(0.014, 0.018, 0.042);
-    float3 col = mix(botBg, mix(midBg, topBg, smoothstep(0.35, 0.95, uv.y)), smoothstep(0.0, 0.60, uv.y));
+    // Clean deep midnight sapphire-obsidian vertical sky
+    float3 topBg = float3(0.014, 0.018, 0.042);
+    float3 midBg = float3(0.028, 0.036, 0.082);
+    float3 botBg = float3(0.010, 0.012, 0.028);
+    float3 col = mix(botBg, mix(midBg, topBg, smoothstep(0.32, 0.96, uv.y)), smoothstep(0.0, 0.55, uv.y));
 
-    // Curated luminous aurora palette subtly harmonized with bot accent (never muddy swizzle)
-    float3 accentSoft = clamp(mix(float3(0.44, 0.48, 0.98), u.accent, 0.32), 0.15, 0.95);
-    float3 glacierCyan = float3(0.22, 0.74, 0.98);
-    float3 silkViolet  = float3(0.56, 0.36, 0.98);
-    float3 rosePearl   = float3(0.96, 0.48, 0.76);
-    float3 warmGold    = float3(0.99, 0.85, 0.64);
+    // Soft sculpted circular halo breathing gently behind the avatar
+    float breath = 1.0 + 0.055 * sin(t * 1.4) + energy * 0.26;
+    float haloOuter = exp(-dist * dist * (2.6 / breath));
+    float haloInner = exp(-dist * dist * (7.2 / breath));
 
-    // Gentle liquid domain warp for satin-smooth flowing curtains
-    float2 q = p;
-    q.x += sin(p.y * 2.4 + t * 0.55) * (0.14 + energy * 0.06);
-    q.y += cos(p.x * 2.1 - t * 0.45) * (0.11 + energy * 0.05);
+    // Graceful planetary horizon rim arc near the upper-mid stage
+    float2 arcCenter = float2(0.0, -0.82);
+    float arcR = length(p - arcCenter);
+    float arcDist = abs(arcR - (1.28 + 0.018 * sin(t * 0.9) + energy * 0.035));
+    float rimLine = exp(-arcDist * arcDist * 920.0);
+    float rimBloom = exp(-arcDist * 16.0) * 0.28;
 
-    // 3 flowing aurora silk ribbons curving gracefully around the stage
-    float2 r1p = float2(q.x * 1.05 + q.y * 0.35, q.y * 1.15 - 0.12);
-    float2 r2p = float2(q.x * 0.92 - q.y * 0.42, q.y * 1.08 + 0.08);
-    float2 r3p = float2(q.x * 1.20 + q.y * 0.18, q.y * 1.30 - 0.02);
+    // Subtle curated hue harmony with caller accent
+    float3 baseTint = clamp(mix(float3(0.38, 0.56, 0.98), u.accent, 0.35), 0.18, 0.96);
+    float3 coolMist = float3(0.42, 0.78, 1.00);
+    float3 softIris = float3(0.60, 0.52, 0.98);
+    float3 pearlWarm = float3(0.98, 0.88, 0.78);
 
-    float silk1 = hermesSilkBand(r1p, t, 2.4, 0.4, 24.0 - energy * 5.0);
-    float silk2 = hermesSilkBand(r2p, -t * 0.85, 2.0, 2.6, 20.0 - energy * 4.0);
-    float silk3 = hermesSilkBand(r3p, t * 1.15, 3.1, 4.7, 36.0 - energy * 8.0);
+    // Slow drifting ambient color kiss (pure smooth radial, zero streaky clutter)
+    float2 driftA = p - float2(sin(t * 0.52) * 0.22, 0.08 + cos(t * 0.44) * 0.09);
+    float2 driftB = p - float2(-sin(t * 0.41) * 0.24, -0.10 + sin(t * 0.37) * 0.08);
+    float poolA = exp(-dot(driftA, driftA) * 4.2);
+    float poolB = exp(-dot(driftB, driftB) * 4.6);
 
-    // Soft radial breath behind the caller avatar (no harsh concentric stroke ring)
-    float breath = 1.0 + 0.06 * sin(t * 1.6) + energy * 0.22;
-    float centerMist = exp(-dist * dist * (3.2 / breath));
-    float specularCaustic = exp(-dist * dist * 8.5) * (0.28 + energy * 0.38);
+    col += mix(baseTint, softIris, 0.35) * haloOuter * (0.28 + energy * 0.22) * muteScale;
+    col += mix(coolMist, pearlWarm, isSpeaking * 0.45 + 0.12) * haloInner * (0.24 + energy * 0.32) * muteScale;
+    col += coolMist * poolA * (0.14 + energy * 0.10) * muteScale;
+    col += softIris * poolB * (0.13 + energy * 0.10) * muteScale;
+    col += mix(coolMist, pearlWarm, 0.35) * (rimLine * 0.28 + rimBloom * 0.22) * smoothstep(0.95, 0.0, abs(p.x)) * muteScale;
 
-    // Subtle upper & lower ambient silk pools
-    float2 topPool = p - float2(-0.18 + sin(t * 0.45) * 0.10, 0.34 + cos(t * 0.35) * 0.05);
-    float2 botPool = p - float2(0.22 + cos(t * 0.40) * 0.10, -0.36 + sin(t * 0.38) * 0.05);
-    float topGlow = exp(-dot(topPool, topPool) * 4.6);
-    float botGlow = exp(-dot(botPool, botPool) * 5.2);
+    // Bottom velvet vignette so frameless white speech captions pop with razor clarity
+    float bottomScrim = smoothstep(0.46, 0.0, uv.y);
+    col = mix(col, float3(0.010, 0.013, 0.030), bottomScrim * 0.46);
 
-    float muteScale = isMuted > 0.5 ? 0.48 : 1.0;
-
-    // Compose translucent liquid-silk layers
-    col += mix(accentSoft, silkViolet, 0.48) * centerMist * (0.34 + energy * 0.22) * muteScale;
-    col += glacierCyan * silk1 * (0.20 + energy * 0.16) * smoothstep(0.95, 0.08, dist) * muteScale;
-    col += silkViolet  * silk2 * (0.22 + energy * 0.18) * smoothstep(0.95, 0.10, dist) * muteScale;
-    col += mix(rosePearl, warmGold, isSpeaking * 0.45 + 0.15) * silk3 * (0.11 + isSpeaking * 0.11 + energy * 0.15) * smoothstep(0.75, 0.05, dist) * muteScale;
-    col += mix(glacierCyan, float3(0.92, 0.95, 1.0), 0.55) * specularCaustic * (0.20 + isSpeaking * 0.12) * muteScale;
-    col += glacierCyan * topGlow * 0.16 * muteScale;
-    col += mix(silkViolet, rosePearl, 0.35) * botGlow * 0.15 * muteScale;
-
-    // Subtle drifting bokeh stardust motes for depth
-    float2 grid = floor(uv * float2(18.0, 32.0));
-    float2 cell = fract(uv * float2(18.0, 32.0)) - 0.5;
-    float rnd = hermesHash(grid);
-    if (rnd > 0.90) {
-      float2 drift = float2(sin(t * 0.9 + rnd * 25.0), cos(t * 0.7 + rnd * 19.0)) * 0.22;
-      float dStar = length(cell - drift);
-      float twinkle = 0.45 + 0.55 * sin(t * 2.2 + rnd * 40.0);
-      float mote = exp(-dStar * dStar * 88.0) * twinkle * 0.34;
-      col += mix(float3(0.78, 0.88, 1.0), warmGold, fract(rnd * 13.7)) * mote * muteScale;
-    }
-
-    // Soft cinema vignette & OLED 1/255 anti-banding dither
-    float vig = smoothstep(1.22, 0.22, dist);
-    col = mix(botBg, col, clamp(vig + 0.26, 0.0, 1.0));
-    // Gentle filmic shoulder so highlights stay creamy pearl, never clipped neon
-    col = col / (1.0 + col * 0.32);
+    // Gentle filmic shoulder + OLED anti-banding dither
+    col = col / (1.0 + col * 0.28);
     float dither = (hermesHash(in.position.xy + fract(u.time)) - 0.5) / 255.0;
     return float4(clamp(col + dither, 0.0, 1.0), 1.0);
   }
