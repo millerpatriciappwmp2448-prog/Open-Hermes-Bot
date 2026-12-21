@@ -1298,6 +1298,8 @@ export function HiveScreen() {
           agentId: member.agentId,
           readOnly: false,
         });
+      } else if (list.length > 0) {
+        setSelectedSession(list[0]);
       } else {
         setSelectedSession({
           id: '__new__',

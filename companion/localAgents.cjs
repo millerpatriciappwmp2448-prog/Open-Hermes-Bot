@@ -13,8 +13,12 @@ const MAX_SCAN_FILES = 120;
 const MAX_SESSION_BYTES = 2 * 1024 * 1024;
 const MAX_META_READ_BYTES = 128 * 1024;
 const MAX_MESSAGE_CHARS = 4000;
-const CLI_TIMEOUT_MS = 360_000;
-const CLI_MAX_RUNTIME_MS = 1_200_000;
+const CLI_TIMEOUT_MS = Number(process.env.HERMES_AGENT_IDLE_TIMEOUT_MS) > 0
+  ? Number(process.env.HERMES_AGENT_IDLE_TIMEOUT_MS)
+  : 900_000;
+const CLI_MAX_RUNTIME_MS = Number(process.env.HERMES_AGENT_MAX_RUNTIME_MS) > 0
+  ? Number(process.env.HERMES_AGENT_MAX_RUNTIME_MS)
+  : 3_600_000;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const SESSION_SUMMARY_CACHE = new Map();
 const MAX_SUMMARY_CACHE_ENTRIES = 500;
@@ -304,7 +308,7 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
       const fullMsg = detailTail
         ? `Agent CLI timed out while processing the message (${hint}；最后状态：${detailTail}).`
         : `Agent CLI timed out while processing the message (${hint}).`;
-      reject(Object.assign(new Error(fullMsg), { ambiguous: true }));
+      reject(Object.assign(new Error(fullMsg), { ambiguous: true, timedOut: true }));
     };
     let idleTimer = setTimeout(() => onTimeout('idle'), timeoutMs);
     const hardLimitMs = Math.max(timeoutMs, CLI_MAX_RUNTIME_MS);

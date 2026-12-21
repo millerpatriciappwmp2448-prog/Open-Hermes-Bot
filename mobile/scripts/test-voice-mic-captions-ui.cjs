@@ -209,10 +209,9 @@ test('VoiceCallModal handles mic_status/audio_level, mirrors chat-stream caption
         ]),
       );
     });
-    const quoteChip = tree.root.findByProps({ testID: 'voice-user-quote' });
     const assistantCaption = tree.root.findByProps({ testID: 'voice-assistant-caption' });
-    assert.ok(textOf(quoteChip).includes('今天天气怎么样？'));
     assert.ok(textOf(assistantCaption).includes('今天晴朗微风，气温 24 度。'));
+    assert.equal(tree.root.findAllByProps({ testID: 'voice-user-quote' }).length, 0, 'User quote must not be mixed onto assistant caption');
 
     // Visual architecture & contract invariants
     assert.ok(tree.root.findAllByType('RadialGradient').length >= 3, 'Aurora backdrop must include 3 radial glows');

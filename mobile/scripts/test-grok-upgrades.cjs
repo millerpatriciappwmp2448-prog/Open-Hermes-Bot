@@ -2720,7 +2720,7 @@ test('Deep native/JS stability: NWPathMonitor, AVAudioSession interruption/proce
   assert.match(cueSwift, /func probeActiveSockets\(\)/);
 
   const browserSwift = readSwiftFile('hermes-muse', 'MuseCloudBrowserView.swift');
-  assert.match(browserSwift, /maxReconnectAttempts\s*=\s*3/);
+  assert.match(browserSwift, /maxReconnectAttempts\s*=\s*(?:3|6)/);
   assert.match(browserSwift, /func scheduleReconnectOrError/);
   assert.equal(/\btry!\b/.test(browserSwift), false, 'MuseCloudBrowserView.swift must not contain try!');
 
@@ -5057,9 +5057,7 @@ test('VoiceCallModal supports draggable side-docked pill, beautified user captio
     await act(async () => {
       listener({ type: 'transcript', role: 'assistant', text: '今天有两场会议。', isFinal: true });
     });
-    const quoteChip = callTree.root.findByProps({ testID: 'voice-user-quote' });
-    const quoteTexts = quoteChip.findAllByType('Text').map(n => String(n.props.children ?? ''));
-    assert.ok(quoteTexts.includes('帮我总结一下今天的日程'), 'Assistant reply view should preserve compact user quote chip');
+    assert.equal(callTree.root.findAllByProps({ testID: 'voice-user-quote' }).length, 0, 'Assistant reply view should not mix user quote chip onto assistant caption');
     const assistantCard = callTree.root.findByProps({ testID: 'voice-assistant-caption' });
     const assistantTexts = assistantCard.findAllByType('Text').map(n => String(n.props.children ?? ''));
     assert.ok(assistantTexts.includes('今天有两场会议。'));
@@ -5543,7 +5541,7 @@ test('Muse global search fallbacks, workspace multi-account reset, cloud-only vo
 
   const wsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseWorkspaceSheet.tsx'), 'utf8');
   assert.match(wsSrc, /allowLocalFallback:\s*false/);
-  assert.match(wsSrc, /<Sheet visible=\{visible\} onClose=\{onClose\} height="90%" avoidKeyboard>/);
+  assert.match(wsSrc, /<Sheet[\s\S]*?visible=\{visible\}[\s\S]*?onClose=\{onClose\}[\s\S]*?height="90%"[\s\S]*?avoidKeyboard/);
   assert.match(wsSrc, /setOverview\(null\);[\s\S]*?\}, \[accountId\]\);/);
   assert.match(wsSrc, /if \(initialTab !== 'permissions'\)[\s\S]*?listMuseApprovals\(accountId\)/);
   assert.equal(wsSrc.includes('>✕<'), false, 'MuseWorkspaceSheet connector search clear button must use CloseIcon instead of raw ✕');

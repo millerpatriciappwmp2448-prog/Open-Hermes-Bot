@@ -1489,22 +1489,25 @@ class HiveRoomStore {
           return;
         }
 
-        member.status = 'error';
-        member.doing = '';
+        const isSlowTimeout = Boolean(err?.timedOut || err?.ambiguous || /timed out|超时/i.test(msg));
+        member.status = isSlowTimeout ? 'idle' : 'error';
+        member.doing = isSlowTimeout ? '响应较慢已超时（可进原会话核对）' : '';
         member.liveText = '';
         member.lastError = msg.slice(0, 240);
         if (task) {
-          task.status = 'failed';
+          task.status = isSlowTimeout ? 'doing' : 'failed';
           task.result = msg.slice(0, 400);
           task.updatedAt = now;
         }
         room.messages.push({
-          id: `err-${now}-${randomUUID().slice(0, 6)}`,
+          id: `${isSlowTimeout ? 'timeout' : 'err'}-${now}-${randomUUID().slice(0, 6)}`,
           senderType: 'system',
           senderSeatId: member.seatId,
           senderName: member.label,
           agentId: member.agentId,
-          text: `${member.label} 执行遇到问题：${msg.slice(0, 260)}`,
+          text: isSlowTimeout
+            ? `${member.label} 响应较慢已超时：${msg.slice(0, 260)}`
+            : `${member.label} 执行遇到问题：${msg.slice(0, 260)}`,
           createdAt: now,
         });
         room.updatedAt = now;

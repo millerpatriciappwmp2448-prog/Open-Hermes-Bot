@@ -2743,5 +2743,7 @@ export const english: Readonly<Record<string, string>> = {
   "滚动": "Scroll",
   "输入": "Type",
   "输入文字后点发送即可填入云端页面…": "Type text to send into the cloud browser…",
-  "双指捏合可局部放大与平移 · 双指轻点还原 · 点右上角「全屏 / 横屏」获得大视野": "Pinch with 2 fingers to zoom & pan · 2-finger tap to reset · Tap Full / Wide for landscape view"
+  "双指捏合可局部放大与平移 · 双指轻点还原 · 点右上角「全屏 / 横屏」获得大视野": "Pinch with 2 fingers to zoom & pan · 2-finger tap to reset · Tap Full / Wide for landscape view",
+  "查看会话": "Open Chat",
+  "响应较慢": "Slow Reply"
 };

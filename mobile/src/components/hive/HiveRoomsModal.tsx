@@ -1470,28 +1470,63 @@ export function HiveRoomsModal({
                 >
                 {activeRoom.messages.map(msg => {
                   if (msg.senderType === 'system') {
+                    const isTimeoutNotice =
+                      msg.id.startsWith('timeout-') ||
+                      /timed out|超时|响应较慢/i.test(msg.text || '');
                     const isErrNotice =
+                      isTimeoutNotice ||
                       msg.id.startsWith('err-') ||
-                      /执行遇到问题|timed out|超时|只读浏览模式/i.test(msg.text || '');
+                      /执行遇到问题|只读浏览模式/i.test(msg.text || '');
                     if (isErrNotice) {
                       const errDetail = String(msg.text || '')
-                        .replace(/^.+?\s*执行遇到问题[:：]\s*/, '')
+                        .replace(/^.+?\s*(?:执行遇到问题|响应较慢已超时)[:：]\s*/, '')
                         .trim();
+                      const matchedMember =
+                        (msg.senderSeatId ? activeRoom.members.find(m => m.seatId === msg.senderSeatId) : undefined) ||
+                        activeRoom.members.find(m => m.label === msg.senderName) ||
+                        (msg.agentId ? activeRoom.members.find(m => m.agentId === msg.agentId) : undefined);
                       return (
-                        <View key={msg.id} style={styles.sysErrCard}>
+                        <View key={msg.id} style={[styles.sysErrCard, isTimeoutNotice && styles.sysWarnCard]}>
                           <View style={styles.sysErrHead}>
-                            {msg.agentId ? <AgentBrandBadge agentId={msg.agentId} size={18} /> : null}
-                            <Text style={styles.sysErrTitle} numberOfLines={1}>
-                              {msg.senderName || t('蜂巢')}
-                            </Text>
-                            <View style={styles.sysErrBadge}>
-                              <Text style={styles.sysErrBadgeText}>{t('执行异常')}</Text>
+                            <Pressable
+                              disabled={!matchedMember}
+                              onPress={() => {
+                                if (!matchedMember) return;
+                                onOpenMemberChat(matchedMember, { id: activeRoom.id, title: activeRoom.title });
+                                onClose();
+                              }}
+                              style={({ pressed }) => [styles.sysErrIdentity, pressed && styles.pressed]}
+                            >
+                              {msg.agentId ? <AgentBrandBadge agentId={msg.agentId} size={18} /> : null}
+                              <Text style={styles.sysErrTitle} numberOfLines={1}>
+                                {msg.senderName || t('蜂巢')}
+                              </Text>
+                            </Pressable>
+                            <View style={[styles.sysErrBadge, isTimeoutNotice && styles.sysWarnBadge]}>
+                              <Text style={[styles.sysErrBadgeText, isTimeoutNotice && styles.sysWarnBadgeText]}>
+                                {isTimeoutNotice ? t('响应较慢') : t('执行异常')}
+                              </Text>
                             </View>
                             {msg.createdAt ? (
                               <Text style={styles.agentMsgTime}>{formatRoomTime(msg.createdAt)}</Text>
                             ) : null}
                           </View>
                           <Text selectable style={styles.sysErrBody}>{errDetail || msg.text}</Text>
+                          {matchedMember ? (
+                            <View style={styles.cardJumpRow}>
+                              <Pressable
+                                testID={`hive-card-open-session-${msg.id}`}
+                                accessibilityRole="button"
+                                onPress={() => {
+                                  onOpenMemberChat(matchedMember, { id: activeRoom.id, title: activeRoom.title });
+                                  onClose();
+                                }}
+                                style={({ pressed }) => [styles.cardJumpBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.cardJumpBtnText}>{t('查看会话')} ›</Text>
+                              </Pressable>
+                            </View>
+                          ) : null}
                         </View>
                       );
                     }
@@ -1555,6 +1590,10 @@ export function HiveRoomsModal({
                   const rawTitleParts = String(msg.senderName || '').split(' · ');
                   const displaySender = rawTitleParts[0] || msg.senderName;
                   const senderTag = rawTitleParts.length > 1 ? rawTitleParts.slice(1).join(' · ') : '';
+                  const matchedAgentMember =
+                    (msg.senderSeatId ? activeRoom.members.find(m => m.seatId === msg.senderSeatId) : undefined) ||
+                    activeRoom.members.find(m => m.label === displaySender) ||
+                    (msg.agentId ? activeRoom.members.find(m => m.agentId === msg.agentId) : undefined);
                   return (
                     <View
                       key={msg.id}
@@ -1564,7 +1603,15 @@ export function HiveRoomsModal({
                       ]}
                     >
                       <View style={styles.agentMsgHeader}>
-                        <View style={styles.agentHeaderIdentity}>
+                        <Pressable
+                          disabled={!matchedAgentMember}
+                          onPress={() => {
+                            if (!matchedAgentMember) return;
+                            onOpenMemberChat(matchedAgentMember, { id: activeRoom.id, title: activeRoom.title });
+                            onClose();
+                          }}
+                          style={({ pressed }) => [styles.agentHeaderIdentity, pressed && styles.pressed]}
+                        >
                           {msg.agentId ? <AgentBrandBadge agentId={msg.agentId} size={22} /> : null}
                           <Text style={styles.agentSenderName} numberOfLines={1}>
                             {displaySender}
@@ -1596,8 +1643,21 @@ export function HiveRoomsModal({
                               </Text>
                             </View>
                           ) : null}
-                        </View>
+                        </Pressable>
                         <View style={styles.agentHeaderRight}>
+                          {matchedAgentMember ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => {
+                                onOpenMemberChat(matchedAgentMember, { id: activeRoom.id, title: activeRoom.title });
+                                onClose();
+                              }}
+                              hitSlop={6}
+                              style={({ pressed }) => [styles.cardJumpBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.cardJumpBtnText}>{t('查看会话')} ›</Text>
+                            </Pressable>
+                          ) : null}
                           {msg.createdAt ? (
                             <Text style={styles.agentMsgTime}>{formatRoomTime(msg.createdAt)}</Text>
                           ) : null}
@@ -2482,10 +2542,21 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     paddingVertical: 10,
     gap: 6,
   },
+  sysWarnCard: {
+    backgroundColor: '#f59e0b12',
+    borderColor: '#f59e0b36',
+  },
   sysErrHead: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
+  },
+  sysErrIdentity: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    minWidth: 0,
   },
   sysErrTitle: {
     flex: 1,
@@ -2499,15 +2570,39 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     borderRadius: 99,
     backgroundColor: '#ef44441a',
   },
+  sysWarnBadge: {
+    backgroundColor: '#f59e0b22',
+  },
   sysErrBadgeText: {
     color: C.red,
     fontSize: 10.5,
     fontWeight: '700',
   },
+  sysWarnBadgeText: {
+    color: '#d97706',
+  },
   sysErrBody: {
     color: C.text2,
     fontSize: 12.5,
     lineHeight: 18,
+  },
+  cardJumpRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginTop: 2,
+  },
+  cardJumpBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.border,
+  },
+  cardJumpBtnText: {
+    color: C.text,
+    fontSize: 11,
+    fontWeight: '600',
   },
   userMsgRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   userMsgBubble: {
