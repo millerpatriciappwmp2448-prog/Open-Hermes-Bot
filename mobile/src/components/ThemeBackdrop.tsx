@@ -61,13 +61,14 @@ export function ThemeBackdrop({
         ))}
       </Svg>
 
-      {/* Layer 2: Aspect-locked artistic silk ribbons, blossoms, constellations, or tide waves */}
+      {/* Layer 2: Aspect-locked artistic silk ribbons, blossoms, or constellations (tide stays pure luminous mesh) */}
+      {motif !== 'tide' ? (
       <Svg width="100%" height="100%" viewBox="0 0 390 844" preserveAspectRatio="xMidYMid slice" style={StyleSheet.absoluteFill}>
         <Defs>
           <LinearGradient id={`${prefix}-ribbon1`} x1="0%" y1="0%" x2="100%" y2="100%">
-            <Stop offset="0%" stopColor={motif === 'dusk' ? '#38bdf8' : motif === 'sakura' ? '#f472b6' : motif === 'tide' ? '#60a5fa' : '#93c5fd'} stopOpacity={motif === 'dusk' ? '0.26' : '0.22'} />
-            <Stop offset="50%" stopColor={motif === 'dusk' ? '#a855f7' : motif === 'sakura' ? '#e879f9' : motif === 'tide' ? '#f59e0b' : '#c4b5fd'} stopOpacity={motif === 'dusk' ? '0.20' : '0.16'} />
-            <Stop offset="100%" stopColor={motif === 'dusk' ? '#f59e0b' : motif === 'sakura' ? '#fda4af' : motif === 'tide' ? '#fb923c' : '#fed7aa'} stopOpacity="0" />
+            <Stop offset="0%" stopColor={motif === 'dusk' ? '#38bdf8' : motif === 'sakura' ? '#f472b6' : '#93c5fd'} stopOpacity={motif === 'dusk' ? '0.26' : '0.22'} />
+            <Stop offset="50%" stopColor={motif === 'dusk' ? '#a855f7' : motif === 'sakura' ? '#e879f9' : '#c4b5fd'} stopOpacity={motif === 'dusk' ? '0.20' : '0.16'} />
+            <Stop offset="100%" stopColor={motif === 'dusk' ? '#f59e0b' : motif === 'sakura' ? '#fda4af' : '#fed7aa'} stopOpacity="0" />
           </LinearGradient>
           <LinearGradient id={`${prefix}-ribbon2`} x1="100%" y1="0%" x2="0%" y2="100%">
             <Stop offset="0%" stopColor={motif === 'dusk' ? '#c084fc' : motif === 'sakura' ? '#fbcfe8' : '#ffffff'} stopOpacity={motif === 'dusk' ? '0.22' : '0.42'} />
@@ -119,30 +120,6 @@ export function ThemeBackdrop({
             <Circle cx="268" cy="96" r="2.2" fill="#ffffff" opacity="0.72" />
             <Circle cx="62" cy="210" r="1.8" fill="#ffffff" opacity="0.65" />
             <Circle cx="318" cy="656" r="2.4" fill="#ffffff" opacity="0.65" />
-          </G>
-        ) : motif === 'tide' ? (
-          <G opacity={Math.min(1, intensity)}>
-            {/* Ivory Tide sunlit sky sheen + coastal layered waves */}
-            <Path
-              d="M -30 620 C 80 568, 220 658, 420 594 L 420 844 L -30 844 Z"
-              fill="#bfdbfe"
-              opacity="0.24"
-            />
-            <Path
-              d="M -30 694 C 110 644, 260 730, 420 676 L 420 844 L -30 844 Z"
-              fill="#fed7aa"
-              opacity="0.22"
-            />
-            <Path
-              d="M -20 150 C 120 92, 250 186, 410 120"
-              fill="none"
-              stroke={`url(#${prefix}-ribbon1)`}
-              strokeWidth="42"
-              strokeLinecap="round"
-            />
-            <Circle cx="316" cy="116" r="46" fill="#fde68a" opacity="0.16" />
-            <Circle cx="76" cy="634" r="2.4" fill="#ffffff" opacity="0.65" />
-            <Circle cx="298" cy="692" r="2" fill="#ffffff" opacity="0.58" />
           </G>
         ) : motif === 'dusk' ? (
           <G opacity={Math.min(1, intensity)}>
@@ -200,6 +177,7 @@ export function ThemeBackdrop({
           </G>
         )}
       </Svg>
+      ) : null}
     </View>
   );
 }

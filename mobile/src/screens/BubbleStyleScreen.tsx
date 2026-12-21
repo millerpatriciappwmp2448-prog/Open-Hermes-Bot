@@ -15,23 +15,23 @@ import {
 
 export function bubbleStyleDisplayName(styleId: ChatBubbleStyle): string {
   switch (styleId) {
-    case 'wechat': return t('微信青玉');
-    case 'sakura': return t('樱花物语');
-    case 'starlight': return t('星月鎏金');
-    case 'cloud': return t('甜心云朵');
-    case 'celadon': return t('青瓷云纹');
-    case 'aurora': return t('极光琉璃');
+    case 'minimal': return t('原生极简');
+    case 'glass': return t('液态玻璃');
+    case 'editorial': return t('手稿纸感');
+    case 'linear': return t('锐利极客');
+    case 'ink': return t('深墨对比');
+    case 'cobalt': return t('晴空钴蓝');
   }
 }
 
 function bubbleStyleDescription(styleId: ChatBubbleStyle): string {
   switch (styleId) {
-    case 'wechat': return t('经典微信青玉渐变配圆润小尖角，清爽百搭');
-    case 'sakura': return t('绯樱渐变配五瓣樱花角饰，浪漫柔光质感');
-    case 'starlight': return t('夜空靛紫配鎏金双框与星月徽章，精致奢华');
-    case 'cloud': return t('天空马卡龙渐变配棉花云朵角标，轻盈软糯');
-    case 'celadon': return t('宋瓷青釉配祥云回纹角饰与宣纸远山底纹');
-    case 'aurora': return t('流光极光渐变配镜面高光与棱镜星芒角饰');
+    case 'minimal': return t('随当前主题自适应配色，干净利落的圆角层次，零多余装饰');
+    case 'glass': return t('通透磨砂质感配顶部高光细线，轻盈融入主题光影');
+    case 'editorial': return t('温润哑光纸面与细腻 1px 描边，适合长文阅读与深度思考');
+    case 'linear': return t('紧凑几何圆角与高对比细框，兼具工程感与秩序感');
+    case 'ink': return t('纯粹黑白墨色反差，利落专注、毫不拖泥带水');
+    case 'cobalt': return t('经典 iOS 钴蓝对话气泡，清晰区分主次消息');
   }
 }
 
@@ -46,7 +46,7 @@ export function BubbleStyleScreen() {
     <Page title={t('气泡')}>
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
         <Text style={styles.title}>{t('选择聊天对话气泡')}</Text>
-        <Text style={styles.description}>{t('精选渐变材质、尖角气泡尾与角标装饰，实时作用于全部单聊与群聊。')}</Text>
+        <Text style={styles.description}>{t('精选现代高质感对话气泡与材质层次，实时作用于全部单聊与群聊。')}</Text>
 
         {/* Live stage preview over the active theme backdrop */}
         <View testID="bubble-live-stage" style={styles.liveStage}>
@@ -97,7 +97,7 @@ export function BubbleStyleScreen() {
 
         <View style={styles.sectionHeader}>
           <SparklesIcon size={13} color={C.green} />
-          <Text style={styles.sectionTitle}>{t('精选主题气泡')}</Text>
+          <Text style={styles.sectionTitle}>{t('精选气泡风格')}</Text>
         </View>
 
         <View style={styles.list}>
