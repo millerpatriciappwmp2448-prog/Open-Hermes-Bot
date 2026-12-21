@@ -1,13 +1,15 @@
 import { t, useTranslation } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Animated, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   CheckIcon,
+  CloseIcon,
   CopyIcon,
   ExportIcon,
+  FileIcon,
   RefreshIcon,
   ReplyIcon,
   TrashIcon,
@@ -62,10 +64,14 @@ export function MessageSheet({
   const botId = thread?.botId ?? '';
   const tapbacks = chatPreferences[botId]?.tapbacks !== false;
   const [copied, setCopied] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     setCopied(false);
+    setSelectMode(false);
+    setSelectionRange({ start: 0, end: 0 });
     if (!visible) {
       anim.setValue(0);
       return;
@@ -94,8 +100,16 @@ export function MessageSheet({
   const showReply = Boolean(onReply && previewText);
   const showResend = Boolean(onResend && canResend && (isUser || message.failed));
 
-  const handleCopy = async () => {
-    await Clipboard.setStringAsync(message.text || previewText);
+  const selectableFullText = message.text || previewText;
+  const selectedSlice =
+    selectionRange.end > selectionRange.start
+      ? selectableFullText.slice(selectionRange.start, selectionRange.end)
+      : '';
+
+  const handleCopy = async (overrideText?: string) => {
+    const target = overrideText !== undefined ? overrideText : selectableFullText;
+    if (!target) return;
+    await Clipboard.setStringAsync(target);
     if (Haptics.notificationAsync && Haptics.NotificationFeedbackType?.Success) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
     } else {
@@ -104,6 +118,74 @@ export function MessageSheet({
     setCopied(true);
     setTimeout(() => onClose(), 260);
   };
+
+  if (selectMode) {
+    return (
+      <Modal visible={visible} transparent animationType="slide" onRequestClose={() => setSelectMode(false)} statusBarTranslucent>
+        <View style={[styles.selectBackdrop, { paddingTop: insets.top + 16, paddingBottom: Math.max(20, insets.bottom + 14) }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setSelectMode(false)} />
+          <View style={styles.selectSheet} testID="message-select-text-sheet">
+            <View style={styles.selectHeader}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.selectTitle}>{t('自由选择文字')}</Text>
+                <Text style={styles.selectHint}>{t('长按或拖动光标，精确选中任意一句话复制')}</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+                onPress={() => setSelectMode(false)}
+                style={({ pressed }) => [styles.selectCloseBtn, pressed && styles.menuRowPressed]}
+              >
+                <CloseIcon size={15} color={C.text2} />
+              </Pressable>
+            </View>
+
+            <ScrollView style={styles.selectScroll} contentContainerStyle={styles.selectScrollContent}>
+              {Platform.OS === 'ios' ? (
+                <TextInput
+                  testID="message-select-text-input"
+                  value={selectableFullText}
+                  editable={false}
+                  multiline
+                  scrollEnabled={false}
+                  selectTextOnFocus={false}
+                  onSelectionChange={e => setSelectionRange(e.nativeEvent.selection)}
+                  style={styles.selectTextInput}
+                />
+              ) : (
+                <Text selectable style={styles.selectTextInput}>
+                  {selectableFullText}
+                </Text>
+              )}
+            </ScrollView>
+
+            <View style={styles.selectFooter}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void handleCopy(selectableFullText)}
+                style={({ pressed }) => [styles.selectSecondaryBtn, pressed && styles.menuRowPressed]}
+              >
+                <Text style={styles.selectSecondaryBtnText}>{t('复制全文')}</Text>
+              </Pressable>
+              {selectedSlice ? (
+                <Pressable
+                  testID="message-copy-selected-btn"
+                  accessibilityRole="button"
+                  onPress={() => void handleCopy(selectedSlice)}
+                  style={({ pressed }) => [styles.selectPrimaryBtn, pressed && styles.menuRowPressed]}
+                >
+                  <CopyIcon size={14} color={C.bg} />
+                  <Text style={styles.selectPrimaryBtnText}>
+                    {copied ? t('已复制') : t('复制所选 ({0}字)', { 0: String(selectedSlice.length) })}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+  }
 
   const scale = anim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] });
   const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] });
@@ -185,16 +267,31 @@ export function MessageSheet({
           {/* Native iOS .contextMenu popover card (label left, monochrome icon right) */}
           <View style={styles.popoverCard} testID="message-action-card">
             {hasCopyableText ? (
-              <Pressable
-                style={({ pressed }) => [styles.menuRow, pressed && styles.menuRowPressed]}
-                onPress={handleCopy}
-                accessibilityRole="button"
-              >
-                <Text style={[styles.menuLabel, copied && { color: C.green }]}>
-                  {copied ? t('已复制') : t('复制文本')}
-                </Text>
-                {copied ? <CheckIcon size={17} color={C.green} /> : <CopyIcon size={17} color={C.text} />}
-              </Pressable>
+              <>
+                <Pressable
+                  style={({ pressed }) => [styles.menuRow, pressed && styles.menuRowPressed]}
+                  onPress={() => void handleCopy()}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.menuLabel, copied && { color: C.green }]}>
+                    {copied ? t('已复制') : t('复制文本')}
+                  </Text>
+                  {copied ? <CheckIcon size={17} color={C.green} /> : <CopyIcon size={17} color={C.text} />}
+                </Pressable>
+                <View style={styles.rowDivider} />
+                <Pressable
+                  testID="message-select-partial-btn"
+                  style={({ pressed }) => [styles.menuRow, pressed && styles.menuRowPressed]}
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setSelectMode(true);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.menuLabel}>{t('选择文字')}</Text>
+                  <FileIcon size={17} color={C.text} />
+                </Pressable>
+              </>
             ) : null}
 
             {showReply ? (
@@ -429,5 +526,96 @@ const useStyles = themedStyles(({ C, INK }) => ({
   sectionDivider: {
     height: 7,
     backgroundColor: C.field,
+  },
+  selectBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: C.scrim,
+    paddingHorizontal: 10,
+  },
+  selectSheet: {
+    backgroundColor: C.sheet,
+    borderRadius: 24,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.border,
+    maxHeight: '82%',
+    minHeight: 260,
+    overflow: 'hidden',
+  },
+  selectHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  selectTitle: {
+    color: C.text,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  selectHint: {
+    color: C.text2,
+    fontSize: 12,
+  },
+  selectCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectScroll: {
+    flexGrow: 0,
+  },
+  selectScrollContent: {
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+  },
+  selectTextInput: {
+    color: C.text,
+    fontSize: 16,
+    lineHeight: 25,
+    padding: 0,
+    textAlignVertical: 'top',
+  },
+  selectFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  selectSecondaryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: C.field,
+  },
+  selectSecondaryBtnText: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  selectPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 15,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: C.text,
+  },
+  selectPrimaryBtnText: {
+    color: C.bg,
+    fontSize: 13.5,
+    fontWeight: '600',
   },
 }));

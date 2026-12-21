@@ -2727,5 +2727,10 @@ export const english: Readonly<Record<string, string>> = {
   "已更新": "Updated",
   "打开预览": "Open Preview",
   "语音通话": "Voice Call",
-  "本次通话暂无可展示的文字记录。": "No transcript recorded for this call."
+  "本次通话暂无可展示的文字记录。": "No transcript recorded for this call.",
+  "选择文字": "Select Text",
+  "自由选择文字": "Select Text",
+  "长按或拖动光标，精确选中任意一句话复制": "Touch and drag handles to select and copy any sentence",
+  "复制全文": "Copy All",
+  "复制所选 ({0}字)": "Copy Selection ({0})"
 };
