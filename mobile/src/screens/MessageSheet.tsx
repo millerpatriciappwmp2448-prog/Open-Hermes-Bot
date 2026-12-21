@@ -174,8 +174,8 @@ export function MessageSheet({
                 </Text>
               </View>
               <Text
+                selectable
                 style={[styles.previewText, isUser ? styles.previewTextUser : styles.previewTextBot]}
-                numberOfLines={4}
               >
                 {previewText}
               </Text>

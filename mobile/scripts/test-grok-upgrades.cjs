@@ -252,7 +252,11 @@ test('MessageSheet renders Grok Bot 6-emoji reaction bar, quote preview, reply/r
   });
   try {
     assert.ok(tree.root.findByProps({ testID: 'message-reaction-bar' }), '6-emoji reaction pill bar should render');
-    assert.ok(tree.root.findByProps({ testID: 'message-preview-card' }), 'message preview card should render');
+    const preview = tree.root.findByProps({ testID: 'message-preview-card' });
+    assert.ok(preview, 'message preview card should render');
+    const previewText = preview.findAllByType('Text').find(node => node.props.selectable);
+    assert.ok(previewText, 'full message preview should allow native text selection');
+    assert.equal(previewText.props.numberOfLines, undefined, 'full message preview should not truncate long replies');
     assert.ok(tree.root.findByProps({ testID: 'message-action-card' }), 'primary action card should render');
     assert.ok(tree.root.findByProps({ testID: 'message-danger-card' }), 'isolated danger card should render');
 
