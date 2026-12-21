@@ -28,6 +28,7 @@ import {
   ToolsIcon,
 } from '../components/Icons';
 import { Toggle } from '../components/Toggle';
+import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import { t, useTranslation } from '../i18n';
 import { useAppNavigation, type RootStackParamList } from '../nav';
 import type { PhonePilotEngineMode } from '../phonePilot';
@@ -170,6 +171,7 @@ export function PhonePilotScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <ThemeBackdrop />
       <View style={styles.nav}>
         <Pressable
           testID="phone-pilot-back-btn"
@@ -717,7 +719,7 @@ export function PhonePilotScreen() {
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   flexOne: { flex: 1 },
   nav: {
@@ -735,9 +737,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 19,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
   },
   navPressed: { opacity: 0.72, transform: [{ scale: 0.95 }] },
   navCenter: { flex: 1, gap: 1 },
@@ -752,9 +754,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
   card: {
     padding: 14,
     borderRadius: RADIUS.sheetCard,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     gap: 11,
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },

@@ -42,10 +42,15 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
   const ivoryRestart = createAppearanceStore(storage, 'dark'); await ivoryRestart.restore();
   assert.equal(ivoryRestart.getSnapshot().preference, 'ivory');
   await restarted.setPreference('tide'); assert.equal(restarted.getSnapshot().scheme, 'light');
-  await restarted.setPreference('jade'); assert.equal(restarted.getSnapshot().scheme, 'dark');
-  const jadeRestart = createAppearanceStore(storage, 'light'); await jadeRestart.restore();
-  assert.equal(jadeRestart.getSnapshot().preference, 'jade');
-  assert.equal(jadeRestart.getSnapshot().scheme, 'dark');
+  await restarted.setPreference('sakura'); assert.equal(restarted.getSnapshot().scheme, 'light');
+  const sakuraRestart = createAppearanceStore(storage, 'dark'); await sakuraRestart.restore();
+  assert.equal(sakuraRestart.getSnapshot().preference, 'sakura');
+  assert.equal(sakuraRestart.getSnapshot().scheme, 'light');
+  // Legacy 'jade' migrates gracefully to 'sakura'
+  saved = 'jade';
+  const legacyJade = createAppearanceStore(storage, 'dark'); await legacyJade.restore();
+  assert.equal(legacyJade.getSnapshot().preference, 'sakura');
+  assert.equal(legacyJade.getSnapshot().scheme, 'light');
 
   const read = deferred();
   const lateRead = createAppearanceStore({ read: () => read.promise, write: async () => {} }, 'light');

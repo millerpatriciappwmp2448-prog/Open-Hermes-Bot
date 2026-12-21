@@ -88,8 +88,8 @@ export function MuseHtmlViewerModal({
   onClose: () => void;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
-  const dark = /^#0|^#1/i.test(C.bg);
+  const { styles, C, scheme } = useStyles();
+  const dark = scheme === 'dark';
   const insets = useSafeAreaInsets();
   const NativeWebView = getWebViewComponent();
   const resolvedTitle = (!title || title === '交互页面') ? (extractHtmlHeadline(html || '') || t('交互页面')) : title;
@@ -551,8 +551,8 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
   onSendMessage?: (text: string) => void;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
-  const dark = /^#0|^#1/i.test(C.bg);
+  const { styles, C, scheme } = useStyles();
+  const dark = scheme === 'dark';
   const NativeWebView = getWebViewComponent();
   const html = artifact.htmlContent || '';
   const [frameHeight, setFrameHeight] = useState(200);

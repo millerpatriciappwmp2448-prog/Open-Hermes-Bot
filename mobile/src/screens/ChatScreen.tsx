@@ -32,6 +32,7 @@ import { resolveGroupAvatarMembers, resolveLiveNativeMemberBot, resolveNativeBin
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, SearchIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
+import { ChatBubbleFrame } from '../components/ChatBubbleFrame';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import { TaskDock } from '../components/TaskDock';
@@ -69,7 +70,7 @@ import { useStore } from '../store';
 import { musePromptDismissAliases } from '../store/useMusePrompts';
 import type { RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
-import { resolveBubbleVisual, useBubbleStyle } from '../bubbleStyleStore';
+import { resolveBubbleTheme, useBubbleStyle } from '../bubbleStyleStore';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
@@ -1123,19 +1124,19 @@ export function ChatScreen({ route, navigation }: Props) {
     }
     const author = mine ? null : groupMemberMap.get(message.from) || botById(message.from);
     const failed = !mine && message.failed;
-    const bubbleVisual = resolveBubbleVisual(
+    const bubbleTheme = resolveBubbleTheme(
       bubbleStyle,
       { C, INK, T, atmosphere },
       scheme,
-      author?.color || bot?.color,
     );
+    const activeSurface = mine ? bubbleTheme.user : bubbleTheme.bot;
     const ink = mine
-      ? [styles.bubbleUserText, { color: bubbleVisual.userTextColor }]
+      ? [styles.bubbleUserText, { color: bubbleTheme.user.textColor }]
       : failed
         ? styles.bubbleFailedText
-        : [styles.bubbleBotText, { color: bubbleVisual.botTextColor }];
-    const userIconColor = bubbleVisual.userTextColor;
-    const userSubStyle = [styles.onPaperQuiet, { color: bubbleVisual.userMutedTextColor }];
+        : [styles.bubbleBotText, { color: bubbleTheme.bot.textColor }];
+    const userIconColor = bubbleTheme.user.textColor;
+    const userSubStyle = [styles.onPaperQuiet, { color: bubbleTheme.user.mutedTextColor }];
     const NativeImage = Image;
     const attachmentIsImage = Boolean(
       message.kind === 'attachment' &&
@@ -1410,33 +1411,8 @@ export function ChatScreen({ route, navigation }: Props) {
       setActive(message);
     };
 
-    const bubble = showBubbleFrame ? (
-      <Pressable
-        onLongPress={handleBubbleLongPress}
-        delayLongPress={260}
-        onPress={
-          message.kind === 'voice' && message.attachment?.uri && typeof museNative.togglePlayAudioFile === 'function'
-            ? () => {
-                void Haptics.selectionAsync?.().catch(() => undefined);
-                void museNative.togglePlayAudioFile?.(`msg-voice:${message.id}`, message.attachment!.uri!, true).catch(() => undefined);
-              }
-            : undefined
-        }
-        style={({ pressed }) => [
-          styles.bubble,
-          mine ? styles.bubbleUser : styles.bubbleBot,
-          mine ? bubbleVisual.userContainer : bubbleVisual.botContainer,
-          mine
-            ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
-            : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
-          isGroup && styles.bubbleGroup,
-          isGroup && !mine && bubbleStyle !== 'editorial' && styles.bubbleGroupBot,
-          failed && styles.bubbleFailed,
-          attachmentIsImage && styles.bubbleImage,
-          pressed && styles.bubblePressed,
-        ]}
-        accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
-      >
+    const bubbleBodyContent = (
+      <>
         {failed ? (
           <View style={styles.failedHeader}>
             <Text style={styles.failedLabel}>{t("回复失败")}</Text>
@@ -1488,9 +1464,9 @@ export function ChatScreen({ route, navigation }: Props) {
           ) : (
             <View style={styles.attachment}>
               {isImageAttachment(message.attachment) ? (
-                <PhotoIcon color={mine ? userIconColor : C.text} />
+                <PhotoIcon color={mine ? userIconColor : bubbleTheme.bot.textColor} />
               ) : (
-                <FileIcon color={mine ? userIconColor : C.text} />
+                <FileIcon color={mine ? userIconColor : bubbleTheme.bot.textColor} />
               )}
               <View style={styles.attachmentCopy}>
                 <Text style={ink} numberOfLines={1}>
@@ -1504,7 +1480,7 @@ export function ChatScreen({ route, navigation }: Props) {
           )
         ) : message.kind === 'voice' ? (
           <View style={styles.voice}>
-            <MicIcon size={14} color={mine ? userIconColor : C.text} />
+            <MicIcon size={14} color={mine ? userIconColor : bubbleTheme.bot.textColor} />
             <Text style={ink}>{t("语音消息")}</Text>
             <Text style={[styles.voiceTime, mine ? userSubStyle : null]}>
               {message.duration ?? '0:07'}
@@ -1515,6 +1491,7 @@ export function ChatScreen({ route, navigation }: Props) {
             text={message.text}
             users={mentionUsers}
             mine={mine}
+            mineTextColor={mine ? bubbleTheme.user.textColor : undefined}
             failed={Boolean(failed)}
             baseStyle={ink}
             onPreviewImage={handlePreviewImage}
@@ -1522,7 +1499,64 @@ export function ChatScreen({ route, navigation }: Props) {
             hideLocalMediaMarkdown={mediaArtifacts.length > 0}
           />
         )}
-      </Pressable>
+      </>
+    );
+
+    const useDecoratedBubble = !failed && !attachmentIsImage;
+    const bubblePressHandler =
+      message.kind === 'voice' && message.attachment?.uri && typeof museNative.togglePlayAudioFile === 'function'
+        ? () => {
+            void Haptics.selectionAsync?.().catch(() => undefined);
+            void museNative.togglePlayAudioFile?.(`msg-voice:${message.id}`, message.attachment!.uri!, true).catch(() => undefined);
+          }
+        : undefined;
+
+    const bubble = showBubbleFrame ? (
+      useDecoratedBubble ? (
+        <Pressable
+          onLongPress={handleBubbleLongPress}
+          delayLongPress={260}
+          onPress={bubblePressHandler}
+          style={({ pressed }) => [
+            styles.bubbleHit,
+            isGroup && styles.bubbleGroup,
+            pressed && styles.bubblePressed,
+          ]}
+          accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
+        >
+          <ChatBubbleFrame
+            styleId={bubbleStyle}
+            surface={activeSurface}
+            mine={mine}
+            samePrev={samePrev}
+            sameNext={sameNext}
+            isGroupBot={isGroup && !mine}
+          >
+            {bubbleBodyContent}
+          </ChatBubbleFrame>
+        </Pressable>
+      ) : (
+        <Pressable
+          onLongPress={handleBubbleLongPress}
+          delayLongPress={260}
+          onPress={bubblePressHandler}
+          style={({ pressed }) => [
+            styles.bubble,
+            mine ? styles.bubbleUser : styles.bubbleBot,
+            mine
+              ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
+              : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
+            isGroup && styles.bubbleGroup,
+            isGroup && !mine && styles.bubbleGroupBot,
+            failed && styles.bubbleFailed,
+            attachmentIsImage && styles.bubbleImage,
+            pressed && styles.bubblePressed,
+          ]}
+          accessibilityHint={tapbacks ? t("长按可添加表情回应、复制或删除") : t('长按可复制或删除')}
+        >
+          {bubbleBodyContent}
+        </Pressable>
+      )
     ) : null;
 
     const isSearchHit = searchOpen && searchQuery.trim().length > 0 && searchHitIdSet.has(message.id);
@@ -3267,6 +3301,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   bubbleWrapColStretch: { width: '100%' },
   bubbleWrapUser: { alignItems: 'flex-end', maxWidth: '82%' },
 
+  bubbleHit: { maxWidth: '100%' },
   bubble: { maxWidth: '100%', paddingVertical: 11.5, paddingHorizontal: 14, borderRadius: 20 },
   bubblePressed: { opacity: 0.84 },
   bubbleImage: { paddingVertical: 6, paddingHorizontal: 6 },
@@ -3372,12 +3407,12 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     paddingHorizontal: 11,
     paddingVertical: 6.5,
     borderRadius: 16,
-    backgroundColor: C.bubble,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: C.hairline,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.bubble,
+    borderWidth: atmosphere ? 1 : StyleSheet.hairlineWidth,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     shadowColor: '#0f172a',
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
+    shadowOpacity: atmosphere ? 0.06 : 0.04,
+    shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
   },
   typingLabel: { flexShrink: 1, color: INK.quiet, fontSize: 12, fontWeight: '500' },
@@ -3670,9 +3705,9 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     paddingHorizontal: 9,
     paddingVertical: 4.5,
     borderRadius: 99,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     maxWidth: 185,
   },
   groupStatusChipAlert: {

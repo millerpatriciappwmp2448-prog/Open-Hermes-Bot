@@ -906,7 +906,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     minHeight: 50,
     padding: 5,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     borderRadius: 27,
     backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     shadowColor: '#0f172a',

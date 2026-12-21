@@ -33,6 +33,7 @@ import {
 } from '../components/Icons';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { Sheet } from '../components/Sheet';
+import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import { ConfirmBlock, Row, SheetHeader } from '../components/UI';
 import { BotSheet } from './BotSheet';
 import { ChatMediaSearchSheet } from '../components/ChatMediaSearchSheet';
@@ -327,6 +328,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.root, { paddingTop: insets.top }]}>
+        <ThemeBackdrop />
         <View style={styles.nav}>
           <Pressable
             accessibilityRole="button"
@@ -1116,7 +1118,7 @@ export function ChatSettingsScreen({ route, navigation }: Props) {
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   nav: {
     minHeight: 56,
@@ -1133,9 +1135,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 19,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     shadowColor: '#0f172a',
     shadowOpacity: 0.05,
     shadowRadius: 10,
@@ -1155,9 +1157,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
     borderRadius: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     shadowColor: '#0f172a',
     shadowOpacity: 0.06,
     shadowRadius: 14,
@@ -1211,9 +1213,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
     paddingVertical: 12,
     paddingHorizontal: 6,
     borderRadius: 16,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     shadowColor: '#0f172a',
     shadowOpacity: 0.035,
     shadowRadius: 8,
@@ -1227,9 +1229,9 @@ const useStyles = themedStyles(({ C, INK }) => ({
   nativeCard: {
     padding: 14,
     borderRadius: 16,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     shadowColor: '#0f172a',
     shadowOpacity: 0.035,
     shadowRadius: 8,
@@ -1294,10 +1296,10 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   subLabel: { color: INK.quiet, fontSize: 12, fontWeight: '500', paddingHorizontal: 4, marginBottom: 4 },
   card: {
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.hairline,
     overflow: 'hidden',
     shadowColor: '#0f172a',
     shadowOpacity: 0.03,

@@ -147,7 +147,10 @@ export const TOKENS = {
 
 export type DesignTokens = typeof TOKENS;
 
+export type BackdropMotif = 'mist' | 'tide' | 'sakura' | 'dusk';
+
 export type BackdropAtmosphere = {
+  motif: BackdropMotif;
   gradient: readonly [string, string, string];
   orbs: readonly [
     { cx: string; cy: string; r: string; color: string; opacity: number },
@@ -230,14 +233,15 @@ export const palettes: Record<ThemeName, Palette> = {
     },
     T: TOKENS,
     atmosphere: {
-      gradient: ['#eaf2fc', '#f2effb', '#faf3ee'],
+      motif: 'mist',
+      gradient: ['#e6f1fe', '#f1ecfc', '#fbf2ec'],
       orbs: [
-        { cx: '14%', cy: '10%', r: '48%', color: '#93c5fd', opacity: 0.30 },
-        { cx: '88%', cy: '36%', r: '44%', color: '#b4a5f8', opacity: 0.24 },
-        { cx: '28%', cy: '88%', r: '48%', color: '#fcd5b5', opacity: 0.24 },
+        { cx: '14%', cy: '10%', r: '50%', color: '#7dd3fc', opacity: 0.34 },
+        { cx: '88%', cy: '36%', r: '46%', color: '#c4b5fd', opacity: 0.28 },
+        { cx: '26%', cy: '88%', r: '50%', color: '#fdba74', opacity: 0.24 },
       ],
       glassSurface: 'rgba(255,255,255,0.84)',
-      glassBorder: 'rgba(255,255,255,0.94)',
+      glassBorder: 'rgba(255,255,255,0.95)',
       specularHighlight: 'rgba(255,255,255,0.96)',
     },
   },
@@ -262,15 +266,49 @@ export const palettes: Record<ThemeName, Palette> = {
     },
     T: TOKENS,
     atmosphere: {
-      gradient: ['#fbf8f1', '#eef3f9', '#fae9df'],
+      motif: 'tide',
+      gradient: ['#fcf8f0', '#ecf3fb', '#fbe8dc'],
       orbs: [
-        { cx: '18%', cy: '14%', r: '48%', color: '#a8cbe8', opacity: 0.34 },
-        { cx: '84%', cy: '44%', r: '46%', color: '#f2b8a2', opacity: 0.28 },
-        { cx: '26%', cy: '86%', r: '48%', color: '#f7d69e', opacity: 0.25 },
+        { cx: '18%', cy: '14%', r: '48%', color: '#93c5fd', opacity: 0.34 },
+        { cx: '84%', cy: '44%', r: '46%', color: '#f5b097', opacity: 0.28 },
+        { cx: '26%', cy: '86%', r: '50%', color: '#f8d28c', opacity: 0.26 },
       ],
       glassSurface: 'rgba(255,253,249,0.86)',
-      glassBorder: 'rgba(255,255,255,0.92)',
+      glassBorder: 'rgba(255,255,255,0.94)',
       specularHighlight: 'rgba(255,253,249,0.96)',
+    },
+  },
+  sakura: {
+    C: {
+      bg: '#fdf2f6', sidebar: '#fbedf3', divider: 'rgba(118,38,76,0.09)',
+      hover: 'rgba(164,54,104,0.05)', active: '#f6dde8', field: '#f8e6ee',
+      field2: '#f0d6e3', bubble: '#fffcfe', bean: '#f4dce7', paper: '#682147',
+      text: '#2d1423', text2: '#674256', text3: '#7d566c',
+      green: '#0e6f65', blue: '#a82c68', red: '#c4324c',
+      sheet: '#fff7fa', sheet2: '#faeaf1', card: '#fff8fb', cardRaised: '#ffffff',
+      line: 'rgba(118,38,76,0.11)', hairline: 'rgba(118,38,76,0.075)',
+      border: 'rgba(118,38,76,0.17)', strongBorder: 'rgba(118,38,76,0.34)',
+      selected: '#fde4ef', selectedBorder: '#e58cb3', warning: '#9d5318',
+      recording: '#fce4ea', recordingButton: '#f8cbd7', recordingInk: '#9c2243',
+      mention: 'rgba(255,255,255,0.20)', scrim: 'rgba(45,20,35,0.28)', handle: '#cca0b4',
+    },
+    INK: {
+      title: '#27101d', body: '#321827', quiet: '#674256', quiet2: '#7a5268',
+      label: '#7a5268', faint: '#916a7f', meta: '#845d72',
+      onPaper: '#fff9fb', onPaperQuiet: '#f5cde0',
+    },
+    T: TOKENS,
+    atmosphere: {
+      motif: 'sakura',
+      gradient: ['#fff3f7', '#fae8f5', '#f3ecff'],
+      orbs: [
+        { cx: '16%', cy: '12%', r: '48%', color: '#f9a8d4', opacity: 0.36 },
+        { cx: '86%', cy: '34%', r: '46%', color: '#d8b4fe', opacity: 0.28 },
+        { cx: '26%', cy: '86%', r: '50%', color: '#fecdd3', opacity: 0.34 },
+      ],
+      glassSurface: 'rgba(255,252,254,0.85)',
+      glassBorder: 'rgba(255,255,255,0.96)',
+      specularHighlight: 'rgba(255,255,255,0.97)',
     },
   },
   dusk: {
@@ -294,47 +332,16 @@ export const palettes: Record<ThemeName, Palette> = {
     },
     T: TOKENS,
     atmosphere: {
+      motif: 'dusk',
       gradient: ['#070a1c', '#151233', '#23163c'],
       orbs: [
         { cx: '18%', cy: '14%', r: '48%', color: '#3b82f6', opacity: 0.30 },
-        { cx: '86%', cy: '42%', r: '46%', color: '#a855f7', opacity: 0.26 },
-        { cx: '32%', cy: '88%', r: '50%', color: '#f59e0b', opacity: 0.18 },
+        { cx: '86%', cy: '42%', r: '46%', color: '#a855f7', opacity: 0.28 },
+        { cx: '32%', cy: '88%', r: '50%', color: '#f59e0b', opacity: 0.20 },
       ],
       glassSurface: 'rgba(23,28,54,0.74)',
-      glassBorder: 'rgba(199,210,254,0.18)',
+      glassBorder: 'rgba(199,210,254,0.20)',
       specularHighlight: 'rgba(255,255,255,0.16)',
-    },
-  },
-  jade: {
-    C: {
-      bg: '#0a1512', sidebar: '#08120f', divider: 'rgba(157,224,195,0.10)',
-      hover: 'rgba(157,224,195,0.06)', active: '#172b25', field: '#11201b',
-      field2: '#1b312a', bubble: '#152722', bean: '#1c332c', paper: '#e6f5ee',
-      text: '#f0f7f4', text2: '#9dc0b3', text3: '#81a698',
-      green: '#4be38a', blue: '#67d4f1', red: '#fb7185',
-      sheet: '#0f1d18', sheet2: '#162923', card: '#11221d', cardRaised: '#152923',
-      line: 'rgba(157,224,195,0.12)', hairline: 'rgba(157,224,195,0.08)',
-      border: 'rgba(157,224,195,0.20)', strongBorder: 'rgba(167,243,208,0.36)',
-      selected: 'rgba(75,227,138,0.12)', selectedBorder: '#2f8a64', warning: '#fbbf24',
-      recording: '#2a1820', recordingButton: '#3c212c', recordingInk: '#fda4af',
-      mention: 'rgba(10,21,18,0.14)', scrim: 'rgba(4,10,8,0.70)', handle: '#4b6e61',
-    },
-    INK: {
-      title: '#f2faf6', body: '#e5f2ec', quiet: '#9dc0b3', quiet2: '#87ab9e',
-      label: '#84a89b', faint: '#698a7e', meta: '#7a9e91',
-      onPaper: '#091713', onPaperQuiet: '#3f5d52',
-    },
-    T: TOKENS,
-    atmosphere: {
-      gradient: ['#07110e', '#0d1e1a', '#09161c'],
-      orbs: [
-        { cx: '20%', cy: '14%', r: '48%', color: '#10b981', opacity: 0.26 },
-        { cx: '84%', cy: '44%', r: '46%', color: '#2dd4bf', opacity: 0.20 },
-        { cx: '30%', cy: '86%', r: '50%', color: '#38bdf8', opacity: 0.16 },
-      ],
-      glassSurface: 'rgba(18,36,31,0.78)',
-      glassBorder: 'rgba(134,239,172,0.16)',
-      specularHighlight: 'rgba(220,252,231,0.14)',
     },
   },
 };
@@ -357,8 +364,8 @@ export function themedStyles<T extends Record<string, ViewStyle | TextStyle | Im
     ivory: build(factory(palettes.ivory)),
     mist: build(factory(palettes.mist)),
     tide: build(factory(palettes.tide)),
+    sakura: build(factory(palettes.sakura)),
     dusk: build(factory(palettes.dusk)),
-    jade: build(factory(palettes.jade)),
   };
   return function useStyles() {
     const theme = useTheme();

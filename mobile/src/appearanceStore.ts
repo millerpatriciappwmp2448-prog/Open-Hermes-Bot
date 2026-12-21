@@ -1,25 +1,29 @@
 export type ColorScheme = 'light' | 'dark';
-export type ThemeName = ColorScheme | 'ivory' | 'mist' | 'dusk' | 'tide' | 'jade';
+export type ThemeName = ColorScheme | 'ivory' | 'mist' | 'tide' | 'sakura' | 'dusk';
 export type AppearancePreference = ThemeName | 'system';
 type Snapshot = { preference: AppearancePreference; scheme: ColorScheme; saveError: boolean; ready: boolean };
 
 function resolveScheme(preference: AppearancePreference, system: ColorScheme): ColorScheme {
   if (preference === 'system') return system;
-  if (preference === 'dark' || preference === 'dusk' || preference === 'jade') return 'dark';
+  if (preference === 'dark' || preference === 'dusk') return 'dark';
   return 'light';
 }
 
-function isAppearancePreference(value: string | null): value is AppearancePreference {
-  return (
+function normalizeAppearancePreference(value: string | null): AppearancePreference | null {
+  if (value === 'jade') return 'sakura';
+  if (
     value === 'system'
     || value === 'light'
     || value === 'dark'
     || value === 'ivory'
     || value === 'mist'
-    || value === 'dusk'
     || value === 'tide'
-    || value === 'jade'
-  );
+    || value === 'sakura'
+    || value === 'dusk'
+  ) {
+    return value;
+  }
+  return null;
 }
 
 /** Device appearance is independent of the server's conversation preferences. */
@@ -43,8 +47,8 @@ export function createAppearanceStore(storage: {
     async restore() {
       const initialRevision = revision;
       try {
-        const saved = await storage.read();
-        if (revision === initialRevision && isAppearancePreference(saved)) {
+        const saved = normalizeAppearancePreference(await storage.read());
+        if (revision === initialRevision && saved) {
           publish({ preference: saved });
         }
       } finally { publish({ ready: true }); }

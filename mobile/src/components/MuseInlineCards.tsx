@@ -664,12 +664,12 @@ export const MuseYoloAuditCapsule = memo(function MuseYoloAuditCapsule({
   );
 });
 
-const useStyles = themedStyles(({ C }) => {
-  const dark = C.paper === '#0d0e10' || C.bg === '#000000' || C.bg === '#0d0e10' || C.bg === '#121212';
-  const approvalBg = dark ? '#262629' : '#f4f5f7';
-  const approvalDetailBg = dark ? '#343438' : '#e8eaef';
+const useStyles = themedStyles(({ C, atmosphere }) => {
+  const dark = /^#[0-3]/i.test(C.bg);
+  const approvalBg = atmosphere ? atmosphere.glassSurface : (dark ? '#262629' : '#f4f5f7');
+  const approvalDetailBg = dark ? (atmosphere ? 'rgba(255,255,255,0.08)' : '#343438') : '#e8eaef';
   const approvalBtnFill = dark ? '#1f3654' : '#e0edff';
-  const approvalDenyBg = dark ? '#37373b' : '#e5e7ec';
+  const approvalDenyBg = dark ? (atmosphere ? 'rgba(255,255,255,0.10)' : '#37373b') : '#e5e7ec';
   const dashedBorder = dark ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,67,0.22)';
   return {
     approvalSection: {
@@ -677,7 +677,7 @@ const useStyles = themedStyles(({ C }) => {
       paddingTop: 8,
       paddingBottom: 6,
       gap: 7,
-      backgroundColor: C.bg,
+      backgroundColor: atmosphere ? 'transparent' : C.bg,
     },
     sectionHeader: {
       fontSize: 13.5,
@@ -689,7 +689,7 @@ const useStyles = themedStyles(({ C }) => {
       borderRadius: 18,
       backgroundColor: approvalBg,
       borderWidth: 1,
-      borderColor: dark ? 'rgba(255,255,255,0.08)' : C.line,
+      borderColor: atmosphere ? atmosphere.glassBorder : (dark ? 'rgba(255,255,255,0.08)' : C.line),
       paddingHorizontal: 14,
       paddingVertical: 13,
       gap: 11,

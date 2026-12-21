@@ -15,8 +15,8 @@ function themeDisplayName(mode: ThemeName): string {
   switch (mode) {
     case 'mist': return t('雾岚琉璃');
     case 'tide': return t('潮汐暖瓷');
+    case 'sakura': return t('绯樱初霞');
     case 'dusk': return t('暮光星海');
-    case 'jade': return t('墨翠流光');
     case 'ivory': return t('象牙金');
     case 'light': return t('白天');
     case 'dark': return t('夜间');
@@ -43,9 +43,9 @@ export function AppearanceScreen() {
     : themeDisplayName(preference);
 
   return (
-    <Page title={t('外观')}>
+    <Page title={t('主题')}>
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
-        <Text style={styles.title}>{t('选择你喜欢的外观')}</Text>
+        <Text style={styles.title}>{t('选择你喜欢的主题')}</Text>
         <Text style={styles.description}>{t('流光氛围与经典质感自由切换，让每一次对话都看得舒服。')}</Text>
 
         <View style={styles.sectionHeader}>
@@ -53,12 +53,12 @@ export function AppearanceScreen() {
           <Text style={styles.sectionTitle}>{t('流光氛围主题')}</Text>
         </View>
         <View style={styles.previews}>
+          <ThemePreview mode="sakura" selected={preference === 'sakura'} onPress={() => { void setAppearance('sakura'); }} />
           <ThemePreview mode="mist" selected={preference === 'mist'} onPress={() => { void setAppearance('mist'); }} />
-          <ThemePreview mode="tide" selected={preference === 'tide'} onPress={() => { void setAppearance('tide'); }} />
         </View>
         <View style={styles.previews}>
+          <ThemePreview mode="tide" selected={preference === 'tide'} onPress={() => { void setAppearance('tide'); }} />
           <ThemePreview mode="dusk" selected={preference === 'dusk'} onPress={() => { void setAppearance('dusk'); }} />
-          <ThemePreview mode="jade" selected={preference === 'jade'} onPress={() => { void setAppearance('jade'); }} />
         </View>
 
         <View style={styles.sectionHeader}>
@@ -125,7 +125,7 @@ export function AppearanceScreen() {
           {t('当前为{0}模式', { 0: activeThemeLabel })}
         </Text>
         <Text style={styles.note}>{t('设置会保存在这台设备上，重新打开仍然生效。')}</Text>
-        {saveError ? <Text accessibilityRole="alert" style={styles.error}>{t('无法保存外观设置，请重新选择一次。')}</Text> : null}
+        {saveError ? <Text accessibilityRole="alert" style={styles.error}>{t('无法保存主题设置，请重新选择一次。')}</Text> : null}
       </ScrollView>
     </Page>
   );
@@ -143,10 +143,10 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
       ? t('冰川雾蓝 · 暮霞柔光')
       : mode === 'tide'
         ? t('天青潮汐 · 暖瓷晨曦')
-        : mode === 'dusk'
-          ? t('深空星海 · 极光流影')
-          : mode === 'jade'
-            ? t('墨翠幽林 · 冷雾琉璃')
+        : mode === 'sakura'
+          ? t('樱雾花瓣 · 珍珠粉霞')
+          : mode === 'dusk'
+            ? t('深空星海 · 极光流影')
             : null;
   const avatarTint = mode === 'ivory'
     ? '#b68d4c'
@@ -154,10 +154,10 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
       ? '#0b6e6e'
       : mode === 'tide'
         ? '#d9714e'
-        : mode === 'dusk'
-          ? '#7dd3fc'
-          : mode === 'jade'
-            ? '#4be38a'
+        : mode === 'sakura'
+          ? '#d94682'
+          : mode === 'dusk'
+            ? '#7dd3fc'
             : '#8b5cf6';
 
   return (

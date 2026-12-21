@@ -375,7 +375,7 @@ export function SettingsScreen() {
         <Text style={styles.groupLabel}>{t("应用")}</Text>
         <View style={styles.group}>
           <Row
-            name={t("外观")}
+            name={t("主题")}
             value={
               appearance === 'system'
                 ? t('跟随系统')
@@ -385,10 +385,10 @@ export function SettingsScreen() {
                     ? t('雾岚琉璃')
                     : appearance === 'tide'
                       ? t('潮汐暖瓷')
-                      : appearance === 'dusk'
-                        ? t('暮光星海')
-                        : appearance === 'jade'
-                          ? t('墨翠流光')
+                      : appearance === 'sakura'
+                        ? t('绯樱初霞')
+                        : appearance === 'dusk'
+                          ? t('暮光星海')
                           : appearance === 'light'
                             ? t('白天')
                             : t('夜间')

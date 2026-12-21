@@ -356,14 +356,21 @@ function CodeBlock({
 function MathBlock({
   tex,
   mine,
+  mineInk,
+  mineSurfaceLight,
 }: {
   tex: string;
   mine: boolean;
+  mineInk?: string;
+  mineSurfaceLight?: boolean;
 }) {
   const { styles, C } = useStyles();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const layout = useMemo(() => parseDisplayMathLayout(tex), [tex]);
+  const activeMineInk = mineInk || C.bg;
+  const mineBg = mineSurfaceLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.12)';
+  const mineBorder = mineSurfaceLight ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.24)';
 
   useEffect(() => () => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -382,17 +389,17 @@ function MathBlock({
   }
 
   return (
-    <View style={[styles.mathBlock, mine && styles.mathBlockMine]} testID="markdown-math-block">
+    <View style={[styles.mathBlock, mine && [styles.mathBlockMine, { backgroundColor: mineBg, borderColor: mineBorder }]]} testID="markdown-math-block">
       <View style={styles.mathHeader}>
-        <Text style={[styles.mathLabel, mine && styles.mathLabelMine]}>LaTeX</Text>
+        <Text style={[styles.mathLabel, mine && [styles.mathLabelMine, { color: activeMineInk }]]}>LaTeX</Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={copied ? t('已复制公式') : t('复制公式')}
           onPress={() => void copyLatex()}
           style={({ pressed }) => [styles.mathCopyBtn, pressed && { opacity: 0.7 }]}
         >
-          {copied ? <CheckIcon size={11} color={C.green} /> : <CopyIcon size={11} color={mine ? C.bg : C.text2} />}
-          <Text style={[styles.mathCopyText, mine && { color: C.bg }, copied && { color: C.green }]}>
+          {copied ? <CheckIcon size={11} color={C.green} /> : <CopyIcon size={11} color={mine ? activeMineInk : C.text2} />}
+          <Text style={[styles.mathCopyText, mine && { color: activeMineInk }, copied && { color: C.green }]}>
             {copied ? t('已复制') : t('复制')}
           </Text>
         </Pressable>
@@ -400,16 +407,16 @@ function MathBlock({
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.hScroll} contentContainerStyle={styles.mathScroll}>
         {layout.kind === 'fraction' ? (
           <View style={styles.mathRow}>
-            {layout.prefix ? <Text selectable style={[styles.mathFormula, mine && styles.mathFormulaMine]}>{layout.prefix}</Text> : null}
+            {layout.prefix ? <Text selectable style={[styles.mathFormula, mine && { color: activeMineInk }]}>{layout.prefix}</Text> : null}
             <View style={styles.fractionStack}>
-              <Text selectable style={[styles.fractionPart, mine && styles.mathFormulaMine]}>{layout.numerator}</Text>
-              <View style={[styles.fractionBar, mine && { backgroundColor: C.bg }]} />
-              <Text selectable style={[styles.fractionPart, mine && styles.mathFormulaMine]}>{layout.denominator}</Text>
+              <Text selectable style={[styles.fractionPart, mine && { color: activeMineInk }]}>{layout.numerator}</Text>
+              <View style={[styles.fractionBar, mine && { backgroundColor: activeMineInk }]} />
+              <Text selectable style={[styles.fractionPart, mine && { color: activeMineInk }]}>{layout.denominator}</Text>
             </View>
-            {layout.suffix ? <Text selectable style={[styles.mathFormula, mine && styles.mathFormulaMine]}>{layout.suffix}</Text> : null}
+            {layout.suffix ? <Text selectable style={[styles.mathFormula, mine && { color: activeMineInk }]}>{layout.suffix}</Text> : null}
           </View>
         ) : (
-          <Text selectable style={[styles.mathFormula, mine && styles.mathFormulaMine]}>
+          <Text selectable style={[styles.mathFormula, mine && { color: activeMineInk }]}>
             {layout.value}
           </Text>
         )}
@@ -418,10 +425,19 @@ function MathBlock({
   );
 }
 
+function isDarkHexColor(color?: string): boolean {
+  if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return false;
+  const r = parseInt(color.slice(1, 3), 16);
+  const g = parseInt(color.slice(3, 5), 16);
+  const b = parseInt(color.slice(5, 7), 16);
+  return (r * 0.299 + g * 0.587 + b * 0.114) < 140;
+}
+
 type MarkdownMessageProps = {
   text: string;
   users: Bot[];
   mine?: boolean;
+  mineTextColor?: string;
   failed?: boolean;
   baseStyle: object;
   onPreviewImage?: (url: string, alt?: string) => void;
@@ -442,14 +458,17 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   text,
   users,
   mine = false,
+  mineTextColor,
   failed = false,
   baseStyle,
   onPreviewImage,
   onOpenLink,
   hideLocalMediaMarkdown = false,
 }: MarkdownMessageProps) {
-  const { styles, scheme } = useStyles();
-  const userBubbleIsLight = scheme === 'dark';
+  const { styles, C, scheme } = useStyles();
+  const activeMineInk = mineTextColor || C.bg;
+  // If user text is dark, the bubble background is light (e.g. dark-mode classic or light-mode editorial).
+  const userBubbleIsLight = mineTextColor ? isDarkHexColor(mineTextColor) : scheme === 'dark';
   const mineTintBg = userBubbleIsLight ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.18)';
   const mineSubtleBg = userBubbleIsLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.12)';
   const mineDividerColor = userBubbleIsLight ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.28)';
@@ -504,7 +523,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
             return (
               <Text
                 key={idx}
-                style={[styles.link, mine && styles.linkMine]}
+                style={[styles.link, mine && [styles.linkMine, { color: activeMineInk }]]}
                 onPress={() => openUrl(token.url, token.label)}
               >
                 {token.label}
@@ -539,7 +558,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
           return <CodeBlock key={index} lang={block.lang} content={block.content} />;
         }
         if (block.kind === 'math') {
-          return <MathBlock key={index} tex={block.tex} mine={mine} />;
+          return <MathBlock key={index} tex={block.tex} mine={mine} mineInk={activeMineInk} mineSurfaceLight={userBubbleIsLight} />;
         }
         if (block.kind === 'heading') {
           const headingStyle =
@@ -552,7 +571,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
         }
         if (block.kind === 'blockquote') {
           return (
-            <View key={index} style={[styles.quote, mine && [styles.quoteMine, { backgroundColor: mineSubtleBg }]]}>
+            <View key={index} style={[styles.quote, mine && [styles.quoteMine, { borderLeftColor: activeMineInk, backgroundColor: mineSubtleBg }]]}>
               {renderInline(block.text, styles.quoteText)}
             </View>
           );
@@ -634,6 +653,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
 }, (prev, next) => (
   prev.text === next.text
   && prev.mine === next.mine
+  && prev.mineTextColor === next.mineTextColor
   && prev.failed === next.failed
   && prev.baseStyle === next.baseStyle
   && prev.onPreviewImage === next.onPreviewImage
