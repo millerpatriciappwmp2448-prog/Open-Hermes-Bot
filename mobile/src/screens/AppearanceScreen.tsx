@@ -352,58 +352,54 @@ function VoiceStyleCard({
             <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
               <Defs>
                 <LinearGradient id={`${prefix}-nbg`} x1="0" y1="0" x2="0" y2="1">
-                  <Stop offset="0%" stopColor="#050714" />
-                  <Stop offset="52%" stopColor="#0b1026" />
-                  <Stop offset="100%" stopColor="#040610" />
+                  <Stop offset="0%" stopColor="#040a18" />
+                  <Stop offset="58%" stopColor="#081b2e" />
+                  <Stop offset="100%" stopColor="#050d1a" />
                 </LinearGradient>
-                <LinearGradient id={`${prefix}-silk1`} x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor="#38bdf8" stopOpacity="0.82" />
-                  <Stop offset="52%" stopColor="#818cf8" stopOpacity="0.72" />
-                  <Stop offset="100%" stopColor="#f472b6" stopOpacity="0.58" />
+                <LinearGradient id={`${prefix}-silk1`} x1="0" y1="1" x2="0" y2="0">
+                  <Stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.90" />
+                  <Stop offset="48%" stopColor="#38bdf8" stopOpacity="0.65" />
+                  <Stop offset="100%" stopColor="#a855f7" stopOpacity="0.0" />
                 </LinearGradient>
-                <LinearGradient id={`${prefix}-silk2`} x1="1" y1="0" x2="0" y2="1">
-                  <Stop offset="0%" stopColor="#a855f7" stopOpacity="0.74" />
-                  <Stop offset="55%" stopColor="#6366f1" stopOpacity="0.55" />
-                  <Stop offset="100%" stopColor="#38bdf8" stopOpacity="0.35" />
+                <LinearGradient id={`${prefix}-silk2`} x1="0" y1="1" x2="0" y2="0">
+                  <Stop offset="0%" stopColor="#34d399" stopOpacity="0.72" />
+                  <Stop offset="55%" stopColor="#6366f1" stopOpacity="0.44" />
+                  <Stop offset="100%" stopColor="#ec4899" stopOpacity="0.0" />
                 </LinearGradient>
-                <RadialGradient id={`${prefix}-orb`} cx="50%" cy="48%" r="46%">
-                  <Stop offset="0%" stopColor="#e0e7ff" stopOpacity="0.78" />
-                  <Stop offset="36%" stopColor="#818cf8" stopOpacity="0.46" />
-                  <Stop offset="72%" stopColor="#38bdf8" stopOpacity="0.18" />
-                  <Stop offset="100%" stopColor="#050714" stopOpacity="0" />
+                <RadialGradient id={`${prefix}-orb`} cx="50%" cy="44%" r="48%">
+                  <Stop offset="0%" stopColor="#5eead4" stopOpacity="0.40" />
+                  <Stop offset="52%" stopColor="#38bdf8" stopOpacity="0.16" />
+                  <Stop offset="100%" stopColor="#040a18" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
               <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-nbg)`} />
-              <Circle cx="80" cy="54" r="48" fill={`url(#${prefix}-orb)`} />
-              {/* Flowing liquid silk aurora ribbons */}
+              <Circle cx="80" cy="48" r="54" fill={`url(#${prefix}-orb)`} />
+              {/* Polar Aurora Borealis vertical curtain bands */}
               <Path
-                d="M -12 72 Q 36 28, 82 54 T 174 36"
-                fill="none"
-                stroke={`url(#${prefix}-silk1)`}
-                strokeWidth="12"
-                strokeLinecap="round"
-                opacity="0.52"
+                d="M -6 66 Q 38 44, 82 54 T 166 42 L 166 10 Q 112 24, 72 18 T -6 26 Z"
+                fill={`url(#${prefix}-silk1)`}
+                opacity="0.78"
               />
               <Path
-                d="M -10 42 Q 44 82, 92 52 T 172 74"
-                fill="none"
-                stroke={`url(#${prefix}-silk2)`}
-                strokeWidth="10"
-                strokeLinecap="round"
-                opacity="0.48"
+                d="M -4 56 Q 48 64, 96 44 T 164 56 L 164 16 Q 116 14, 76 26 T -4 20 Z"
+                fill={`url(#${prefix}-silk2)`}
+                opacity="0.62"
               />
+              {/* Crisp arctic stars */}
+              <Circle cx="24" cy="18" r="1.1" fill="#e0f2fe" opacity="0.9" />
+              <Circle cx="62" cy="12" r="0.9" fill="#fef3c7" opacity="0.8" />
+              <Circle cx="132" cy="16" r="1.1" fill="#e0f2fe" opacity="0.88" />
+              <Circle cx="110" cy="28" r="0.8" fill="#fde68a" opacity="0.75" />
+              {/* Nordic mountain ridge silhouette */}
               <Path
-                d="M -8 62 Q 46 38, 86 56 T 170 46"
-                fill="none"
-                stroke="#f5d0fe"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                opacity="0.65"
+                d="M 0 84 L 28 70 L 54 78 L 88 68 L 122 76 L 146 69 L 160 75 L 160 88 L 0 88 Z"
+                fill="#071322"
               />
-              <Circle cx="30" cy="24" r="1.1" fill="#e0f2fe" opacity="0.7" />
-              <Circle cx="132" cy="28" r="1.0" fill="#fde68a" opacity="0.65" />
-              <Circle cx="118" cy="86" r="0.9" fill="#ddd6fe" opacity="0.6" />
-              <Circle cx="80" cy="54" r="13" fill="#0f172a" stroke="rgba(224,231,255,0.52)" strokeWidth="1.2" />
+              {/* Glacial lake reflection with aurora shimmer */}
+              <Rect x="0" y="88" width="160" height="24" fill="#061220" />
+              <Line x1="18" y1="93" x2="64" y2="93" stroke="#2dd4bf" strokeWidth="1.4" opacity="0.55" />
+              <Line x1="78" y1="96" x2="128" y2="96" stroke="#38bdf8" strokeWidth="1.3" opacity="0.48" />
+              <Line x1="42" y1="101" x2="96" y2="101" stroke="#818cf8" strokeWidth="1.1" opacity="0.40" />
             </Svg>
           )}
         </View>

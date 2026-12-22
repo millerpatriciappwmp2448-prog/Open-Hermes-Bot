@@ -320,6 +320,9 @@ export function HiveScreen() {
   const selectedSessionRef = useRef<CodexChat | null>(selectedSession);
   selectedSessionRef.current = selectedSession;
   const activeJobTokenRef = useRef(0);
+  useEffect(() => () => {
+    activeJobTokenRef.current += 1;
+  }, []);
   modalActiveRef.current = Boolean(
     drawerOpen || connectionOpen || roomsOpen || secondLookOpen || workspacePickerOpen ||
     overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || diffModal.visible,
@@ -2083,22 +2086,6 @@ export function HiveScreen() {
                     </Text>
                   </Pressable>
                 ) : null}
-
-                {quickOpen
-                  ? QUICK_PROMPTS.map(item => (
-                      <Pressable
-                        key={item.label}
-                        accessibilityRole="button"
-                        onPress={() => {
-                          setDraft(item.prompt);
-                          setQuickOpen(false);
-                        }}
-                        style={({ pressed }) => [styles.quickChip, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.quickChipText}>{t(item.label)}</Text>
-                      </Pressable>
-                    ))
-                  : null}
               </ScrollView>
 
               {pendingAttachments.length > 0 ? (
@@ -2134,7 +2121,12 @@ export function HiveScreen() {
               ) : null}
 
               {quickOpen ? (
-                <View style={styles.pendingAttachRow}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={styles.pendingAttachRow}
+                >
                   <Pressable
                     testID="hive-attach-photo-pill"
                     accessibilityRole="button"
@@ -2161,7 +2153,20 @@ export function HiveScreen() {
                     <FileIcon size={14} color={C.blue} />
                     <Text style={styles.quickChipText}>{t('选择文件')}</Text>
                   </Pressable>
-                </View>
+                  {QUICK_PROMPTS.map(item => (
+                    <Pressable
+                      key={item.label}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setDraft(item.prompt);
+                        setQuickOpen(false);
+                      }}
+                      style={({ pressed }) => [styles.quickChip, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.quickChipText}>{t(item.label)}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
               ) : null}
 
               <View style={styles.composerPill}>

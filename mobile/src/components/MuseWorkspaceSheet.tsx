@@ -1398,6 +1398,8 @@ export function MuseWorkspaceSheet({
   useEffect(() => {
     scopeRef.current += 1;
     if (!visible || !accountId) {
+      setHubOpen(false);
+      setSearchOpen(false);
       setReader(null);
       setEditingFile(false);
       setSearchResults(null);
@@ -1416,6 +1418,8 @@ export function MuseWorkspaceSheet({
       return;
     }
     setTab(initialTab);
+    setHubOpen(false);
+    setSearchOpen(false);
     setReader(null);
     setEditingFile(false);
     setSaveError('');
@@ -2824,6 +2828,15 @@ export function MuseWorkspaceSheet({
                                 style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
                               >
                                 <Text style={styles.tinyBtnText}>{t('原文')}</Text>
+                              </Pressable>
+                            ) : null}
+                            {entry.widgetHtml ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                onPress={() => setDocViewer({ title: entry.title, extBadge: 'HTML', text: entry.widgetHtml })}
+                                style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.tinyBtnText}>{t('查看图表')}</Text>
                               </Pressable>
                             ) : null}
                             <Pressable

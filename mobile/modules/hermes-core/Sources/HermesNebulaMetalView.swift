@@ -73,7 +73,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   float hermesFbm(float2 p) {
     float v = 0.0;
     float amp = 0.5;
-    float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
+    float2x2 rot = float2x2(float2(0.80, -0.60), float2(0.60, 0.80));
     for (int i = 0; i < 4; i++) {
       v += amp * hermesNoise(p);
       p = rot * p * 2.03 + float2(13.1, 7.7);

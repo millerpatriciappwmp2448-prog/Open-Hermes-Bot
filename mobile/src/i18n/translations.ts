@@ -2890,5 +2890,6 @@ export const english: Readonly<Record<string, string>> = {
   "大爱": "Love",
   "讨论": "Discuss",
   "立即开始": "Start",
-  "请立即开始处理这条动态建议：「{0}」": "Start working on this feed suggestion: \"{0}\""
+  "请立即开始处理这条动态建议：「{0}」": "Start working on this feed suggestion: \"{0}\"",
+  "查看图表": "View Chart"
 };

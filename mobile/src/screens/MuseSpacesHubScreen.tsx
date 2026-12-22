@@ -28,6 +28,7 @@ import { themedStyles } from '../theme';
 import {
   fetchMuseWorkspaceOverview,
   listMuseArtifacts,
+  listMuseWorkspaceFiles,
   readMuseWorkspaceFile,
   type MuseSpaceSummary,
   type MuseWorkspaceFile,
@@ -162,10 +163,11 @@ export function MuseSpacesHubScreen() {
     await Promise.allSettled(
       museAccounts.map(async acc => {
         try {
-          const [overviewRes, sharedRes, artifactsRes] = await Promise.allSettled([
+          const [overviewRes, sharedRes, artifactsRes, spacesDirRes] = await Promise.allSettled([
             fetchMuseWorkspaceOverview(acc.accountId),
             listMuseSharedPeerSpaces(acc.accountId),
             listMuseArtifacts(acc.accountId),
+            listMuseWorkspaceFiles(acc.accountId, 'workspace/spaces'),
           ]);
 
           if (overviewRes.status === 'fulfilled' && Array.isArray(overviewRes.value.spaces)) {
@@ -183,6 +185,29 @@ export function MuseSpacesHubScreen() {
                 botAvatarStyle: acc.avatarStyle,
                 slug: sp.slug,
                 sessionId: sp.sessionId,
+                path: sp.indexPath,
+                url: sp.url,
+              });
+            }
+          }
+
+          if (spacesDirRes.status === 'fulfilled' && Array.isArray(spacesDirRes.value)) {
+            for (const entry of spacesDirRes.value) {
+              const slugGuess = entry.name.replace(/\.[^.]+$/, '');
+              collected.push({
+                key: `spdir:${acc.accountId}:${entry.path}`,
+                kind: entry.isDir ? 'space' : 'web_artifact',
+                title: entry.name,
+                subtitle: entry.path,
+                accountId: acc.accountId,
+                accountName: acc.name,
+                threadId: acc.threadId,
+                botColor: acc.color,
+                botShape: acc.shape,
+                botAvatarStyle: acc.avatarStyle,
+                slug: entry.isDir ? slugGuess : undefined,
+                path: entry.isDir ? `${entry.path.replace(/\/+$/, '')}/index.html` : entry.path,
+                modifiedAtMs: entry.modifiedAtMs,
               });
             }
           }
@@ -294,6 +319,11 @@ export function MuseSpacesHubScreen() {
           extBadge: ext,
         });
       } catch (err) {
+        if (item.url && /^https?:\/\//i.test(item.url)) {
+          setViewer({ visible: false, title: '', loading: false });
+          void Linking.openURL(item.url).catch(() => undefined);
+          return;
+        }
         setViewer({
           visible: true,
           title: item.title,
@@ -303,6 +333,26 @@ export function MuseSpacesHubScreen() {
         });
       }
       return;
+    }
+    if (item.slug && !item.url) {
+      // Try loading workspace/spaces/<slug>/index.html directly inside the interactive viewer first
+      setViewer({ visible: true, title: item.title, loading: true, extBadge: 'HTML' });
+      try {
+        const res = await readMuseWorkspaceFile(item.accountId, `workspace/spaces/${item.slug}/index.html`);
+        if (res.text) {
+          setViewer({
+            visible: true,
+            title: item.title,
+            loading: false,
+            text: res.text,
+            extBadge: 'HTML',
+          });
+          return;
+        }
+      } catch {
+        // Fall back to Muse conversation if space has no standalone index.html
+      }
+      setViewer({ visible: false, title: '', loading: false });
     }
     if (item.url && /^https?:\/\//i.test(item.url)) {
       void Linking.openURL(item.url).catch(() => undefined);

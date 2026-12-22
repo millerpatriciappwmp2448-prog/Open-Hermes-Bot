@@ -1145,6 +1145,8 @@ export type MuseSpaceSummary = {
   slug?: string;
   sessionId?: string;
   description?: string;
+  url?: string;
+  indexPath?: string;
 };
 
 export type MuseIdentityInfo = {
@@ -2302,7 +2304,7 @@ export async function fetchMuseWorkspaceOverview(
     fetchMuseIdentity(accountId, gwReq),
     queryMuseFirstOk(accountId, [{ path: '/skills', method: 'GET', body: null }, { path: '/skills/list', method: 'POST', body: '{}' }], gwReq),
     listMuseFeed(accountId, gwReq),
-    queryMuseFirstOk(accountId, [{ path: '/api/peer-spaces', method: 'GET', body: null }, { path: '/spaces', method: 'GET', body: null }, { path: '/api/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
+    queryMuseFirstOk(accountId, [{ path: '/saved-spaces', method: 'GET', body: null }, { path: '/api/peer-spaces', method: 'GET', body: null }, { path: '/spaces', method: 'GET', body: null }, { path: '/api/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
     listMuseSharedAgents(accountId, gwReq),
     listMusePodcasts(accountId, gwReq),
     queryMuseFirstOk(accountId, [{ path: '/api/email/mailbox', method: 'GET', body: null }], gwReq),
@@ -2353,15 +2355,19 @@ export async function fetchMuseWorkspaceOverview(
     : [];
 
   const spaces: MuseSpaceSummary[] = spacesRaw.status === 'fulfilled' && spacesRaw.value
-    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => {
+    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'saved_spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => {
         const sid = String(row.session_id || row.sessionId || row.thread_id || '').trim() || undefined;
         const desc = String(row.description || row.summary || '').trim() || undefined;
+        const rawUrl = String(row.url || row.web_url || row.preview_url || row.share_url || '').trim() || undefined;
+        const rawIdx = String(row.index_path || row.entry_path || row.html_path || row.path || '').trim() || undefined;
         return {
           id: String(row.id || row.space_id || row.slug || idx),
-          name: String(row.name || row.title || row.slug || 'Space').trim(),
+          name: String(row.name || row.title || row.space_name || row.slug || 'Space').trim(),
           ...(row.slug ? { slug: String(row.slug).trim() } : {}),
           ...(sid ? { sessionId: sid } : {}),
           ...(desc ? { description: desc } : {}),
+          ...(rawUrl ? { url: rawUrl } : {}),
+          ...(rawIdx ? { indexPath: rawIdx } : {}),
         };
       })
     : [];
