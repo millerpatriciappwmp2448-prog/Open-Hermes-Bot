@@ -27,8 +27,10 @@ private final class MuseSafariAuthPresenter: NSObject, SFSafariViewControllerDel
       }
       let config = SFSafariViewController.Configuration()
       config.entersReaderIfAvailable = false
+      config.barCollapsingEnabled = true
       let safari = SFSafariViewController(url: url, configuration: config)
       safari.dismissButtonStyle = .done
+      safari.modalPresentationStyle = .pageSheet
       safari.delegate = self
       safari.presentationController?.delegate = self
       Self.active = self

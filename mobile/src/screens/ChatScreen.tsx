@@ -52,6 +52,7 @@ import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type M
 import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseConnectorAuthOverlay } from '../components/MuseConnectorAuthOverlay';
 import { isMuseHost } from '../museConnectorHelpers';
+import { openSmartUrl } from '../smartBrowser';
 import { MuseChatMedia } from '../components/MuseChatMedia';
 import { MuseHtmlViewerModal, MuseHtmlWidgetCard, MuseRichCard, MuseDocumentViewerModal } from '../components/MuseRichCards';
 import { MuseLiveMapModal, type MuseLiveMapTarget } from '../components/MuseMapModal';
@@ -639,52 +640,27 @@ export function ChatScreen({ route, navigation }: Props) {
       });
       return;
     }
-    const isMuseInAppTarget = nativeHistoryProvider === 'muse' && nativeHistoryAccountId && (
-      cleanUrl.startsWith('/')
-      || isMuseHost(cleanUrl)
-      || /^https?:\/\/[^/]*agent\.meta\.ai\//i.test(cleanUrl)
-    );
-    if (isMuseInAppTarget) {
-      const resolvedMuseUrl = cleanUrl.startsWith('/') ? `https://muse.ai${cleanUrl}` : cleanUrl;
-      setConnectorAuthModal({
-        accountId: nativeHistoryAccountId,
-        connectorId: 'muse_link',
-        name: label || 'Muse',
-        url: resolvedMuseUrl,
-        mode: 'web_setup',
-        ...(nativeHistorySessionId ? { sessionId: nativeHistorySessionId } : {}),
-      });
-      return;
-    }
-    if (
-      nativeHistoryProvider === 'muse'
-      && nativeHistoryAccountId
-      && (cleanUrl.startsWith('/') || isMuseHost(cleanUrl) || /^https?:\/\/[^/]*agent\.meta\.ai\//i.test(cleanUrl))
-    ) {
-      const targetUrl = cleanUrl.startsWith('/') ? `https://muse.ai${cleanUrl}` : cleanUrl;
-      setConnectorAuthModal({
-        accountId: nativeHistoryAccountId,
-        connectorId: label || 'muse-link',
-        name: label || 'Muse',
-        url: targetUrl,
-        mode: 'web_setup',
-        sessionId: nativeHistorySessionId,
-      });
-      return;
-    }
-    if (/^https?:\/\//i.test(cleanUrl)) {
-      void Linking.openURL(cleanUrl).catch(() => undefined);
-      return;
-    }
-    if (cleanUrl.startsWith('/')) {
-      void Linking.openURL(`https://muse.ai${cleanUrl}`).catch(() => undefined);
-      return;
-    }
     if (nativeHistoryProvider === 'muse' && /^(?:connector|connector_scope|oauth):/i.test(cleanUrl)) {
       setMuseInitialFile(null);
       setMuseSheetTab('permissions');
       setMuseSheetOpen(true);
+      return;
     }
+    const hasMuseAccount = Boolean(nativeHistoryProvider === 'muse' && nativeHistoryAccountId);
+    void openSmartUrl(cleanUrl, {
+      hasMuseAccount,
+      onOpenMuseWebView: resolvedMuseUrl => {
+        if (!nativeHistoryAccountId) return;
+        setConnectorAuthModal({
+          accountId: nativeHistoryAccountId,
+          connectorId: 'muse_link',
+          name: label || 'Muse',
+          url: resolvedMuseUrl,
+          mode: 'web_setup',
+          ...(nativeHistorySessionId ? { sessionId: nativeHistorySessionId } : {}),
+        });
+      },
+    });
   }, [nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId]);
 
   useEffect(() => {
@@ -1442,18 +1418,14 @@ export function ChatScreen({ route, navigation }: Props) {
         return;
       }
       if (art.url) {
-        if (cardAccountId && (art.url.startsWith('/') || isMuseHost(art.url) || /^https?:\/\/[^/]*agent\.meta\.ai\//i.test(art.url))) {
-          openInAppMuseAuth(art.url, art.connectorId, 'web_setup');
-          return;
-        }
-        if (/^https?:\/\//i.test(art.url)) {
-          void Linking.openURL(art.url).catch(() => undefined);
-          return;
-        }
-        if (art.url.startsWith('/')) {
-          void Linking.openURL(`https://muse.ai${art.url}`).catch(() => undefined);
-          return;
-        }
+        void openSmartUrl(art.url, {
+          hasMuseAccount: Boolean(cardAccountId),
+          isOAuthFlow: Boolean(art.connectorId),
+          onOpenMuseWebView: resolvedUrl => {
+            openInAppMuseAuth(resolvedUrl, art.connectorId, 'web_setup');
+          },
+        });
+        return;
       }
       if (isMuseBot) {
         setMuseInitialFile(null);

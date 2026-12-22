@@ -140,6 +140,7 @@ import {
 } from './Icons';
 import { refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
 import { buildMuseConnectorDeepLink } from '../museConnectorHelpers';
+import { openSmartUrl } from '../smartBrowser';
 import { MuseConnectorAuthOverlay } from './MuseConnectorAuthOverlay';
 import { MuseConnectionsPanel } from './MuseConnectionsPanel';
 import { MuseConnectorIcon } from './MuseConnectorIcon';
@@ -2824,7 +2825,7 @@ export function MuseWorkspaceSheet({
                             {entry.sourceUrl ? (
                               <Pressable
                                 accessibilityRole="button"
-                                onPress={() => void Linking.openURL(entry.sourceUrl!).catch(() => undefined)}
+                                onPress={() => void openSmartUrl(entry.sourceUrl!)}
                                 style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
                               >
                                 <Text style={styles.tinyBtnText}>{t('原文')}</Text>

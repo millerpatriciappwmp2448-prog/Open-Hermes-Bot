@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -9,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { openSmartUrl } from '../smartBrowser';
 import * as Haptics from 'expo-haptics';
 import { Page } from '../components/Page';
 import { BotAvatar } from '../components/BotAvatar';
@@ -321,7 +321,7 @@ export function MuseSpacesHubScreen() {
       } catch (err) {
         if (item.url && /^https?:\/\//i.test(item.url)) {
           setViewer({ visible: false, title: '', loading: false });
-          void Linking.openURL(item.url).catch(() => undefined);
+          void openSmartUrl(item.url, { preferInAppSafari: true });
           return;
         }
         setViewer({
@@ -355,7 +355,7 @@ export function MuseSpacesHubScreen() {
       setViewer({ visible: false, title: '', loading: false });
     }
     if (item.url && /^https?:\/\//i.test(item.url)) {
-      void Linking.openURL(item.url).catch(() => undefined);
+      void openSmartUrl(item.url, { preferInAppSafari: true });
       return;
     }
     navigation.navigate('Chat', { threadId: item.threadId });

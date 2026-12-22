@@ -12,6 +12,7 @@ import { requireNativeViewManager } from 'expo-modules-core';
 import * as Haptics from 'expo-haptics';
 import { t, useTranslation } from '../i18n';
 import { isLikelyMuseOAuthCallbackUrl, isMuseHost } from '../museConnectorHelpers';
+import { isWkWebViewBlockedOAuthUrl } from '../smartBrowser';
 import {
   getMuseConnectorDetail,
   museNative,
@@ -110,6 +111,7 @@ export function MuseConnectorAuthOverlay({
   const hadExternalHostRef = useRef(!isMuseHost(url));
   const autoCheckRunningRef = useRef(false);
   const openedExternalBrowserRef = useRef(false);
+  const autoHandedOffSafariUrlRef = useRef('');
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -123,6 +125,7 @@ export function MuseConnectorAuthOverlay({
     setCurrentUrl(url);
     hadExternalHostRef.current = !isMuseHost(url);
     autoCheckRunningRef.current = false;
+    autoHandedOffSafariUrlRef.current = '';
     setErrorMsg('');
     setLoading(true);
     setLoadProgress(0.15);
@@ -179,6 +182,23 @@ export function MuseConnectorAuthOverlay({
     }
   }, [accountId, connector.id, onConnected, sessionId]);
 
+  // Auto-hand off initial Google / Apple / Microsoft OAuth URLs to SFSafariViewController
+  // because those providers reject embedded WKWebView with 403 disallowed_useragent.
+  useEffect(() => {
+    if (
+      Platform.OS === 'ios'
+      && mode === 'oauth'
+      && isWkWebViewBlockedOAuthUrl(url)
+      && autoHandedOffSafariUrlRef.current !== url
+      && typeof museNative.presentSafariAuth === 'function'
+    ) {
+      autoHandedOffSafariUrlRef.current = url;
+      void museNative.presentSafariAuth(url).then(() => {
+        if (mountedRef.current) void verifyConnectedLoop();
+      }).catch(() => undefined);
+    }
+  }, [url, mode, verifyConnectedLoop]);
+
   // Auto-sync connector status when returning from Safari / external browser app.
   useEffect(() => {
     const sub = AppState.addEventListener?.('change', state => {
@@ -230,6 +250,19 @@ export function MuseConnectorAuthOverlay({
         }
         if (isLikelyMuseOAuthCallbackUrl(nextUrl, hadExternalHostRef.current)) {
           void verifyConnectedLoop();
+        }
+        // If an in-flight OAuth redirect lands on Google/Apple/Microsoft (which block WKWebView),
+        // seamlessly hand off to SFSafariViewController once so the user doesn't hit 403 disallowed_useragent.
+        if (
+          Platform.OS === 'ios'
+          && isWkWebViewBlockedOAuthUrl(nextUrl)
+          && autoHandedOffSafariUrlRef.current !== nextUrl
+          && typeof museNative.presentSafariAuth === 'function'
+        ) {
+          autoHandedOffSafariUrlRef.current = nextUrl;
+          void museNative.presentSafariAuth(nextUrl).then(() => {
+            if (mountedRef.current) void verifyConnectedLoop();
+          }).catch(() => undefined);
         }
       }
       setCanGoBack(Boolean(ev.canGoBack));

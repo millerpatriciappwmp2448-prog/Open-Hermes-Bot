@@ -369,7 +369,18 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       decisionHandler(.allow)
       return
     }
-    guard let url = navigationAction.request.url, isAllowedMainFrame(url) else { decisionHandler(.cancel); return }
+    guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+    let scheme = url.scheme?.lowercased() ?? ""
+    // Custom app URL schemes (e.g. fb://, instagram://, whatsapp://, tg://, mailto:, tel:, hermesbot://)
+    // cannot render in WKWebView — hand off directly to iOS so native app OAuth / deep-link returns work.
+    if !scheme.isEmpty && scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob" && scheme != "data" && scheme != "javascript" {
+      Task { @MainActor in
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+      }
+      decisionHandler(.cancel)
+      return
+    }
+    guard isAllowedMainFrame(url) else { decisionHandler(.cancel); return }
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView, pendingUrl: url)
     decisionHandler(.allow)
