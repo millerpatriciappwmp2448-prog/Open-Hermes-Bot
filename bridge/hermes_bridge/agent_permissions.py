@@ -58,12 +58,13 @@ def collect_reply(stream, limit: int = MAX_REPLY) -> str:
 
 
 class AgentPermissions:
-    def __init__(self, config, hermes, native_relay=None, groups=None, workgroups=None, group_rounds=None):
+    def __init__(self, config, hermes, native_relay=None, groups=None, workgroups=None, group_rounds=None, phone_groups=None):
         self.config, self.hermes = config, hermes
         self.native_relay = native_relay
         self.groups = groups
         self.workgroups = workgroups
         self.group_rounds = group_rounds
+        self.phone_groups = phone_groups
         self.linked = LinkedAccounts(config)
         self.lock = threading.RLock()
         self.create_lock = threading.Lock()
@@ -473,8 +474,10 @@ class AgentPermissions:
 
     def _list_groups(self) -> list[dict]:
         rows: list[dict] = []
+        seen_ids: set[str] = set()
         if self.groups is not None:
             for g in self.groups.list():
+                seen_ids.add(g["id"])
                 rows.append({
                     "id": g["id"],
                     "name": g["name"],
@@ -483,11 +486,25 @@ class AgentPermissions:
                 })
         if self.workgroups is not None:
             for r in self.workgroups.rooms():
+                if r["id"] in seen_ids:
+                    continue
+                seen_ids.add(r["id"])
                 rows.append({
                     "id": r["id"],
                     "name": r["name"],
                     "kind": "workroom",
                     "members": [],
+                })
+        if self.phone_groups is not None:
+            for pg in self.phone_groups.list_groups():
+                if pg["id"] in seen_ids:
+                    continue
+                seen_ids.add(pg["id"])
+                rows.append({
+                    "id": pg["id"],
+                    "name": pg["name"],
+                    "kind": "phone_group",
+                    "members": pg.get("members") or [],
                 })
         return rows
 
@@ -532,6 +549,23 @@ class AgentPermissions:
                 "kind": "hermes_group",
                 "requestId": request_id,
                 "status": round_row.get("status", "queued"),
+            }
+        if target["kind"] == "phone_group":
+            if self.phone_groups is None:
+                raise BotError(503, "groups_unavailable", "Phone group delivery is not configured on this bridge.")
+            post = self.phone_groups.enqueue_post(
+                target["id"],
+                target["name"],
+                caller or profiles.PRIMARY,
+                sender,
+                body,
+            )
+            return {
+                "group": target["id"],
+                "name": target["name"],
+                "kind": "phone_group",
+                "id": post["id"],
+                "status": "queued",
             }
         if self.workgroups is None:
             raise BotError(503, "groups_unavailable", "Workroom delivery is not configured on this bridge.")

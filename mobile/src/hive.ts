@@ -576,10 +576,11 @@ export async function stopDirectDesktopHiveRoom(roomId: string): Promise<{ room:
 export async function updateDirectDesktopHiveSeat(input: {
   roomId: string;
   seatId: string;
-  action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
+  action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
   permissionMode?: HivePermissionMode;
   agentId?: string;
   label?: string;
+  model?: string;
 }): Promise<{ room: DesktopHiveRoom }> {
   const config = await requireConfig();
   return request(config, '/hive/room/seat', {

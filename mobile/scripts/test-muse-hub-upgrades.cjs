@@ -1023,6 +1023,39 @@ test('HatchApp parity: real feed/ideas/ping routes, graceful 404 gating, and iOS
   assert.equal(ideaCalls[0], '/api/idea-cards');
   assert.equal(ideas.length, 1);
 
+  const nestedFeed = museNativeMod.parseMuseFeed({
+    prompt_id: 'p-1',
+    days: [
+      {
+        local_date: '2026-12-22',
+        editions: [
+          {
+            kind: 'morning',
+            generated_at_ms: 1797950000000,
+            units: [
+              {
+                unit_id: 'u-1',
+                title: 'Cognition brings Devin to iPhone',
+                kicker: 'AI Coding',
+                body_md: 'Devin [runs in the cloud](https://techcrunch.com/devin) and keeps working.',
+                emoji: '🚀',
+                origin: 'idea',
+                reaction: 'love',
+                created_at_ms: 1797950100000,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(nestedFeed.length, 1);
+  assert.equal(nestedFeed[0].id, 'u-1');
+  assert.equal(nestedFeed[0].sourceUrl, 'https://techcrunch.com/devin');
+  assert.equal(nestedFeed[0].isIdea, true);
+  assert.equal(nestedFeed[0].reaction, 'love');
+  assert.match(nestedFeed[0].summary, /runs in the cloud/);
+
   const feedItems = await museNativeMod.listMuseFeed('acc-1', async (_acc, reqPath) => {
     if (reqPath === '/api/podcasts/feed') {
       return { status: 200, body: JSON.stringify({ items: [{ id: 'pod-1', title: '晨间播客' }] }) };

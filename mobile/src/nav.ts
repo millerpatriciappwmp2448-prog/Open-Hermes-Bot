@@ -64,6 +64,8 @@ export type RootStackParamList = {
   Updates: undefined;
   Appearance: undefined;
   BubbleStyle: undefined;
+  HomeTopBar: undefined;
+  MuseSpacesHub: undefined;
   Departments: undefined;
   Tools: { botId?: string } | undefined;
   Automations: undefined;

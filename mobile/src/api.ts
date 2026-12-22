@@ -312,6 +312,16 @@ export type WorkDetail = {members: {id: string; name: string; available: number}
 export type LinkedMessage = {id: number; sender: string; recipient: string; message: string; created: number};
 export type NativeRelayAgent = { id: string; provider: 'cue' | 'muse'; name: string; tag?: string; description?: string };
 export type NativeRelayRequest = { requestId: string; agentId: string; sender: string; senderId: string; message: string };
+export type PhoneGroupMeta = { id: string; name: string; members: string[] };
+export type PhoneGroupPost = {
+  id: string;
+  groupId: string;
+  groupName: string;
+  senderId: string;
+  senderName: string;
+  message: string;
+  createdAt: number;
+};
 
 export function createBridgeClient(rawBase: string, token: string) {
   const root = normalizeUrl(rawBase);
@@ -428,6 +438,23 @@ export function createBridgeClient(rawBase: string, token: string) {
         ),
     },
 
+    phoneGroups: {
+      sync: (groups: PhoneGroupMeta[]) =>
+        request<{ groups: PhoneGroupMeta[]; count: number }>('/v1/phone-groups/sync', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ groups }),
+        }),
+      posts: () =>
+        request<{ posts: PhoneGroupPost[] }>('/v1/phone-groups/posts'),
+      ack: (ids: string[]) =>
+        request<{ acked: number }>('/v1/phone-groups/ack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        }),
+    },
+
     groups: async (pages?: number): Promise<BridgeGroup[]> =>
       (await request<{ groups: BridgeGroup[] }>(pages ? `/v1/groups?pages=${pages}` : '/v1/groups')).groups,
     groupMessages: async (id: string): Promise<Message[]> =>
@@ -512,7 +539,7 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/hive/room/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId, title, ...(assigneeSeatId ? { assigneeSeatId } : {}), ...(details ? { details } : {}) }) }),
     codexHiveRoomStop: (roomId: string): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) }),
-    codexHiveRoomSeat: (input: { roomId: string; seatId: string; action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename'; permissionMode?: import('./codexSupervisor').HivePermissionMode; agentId?: string; label?: string }): Promise<{ room: DesktopHiveRoom }> =>
+    codexHiveRoomSeat: (input: { roomId: string; seatId: string; action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename'; permissionMode?: import('./codexSupervisor').HivePermissionMode; agentId?: string; label?: string; model?: string }): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/seat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
     codexHiveRoomTaskAction: (input: { roomId: string; taskId: string; action: 'reassign' | 'note'; assigneeSeatId?: string; note?: string }): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/task-action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),

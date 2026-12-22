@@ -4,7 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { ColorScheme } from './appearance';
 import type { Palette } from './theme';
 
-export type ChatBubbleStyle = 'sakura' | 'starlight' | 'celadon' | 'pet' | 'aurora' | 'minimal';
+export type ChatBubbleStyle = 'sakura' | 'starlight' | 'celadon' | 'pet' | 'aurora' | 'sunset';
 
 export const CHAT_BUBBLE_STYLES: readonly ChatBubbleStyle[] = [
   'sakura',
@@ -12,7 +12,7 @@ export const CHAT_BUBBLE_STYLES: readonly ChatBubbleStyle[] = [
   'celadon',
   'pet',
   'aurora',
-  'minimal',
+  'sunset',
 ] as const;
 
 const STORAGE_KEY = 'hermes.interface.bubble_style';
@@ -30,17 +30,16 @@ function normalizeChatBubbleStyle(raw: string | null): ChatBubbleStyle | null {
     || raw === 'celadon'
     || raw === 'pet'
     || raw === 'aurora'
-    || raw === 'minimal'
+    || raw === 'sunset'
   ) {
     return raw;
   }
   // Smooth migration from earlier bubble style IDs
-  if (raw === 'wechat' || raw === 'classic') return 'minimal';
+  if (raw === 'minimal' || raw === 'wechat' || raw === 'classic' || raw === 'linear') return 'sunset';
   if (raw === 'glass') return 'aurora';
   if (raw === 'porcelain' || raw === 'editorial') return 'celadon';
   if (raw === 'ink') return 'starlight';
   if (raw === 'cobalt' || raw === 'cloud') return 'pet';
-  if (raw === 'linear') return 'minimal';
   return null;
 }
 
@@ -176,6 +175,14 @@ const BUBBLE_ASSETS = {
     botDark: require('../assets/bubbles/aurora/bot-dark.jpg'),
     charmUser: require('../assets/bubbles/aurora/charm-user.png'),
     charmBot: require('../assets/bubbles/aurora/charm-bot.png'),
+  },
+  sunset: {
+    userLight: require('../assets/bubbles/sunset/user-light.jpg'),
+    userDark: require('../assets/bubbles/sunset/user-dark.jpg'),
+    botLight: require('../assets/bubbles/sunset/bot-light.jpg'),
+    botDark: require('../assets/bubbles/sunset/bot-dark.jpg'),
+    charmUser: require('../assets/bubbles/sunset/charm-user.png'),
+    charmBot: require('../assets/bubbles/sunset/charm-bot.png'),
   },
 } as const;
 
@@ -413,33 +420,48 @@ export function resolveBubbleTheme(
         },
       };
 
-    case 'minimal':
+    case 'sunset':
     default:
       return {
-        styleId: 'minimal',
+        styleId: 'sunset',
         user: {
-          fallbackColor: C.paper,
-          borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.06)',
-          borderWidth: 1,
-          sheenOpacity: 0,
-          radius: 19,
-          clusterRadius: 6,
-          shadowColor: '#000000',
-          shadowOpacity: isDark ? 0.18 : 0.05,
-          textColor: INK.onPaper,
-          mutedTextColor: INK.onPaperQuiet,
+          bgImage: isDark ? BUBBLE_ASSETS.sunset.userDark : BUBBLE_ASSETS.sunset.userLight,
+          fallbackColor: isDark ? '#4a202e' : '#ffe3d2',
+          borderColor: isDark ? 'rgba(251,146,60,0.44)' : 'rgba(249,145,112,0.52)',
+          borderWidth: 1.15,
+          innerBorderColor: isDark ? 'rgba(254,215,170,0.22)' : 'rgba(255,255,255,0.78)',
+          sheenOpacity: isDark ? 0.24 : 0.56,
+          radius: 22,
+          clusterRadius: 7,
+          shadowColor: isDark ? '#fb7185' : '#f97316',
+          shadowOpacity: isDark ? 0.28 : 0.14,
+          textColor: isDark ? '#fff7f2' : '#4a1f16',
+          mutedTextColor: isDark ? 'rgba(254,215,190,0.78)' : 'rgba(138,58,42,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.sunset.charmUser,
+            size: 32,
+            top: -13,
+            right: -10,
+          },
         },
         bot: {
-          fallbackColor: C.bubble,
-          borderColor: atmosphere?.glassBorder ?? C.line,
+          bgImage: isDark ? BUBBLE_ASSETS.sunset.botDark : BUBBLE_ASSETS.sunset.botLight,
+          fallbackColor: isDark ? '#241a20' : '#fff9f5',
+          borderColor: isDark ? 'rgba(253,186,116,0.26)' : 'rgba(244,182,156,0.42)',
           borderWidth: 1,
-          sheenOpacity: 0,
-          radius: 19,
-          clusterRadius: 6,
-          shadowColor: '#000000',
-          shadowOpacity: isDark ? 0.12 : 0.03,
-          textColor: INK.body,
-          mutedTextColor: INK.quiet,
+          sheenOpacity: isDark ? 0.14 : 0.48,
+          radius: 22,
+          clusterRadius: 7,
+          shadowColor: '#ea580c',
+          shadowOpacity: isDark ? 0.22 : 0.08,
+          textColor: isDark ? '#fef3ed' : '#3a201a',
+          mutedTextColor: isDark ? 'rgba(242,204,186,0.74)' : 'rgba(122,74,60,0.76)',
+          charm: {
+            source: BUBBLE_ASSETS.sunset.charmBot,
+            size: 26,
+            top: -10,
+            left: -9,
+          },
         },
       };
   }

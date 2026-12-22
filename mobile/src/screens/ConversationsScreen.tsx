@@ -13,6 +13,7 @@ import {
   CheckIcon,
   ChevronIcon,
   FolderIcon,
+  GridIcon,
   HiveIcon,
   MonitorIcon,
   PinIcon,
@@ -48,6 +49,7 @@ import {
 import { relativeTime } from '../time';
 import { useStore } from '../store';
 import { useAppNavigation } from '../nav';
+import { useHomeTopBar } from '../homeTopBarStore';
 import { themedStyles } from '../theme';
 
 type SectionState = Record<string, boolean>; // section name -> collapsed
@@ -64,6 +66,7 @@ export function ConversationsScreen() {
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const navigation = useAppNavigation();
+  const { visibleActions: topBarActions } = useHomeTopBar();
   const { bots, threads, messages, botById, togglePin, pinnedOrder = [], reorderPinned, markRead, markUnread, removeThread, updateBot, refresh, reloadNativeBindings } =
     useStore();
   const [refreshing, setRefreshing] = useState(false);
@@ -539,31 +542,60 @@ export function ConversationsScreen() {
           <Bloub shape="cercle" color={primaryBot?.color ?? '#8b5cf6'} size={24} animated={false} />
         </Pressable>
         <View style={styles.actions}>
-          <Pressable
-            style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
-            accessibilityRole="button"
-            accessibilityLabel={t('蜂巢')}
-            onPress={() => navigation.navigate('Hive')}
-          >
-            <HiveIcon size={20} color={C.text} />
-          </Pressable>
-          <Pressable
-            style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
-            accessibilityRole="button"
-            accessibilityLabel={t("搜索")}
-            accessibilityState={{ expanded: searchExpanded }}
-            onPress={toggleSearch}
-          >
-            <SearchIcon size={21} color={C.text} />
-          </Pressable>
-          <Pressable
-            style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
-            accessibilityRole="button"
-            accessibilityLabel={t("新建智能体")}
-            onPress={() => setCreating(true)}
-          >
-            <PlusIcon size={26} color={C.text} />
-          </Pressable>
+          {topBarActions.map(actionId => {
+            if (actionId === 'hive') {
+              return (
+                <Pressable
+                  key="hive"
+                  style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('蜂巢')}
+                  onPress={() => navigation.navigate('Hive')}
+                >
+                  <HiveIcon size={20} color={C.text} />
+                </Pressable>
+              );
+            }
+            if (actionId === 'spaces') {
+              return (
+                <Pressable
+                  key="spaces"
+                  testID="home-spaces-hub-btn"
+                  style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('空间中心')}
+                  onPress={() => navigation.navigate('MuseSpacesHub')}
+                >
+                  <GridIcon size={19} color={C.text} />
+                </Pressable>
+              );
+            }
+            if (actionId === 'search') {
+              return (
+                <Pressable
+                  key="search"
+                  style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("搜索")}
+                  accessibilityState={{ expanded: searchExpanded }}
+                  onPress={toggleSearch}
+                >
+                  <SearchIcon size={21} color={C.text} />
+                </Pressable>
+              );
+            }
+            return (
+              <Pressable
+                key="add"
+                style={({ pressed }) => [styles.round, styles.headerAction, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel={t("新建智能体")}
+                onPress={() => setCreating(true)}
+              >
+                <PlusIcon size={26} color={C.text} />
+              </Pressable>
+            );
+          })}
         </View>
       </View>
       {showWorkspaceFilters ? (

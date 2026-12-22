@@ -110,7 +110,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     }
   }
 
-  async function runAgentWithAsyncFallback(agent, input, waitMs = 20_000) {
+  async function runAgentWithAsyncFallback(agent, input, waitMs = 3_000) {
     pruneAgentJobs();
     const jobId = `job-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
     const job = {
@@ -131,9 +131,10 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       agent,
       {
         ...input,
-        onProgress: ({ lastLine, preview }) => {
+        onProgress: ({ lastLine, preview, sessionId }) => {
           if (lastLine) job.doing = lastLine.slice(0, 80);
           if (preview) job.liveText = preview.slice(-400);
+          if (sessionId && !job.sessionId) job.sessionId = sessionId;
           job.updatedAt = Date.now();
         },
       },
@@ -168,6 +169,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         jobId,
         doing: job.doing,
         liveText: job.liveText,
+        ...(job.sessionId ? { sessionId: job.sessionId } : {}),
       };
     }
     if (!outcome.ok) {

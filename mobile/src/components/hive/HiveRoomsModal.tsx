@@ -163,10 +163,11 @@ export function HiveRoomsModal({
   onUpdateSeat: (input: {
     roomId: string;
     seatId: string;
-    action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
+    action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
     agentId?: string;
     label?: string;
+    model?: string;
   }) => Promise<DesktopHiveRoom>;
   onTaskAction: (input: {
     roomId: string;
@@ -199,6 +200,7 @@ export function HiveRoomsModal({
   const [addingTask, setAddingTask] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [wheelOpen, setWheelOpen] = useState(false);
+  const [roomLayoutMode, setRoomLayoutMode] = useState<'bubble' | 'plain'>('bubble');
   const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState('');
   const [showRoomScrollBottom, setShowRoomScrollBottom] = useState(false);
@@ -601,10 +603,11 @@ export function HiveRoomsModal({
 
   async function handleUpdateSeat(input: {
     seatId: string;
-    action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
+    action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
     agentId?: string;
     label?: string;
+    model?: string;
   }) {
     if (!activeRoom || busy) return;
     setBusy(true);
@@ -820,6 +823,19 @@ export function HiveRoomsModal({
                     <Text style={styles.wheelTriggerText}>{t('轮盘')}</Text>
                   </Pressable>
                 </View>
+                <Pressable
+                  testID="hive-room-layout-toggle"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    setRoomLayoutMode(prev => (prev === 'bubble' ? 'plain' : 'bubble'));
+                  }}
+                  style={({ pressed }) => [styles.taskToggleBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.taskToggleText}>
+                    {roomLayoutMode === 'bubble' ? t('气泡') : t('纯文字')}
+                  </Text>
+                </Pressable>
                 <Pressable
                   testID="hive-room-details-btn"
                   accessibilityRole="button"
@@ -1543,12 +1559,22 @@ export function HiveRoomsModal({
                       .map(id => activeRoom.members.find(m => m.seatId === id)?.label)
                       .filter(Boolean);
                     const rawUserText = String(msg.text || '');
-                    const isTaskNotice = /^[📋💬]\s*/.test(rawUserText) || /^(?:将任务「|分配任务给 @|关于「.+」补一句给)/.test(rawUserText);
-                    const cleanUserText = rawUserText.replace(/^[📋💬]\s*/, '');
+                    const isTaskNotice = /^(?:📋|💬)\s*/u.test(rawUserText) || /^(?:[\uD800-\uDFFF]+\s*)?(?:将任务「|分配任务给 @|关于「.+」补一句给)/.test(rawUserText);
+                    const cleanUserText = rawUserText.replace(/^(?:📋|💬)\s*/u, '').replace(/^[\uD800-\uDFFF]+\s*/, '');
                     return (
-                      <View key={msg.id} style={styles.userMsgRow}>
-                        <View style={styles.userMsgBubble}>
-                          {targetNames.length ? (
+                      <View
+                        key={msg.id}
+                        style={roomLayoutMode === 'plain' ? styles.plainUserRow : styles.userMsgRow}
+                      >
+                        <View style={roomLayoutMode === 'plain' ? styles.plainUserBlock : styles.userMsgBubble}>
+                          {roomLayoutMode === 'plain' ? (
+                            <View style={styles.plainMetaRow}>
+                              <Text style={styles.plainSenderMe}>
+                                {targetNames.length ? t('你问 {0}', { '0': targetNames.join('、') }) : t('你对大家说')}
+                              </Text>
+                              {msg.createdAt ? <Text style={styles.agentMsgTime}>{formatRoomTime(msg.createdAt)}</Text> : null}
+                            </View>
+                          ) : targetNames.length ? (
                             <View style={styles.mentionChipRow}>
                               {targetNames.map((name, mIdx) => (
                                 <View key={`${name}-${mIdx}`} style={styles.mentionChip}>
@@ -1560,10 +1586,12 @@ export function HiveRoomsModal({
                           <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
                             {isTaskNotice ? (
                               <View style={{ marginTop: 3 }}>
-                                <PlanListIcon size={13} color={INK.onPaper} />
+                                <PlanListIcon size={13} color={roomLayoutMode === 'plain' ? C.text2 : INK.onPaper} />
                               </View>
                             ) : null}
-                            <Text selectable style={[styles.userMsgText, { flexShrink: 1 }]}>{cleanUserText}</Text>
+                            <Text selectable style={[roomLayoutMode === 'plain' ? styles.plainUserText : styles.userMsgText, { flexShrink: 1 }]}>
+                              {cleanUserText}
+                            </Text>
                           </View>
                           {Array.isArray(msg.attachments) && msg.attachments.length ? (
                             <View style={styles.attachRow}>
@@ -1594,12 +1622,15 @@ export function HiveRoomsModal({
                     (msg.senderSeatId ? activeRoom.members.find(m => m.seatId === msg.senderSeatId) : undefined) ||
                     activeRoom.members.find(m => m.label === displaySender) ||
                     (msg.agentId ? activeRoom.members.find(m => m.agentId === msg.agentId) : undefined);
+                  const replyRelationLabel = msg.replyToName
+                    ? t('回复 {0}', { '0': msg.replyToName })
+                    : t('对你说');
                   return (
                     <View
                       key={msg.id}
                       style={[
-                        styles.agentMsgCard,
-                        isSynthesisCard && styles.agentMsgCardSynthesis,
+                        roomLayoutMode === 'plain' ? styles.plainAgentBlock : styles.agentMsgCard,
+                        isSynthesisCard && roomLayoutMode === 'bubble' && styles.agentMsgCardSynthesis,
                       ]}
                     >
                       <View style={styles.agentMsgHeader}>
@@ -1616,6 +1647,7 @@ export function HiveRoomsModal({
                           <Text style={styles.agentSenderName} numberOfLines={1}>
                             {displaySender}
                           </Text>
+                          <Text style={styles.replyWhoText} numberOfLines={1}>{replyRelationLabel}</Text>
                           {senderTag ? (
                             <View
                               style={[
@@ -1633,13 +1665,6 @@ export function HiveRoomsModal({
                                 numberOfLines={1}
                               >
                                 {senderTag}
-                              </Text>
-                            </View>
-                          ) : null}
-                          {msg.replyToName ? (
-                            <View style={styles.peerArrowChip}>
-                              <Text style={styles.peerArrowText} numberOfLines={1}>
-                                → {msg.replyToName}
                               </Text>
                             </View>
                           ) : null}
@@ -2702,6 +2727,32 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     backgroundColor: C.hairline,
     marginVertical: -2,
   },
+  plainUserRow: { width: '100%' },
+  plainUserBlock: {
+    borderLeftWidth: 2.5,
+    borderLeftColor: C.paper,
+    paddingLeft: 10,
+    paddingVertical: 4,
+    gap: 3,
+  },
+  plainMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  plainSenderMe: { color: C.text2, fontSize: 12, fontWeight: '700' },
+  plainUserText: { color: C.text, fontSize: 14.5, lineHeight: 21 },
+  plainAgentBlock: {
+    borderLeftWidth: 2,
+    borderLeftColor: C.line,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: C.hairline,
+    paddingLeft: 10,
+    paddingVertical: 8,
+    gap: 6,
+  },
+  replyWhoText: { color: C.text3, fontSize: 11.5, fontWeight: '500', flexShrink: 1 },
   agentMsgSpacer: { flex: 1 },
   agentMsgTime: {
     color: C.text3,

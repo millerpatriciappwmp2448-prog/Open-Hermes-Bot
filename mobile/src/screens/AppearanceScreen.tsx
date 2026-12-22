@@ -17,6 +17,8 @@ function themeDisplayName(mode: ThemeName): string {
     case 'tide': return t('潮汐暖瓷');
     case 'sakura': return t('绯樱初霞');
     case 'dusk': return t('暮光星海');
+    case 'amber': return t('落日琥珀');
+    case 'aurora': return t('极光松影');
     case 'ivory': return t('象牙金');
     case 'light': return t('白天');
     case 'dark': return t('夜间');
@@ -59,6 +61,10 @@ export function AppearanceScreen() {
         <View style={styles.previews}>
           <ThemePreview mode="tide" selected={preference === 'tide'} onPress={() => { void setAppearance('tide'); }} />
           <ThemePreview mode="dusk" selected={preference === 'dusk'} onPress={() => { void setAppearance('dusk'); }} />
+        </View>
+        <View style={styles.previews}>
+          <ThemePreview mode="amber" selected={preference === 'amber'} onPress={() => { void setAppearance('amber'); }} />
+          <ThemePreview mode="aurora" selected={preference === 'aurora'} onPress={() => { void setAppearance('aurora'); }} />
         </View>
 
         <View style={styles.sectionHeader}>
@@ -147,7 +153,11 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
           ? t('樱雾花瓣 · 珍珠粉霞')
           : mode === 'dusk'
             ? t('深空星海 · 极光流影')
-            : null;
+            : mode === 'amber'
+              ? t('暖橘晚霞 · 琥珀云海')
+              : mode === 'aurora'
+                ? t('北境极光 · 苍松星夜')
+                : null;
   const avatarTint = mode === 'ivory'
     ? '#b68d4c'
     : mode === 'mist'
@@ -158,7 +168,11 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
           ? '#d94682'
           : mode === 'dusk'
             ? '#7dd3fc'
-            : '#8b5cf6';
+            : mode === 'amber'
+              ? '#d96b34'
+              : mode === 'aurora'
+                ? '#2dd4bf'
+                : '#8b5cf6';
 
   return (
     <View style={featured ? undefined : styles.regular}>
@@ -241,8 +255,8 @@ function VoiceStyleCard({
   const rawId = useId();
   const prefix = `vstyle-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const isFireworks = styleId === 'fireworks';
-  const label = isFireworks ? t('午夜星城烟花') : t('星云流体');
-  const subtitle = isFireworks ? t('60fps 粒子盛典 · 摩天轮港湾') : t('Metal GPU 流体光晕');
+  const label = isFireworks ? t('午夜星城烟花') : t('冰岛极光');
+  const subtitle = isFireworks ? t('60fps 粒子盛典 · 摩天轮港湾') : t('60fps 极地极光 · 雪山倒影');
 
   return (
     <View style={styles.regular}>

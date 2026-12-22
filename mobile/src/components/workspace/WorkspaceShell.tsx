@@ -178,14 +178,73 @@ export function WorkspaceNavGrid<T extends string>({
   onSelect,
   gridTestID,
   testIDPrefix,
+  layout = 'grid',
 }: {
   items: WorkspaceNavGridItem<T>[];
   activeId: T;
   onSelect: (id: T) => void;
   gridTestID?: string;
   testIDPrefix: string;
+  layout?: 'grid' | 'rail';
 }) {
   const { styles, INK } = useStyles();
+  if (layout === 'rail') {
+    return (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        testID={gridTestID}
+        style={styles.navRail}
+        contentContainerStyle={styles.navRailContent}
+      >
+        {items.map(item => {
+          const active = item.id === activeId;
+          const IconComponent = item.icon;
+          const iconColor = active ? INK.onPaper : item.accent;
+          const hasAlertBadge = Boolean(item.alert && !active);
+          return (
+            <Pressable
+              key={item.id}
+              testID={`${testIDPrefix}-${item.id}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => onSelect(item.id)}
+              style={({ pressed }) => [
+                styles.navRailPill,
+                active && styles.navTileActive,
+                hasAlertBadge && styles.navTileAlert,
+                pressed && styles.pressed,
+              ]}
+            >
+              <IconComponent size={13} color={iconColor} />
+              <Text style={[styles.navTileLabel, active && styles.navTileLabelActive]} numberOfLines={1}>
+                {item.label}
+              </Text>
+              {item.count ? (
+                <View
+                  style={[
+                    styles.navTileBadge,
+                    active && styles.navTileBadgeActive,
+                    hasAlertBadge && styles.navTileBadgeAlert,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.navTileBadgeText,
+                      active && styles.navTileBadgeTextActive,
+                      hasAlertBadge && styles.navTileBadgeTextAlert,
+                    ]}
+                  >
+                    {item.count > 99 ? '99+' : item.count}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    );
+  }
   return (
     <View style={styles.navGrid} testID={gridTestID}>
       {items.map(item => {
@@ -293,6 +352,23 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: T.space.sm,
+  },
+  navRail: { flexGrow: 0 },
+  navRailContent: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 1, paddingHorizontal: 1 },
+  navRailPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: T.radius.pill,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.035,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 1 },
   },
   navTile: {
     width: '23.3%',

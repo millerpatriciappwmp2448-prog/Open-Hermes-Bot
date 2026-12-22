@@ -2,7 +2,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { t, useTranslation } from '../i18n';
 import { Page } from '../components/Page';
 import { ChatBubbleFrame } from '../components/ChatBubbleFrame';
-import { CheckIcon, SparklesIcon } from '../components/Icons';
+import { CheckIcon } from '../components/Icons';
 import { SpringPressable } from '../components/SpringPressable';
 import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import { themedStyles } from '../theme';
@@ -20,18 +20,7 @@ export function bubbleStyleDisplayName(styleId: ChatBubbleStyle): string {
     case 'celadon': return t('青瓷山岚');
     case 'pet': return t('奶霜萌宠');
     case 'aurora': return t('极光冰晶');
-    case 'minimal': return t('原生极简');
-  }
-}
-
-function bubbleStyleDescription(styleId: ChatBubbleStyle): string {
-  switch (styleId) {
-    case 'sakura': return t('高清粉霞和纸底纹配手绘五瓣樱花角饰，浪漫通透');
-    case 'starlight': return t('深邃星尘丝绒底纹配鎏金弯月与星芒徽章，精致奢华');
-    case 'celadon': return t('宋瓷青釉远山底纹配工笔祥云翠竹角饰，雅致清逸');
-    case 'pet': return t('暖奶油棉纸底纹配探头布偶小猫与粉嫩肉球角标，治愈可爱');
-    case 'aurora': return t('幻彩极光琉璃底纹配棱镜冰晶角饰，高光灵动');
-    case 'minimal': return t('随当前主题自适应配色，干净利落的圆角层次');
+    case 'sunset': return t('落日橘海');
   }
 }
 
@@ -45,15 +34,12 @@ export function BubbleStyleScreen() {
   return (
     <Page title={t('气泡')}>
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
-        <Text style={styles.title}>{t('选择聊天对话气泡')}</Text>
-        <Text style={styles.description}>{t('高清插画纹理贴图与精致透明角饰，实时作用于全部单聊与群聊。')}</Text>
-
         {/* Live stage preview over the active theme backdrop */}
         <View testID="bubble-live-stage" style={styles.liveStage}>
           <ThemeBackdrop intensity={1.08} />
           <View style={styles.liveStageHeader}>
             <View style={styles.liveStageDot} />
-            <Text style={styles.liveStageLabel}>{t('实时预览 · {0}', { 0: bubbleStyleDisplayName(bubbleStyle) })}</Text>
+            <Text style={styles.liveStageLabel}>{bubbleStyleDisplayName(bubbleStyle)}</Text>
           </View>
           <View style={styles.liveConversation}>
             <View style={styles.liveBotRow}>
@@ -80,27 +66,10 @@ export function BubbleStyleScreen() {
                 </Text>
               </ChatBubbleFrame>
             </View>
-            <View style={styles.liveBotRow}>
-              <ChatBubbleFrame
-                styleId={bubbleStyle}
-                surface={liveTheme.bot}
-                mine={false}
-                extraStyle={styles.liveBubbleMax}
-              >
-                <Text style={[styles.liveText, { color: liveTheme.bot.textColor }]}>
-                  {t('已为你排好优先级，第一项是审阅新的界面设计方案。')}
-                </Text>
-              </ChatBubbleFrame>
-            </View>
           </View>
         </View>
 
-        <View style={styles.sectionHeader}>
-          <SparklesIcon size={13} color={C.green} />
-          <Text style={styles.sectionTitle}>{t('精选插画气泡皮肤')}</Text>
-        </View>
-
-        <View style={styles.list}>
+        <View style={styles.grid}>
           {CHAT_BUBBLE_STYLES.map(id => {
             const selected = bubbleStyle === id;
             const itemTheme = resolveBubbleTheme(id, palette, scheme);
@@ -108,7 +77,7 @@ export function BubbleStyleScreen() {
               <SpringPressable
                 key={id}
                 haptic
-                scaleTo={0.982}
+                scaleTo={0.97}
                 testID={`bubble-style-card-${id}`}
                 accessibilityRole="radio"
                 accessibilityLabel={bubbleStyleDisplayName(id)}
@@ -143,29 +112,23 @@ export function BubbleStyleScreen() {
                   </View>
                 </View>
 
-                <View style={styles.cardCopy}>
-                  <Text style={styles.cardTitle}>{bubbleStyleDisplayName(id)}</Text>
-                  <Text style={styles.cardDesc} numberOfLines={2}>{bubbleStyleDescription(id)}</Text>
-                </View>
-
-                <View style={[styles.radio, selected && styles.radioChecked]}>
-                  {selected ? <CheckIcon size={10} color={C.bg} /> : null}
+                <View style={styles.cardFooter}>
+                  <Text style={styles.cardTitle} numberOfLines={1}>{bubbleStyleDisplayName(id)}</Text>
+                  <View style={[styles.radio, selected && styles.radioChecked]}>
+                    {selected ? <CheckIcon size={10} color={C.bg} /> : null}
+                  </View>
                 </View>
               </SpringPressable>
             );
           })}
         </View>
-
-        <Text style={styles.note}>{t('气泡样式会保存在本机，可与任意主题自由搭配。')}</Text>
       </ScrollView>
     </Page>
   );
 }
 
 const useStyles = themedStyles(({ C, atmosphere }) => ({
-  body: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 38, gap: 12 },
-  title: { color: C.text, fontSize: 22, fontWeight: '700', lineHeight: 30, letterSpacing: -0.3 },
-  description: { color: C.text2, fontSize: 13.5, lineHeight: 20, marginBottom: 4 },
+  body: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 36, gap: 14 },
   liveStage: {
     overflow: 'hidden',
     borderRadius: 24,
@@ -194,13 +157,13 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
   },
   liveStageLabel: {
     color: C.text2,
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   liveConversation: {
-    gap: 15,
-    paddingTop: 10,
-    paddingHorizontal: 8,
+    gap: 14,
+    paddingTop: 8,
+    paddingHorizontal: 6,
   },
   liveBotRow: {
     alignItems: 'flex-start',
@@ -215,27 +178,15 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     fontSize: 14.5,
     lineHeight: 21,
   },
-  sectionHeader: {
+  grid: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 6,
-    paddingHorizontal: 2,
-  },
-  sectionTitle: {
-    color: C.text2,
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.3,
-  },
-  list: {
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 11,
   },
   card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 11,
+    width: '48.2%',
+    padding: 9,
+    gap: 9,
     borderRadius: 20,
     borderWidth: 1,
     borderColor: atmosphere ? atmosphere.glassBorder : C.line,
@@ -246,14 +197,14 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     shadowOffset: { width: 0, height: 3 },
   },
   cardSelected: {
-    borderWidth: 1.5,
+    borderWidth: 1.6,
     borderColor: C.paper,
-    shadowOpacity: 0.12,
+    shadowOpacity: 0.13,
   },
   miniStage: {
-    width: 108,
-    height: 78,
-    borderRadius: 15,
+    width: '100%',
+    height: 92,
+    borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: C.bg,
     borderWidth: StyleSheet.hairlineWidth,
@@ -261,7 +212,7 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     paddingHorizontal: 11,
     paddingVertical: 10,
     justifyContent: 'center',
-    gap: 8,
+    gap: 9,
   },
   miniBotRow: {
     alignItems: 'flex-start',
@@ -270,10 +221,10 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     alignItems: 'flex-end',
   },
   miniBotFrame: {
-    width: 58,
+    width: '74%',
   },
   miniUserFrame: {
-    width: 52,
+    width: '66%',
   },
   miniLineLong: {
     height: 3.5,
@@ -291,26 +242,25 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     borderRadius: 2,
     width: '58%',
   },
-  cardCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 3,
+  cardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+    paddingBottom: 2,
+    gap: 6,
   },
   cardTitle: {
+    flex: 1,
     color: C.text,
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '700',
     letterSpacing: -0.2,
   },
-  cardDesc: {
-    color: C.text2,
-    fontSize: 12,
-    lineHeight: 17,
-  },
   radio: {
-    width: 21,
-    height: 21,
-    borderRadius: 10.5,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     borderWidth: 1.5,
     borderColor: C.strongBorder,
     alignItems: 'center',
@@ -319,12 +269,5 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
   radioChecked: {
     borderColor: C.paper,
     backgroundColor: C.paper,
-  },
-  note: {
-    color: C.text2,
-    fontSize: 12.5,
-    lineHeight: 18,
-    textAlign: 'center',
-    marginTop: 4,
   },
 }), false);

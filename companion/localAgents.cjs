@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { buildSimpleDiff, mergeFileChanges, parseApplyPatch, projectName } = require('./messages.cjs');
 
 const SESSION_ID = /^[a-zA-Z0-9_-]{1,160}$/;
@@ -1287,6 +1287,84 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
 
   const { imagePaths, extraDirs } = extractAttachmentContext(attachments);
 
+  const readCodexRolloutProgress = (activeId, beforeMap) => {
+    try {
+      if (!codexSessionsDir || !fs.existsSync(codexSessionsDir)) return null;
+      let targetFile = '';
+      let discoveredId = activeId || '';
+      const entries = walkFiles(codexSessionsDir, pred, MAX_SCAN_FILES);
+      if (discoveredId) {
+        const hit = entries.find(e => extractCodexSessionIdFromFile(e) === discoveredId);
+        if (hit) targetFile = hit.file;
+      } else if (beforeMap) {
+        const created = entries.filter(e => beforeMap.get(e.file) === undefined);
+        const updated = entries.filter(e => {
+          const prev = beforeMap.get(e.file);
+          return prev !== undefined && e.mtimeMs > prev;
+        });
+        const pick = created[0] || updated[0];
+        if (pick) {
+          targetFile = pick.file;
+          const sid = extractCodexSessionIdFromFile(pick);
+          if (sid && SESSION_ID.test(sid)) discoveredId = sid;
+        }
+      }
+      if (!targetFile || !fs.existsSync(targetFile)) {
+        return discoveredId ? { sessionId: discoveredId, lastLine: '' } : null;
+      }
+      const stat = fs.statSync(targetFile);
+      const readLen = Math.min(stat.size, 24 * 1024);
+      const fd = fs.openSync(targetFile, 'r');
+      let tail = '';
+      try {
+        const buf = Buffer.alloc(readLen);
+        fs.readSync(fd, buf, 0, readLen, Math.max(0, stat.size - readLen));
+        tail = buf.toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      const lines = tail.split('\n').reverse();
+      let lastLine = '';
+      for (const raw of lines) {
+        const trimmed = raw.trim();
+        if (!trimmed.startsWith('{')) continue;
+        try {
+          const obj = JSON.parse(trimmed);
+          const p = obj.payload || {};
+          if (obj.type === 'response_item' && p.type === 'reasoning' && Array.isArray(p.summary)) {
+            const text = p.summary.map(s => s?.text || '').join(' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+            if (text) { lastLine = `正在思考：${text.slice(0, 72)}`; break; }
+          }
+          if (obj.type === 'event_msg' && p.type === 'item_completed' && p.item) {
+            if (p.item.type === 'Reasoning' && Array.isArray(p.item.summary_text)) {
+              const text = p.item.summary_text.join(' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+              if (text) { lastLine = `正在思考：${text.slice(0, 72)}`; break; }
+            }
+            if (p.item.type === 'CommandExecution') {
+              const cmd = String(p.item.command || p.item.cmd || '').replace(/\s+/g, ' ').trim();
+              lastLine = cmd ? `已执行命令：${cmd.slice(0, 64)}` : '正在执行终端命令…';
+              break;
+            }
+          }
+          if (obj.type === 'response_item' && (p.type === 'custom_tool_call' || p.type === 'function_call')) {
+            const toolName = String(p.name || 'tool').trim();
+            lastLine = `正在调用工具：${toolName}`;
+            break;
+          }
+          if (obj.type === 'response_item' && p.type === 'message' && p.role === 'assistant') {
+            const txt = extractCodexContentText(p.content).replace(/\s+/g, ' ').trim();
+            if (txt) { lastLine = `回复中：${txt.slice(0, 72)}`; break; }
+          }
+        } catch {
+          // Ignore partial trailing JSON line.
+        }
+      }
+      return { sessionId: discoveredId, lastLine };
+    } catch {
+      return null;
+    }
+  };
+
   const runOnce = async (targetSessionId, inputPrompt) => {
     const beforeMap = targetSessionId ? null : snapshotSessionFiles(codexSessionsDir, pred);
     const outFile = path.join(os.tmpdir(), `hermes-codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
@@ -1294,6 +1372,26 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
     let stdout = '';
     let stderr = '';
     let lastMessage = '';
+    let liveSessionId = targetSessionId;
+    let lastEmittedLine = '';
+    const rolloutWatcher = typeof onProgress === 'function'
+      ? setInterval(() => {
+          const snap = readCodexRolloutProgress(liveSessionId, beforeMap);
+          if (!snap) return;
+          if (snap.sessionId && !liveSessionId) liveSessionId = snap.sessionId;
+          if (snap.lastLine && snap.lastLine !== lastEmittedLine) {
+            lastEmittedLine = snap.lastLine;
+            try {
+              onProgress({ lastLine: snap.lastLine, preview: snap.lastLine, sessionId: liveSessionId });
+            } catch {}
+          } else if (snap.sessionId) {
+            try {
+              onProgress({ lastLine: '', preview: '', sessionId: liveSessionId });
+            } catch {}
+          }
+        }, 2500)
+      : null;
+    if (rolloutWatcher && typeof rolloutWatcher.unref === 'function') rolloutWatcher.unref();
     try {
       const res = await spawnCliWithStdin(bin, args, inputPrompt, { cwd: resolvedCwd, signal, onProgress });
       stdout = res.stdout;
@@ -1302,9 +1400,10 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
         lastMessage = fs.readFileSync(outFile, 'utf8').trim();
       }
     } finally {
+      if (rolloutWatcher) clearInterval(rolloutWatcher);
       try { if (fs.existsSync(outFile)) fs.unlinkSync(outFile); } catch {}
     }
-    let sessionId = targetSessionId;
+    let sessionId = targetSessionId || liveSessionId;
     if (!sessionId) {
       const idMatch = `${stderr}\n${stdout}`.match(/session id:\s*([a-zA-Z0-9_-]{8,160})/i);
       if (idMatch && SESSION_ID.test(idMatch[1])) {
@@ -2058,7 +2157,7 @@ function isLegacyAgyModelAlias(model) {
   return !model || model === 'default' || model === 'flash' || model === 'pro' || model === 'flash_lite';
 }
 
-async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, permissionMode, signal, onProgress, antigravityDir } = {}) {
+async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, antigravityDir } = {}) {
   const existingId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
   const cliBrainDir = antigravityDir || defaultAntigravityCliDir();
   const hasCliSession = Boolean(
@@ -2066,6 +2165,7 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
   );
   let resolvedCwd = cwd && fs.existsSync(cwd) ? cwd : '';
   let effectivePrompt = prompt;
+  const { extraDirs } = extractAttachmentContext(attachments);
 
   if (existingId) {
     try {
@@ -2089,15 +2189,22 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
   if (hasCliSession) {
     args.push('--conversation', existingId);
   }
+  for (const dir of extraDirs) {
+    args.push('--add-dir', dir);
+  }
   if (model && !isLegacyAgyModelAlias(model) && MODEL_NAME.test(model)) {
     args.push('--model', model);
   }
   if (permissionMode === 'fullAuto') {
     args.push('--dangerously-skip-permissions');
   } else if (permissionMode === 'autoEdit') {
-    args.push('--mode', 'auto');
-  } else if (permissionMode === 'plan' || permissionMode === 'ask') {
-    args.push('--mode', 'default');
+    args.push('--mode', 'accept-edits');
+  } else if (permissionMode === 'plan') {
+    args.push('--mode', 'plan');
+  }
+
+  if (typeof onProgress === 'function') {
+    try { onProgress({ source: 'status', lastLine: '正在连接 Antigravity…', preview: '' }); } catch {}
   }
 
   const payload = `${JSON.stringify({ event: 'user', message: { content: effectivePrompt } })}\n`;
@@ -2150,7 +2257,7 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
   };
 }
 
-async function sendAntigravityMessage({ threadId, prompt, model, cwd, permissionMode, signal, onProgress, antigravityDir, agyCli } = {}) {
+async function sendAntigravityMessage({ threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, antigravityDir, agyCli } = {}) {
   const agyBin = resolveAgyCli(agyCli);
   if (agyBin) {
     return sendAntigravityCliMessage(agyBin, {
@@ -2159,6 +2266,7 @@ async function sendAntigravityMessage({ threadId, prompt, model, cwd, permission
       model,
       cwd,
       permissionMode,
+      attachments,
       signal,
       onProgress,
       antigravityDir,
@@ -2334,7 +2442,43 @@ function readDshCatalogModels() {
   }
 }
 
-function modelsForAgent(agentId) {
+let AGY_MODELS_CACHE = { at: 0, bin: '', models: [] };
+
+function readAntigravityCatalogModels(agyBin) {
+  const bin = agyBin || resolveAgyCli();
+  if (!bin) return [];
+  const lower = bin.toLowerCase();
+  // Avoid spawning fake JS test stubs during unit tests
+  if (lower.endsWith('.js') || lower.endsWith('.cjs') || lower.endsWith('.mjs')) return [];
+  const now = Date.now();
+  if (AGY_MODELS_CACHE.bin === bin && now - AGY_MODELS_CACHE.at < 5 * 60_000 && AGY_MODELS_CACHE.models.length > 0) {
+    return AGY_MODELS_CACHE.models;
+  }
+  try {
+    const out = execFileSync(bin, ['models'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const parsed = [];
+    for (const rawLine of String(out || '').split(/\r?\n/)) {
+      const id = rawLine.split('\t')[0].trim();
+      if (id && MODEL_NAME.test(id) && !parsed.includes(id)) {
+        parsed.push(id);
+      }
+    }
+    if (parsed.length > 0) {
+      AGY_MODELS_CACHE = { at: now, bin, models: parsed.slice(0, 60) };
+      return AGY_MODELS_CACHE.models;
+    }
+  } catch {
+    // Fall back to cached or curated defaults if agy models is temporarily unreachable.
+  }
+  return AGY_MODELS_CACHE.models;
+}
+
+function modelsForAgent(agentId, opts = {}) {
   if (agentId === 'codex') {
     const def = readDefaultCodexModel();
     const catalog = readCodexCatalogModels();
@@ -2353,12 +2497,18 @@ function modelsForAgent(agentId) {
     return ['default', 'deepseek-chat', 'deepseek-reasoner'];
   }
   if (agentId === 'antigravity') {
+    const catalog = readAntigravityCatalogModels(opts.agyBin);
+    if (catalog.length) return [...new Set(['default', ...catalog])].slice(0, 60);
     return [
       'default',
-      'gemini-4-neon-high',
-      'gemini-4-carbon-high',
-      'gemini-4-hydrogen-medium',
-      'gemini-pro-orchestrator-neon',
+      'group/gemini-4-neon:xhigh',
+      'group/gemini-4-neon:high',
+      'group/smart-split',
+      'auto/gemini-4-neon',
+      'auto/gemini-4-carbon',
+      'auto/gemini-4-hydrogen',
+      'auto/claude-opus-5-5',
+      'auto/gpt-6.3-astra',
     ];
   }
   return [];
@@ -2428,7 +2578,7 @@ function discoverLocalAgents({
       online: agyCanWrite || agySessions.length > 0,
       readOnly: !agyCanWrite,
       sessionCount: agySessions.length,
-      models: modelsForAgent('antigravity'),
+      models: modelsForAgent('antigravity', { agyBin }),
       activeModel: 'default',
       note: agyBin
         ? 'Antigravity CLI (agy) 已就绪，支持直接对话与续接会话'

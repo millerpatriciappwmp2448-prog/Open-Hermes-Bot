@@ -32,7 +32,7 @@ import {
 } from '../speechDevice';
 import type { Bot, Message, Thread } from '../data';
 import { BotAvatar } from './BotAvatar';
-import { NativeNebulaBackdrop } from './NativeNebulaBackdrop';
+import { isNativeNebulaAvailable, NativeNebulaBackdrop } from './NativeNebulaBackdrop';
 import { AdaptiveVoiceActivityDetector } from '../adaptiveVad';
 import { useVoiceCallStyle } from '../voiceStyleStore';
 import { ArrowUpIcon, ChatBubbleIcon, ChevronDownIcon, ChevronIcon, HangUpIcon, KeyboardIcon, MicIcon, MicOffIcon, SparklesIcon, StopIcon, VolumeIcon } from './Icons';
@@ -1939,8 +1939,8 @@ export function VoiceCallModal({
               visualStyle={voiceStyle}
               burstNonce={fireworksBurstNonce}
             />
-            {/* True feathered SVG radial aurora clouds — dimmed in fireworks mode so skyline & bursts stay crisp */}
-            {!isFireworksStyle ? (
+            {/* Fallback SVG ambient glow ONLY when native Metal shader is unavailable (web/test), so iOS Polar Aurora Metal scene stays razor-crisp without muddy SVG blobs */}
+            {!isFireworksStyle && !isNativeNebulaAvailable() ? (
             <>
             <Animated.View
               style={[
@@ -2150,9 +2150,9 @@ export function VoiceCallModal({
                 pressed && styles.pressed,
               ]}
             >
-              <SparklesIcon size={11} color={isFireworksStyle ? '#ffcf78' : '#a5b4fc'} />
+              <SparklesIcon size={11} color={isFireworksStyle ? '#ffcf78' : '#5eead4'} />
               <Text style={[styles.scenePillText, isFireworksStyle && styles.scenePillTextFireworks]}>
-                {isFireworksStyle ? t('午夜星城烟花') : t('极光微澜')}
+                {isFireworksStyle ? t('午夜星城烟花') : t('冰岛极光')}
               </Text>
             </Pressable>
             {isFireworksStyle ? (

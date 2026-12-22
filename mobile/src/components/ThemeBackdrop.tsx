@@ -7,6 +7,8 @@ const THEME_WALLPAPERS: Readonly<Record<BackdropMotif, ImageSourcePropType>> = {
   mist: require('../../assets/themes/mist.jpg'),
   dusk: require('../../assets/themes/dusk.jpg'),
   tide: require('../../assets/themes/tide.jpg'),
+  amber: require('../../assets/themes/amber.jpg'),
+  aurora: require('../../assets/themes/aurora.jpg'),
 };
 
 /**

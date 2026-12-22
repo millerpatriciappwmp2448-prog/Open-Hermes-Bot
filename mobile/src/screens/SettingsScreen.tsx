@@ -389,9 +389,13 @@ export function SettingsScreen() {
                         ? t('绯樱初霞')
                         : appearance === 'dusk'
                           ? t('暮光星海')
-                          : appearance === 'light'
-                            ? t('白天')
-                            : t('夜间')
+                          : appearance === 'amber'
+                            ? t('落日琥珀')
+                            : appearance === 'aurora'
+                              ? t('极光松影')
+                              : appearance === 'light'
+                                ? t('白天')
+                                : t('夜间')
             }
             onPress={() => navigation.navigate('Appearance')}
           />
@@ -401,6 +405,13 @@ export function SettingsScreen() {
             value={bubbleStyleDisplayName(bubbleStyle)}
             line
             onPress={() => navigation.navigate('BubbleStyle')}
+          />
+          <Row
+            testID="settings-home-topbar-row"
+            name={t("顶栏快捷按钮")}
+            value={t("自定义")}
+            line
+            onPress={() => navigation.navigate('HomeTopBar')}
           />
           <View style={[styles.row, styles.line]}>
             <Text style={styles.rowName}>{t("触感反馈")}</Text>

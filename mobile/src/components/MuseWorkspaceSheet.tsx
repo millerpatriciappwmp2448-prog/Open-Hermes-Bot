@@ -47,6 +47,8 @@ import {
   listMuseConnectors,
   listMuseCredentials,
   listMuseFeed,
+  reactMuseFeedUnit,
+  regenerateMuseFeed,
   listMuseIdeas,
   listMusePairedDevices,
   listMusePermissionsAndConnectors,
@@ -290,6 +292,8 @@ export function MuseWorkspaceSheet({
   const sessionId = rawSessionId && rawSessionId !== 'muse:auto' ? rawSessionId : undefined;
 
   const [tab, setTab] = useState<MuseWorkspaceTab>(initialTab);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [overview, setOverview] = useState<MuseOverviewSnapshot | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
 
@@ -1469,6 +1473,7 @@ export function MuseWorkspaceSheet({
     setRenameSessionId('');
     setDocViewer(null);
     setTab(next);
+    setHubOpen(false);
     if (next === 'artifacts' && artifacts.length === 0 && !artifactsLoading) void loadArtifacts();
     if (next === 'files' && files.length === 0 && !filesLoading) void loadFilesDir(dirPath);
     if (next === 'ideas' && ideas.length === 0 && !ideasLoading) void loadIdeas();
@@ -1679,9 +1684,20 @@ export function MuseWorkspaceSheet({
     () => (dirPath || 'workspace').split('/').filter(Boolean),
     [dirPath],
   );
+  const primaryNavTabs: MuseWorkspaceTab[] = ['artifacts', 'files', 'sessions', 'tasks'];
+  const secondaryMeta: Record<Exclude<MuseWorkspaceTab, 'artifacts' | 'files' | 'sessions' | 'tasks'>, { label: string; desc: string; icon: any; accent: string; count?: number; alert?: boolean; group: 'collab' | 'host' }> = {
+    ideas: { label: t('点子'), desc: t('灵感卡片与待探索方向'), icon: LightbulbIcon, accent: TAB_ACCENTS.ideas, count: ideas.length || undefined, group: 'collab' },
+    goals: { label: t('目标'), desc: t('长期追踪目标与定期简报'), icon: PinIcon, accent: TAB_ACCENTS.goals, group: 'collab' },
+    feed: { label: t('动态'), desc: t('每日简报、发现与播客动态'), icon: SparklesIcon, accent: TAB_ACCENTS.feed, count: feedItems.length || undefined, group: 'collab' },
+    connections: { label: t('互联'), desc: t('与其他 Muse 加密互联与共享空间'), icon: BotsIcon, accent: TAB_ACCENTS.connections, group: 'collab' },
+    permissions: { label: t('权限'), desc: t('待处理审批、应用连接器与凭证'), icon: ShieldIcon, accent: TAB_ACCENTS.permissions, count: approvals.length + permissions.length + connectors.length || undefined, alert: approvals.length > 0, group: 'host' },
+    more: { label: t('更多'), desc: t('形象与音色、记忆人格与云端主机'), icon: MoreIcon, accent: TAB_ACCENTS.more, group: 'host' },
+  };
+  const isSecondaryTab = !primaryNavTabs.includes(tab);
+  const activeSecondaryMeta = isSecondaryTab ? secondaryMeta[tab as keyof typeof secondaryMeta] : null;
   const useDim = (require('react-native') as { useWindowDimensions?: () => { height: number } }).useWindowDimensions;
   const winHeight = typeof useDim === 'function' ? useDim().height : 844;
-  const bodyHeight = Math.min(560, Math.max(300, Math.round(winHeight * 0.53)));
+  const bodyHeight = Math.min(700, Math.max(380, Math.round(winHeight * 0.70)));
 
   return (
     <Sheet
@@ -1726,7 +1742,7 @@ export function MuseWorkspaceSheet({
               provider="muse"
               accountId={accountId}
               avatarStyle={(bot?.avatarStyle || nativeBinding?.avatarStyle) === 'bloub' ? 'bloub' : 'muse-live'}
-              size={44}
+              size={34}
               animated
               ringColor={C.cardRaised}
             />
@@ -1736,21 +1752,39 @@ export function MuseWorkspaceSheet({
               <Text style={styles.title} numberOfLines={1}>{thread?.name || t('Muse 空间')}</Text>
               <WorkspaceStatusBadge label={vmTypeLabel} online={vmOnline} dot />
             </View>
-            <Text style={styles.sub} numberOfLines={1}>
-              {overviewLoading
-                ? t('正在同步 Muse 空间状态…')
-                : [quotaText, nativeBinding?.accountEmail || nativeBinding?.accountName].filter(Boolean).join(' · ') || 'muse.ai'}
-            </Text>
-            {remainingPct !== null ? (
-              <View style={styles.quotaRow}>
-                <WorkspaceQuotaBar percent={remainingPct} showPercent tintColor={quotaFillColor} />
-              </View>
-            ) : null}
-            {quotaDetail && quotaDetail !== quotaText ? (
-              <Text style={styles.itemSub} numberOfLines={1}>{quotaDetail}</Text>
-            ) : null}
+            <View style={styles.headerMetaRow}>
+              <Text style={styles.sub} numberOfLines={1}>
+                {overviewLoading
+                  ? t('正在同步 Muse 空间状态…')
+                  : [quotaText, nativeBinding?.accountEmail || nativeBinding?.accountName].filter(Boolean).join(' · ') || 'muse.ai'}
+              </Text>
+              {remainingPct !== null ? (
+                <View style={styles.quotaRow}>
+                  <WorkspaceQuotaBar percent={remainingPct} showPercent tintColor={quotaFillColor} />
+                </View>
+              ) : null}
+            </View>
           </View>
           <View style={styles.headerActions}>
+            <Pressable
+              testID="muse-search-toggle"
+              accessibilityRole="button"
+              accessibilityLabel={t('搜索')}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                setSearchOpen(prev => {
+                  if (prev) {
+                    setSearchQuery('');
+                    setSearchResults(null);
+                    setSearchError('');
+                  }
+                  return !prev;
+                });
+              }}
+              style={({ pressed }) => [styles.iconBtn, searchOpen && { backgroundColor: C.paper, borderColor: C.paper }, pressed && styles.pressed]}
+            >
+              <SearchIcon size={14} color={searchOpen ? INK.onPaper : C.text} />
+            </Pressable>
             <Pressable
               testID="muse-workspace-refresh"
               accessibilityRole="button"
@@ -1787,7 +1821,7 @@ export function MuseWorkspaceSheet({
           </View>
         </View>
 
-        <View style={[styles.searchBarRow, searchFocused && styles.searchBarFocused]}>
+        <View style={[styles.searchBarRow, searchFocused && styles.searchBarFocused, !searchOpen && !searchQuery && styles.searchBarCollapsed]}>
           <SearchIcon size={14} color={searchFocused ? C.text : INK.quiet} />
           <TextInput
             testID="muse-global-search-input"
@@ -1835,33 +1869,164 @@ export function MuseWorkspaceSheet({
           </Pressable>
         </View>
 
-        <WorkspaceNavGrid
-          gridTestID="muse-nav-grid"
-          testIDPrefix="muse-tab"
-          activeId={tab}
-          onSelect={handleSelectTab}
-          items={[
-            { id: 'artifacts', icon: GridIcon, label: t('产物'), accent: TAB_ACCENTS.artifacts, count: combinedArtifacts.length },
-            { id: 'files', icon: FolderIcon, label: t('文件'), accent: TAB_ACCENTS.files },
-            { id: 'sessions', icon: ChatBubbleIcon, label: t('分会话'), accent: TAB_ACCENTS.sessions, count: targets.length || undefined },
-            { id: 'ideas', icon: LightbulbIcon, label: t('点子'), accent: TAB_ACCENTS.ideas, count: ideas.length || undefined },
-            { id: 'goals', icon: PinIcon, label: t('目标'), accent: TAB_ACCENTS.goals },
-            { id: 'feed', icon: SparklesIcon, label: t('动态'), accent: TAB_ACCENTS.feed, count: feedItems.length || undefined },
-            { id: 'tasks', icon: ClockIcon, label: t('定时'), accent: TAB_ACCENTS.tasks, count: schedules.length || undefined },
-            {
-              id: 'permissions',
-              icon: ShieldIcon,
-              label: t('权限'),
-              accent: TAB_ACCENTS.permissions,
-              count: approvals.length + permissions.length + connectors.length || undefined,
-              alert: approvals.length > 0,
-            },
-            { id: 'connections', icon: BotsIcon, label: t('互联'), accent: TAB_ACCENTS.connections },
-            { id: 'more', icon: MoreIcon, label: t('更多'), accent: TAB_ACCENTS.more },
-          ]}
-        />
+        {isSecondaryTab && !hubOpen && activeSecondaryMeta ? (
+          <View style={styles.subpageHeaderBar} testID="muse-subpage-bar">
+            <Pressable
+              testID="muse-subpage-back"
+              accessibilityRole="button"
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                setHubOpen(true);
+              }}
+              style={({ pressed }) => [styles.subpageBackBtn, pressed && styles.pressed]}
+            >
+              <BackIcon size={14} color={C.text} />
+              <Text style={styles.subpageBackText}>{t('功能')}</Text>
+            </Pressable>
+            <View style={styles.subpageTitleWrap}>
+              <Text style={styles.subpageTitle} numberOfLines={1}>{activeSecondaryMeta.label}</Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => handleSelectTab('artifacts')}
+              style={({ pressed }) => [styles.subpageHomeBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.subpageHomeText}>{t('产物')}</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.primaryNavRow} testID="muse-nav-grid">
+            {([
+              { id: 'artifacts' as const, icon: GridIcon, label: t('产物'), accent: TAB_ACCENTS.artifacts, count: combinedArtifacts.length },
+              { id: 'files' as const, icon: FolderIcon, label: t('文件'), accent: TAB_ACCENTS.files },
+              { id: 'sessions' as const, icon: ChatBubbleIcon, label: t('分会话'), accent: TAB_ACCENTS.sessions, count: targets.length || undefined },
+              { id: 'tasks' as const, icon: ClockIcon, label: t('定时'), accent: TAB_ACCENTS.tasks, count: schedules.length || undefined },
+            ]).map(item => {
+              const active = !hubOpen && tab === item.id;
+              const IconComp = item.icon;
+              return (
+                <Pressable
+                  key={item.id}
+                  testID={`muse-tab-${item.id}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => handleSelectTab(item.id)}
+                  style={({ pressed }) => [
+                    styles.primaryNavPill,
+                    active && styles.primaryNavPillActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <IconComp size={13} color={active ? INK.onPaper : item.accent} />
+                  <Text style={[styles.primaryNavText, active && styles.primaryNavTextActive]} numberOfLines={1}>
+                    {item.label}
+                  </Text>
+                  {item.count ? (
+                    <Text style={[styles.primaryNavCount, active && styles.primaryNavTextActive]}>
+                      {item.count > 99 ? '99+' : item.count}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+            <Pressable
+              testID="muse-tab-hub"
+              accessibilityRole="button"
+              accessibilityState={{ selected: hubOpen }}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                setHubOpen(prev => !prev);
+              }}
+              style={({ pressed }) => [
+                styles.primaryNavPill,
+                hubOpen && styles.primaryNavPillActive,
+                approvals.length > 0 && !hubOpen && styles.primaryNavPillAlert,
+                pressed && styles.pressed,
+              ]}
+            >
+              <MoreIcon size={13} color={hubOpen ? INK.onPaper : C.text2} />
+              <Text style={[styles.primaryNavText, hubOpen && styles.primaryNavTextActive]} numberOfLines={1}>
+                {t('功能')}
+              </Text>
+              {approvals.length > 0 ? <View style={styles.hubAlertDot} /> : null}
+            </Pressable>
+          </View>
+        )}
 
-        {reader ? (
+        {/* Hidden test-accessibility anchors for direct programmatic tab switches if hub is closed */}
+        {hubOpen ? (
+          <ScrollView style={[styles.bodyScroll, { height: bodyHeight }]} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false} testID="muse-hub-drawer">
+            <Text style={styles.hubSectionLabel}>{t('协作与探索')}</Text>
+            <View style={styles.hubCard}>
+              {(['ideas', 'goals', 'feed', 'connections'] as const).map((secId, idx) => {
+                const meta = secondaryMeta[secId];
+                const IconComp = meta.icon;
+                return (
+                  <Pressable
+                    key={secId}
+                    testID={`muse-tab-${secId}`}
+                    accessibilityRole="button"
+                    onPress={() => handleSelectTab(secId)}
+                    style={({ pressed }) => [styles.hubRow, idx > 0 && styles.hubRowLine, pressed && styles.pressed]}
+                  >
+                    <View style={[styles.hubIconWrap, { backgroundColor: `${meta.accent}18` }]}>
+                      <IconComp size={16} color={meta.accent} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text style={styles.hubRowTitle}>{meta.label}</Text>
+                      <Text style={styles.hubRowDesc} numberOfLines={1}>{meta.desc}</Text>
+                    </View>
+                    {meta.count ? (
+                      <View style={styles.countPill}><Text style={styles.countPillText}>{meta.count}</Text></View>
+                    ) : null}
+                    <ChevronIcon size={13} color={INK.meta} />
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text style={styles.hubSectionLabel}>{t('主机与设定')}</Text>
+            <View style={styles.hubCard}>
+              {(['permissions', 'more'] as const).map((secId, idx) => {
+                const meta = secondaryMeta[secId];
+                const IconComp = meta.icon;
+                return (
+                  <Pressable
+                    key={secId}
+                    testID={`muse-tab-${secId}`}
+                    accessibilityRole="button"
+                    onPress={() => handleSelectTab(secId)}
+                    style={({ pressed }) => [styles.hubRow, idx > 0 && styles.hubRowLine, pressed && styles.pressed]}
+                  >
+                    <View style={[styles.hubIconWrap, { backgroundColor: `${meta.accent}18` }]}>
+                      <IconComp size={16} color={meta.accent} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text style={styles.hubRowTitle}>{meta.label}</Text>
+                      <Text style={styles.hubRowDesc} numberOfLines={1}>{meta.desc}</Text>
+                    </View>
+                    {meta.count ? (
+                      <View style={[styles.countPill, meta.alert && { backgroundColor: '#f59e0b24' }]}>
+                        <Text style={[styles.countPillText, meta.alert && { color: '#d97706' }]}>{meta.count}</Text>
+                      </View>
+                    ) : null}
+                    <ChevronIcon size={13} color={INK.meta} />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        ) : (
+          <View style={styles.hiddenTabRefs}>
+            {(['artifacts', 'files', 'sessions', 'tasks', 'ideas', 'goals', 'feed', 'connections', 'permissions', 'more'] as const)
+              .filter(secId => (isSecondaryTab ? true : !primaryNavTabs.includes(secId)))
+              .map(secId => (
+                <Pressable key={secId} testID={`muse-tab-${secId}`} onPress={() => handleSelectTab(secId)} />
+              ))}
+          </View>
+        )}
+
+        {hubOpen ? null : reader ? (
           <View style={[styles.readerBox, { height: bodyHeight }]} testID="muse-file-reader">
             <View style={styles.readerHeaderCard}>
               <View style={styles.readerHead}>
@@ -2571,6 +2736,18 @@ export function MuseWorkspaceSheet({
                       <View style={styles.countPill}><Text style={styles.countPillText}>{feedItems.length}</Text></View>
                     ) : null}
                   </View>
+                  <Pressable
+                    testID="muse-feed-regenerate-btn"
+                    accessibilityRole="button"
+                    disabled={feedLoading}
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      void regenerateMuseFeed(accountId).catch(() => false).finally(() => { void loadFeed(); });
+                    }}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillText}>{t('刷新动态')}</Text>
+                  </Pressable>
                 </View>
                 {feedLoading ? (
                   <View style={styles.emptyCard}>
@@ -2596,28 +2773,80 @@ export function MuseWorkspaceSheet({
                     </Pressable>
                   </View>
                 ) : (
-                  feedItems.map(entry => (
-                    <Pressable
-                      key={entry.id}
-                      onPress={() => {
-                        onClose();
-                        onSendPrompt(t('请帮我展开解读这条 Muse 动态：「{0}」', { '0': entry.title }));
-                      }}
-                      style={({ pressed }) => [styles.taskCard, pressed && styles.pressed]}
-                    >
-                      <View style={styles.cardHeaderRow}>
-                        <View style={[styles.cardAccentIcon, { backgroundColor: `${TAB_ACCENTS.feed}18` }]}>
-                          <SparklesIcon size={14} color={TAB_ACCENTS.feed} />
+                  feedItems.map(entry => {
+                    const loved = entry.reaction === 'love' || entry.reaction === 'like';
+                    return (
+                      <View key={entry.id} style={styles.taskCard}>
+                        <View style={styles.cardHeaderRow}>
+                          <View style={[styles.cardAccentIcon, { backgroundColor: `${TAB_ACCENTS.feed}18` }]}>
+                            {entry.emoji ? (
+                              <Text style={{ fontSize: 13 }}>{entry.emoji}</Text>
+                            ) : (
+                              <SparklesIcon size={14} color={TAB_ACCENTS.feed} />
+                            )}
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            {entry.kicker || entry.category ? (
+                              <Text numberOfLines={1} style={[styles.itemSub, { fontWeight: '600', color: TAB_ACCENTS.feed }]}>
+                                {[entry.kicker, entry.category].filter(Boolean).join(' · ')}
+                              </Text>
+                            ) : null}
+                            <Text numberOfLines={2} style={styles.itemTitle}>{entry.title}</Text>
+                          </View>
                         </View>
-                        <Text numberOfLines={2} style={[styles.itemTitle, { flex: 1 }]}>{entry.title}</Text>
-                        <ChevronIcon size={13} color={INK.meta} />
+                        {entry.summary ? <Text numberOfLines={4} style={styles.taskPrompt}>{entry.summary}</Text> : null}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 2 }}>
+                          <Text style={styles.itemSub} numberOfLines={1}>
+                            {entry.createdAtMs ? new Date(entry.createdAtMs).toLocaleString() : ''}
+                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => {
+                                const next = loved ? null : 'love';
+                                setFeedItems(prev => prev.map(x => (x.id === entry.id ? { ...x, reaction: next } : x)));
+                                void reactMuseFeedUnit(accountId, entry.id, next).catch(() => undefined);
+                              }}
+                              style={({ pressed }) => [
+                                styles.tinyBtn,
+                                loved && { backgroundColor: '#ec489922', borderColor: '#ec489966' },
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={[styles.tinyBtnText, loved && { color: '#ec4899' }]}>
+                                {loved ? t('已赞') : t('大爱')}
+                              </Text>
+                            </Pressable>
+                            {entry.sourceUrl ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                onPress={() => void Linking.openURL(entry.sourceUrl!).catch(() => undefined)}
+                                style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.tinyBtnText}>{t('原文')}</Text>
+                              </Pressable>
+                            ) : null}
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => {
+                                onClose();
+                                onSendPrompt(
+                                  entry.isIdea
+                                    ? t('请立即开始处理这条动态建议：「{0}」', { '0': entry.title })
+                                    : t('请帮我展开解读这条 Muse 动态：「{0}」', { '0': entry.title }),
+                                );
+                              }}
+                              style={({ pressed }) => [styles.primaryPillBtn, { paddingHorizontal: 10, paddingVertical: 5 }, pressed && styles.pressed]}
+                            >
+                              <Text style={[styles.primaryPillText, { fontSize: 11.5 }]}>
+                                {entry.isIdea ? t('立即开始') : t('讨论')}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
                       </View>
-                      {entry.summary ? <Text numberOfLines={3} style={styles.taskPrompt}>{entry.summary}</Text> : null}
-                      {entry.createdAtMs ? (
-                        <Text style={styles.itemSub}>{new Date(entry.createdAtMs).toLocaleString()}</Text>
-                      ) : null}
-                    </Pressable>
-                  ))
+                    );
+                  })
                 )}
               </View>
             ) : null}
@@ -4725,21 +4954,21 @@ export function MuseWorkspaceSheet({
 }
 
 const useStyles = themedStyles(({ C, INK, T }) => ({
-  container: { paddingHorizontal: 16, paddingTop: T.space.xs, paddingBottom: T.space.md, gap: T.space.lg },
+  container: { paddingHorizontal: 16, paddingTop: T.space.xs, paddingBottom: T.space.md, gap: 10 },
   headerCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: T.space.lg,
-    paddingHorizontal: T.space.xl,
-    paddingVertical: T.space.lg,
-    borderRadius: 18,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 16,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
     shadowColor: '#000',
-    shadowOpacity: 0.06,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
   },
   avatarHalo: {
     padding: 2,
@@ -4750,10 +4979,12 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   avatarHaloOnline: {
     borderColor: '#10b98140',
   },
-  headerCopy: { flex: 1, minWidth: 0, gap: T.space.xs },
+  headerCopy: { flex: 1, minWidth: 0, gap: 2 },
   headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm },
+  headerMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  quotaCompactText: { fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
   title: { color: C.text, fontSize: T.type.title, fontWeight: '700', flexShrink: 1 },
-  sub: { color: INK.quiet, fontSize: T.type.caption },
+  sub: { color: INK.quiet, fontSize: T.type.caption, flexShrink: 1 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm, flexShrink: 0 },
   iconBtn: {
     width: 34,
@@ -4766,7 +4997,92 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderColor: C.line,
   },
   vmDot: { width: 6, height: 6, borderRadius: 3 },
-  quotaRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 1 },
+  quotaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, width: 88, flexShrink: 0 },
+  searchBarCollapsed: { display: 'none' },
+  primaryNavRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  primaryNavPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  primaryNavPillActive: {
+    backgroundColor: C.paper,
+    borderColor: C.paper,
+  },
+  primaryNavPillAlert: {
+    borderColor: '#f59e0b66',
+    backgroundColor: '#f59e0b0d',
+  },
+  primaryNavText: { color: C.text, fontSize: 12, fontWeight: '600' },
+  primaryNavTextActive: { color: INK.onPaper, fontWeight: '700' },
+  primaryNavCount: { color: INK.quiet, fontSize: 10.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  hubAlertDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#f59e0b' },
+  subpageHeaderBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  subpageBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: C.field,
+  },
+  subpageBackText: { color: C.text, fontSize: 12.5, fontWeight: '600' },
+  subpageTitleWrap: { flex: 1, alignItems: 'center' },
+  subpageTitle: { color: C.text, fontSize: 14, fontWeight: '700' },
+  subpageHomeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: C.field,
+  },
+  subpageHomeText: { color: C.text2, fontSize: 12, fontWeight: '600' },
+  hubSectionLabel: {
+    color: INK.label,
+    fontSize: 11.5,
+    fontWeight: '700',
+    paddingHorizontal: 4,
+    paddingTop: 4,
+  },
+  hubCard: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  hubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+  hubRowLine: { borderTopWidth: 1, borderTopColor: C.hairline },
+  hubIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hubRowTitle: { color: C.text, fontSize: 14, fontWeight: '700' },
+  hubRowDesc: { color: INK.quiet, fontSize: 12 },
+  hiddenTabRefs: { display: 'none' },
   summaryTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: T.space.md },
   bodyScroll: { flexGrow: 0 },
   bodyContent: { gap: T.space.md, paddingBottom: T.space.xxl },

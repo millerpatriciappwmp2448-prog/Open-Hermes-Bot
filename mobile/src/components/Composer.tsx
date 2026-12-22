@@ -83,6 +83,8 @@ type ComposerProps = {
   onStartVoiceCall?: () => void;
   isMuse?: boolean;
   isCue?: boolean;
+  pendingMention?: { id: number; name: string } | null;
+  onConsumePendingMention?: () => void;
 };
 
 /**
@@ -90,7 +92,7 @@ type ComposerProps = {
  * it offers answers: a file becomes a message, the microphone fills the draft
  * through the iPhone's speech recognizer, and an @ opens the roster.
  */
-export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onClearReply, onStartVoiceCall, isMuse = false, isCue = false }: ComposerProps) {
+export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onClearReply, onStartVoiceCall, isMuse = false, isCue = false, pendingMention, onConsumePendingMention }: ComposerProps) {
   const { styles, C, INK, scheme } = useStyles();
   useTranslation();
   const { stop } = useStore();
@@ -149,6 +151,19 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
       }
     });
   }, [thread.id]);
+
+  useEffect(() => {
+    if (!pendingMention?.name) return;
+    const tag = `@${pendingMention.name.trim()} `;
+    setDraft(prev => {
+      if (!prev) return tag;
+      return /\s$/.test(prev) ? `${prev}${tag}` : `${prev} ${tag}`;
+    });
+    setTimeout(() => {
+      try { input.current?.focus(); } catch { /* ignore */ }
+    }, 30);
+    onConsumePendingMention?.();
+  }, [pendingMention?.id, pendingMention?.name, onConsumePendingMention, setDraft]);
 
   useEffect(() => {
     if (dictation.phase === 'idle') {

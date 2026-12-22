@@ -47,10 +47,11 @@ export function RoomDetailsModal({
   busy: boolean;
   onUpdateSeat: (input: {
     seatId: string;
-    action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
+    action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
     agentId?: string;
     label?: string;
+    model?: string;
   }) => Promise<void>;
   onOpenMemberChat: (member: HiveRoomMember, roomTitle: string) => void;
   onStopAll: () => Promise<void>;
@@ -63,6 +64,7 @@ export function RoomDetailsModal({
   const [swappingSeatId, setSwappingSeatId] = useState<string>('');
   const [renamingSeatId, setRenamingSeatId] = useState<string>('');
   const [renameDraft, setRenameDraft] = useState<string>('');
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [copiedCwd, setCopiedCwd] = useState(false);
 
   if (!room) return null;
@@ -177,10 +179,52 @@ export function RoomDetailsModal({
               </>
             ) : null}
 
-            {/* Members & Seat Management */}
-            <Text style={styles.sectionTitle}>
-              {t('成员与权限')} ({room.members.length})
-            </Text>
+            {/* Members & Seat Management (DSH Go 2.3.0 multi-instance + per-seat model) */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={styles.sectionTitle}>
+                {t('成员与权限')} ({room.members.length}/8)
+              </Text>
+              {interactiveAgents.length > 0 && room.members.length < 8 ? (
+                <Pressable
+                  testID="room-detail-invite-toggle"
+                  disabled={busy}
+                  onPress={() => setInviteOpen(prev => !prev)}
+                  style={({ pressed }) => [styles.enterChatBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.enterChatText}>{inviteOpen ? t('收起') : `+ ${t('拉人加入')}`}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {inviteOpen ? (
+              <View style={styles.card}>
+                <View style={[styles.seatDrawer, { paddingTop: 10 }]}>
+                  <Text style={styles.drawerSubTitle}>{t('点击即可再拉一个 Agent 实例入群（支持同后端多席位）')}</Text>
+                  <View style={styles.swapRow}>
+                    {interactiveAgents.map(cand => (
+                      <Pressable
+                        key={cand.agentId}
+                        testID={`room-detail-add-${cand.agentId}`}
+                        disabled={busy}
+                        onPress={() => {
+                          setInviteOpen(false);
+                          void onUpdateSeat({
+                            seatId: '__new__',
+                            action: 'add',
+                            agentId: cand.agentId,
+                            permissionMode: 'ask',
+                            model: cand.activeModel && cand.activeModel !== 'default' ? cand.activeModel : '',
+                          });
+                        }}
+                        style={({ pressed }) => [styles.swapChip, pressed && styles.pressed]}
+                      >
+                        <AgentBrandBadge agentId={cand.agentId} size={16} />
+                        <Text style={styles.swapChipText}>+ {cand.displayName}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              </View>
+            ) : null}
             <View style={styles.card}>
               {room.members.map((member, idx) => {
                 const open = expandedSeatId === member.seatId;
@@ -220,7 +264,7 @@ export function RoomDetailsModal({
                             <>
                               <HivePermissionIcon mode={member.permissionMode} size={12} color={C.text2} />
                               <Text style={styles.memberMeta} numberOfLines={1}>
-                                {hivePermissionLabel(member.permissionMode)}
+                                {hivePermissionLabel(member.permissionMode)}{member.model ? ` · ${member.model.replace(/^auto\//, '')}` : ''}
                               </Text>
                             </>
                           )}
@@ -262,6 +306,35 @@ export function RoomDetailsModal({
                             );
                           })}
                         </View>
+
+                        {(() => {
+                          const ag = agents.find(a => a.agentId === member.agentId);
+                          const models = Array.isArray(ag?.models) && ag!.models.length > 0 ? ag!.models.slice(0, 12) : [];
+                          if (!models.length) return null;
+                          const curModel = member.model || 'default';
+                          return (
+                            <>
+                              <Text style={styles.drawerSubTitle}>{t('独立模型')}</Text>
+                              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.permChips}>
+                                {['default', ...models.filter(m => m !== 'default')].map(mId => {
+                                  const selected = curModel === mId;
+                                  return (
+                                    <Pressable
+                                      key={mId}
+                                      disabled={busy}
+                                      onPress={() => void onUpdateSeat({ seatId: member.seatId, action: 'model', model: mId })}
+                                      style={[styles.miniChip, selected && styles.miniChipOn]}
+                                    >
+                                      <Text style={[styles.miniChipText, selected && styles.miniChipTextOn]} numberOfLines={1}>
+                                        {mId === 'default' ? t('默认模型') : mId.replace(/^auto\//, '')}
+                                      </Text>
+                                    </Pressable>
+                                  );
+                                })}
+                              </ScrollView>
+                            </>
+                          );
+                        })()}
 
                         <View style={styles.seatActionRow}>
                           <Pressable

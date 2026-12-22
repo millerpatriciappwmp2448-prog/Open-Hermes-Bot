@@ -1,11 +1,11 @@
 export type ColorScheme = 'light' | 'dark';
-export type ThemeName = ColorScheme | 'ivory' | 'mist' | 'tide' | 'sakura' | 'dusk';
+export type ThemeName = ColorScheme | 'ivory' | 'mist' | 'tide' | 'sakura' | 'dusk' | 'amber' | 'aurora';
 export type AppearancePreference = ThemeName | 'system';
 type Snapshot = { preference: AppearancePreference; scheme: ColorScheme; saveError: boolean; ready: boolean };
 
 function resolveScheme(preference: AppearancePreference, system: ColorScheme): ColorScheme {
   if (preference === 'system') return system;
-  if (preference === 'dark' || preference === 'dusk') return 'dark';
+  if (preference === 'dark' || preference === 'dusk' || preference === 'aurora') return 'dark';
   return 'light';
 }
 
@@ -20,6 +20,8 @@ function normalizeAppearancePreference(value: string | null): AppearancePreferen
     || value === 'tide'
     || value === 'sakura'
     || value === 'dusk'
+    || value === 'amber'
+    || value === 'aurora'
   ) {
     return value;
   }

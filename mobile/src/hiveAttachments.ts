@@ -34,7 +34,7 @@ export async function pickHivePhoto(): Promise<HivePendingAttachment | null> {
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ImagePicker.MediaTypeOptions.Images,
     allowsEditing: false,
-    quality: 0.82,
+    quality: 0.72,
     base64: true,
   });
   if (result.canceled || !result.assets?.[0]) return null;
@@ -78,37 +78,37 @@ export async function uploadHivePendingAttachments(
   items: HivePendingAttachment[],
   uploader: (input: { name: string; mimeType: string; base64: string }) => Promise<{ ok?: boolean; name: string; mime?: string; path: string; size?: number }>,
 ): Promise<HiveUploadedAttachment[]> {
-  const uploaded: HiveUploadedAttachment[] = [];
-  for (const item of items.slice(0, MAX_HIVE_ATTACHMENTS)) {
-    let base64 = item.base64 || '';
-    let bytes = 0;
-    if (base64) {
-      const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
-      bytes = Math.max(0, Math.floor((base64.length * 3) / 4) - pad);
-    } else {
-      const read = await readAttachmentBase64({
-        uri: item.uri,
-        file: item.file,
+  return Promise.all(
+    items.slice(0, MAX_HIVE_ATTACHMENTS).map(async (item): Promise<HiveUploadedAttachment> => {
+      let base64 = item.base64 || '';
+      let bytes = 0;
+      if (base64) {
+        const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+        bytes = Math.max(0, Math.floor((base64.length * 3) / 4) - pad);
+      } else {
+        const read = await readAttachmentBase64({
+          uri: item.uri,
+          file: item.file,
+          name: item.name,
+        });
+        base64 = read.base64;
+        bytes = read.bytes;
+      }
+      if (bytes > MAX_HIVE_FILE_BYTES) {
+        throw new Error(`附件「${item.name}」超过 12 MB 限制。`);
+      }
+      const res = await uploader({
         name: item.name,
+        mimeType: item.mimeType,
+        base64,
       });
-      base64 = read.base64;
-      bytes = read.bytes;
-    }
-    if (bytes > MAX_HIVE_FILE_BYTES) {
-      throw new Error(`附件「${item.name}」超过 12 MB 限制。`);
-    }
-    const res = await uploader({
-      name: item.name,
-      mimeType: item.mimeType,
-      base64,
-    });
-    uploaded.push({
-      name: res.name || item.name,
-      mime: res.mime || item.mimeType,
-      path: res.path,
-      size: res.size ?? bytes,
-      uri: item.uri,
-    });
-  }
-  return uploaded;
+      return {
+        name: res.name || item.name,
+        mime: res.mime || item.mimeType,
+        path: res.path,
+        size: res.size ?? bytes,
+        uri: item.uri,
+      };
+    }),
+  );
 }

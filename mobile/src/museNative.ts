@@ -1128,6 +1128,14 @@ export type MuseFeedItem = {
   id: string;
   title: string;
   summary?: string;
+  bodyMd?: string;
+  kicker?: string;
+  category?: string;
+  emoji?: string;
+  sourceUrl?: string;
+  reaction?: 'like' | 'love' | 'dislike' | null;
+  isIdea?: boolean;
+  widgetHtml?: string;
   createdAtMs?: number;
 };
 
@@ -1722,23 +1730,114 @@ export function parseMuseIdeas(raw: unknown): MuseIdeaCard[] {
   });
 }
 
-/** Parse Muse `/feed` / podcast / peer / email activity payload into timeline entries. */
+function stripFeedMarkdown(md: string): { plain: string; firstUrl?: string } {
+  const raw = String(md || '').trim();
+  if (!raw) return { plain: '' };
+  let firstUrl: string | undefined;
+  const linkRe = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
+  const plain = raw
+    .replace(linkRe, (_all, label: string, href: string) => {
+      if (!firstUrl) firstUrl = href;
+      return label;
+    })
+    .replace(/[*_`>#~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { plain, ...(firstUrl ? { firstUrl } : {}) };
+}
+
+function mapMuseFeedUnit(row: Record<string, any>, idx: number, editionFallbackMs?: number): MuseFeedItem {
+  const title = String(
+    row.title || row.subject || row.headline || row.episode_title || row.kicker || row.name || row.actor_name || t('Muse 动态'),
+  ).trim();
+  const bodyMd = typeof row.body_md === 'string' ? row.body_md.trim() : '';
+  const stripped = stripFeedMarkdown(bodyMd);
+  const rawSummary = stripped.plain || row.summary || row.snippet || row.subtitle || row.preview || row.description || row.body || row.action || '';
+  const sender = typeof row.from === 'string' && row.from.trim() ? `${row.from.trim()} · ` : '';
+  const summary = String(rawSummary).trim()
+    ? `${sender}${String(rawSummary).trim()}`
+    : (sender ? sender.replace(/\s*·\s*$/, '') : undefined);
+  const createdAtMs = museEpochMs(
+    row.created_at_ms
+      ?? row.edition_generated_at_ms
+      ?? editionFallbackMs
+      ?? row.published_at_ms
+      ?? row.timestamp_ms
+      ?? row.created_at
+      ?? row.updated_at,
+  );
+  const att = row.attachment && typeof row.attachment === 'object' ? row.attachment : null;
+  const widgetHtml = typeof att?.widget_html === 'string' && att.widget_html.trim() ? att.widget_html.trim() : undefined;
+  const sourceUrl = stripped.firstUrl
+    || (typeof att?.social_embed_url === 'string' && att.social_embed_url.trim() ? att.social_embed_url.trim() : undefined)
+    || (typeof row.url === 'string' && /^https?:\/\//i.test(row.url) ? row.url.trim() : undefined);
+  const reactionRaw = row.reaction;
+  const reaction: MuseFeedItem['reaction'] =
+    reactionRaw === 'like' || reactionRaw === 'love' || reactionRaw === 'dislike' ? reactionRaw : null;
+  const isIdea = row.origin === 'idea' || Boolean(row.idea_action?.idea_id);
+  const kicker = typeof row.kicker === 'string' && row.kicker.trim() ? row.kicker.trim() : undefined;
+  const category = typeof row.category === 'string' && row.category.trim() ? row.category.trim() : undefined;
+  const emoji = typeof row.emoji === 'string' && row.emoji.trim() ? row.emoji.trim() : undefined;
+  return {
+    id: String(row.unit_id || row.id || row.edition_id || row.episode_id || row.thread_id || `${title}-${idx}`),
+    title,
+    ...(summary ? { summary } : {}),
+    ...(bodyMd ? { bodyMd } : {}),
+    ...(kicker ? { kicker } : {}),
+    ...(category ? { category } : {}),
+    ...(emoji ? { emoji } : {}),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(reaction !== null ? { reaction } : {}),
+    ...(isIdea ? { isIdea } : {}),
+    ...(widgetHtml ? { widgetHtml } : {}),
+    ...(createdAtMs ? { createdAtMs } : {}),
+  };
+}
+
+/**
+ * Parse Muse `GET /api/feed` (`days[].editions[].units[]`) as well as flat
+ * `/feed`, podcast, peer activity, and email payloads into timeline entries.
+ */
 export function parseMuseFeed(raw: unknown): MuseFeedItem[] {
-  return unwrapMuseCollection(raw, ['feed', 'entries', 'items', 'editions', 'units', 'episodes', 'threads', 'activity', 'results']).map((row, idx) => {
-    const title = String(
-      row.title || row.subject || row.headline || row.episode_title || row.name || row.actor_name || t('Muse 动态'),
-    ).trim();
-    const rawSummary = row.summary || row.snippet || row.subtitle || row.preview || row.description || row.body || row.action || '';
-    const sender = typeof row.from === 'string' && row.from.trim() ? `${row.from.trim()} · ` : '';
-    const summary = String(rawSummary).trim() ? `${sender}${String(rawSummary).trim()}` : (sender ? sender.replace(/\s*·\s*$/, '') : undefined);
-    const createdAtMs = museEpochMs(row.created_at_ms ?? row.published_at_ms ?? row.timestamp_ms ?? row.created_at ?? row.updated_at);
-    return {
-      id: String(row.id || row.edition_id || row.unit_id || row.episode_id || row.thread_id || `${title}-${idx}`),
-      title,
-      ...(summary ? { summary } : {}),
-      ...(createdAtMs ? { createdAtMs } : {}),
-    };
-  });
+  const root: any = typeof raw === 'string' ? museJson(raw) : raw;
+  const obj = root && typeof root === 'object' && !Array.isArray(root)
+    ? (root.result && typeof root.result === 'object' ? root.result : root.data && typeof root.data === 'object' ? root.data : root)
+    : null;
+
+  // 1. Official Muse `GET /api/feed` nested hierarchy: { days: [{ local_date, editions: [{ generated_at_ms, units: [...] }] }] }
+  if (obj && Array.isArray(obj.days)) {
+    const out: MuseFeedItem[] = [];
+    for (const day of obj.days) {
+      const editions = Array.isArray(day?.editions) ? day.editions : [];
+      for (const ed of editions) {
+        const edMs = museEpochMs(ed?.generated_at_ms);
+        const units = Array.isArray(ed?.units) ? ed.units : [];
+        for (let i = 0; i < units.length; i += 1) {
+          const u = units[i];
+          if (u && typeof u === 'object') out.push(mapMuseFeedUnit(u, out.length, edMs));
+        }
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  // 2. Direct editions array with nested units
+  if (obj && Array.isArray(obj.editions) && obj.editions.some((e: any) => Array.isArray(e?.units))) {
+    const out: MuseFeedItem[] = [];
+    for (const ed of obj.editions) {
+      const edMs = museEpochMs(ed?.generated_at_ms);
+      const units = Array.isArray(ed?.units) ? ed.units : [];
+      for (const u of units) {
+        if (u && typeof u === 'object') out.push(mapMuseFeedUnit(u, out.length, edMs));
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  // 3. Flat collections (podcasts / peers / email / legacy feed mocks)
+  return unwrapMuseCollection(raw, ['units', 'feed', 'entries', 'items', 'editions', 'episodes', 'threads', 'activity', 'results']).map(
+    (row, idx) => mapMuseFeedUnit(row, idx),
+  );
 }
 
 /** Parse Muse `/permissions/inventory` payload into permission & approval entries. */
@@ -1997,13 +2096,20 @@ export async function listMuseFeed(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<MuseFeedItem[]> {
+  let tz = '';
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch { /* ignore */ }
+  const tzQuery = tz ? `?timezone=${encodeURIComponent(tz)}` : '';
+
   const sources = await Promise.allSettled([
     queryMuseFirstOk(
       accountId,
       [
-        { path: '/feed', method: 'GET', body: null },
-        { path: '/feed/list', method: 'POST', body: '{}' },
-        { path: '/api/feed', method: 'GET', body: null },
+        ...(tzQuery ? [{ service: 'daemon', path: `/api/feed${tzQuery}`, method: 'GET' as const, body: null }] : []),
+        { service: 'daemon', path: '/api/feed', method: 'GET', body: null },
+        { service: 'daemon', path: '/feed', method: 'GET', body: null },
+        { service: 'daemon', path: '/feed/list', method: 'POST', body: '{}' },
       ],
       gatewayRequest,
     ),
@@ -2015,7 +2121,14 @@ export async function listMuseFeed(
       ],
       gatewayRequest,
     ),
-    queryMuseFirstOk(accountId, [{ path: '/api/peers/activity', method: 'GET', body: null }], gatewayRequest),
+    queryMuseFirstOk(
+      accountId,
+      [
+        { service: 'daemon', path: '/peers/activity?limit=20&include_space_requests=true', method: 'GET', body: null },
+        { path: '/api/peers/activity', method: 'GET', body: null },
+      ],
+      gatewayRequest,
+    ),
     queryMuseFirstOk(accountId, [{ path: '/api/email/threads', method: 'GET', body: null }], gatewayRequest),
   ]);
   const merged: MuseFeedItem[] = [];
@@ -2029,6 +2142,40 @@ export async function listMuseFeed(
     }
   }
   return merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+
+export async function reactMuseFeedUnit(
+  accountId: string,
+  unitId: string,
+  reaction: 'like' | 'love' | 'dislike' | null,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  if (!accountId || !unitId) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/api/feed/units/${encodeURIComponent(unitId)}/reaction`,
+    'POST',
+    JSON.stringify({ reaction }),
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function regenerateMuseFeed(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  if (!accountId) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    '/api/feed/regenerate',
+    'POST',
+    '{}',
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
 }
 
 export async function listMusePermissionsAndConnectors(

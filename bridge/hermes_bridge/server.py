@@ -31,6 +31,7 @@ from .codex import CodexCompanion, parse_review, review_prompt, require_analysis
 from .codex_agent import CodexAgent
 from .agent_permissions import AgentPermissions
 from .native_relay import NativeRelay
+from .phone_groups import PhoneGroupsStore
 from .labeler import Labeler
 from .groups import Groups
 from .group_rounds import GroupRounds
@@ -72,7 +73,8 @@ class Bridge:
         self.codex_agent = CodexAgent(config, self.hermes, self.codex)
         self.codex_review_lock = threading.Lock()
         self.native_relay = NativeRelay()
-        self.permissions = AgentPermissions(config, self.hermes, native_relay=self.native_relay, groups=self.groups)
+        self.phone_groups = PhoneGroupsStore(config.state_dir)
+        self.permissions = AgentPermissions(config, self.hermes, native_relay=self.native_relay, groups=self.groups, phone_groups=self.phone_groups)
         self.workgroups = Workgroups(self.permissions.linked,self.codex)
         self.group_rounds = GroupRounds(config, self.groups, self.turns,
             instructions=lambda bot: self.permissions.instructions(profiles.profile_of(bot)))
@@ -120,6 +122,9 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("GET", re.compile(r"^/v1/native-relay/poll$"), "_native_relay_poll", False),
     ("POST", re.compile(r"^/v1/native-relay/reply$"), "_native_relay_reply", False),
     ("POST", re.compile(r"^/v1/native-relay/message-hermes$"), "_native_relay_message_hermes", False),
+    ("PUT", re.compile(r"^/v1/phone-groups/sync$"), "_phone_groups_sync", False),
+    ("GET", re.compile(r"^/v1/phone-groups/posts$"), "_phone_groups_posts", False),
+    ("POST", re.compile(r"^/v1/phone-groups/ack$"), "_phone_groups_ack", False),
     ("GET", re.compile(r"^/v1/workgroups$"), "_workgroups", False),
     ("POST", re.compile(r"^/v1/workgroups$"), "_workgroup_create", False),
     ("GET", re.compile(r"^/v1/workgroups/(?P<room>room(?::|%3[Aa])[a-f0-9]{24})$"), "_workgroup_detail", False),
@@ -799,6 +804,20 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_args", "senderId, agent, and message are required.")
         result = self.bridge.permissions.from_native_relay(sender_id, sender_name, target, message)
         return self._json(200, result)
+
+    def _phone_groups_sync(self, match, query) -> int:
+        body = self._json_body()
+        rows = self.bridge.phone_groups.sync_groups(body.get("groups"))
+        return self._json(200, {"groups": rows, "count": len(rows)})
+
+    def _phone_groups_posts(self, match, query) -> int:
+        posts = self.bridge.phone_groups.pending_posts()
+        return self._json(200, {"posts": posts})
+
+    def _phone_groups_ack(self, match, query) -> int:
+        body = self._json_body()
+        acked = self.bridge.phone_groups.ack_posts(body.get("ids"))
+        return self._json(200, {"acked": acked})
 
     # ------------------------------------------------------------- models
 

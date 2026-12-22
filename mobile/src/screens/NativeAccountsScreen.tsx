@@ -1148,6 +1148,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                 </Text>
               </View>
             </View>
+            {!(provider === 'cue' && rows.length >= 1) ? (
             <Pressable
               testID={`add-account-${provider}`}
               accessibilityRole="button"
@@ -1155,9 +1156,13 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               onPress={() => openProvider(provider, undefined, undefined, true, 'web')}
               style={({ pressed }) => ({ paddingHorizontal: 11, paddingVertical: 5.5, borderRadius: 999, backgroundColor: activePillBg, opacity: pressed ? 0.72 : 1 })}
             >
-              <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>+ {t('添加账号')}</Text>
+              <Text style={{ color: activePillInk, fontSize: 11.5, fontWeight: '600' }}>
+                {provider === 'cue' ? t('登录账号') : `+ ${t('添加账号')}`}
+              </Text>
             </Pressable>
+            ) : null}
           </View>
+          {!(provider === 'cue' && rows.length >= 1) ? (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {provider === 'cue' ? (
               <Pressable
@@ -1178,6 +1183,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               <Text style={{ color: C.text2, fontSize: 11.5, fontWeight: '500' }}>{t(provider === 'cue' ? '导入凭据' : '导入 Cookie')}</Text>
             </Pressable>
           </View>
+          ) : null}
         </View>
 
         {rows.length ? (
@@ -2028,6 +2034,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
               </View>
             );
           })}
+          {provider !== 'cue' ? (
           <Pressable
             testID={`add-account-row-${provider}`}
             accessibilityRole="button"
@@ -2052,6 +2059,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
             </Text>
             <Text style={{ color: bluePillInk, fontSize: 16 }}>›</Text>
           </Pressable>
+          ) : null}
           </View>
         ) : (
           <View

@@ -284,6 +284,12 @@ export function HiveScreen() {
   const [pendingAttachments, setPendingAttachments] = useState<HivePendingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [liveJobDoing, setLiveJobDoing] = useState('');
+  const [activeJob, setActiveJob] = useState<{
+    jobId: string;
+    agentId: string;
+    sessionId: string;
+    doing: string;
+  } | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
   const [expandedProcess, setExpandedProcess] = useState<Record<number, boolean>>({});
@@ -311,6 +317,9 @@ export function HiveScreen() {
   const sendLockRef = useRef(false);
   const activeAgentIdRef = useRef(activeAgentId);
   activeAgentIdRef.current = activeAgentId;
+  const selectedSessionRef = useRef<CodexChat | null>(selectedSession);
+  selectedSessionRef.current = selectedSession;
+  const activeJobTokenRef = useRef(0);
   modalActiveRef.current = Boolean(
     drawerOpen || connectionOpen || roomsOpen || secondLookOpen || workspacePickerOpen ||
     overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || diffModal.visible,
@@ -343,7 +352,13 @@ export function HiveScreen() {
     () => agents.find(a => a.agentId === activeAgentId) || DEFAULT_CODEX_AGENT,
     [agents, activeAgentId],
   );
-  const isWelcomeView = connected && (!selectedSession || (selectedSession.id === '__new__' && messages.length === 0 && !sending));
+  const isActiveJobForCurrentSession = Boolean(
+    activeJob &&
+    activeJob.agentId === activeAgentId &&
+    selectedSession &&
+    (activeJob.sessionId === selectedSession.id || activeJob.sessionId === '__new__' || selectedSession.id === '__new__'),
+  );
+  const isWelcomeView = connected && (!selectedSession || (selectedSession.id === '__new__' && messages.length === 0 && !sending && !isActiveJobForCurrentSession));
   const isReadOnly = Boolean(selectedSession?.readOnly ?? activeAgent.readOnly);
   const availableModels = useMemo(() => {
     const base = Array.isArray(activeAgent.models) && activeAgent.models.length ? activeAgent.models : [];
@@ -777,13 +792,13 @@ export function HiveScreen() {
   useEffect(() => {
     if (!focused || transport === 'none' || !selectedSession?.id || selectedSession.id === '__new__') return;
     if (selectedSession.readOnly || (selectedSession.agentId && selectedSession.agentId !== 'codex')) return;
-    const pollMs = turnStatus === 'inProgress' || selectedSession.status?.type === 'active' || sending ? 6000 : 25000;
+    const pollMs = turnStatus === 'inProgress' || selectedSession.status?.type === 'active' || sending || isActiveJobForCurrentSession ? 5000 : 25000;
     const timer = setInterval(() => {
       if (modalActiveRef.current || sendLockRef.current) return;
       void loadMessagesFor(selectedSession, transport, true);
     }, pollMs);
     return () => clearInterval(timer);
-  }, [focused, transport, selectedSession?.id, selectedSession?.agentId, selectedSession?.readOnly, selectedSession?.status?.type, turnStatus, sending, loadMessagesFor]);
+  }, [focused, transport, selectedSession?.id, selectedSession?.agentId, selectedSession?.readOnly, selectedSession?.status?.type, turnStatus, sending, isActiveJobForCurrentSession, loadMessagesFor]);
 
   async function handleSelectAgent(agentId: string, keepWelcome = false) {
     setActiveAgentId(agentId);
@@ -926,37 +941,121 @@ export function HiveScreen() {
       });
     };
 
-    const waitForPendingJob = async (
-      jobId: string,
-      mode: 'bridge' | 'direct',
-    ): Promise<{ reply?: string; sessionId?: string }> => {
-      // Allow up to 30 min for slow relay / deep reasoning / Antigravity multi-step turns
-      const deadline = Date.now() + 1_800_000;
-      let transientErrors = 0;
-      while (Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 2000));
+    const startPendingJobWatcher = ({
+      jobId,
+      mode,
+      targetAgentId,
+      targetSession,
+      initialDoing,
+      initialSessionId,
+      titleSeed,
+    }: {
+      jobId: string;
+      mode: 'bridge' | 'direct';
+      targetAgentId: string;
+      targetSession: CodexChat;
+      initialDoing?: string;
+      initialSessionId?: string;
+      titleSeed: string;
+    }) => {
+      const watchToken = ++activeJobTokenRef.current;
+      let trackedSessionId = initialSessionId || targetSession.id;
+      const startDoing = initialDoing || t('已送达电脑，正在执行…');
+      setActiveJob({ jobId, agentId: targetAgentId, sessionId: trackedSessionId, doing: startDoing });
+      setLiveJobDoing(startDoing);
+
+      const isViewingTracked = () => {
+        const cur = selectedSessionRef.current;
+        if (!cur || activeAgentIdRef.current !== targetAgentId) return false;
+        return cur.id === trackedSessionId || cur.id === targetSession.id;
+      };
+
+      void (async () => {
+        // Allow up to 45 min for long coding/reasoning runs without blocking the composer
+        const deadline = Date.now() + 2_700_000;
+        let transientErrors = 0;
         try {
-          const polled = mode === 'bridge'
-            ? await pollCodexAgentJob(jobId)
-            : await pollDirectAgentJob(jobId);
-          transientErrors = 0;
-          if (polled.doing) setLiveJobDoing(polled.doing);
-          if (polled.status === 'done') {
-            return { reply: polled.reply, sessionId: polled.sessionId };
+          while (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 2500));
+            if (activeJobTokenRef.current !== watchToken) return;
+            try {
+              const polled = mode === 'bridge'
+                ? await pollCodexAgentJob(jobId)
+                : await pollDirectAgentJob(jobId);
+              transientErrors = 0;
+              if (activeJobTokenRef.current !== watchToken) return;
+
+              const nextDoing = polled.doing || startDoing;
+              if (polled.sessionId && polled.sessionId !== trackedSessionId) {
+                const prevTracked = trackedSessionId;
+                trackedSessionId = polled.sessionId;
+                const cur = selectedSessionRef.current;
+                if (cur && activeAgentIdRef.current === targetAgentId && (cur.id === prevTracked || cur.id === '__new__')) {
+                  setSelectedSession({
+                    ...cur,
+                    id: polled.sessionId,
+                    title: cur.id === '__new__' ? titleSeed.slice(0, 32) : cur.title,
+                  });
+                }
+              }
+              setActiveJob(prev =>
+                prev && prev.jobId === jobId
+                  ? { ...prev, sessionId: trackedSessionId, doing: nextDoing }
+                  : prev,
+              );
+              if (isViewingTracked()) setLiveJobDoing(nextDoing);
+
+              if (polled.status === 'done') {
+                setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+                if (isViewingTracked()) {
+                  setLiveJobDoing('');
+                  if (polled.reply) {
+                    setMessages(prev => {
+                      const last = prev[prev.length - 1];
+                      if (last && last.role === 'assistant' && last.content.trim() === polled.reply!.trim()) return prev;
+                      return [...prev, { role: 'assistant', phase: 'final', content: polled.reply! }];
+                    });
+                  }
+                }
+                const rows = await loadAgentSessions(targetAgentId, mode).catch(() => [] as CodexChat[]);
+                const finalId = polled.sessionId || (trackedSessionId !== '__new__' ? trackedSessionId : '');
+                if (isViewingTracked()) {
+                  const matched = finalId ? rows.find(item => item.id === finalId) : null;
+                  const resolvedSess = matched || (finalId
+                    ? { ...targetSession, id: finalId, title: targetSession.id === '__new__' ? titleSeed.slice(0, 32) : targetSession.title }
+                    : targetSession);
+                  if (finalId && selectedSessionRef.current?.id !== finalId) {
+                    setSelectedSession(resolvedSess);
+                  }
+                  if (resolvedSess.id && resolvedSess.id !== '__new__') {
+                    await loadMessagesFor(resolvedSess, mode, true);
+                  }
+                  scheduleScrollToBottom(true);
+                }
+                return;
+              }
+              if (polled.status === 'error') {
+                throw new Error(polled.error || t('消息发送失败，请重试。'));
+              }
+            } catch (pollErr) {
+              const status = (pollErr as { status?: number })?.status;
+              if (status === 400 || status === 404 || status === 401 || status === 403) {
+                throw pollErr;
+              }
+              transientErrors += 1;
+              if (transientErrors >= 6) throw pollErr;
+            }
           }
-          if (polled.status === 'error') {
-            throw new Error(polled.error || t('消息发送失败，请重试。'));
+          throw new Error(t('任务仍在电脑后台运行，请下拉刷新查看最新结果。'));
+        } catch (bgErr) {
+          if (activeJobTokenRef.current !== watchToken) return;
+          setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+          if (isViewingTracked()) {
+            setLiveJobDoing('');
+            setError(bgErr instanceof Error ? bgErr.message : t('任务状态同步中断，请下拉刷新确认。'));
           }
-        } catch (pollErr) {
-          const status = (pollErr as { status?: number })?.status;
-          if (status === 400 || status === 404 || status === 401 || status === 403) {
-            throw pollErr;
-          }
-          transientErrors += 1;
-          if (transientErrors >= 4) throw pollErr;
         }
-      }
-      throw new Error(t('指令执行超时，请下拉刷新核对结果，勿重复发送。'));
+      })();
     };
 
     try {
@@ -981,13 +1080,21 @@ export function HiveScreen() {
         userNearBottomRef.current = true;
         scheduleScrollToBottom(true);
 
-        let res = transport === 'bridge'
+        const res = transport === 'bridge'
           ? await sendCodexMessage(targetSession.id, prompt)
           : await sendDirectHiveMessage(targetSession.id, prompt);
         if (res?.status === 'pending' && res.jobId) {
-          if (res.doing) setLiveJobDoing(res.doing);
-          const done = await waitForPendingJob(res.jobId, transport);
-          res = { status: 'sent', ...done };
+          startPendingJobWatcher({
+            jobId: res.jobId,
+            mode: transport,
+            targetAgentId: 'codex',
+            targetSession,
+            initialDoing: res.doing,
+            initialSessionId: res.sessionId,
+            titleSeed,
+          });
+          setNotice(t('已送达电脑 Codex，后台执行中（可随时下拉刷新查看进度）'));
+          return;
         }
         if (res?.status === 'ambiguous') {
           setError(t('消息可能已经送达，请刷新确认，不要重复发送。'));
@@ -1045,13 +1152,21 @@ export function HiveScreen() {
             ? { attachments: uploaded.map(({ name, mime, path }) => ({ name, mime, path })) }
             : {}),
         };
-        let res = transport === 'bridge'
+        const res = transport === 'bridge'
           ? await sendCodexAgentMessage(payload)
           : await sendDirectAgentMessage(payload);
         if (res?.status === 'pending' && res.jobId) {
-          if (res.doing) setLiveJobDoing(res.doing);
-          const done = await waitForPendingJob(res.jobId, transport);
-          res = { status: 'sent', ...done };
+          startPendingJobWatcher({
+            jobId: res.jobId,
+            mode: transport,
+            targetAgentId: agentId,
+            targetSession: activeSess,
+            initialDoing: res.doing,
+            initialSessionId: res.sessionId,
+            titleSeed,
+          });
+          setNotice(t('已送达电脑端，正在后台执行…'));
+          return;
         }
         if (res?.status === 'ambiguous') {
           setError(t('指令执行超时，请下拉刷新核对结果，勿重复发送。'));
@@ -1101,7 +1216,6 @@ export function HiveScreen() {
     } finally {
       sendLockRef.current = false;
       setSending(false);
-      setLiveJobDoing('');
     }
   }
 
@@ -1212,10 +1326,11 @@ export function HiveScreen() {
     async (input: {
       roomId: string;
       seatId: string;
-      action: 'mode' | 'rebind' | 'swap' | 'remove' | 'rename';
+      action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
       permissionMode?: HivePermissionMode;
       agentId?: string;
       label?: string;
+      model?: string;
     }): Promise<DesktopHiveRoom> => {
       const res = transport === 'bridge'
         ? await updateDesktopHiveSeat(input)
@@ -1433,7 +1548,7 @@ export function HiveScreen() {
                 styles.liveDot,
                 {
                   backgroundColor: connected
-                    ? (isRunningTurn || sending ? statusPalette.busy : statusPalette.online)
+                    ? (isRunningTurn || sending || isActiveJobForCurrentSession ? statusPalette.busy : statusPalette.online)
                     : C.text3,
                 },
               ]}
@@ -1849,11 +1964,13 @@ export function HiveScreen() {
                 </View>
               ) : null}
 
-              {(isRunningTurn || sending) ? (
+              {(isRunningTurn || sending || isActiveJobForCurrentSession) ? (
                 <View style={styles.runningBanner}>
                   <ActivityIndicator size="small" color={C.blue} />
                   <Text style={styles.runningText} numberOfLines={2}>
-                    {liveJobDoing || t('{0} 正在电脑端执行中…', { '0': activeAgent.displayName })}
+                    {(isActiveJobForCurrentSession && activeJob?.doing)
+                      || liveJobDoing
+                      || t('{0} 正在电脑端执行中…', { '0': activeAgent.displayName })}
                   </Text>
                 </View>
               ) : null}
@@ -1944,28 +2061,6 @@ export function HiveScreen() {
                   <Text style={styles.permFloatChevron}>›</Text>
                 </Pressable>
 
-                <Pressable
-                  testID="hive-attach-photo-pill"
-                  accessibilityRole="button"
-                  disabled={sending}
-                  onPress={() => void handlePickPhoto()}
-                  style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
-                >
-                  <PhotoIcon size={13} color={C.text2} />
-                  <Text style={styles.quickChipText}>{t('图片')}</Text>
-                </Pressable>
-
-                <Pressable
-                  testID="hive-attach-file-pill"
-                  accessibilityRole="button"
-                  disabled={sending}
-                  onPress={() => void handlePickFile()}
-                  style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
-                >
-                  <FileIcon size={13} color={C.text2} />
-                  <Text style={styles.quickChipText}>{t('文件')}</Text>
-                </Pressable>
-
                 {!isWelcomeView && messages.length > 0 ? (
                   <Pressable
                     testID="hive-second-look-pill"
@@ -2041,18 +2136,26 @@ export function HiveScreen() {
               {quickOpen ? (
                 <View style={styles.pendingAttachRow}>
                   <Pressable
+                    testID="hive-attach-photo-pill"
                     accessibilityRole="button"
                     disabled={sending}
-                    onPress={() => void handlePickPhoto()}
+                    onPress={() => {
+                      setQuickOpen(false);
+                      void handlePickPhoto();
+                    }}
                     style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
                   >
                     <PhotoIcon size={14} color={C.blue} />
                     <Text style={styles.quickChipText}>{t('相册图片')}</Text>
                   </Pressable>
                   <Pressable
+                    testID="hive-attach-file-pill"
                     accessibilityRole="button"
                     disabled={sending}
-                    onPress={() => void handlePickFile()}
+                    onPress={() => {
+                      setQuickOpen(false);
+                      void handlePickFile();
+                    }}
                     style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
                   >
                     <FileIcon size={14} color={C.blue} />

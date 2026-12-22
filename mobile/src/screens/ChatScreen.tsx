@@ -211,6 +211,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [active, setActive] = useState<Message | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [pendingMention, setPendingMention] = useState<{ id: number; name: string } | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [htmlPreview, setHtmlPreview] = useState<{ title: string; html: string } | null>(null);
   const [liveMapTarget, setLiveMapTarget] = useState<MuseLiveMapTarget | null>(null);
@@ -1640,7 +1641,18 @@ export function ChatScreen({ route, navigation }: Props) {
             samePrev ? (
               <View style={styles.msgAvatarSpacer} />
             ) : (
-              <View style={styles.msgAvatar}>
+              <Pressable
+                testID={`group-avatar-${author.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`@${author.name}`}
+                delayLongPress={320}
+                onLongPress={() => {
+                  if (!author.name) return;
+                  void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
+                  setPendingMention({ id: Date.now(), name: author.name });
+                }}
+                style={({ pressed }) => [styles.msgAvatar, pressed && { opacity: 0.78 }]}
+              >
                 <BotAvatar
                   shape={author.shape}
                   color={author.color}
@@ -1651,7 +1663,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   animated={liveFaces.has(message.id) || (author.nativeBinding?.provider === 'muse' && index >= turns.length - 4)}
                   ringColor={C.bg}
                 />
-              </View>
+              </Pressable>
             )
           ) : isMuseBot && !mine && bot && nativeBinding ? (
             samePrev ? (
@@ -2767,6 +2779,8 @@ export function ChatScreen({ route, navigation }: Props) {
           onStartVoiceCall={openOrExpandVoiceCall}
           isMuse={isMuseBot}
           isCue={isCueBot}
+          pendingMention={pendingMention}
+          onConsumePendingMention={() => setPendingMention(null)}
         />
       </View>
 

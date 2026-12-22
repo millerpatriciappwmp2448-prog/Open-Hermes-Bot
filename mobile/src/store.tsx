@@ -118,6 +118,7 @@ import { useBotAdmin } from './store/useBotAdmin';
 import { useCodexBridge } from './store/useCodexBridge';
 import { useMusePrompts } from './store/useMusePrompts';
 import { useNativeTargets } from './store/useNativeTargets';
+import { usePhoneGroupSync } from './store/usePhoneGroupSync';
 import { useVoiceCallStore } from './store/useVoiceCallStore';
 import { clearVoiceCallSummaries } from './voiceCallSummaryStore';
 
@@ -2312,6 +2313,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       loop.stop(false);
     };
   }, [connection.status, connection.url, connection.device, appActive, relayAgentsSignature, executeRelayedNativeRequest]);
+
+  usePhoneGroupSync({
+    clientRef: client, connectionStatus: connection.status, connectionUrl: connection.url, appActive,
+    threads, bots, threadsRef, messagesRef, botsRef, viewingThreadRef, setMessages, setThreads,
+  });
 
   useEffect(() => () => {
     replySpeaker.cancel();

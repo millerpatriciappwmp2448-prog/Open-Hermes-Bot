@@ -431,13 +431,52 @@ class HiveRoomStore {
     return structuredClone(room);
   }
 
-  /** Dynamic seat management inside an active room: mode / rebind / swap / remove. */
-  updateSeat(roomId, { seatId, action, permissionMode, agentId, label } = {}) {
+  /** Dynamic seat management inside an active room: mode / model / add / rebind / swap / remove / rename. */
+  updateSeat(roomId, { seatId, action, permissionMode, agentId, label, model } = {}) {
     const room = this._requireRoom(roomId);
+    const now = Date.now();
+    if (action === 'add') {
+      if (!SEAT_AGENTS.has(agentId)) {
+        throw Object.assign(new Error('Choose a valid online agent to invite.'), { status: 400 });
+      }
+      if (room.members.length >= 8) {
+        throw Object.assign(new Error('群内最多支持 8 个成员席位。'), { status: 400 });
+      }
+      const baseName = agentDefaultName(agentId);
+      const sameCount = room.members.filter(m => m.agentId === agentId).length;
+      const defaultLabel = sameCount > 0 ? `${baseName} #${sameCount + 1}` : baseName;
+      const cleanLabel = (typeof label === 'string' && label.trim()) ? label.trim().slice(0, 40) : defaultLabel;
+      const newSeat = {
+        seatId: `seat-${now.toString(36)}-${randomUUID().slice(0, 6)}`,
+        agentId,
+        label: cleanLabel,
+        role: '协作执行',
+        permissionMode: PERMISSION_MODES.has(permissionMode) ? permissionMode : 'ask',
+        model: typeof model === 'string' ? model.trim().slice(0, 120) : '',
+        sessionId: '',
+        sessionTitle: '',
+        sessionSource: 'cli',
+        status: 'idle',
+        doing: '',
+        liveText: '',
+        queuedCount: 0,
+      };
+      room.members.push(newSeat);
+      room.messages.push({
+        id: `seat-${now}-${randomUUID().slice(0, 4)}`,
+        senderType: 'system',
+        senderName: '蜂巢',
+        text: `已邀请新成员「${newSeat.label}」加入本群。`,
+        createdAt: now,
+      });
+      room.updatedAt = now;
+      this.save();
+      return structuredClone(room);
+    }
+
     const idx = room.members.findIndex(m => m.seatId === seatId);
     if (idx < 0) throw Object.assign(new Error('Member seat not found.'), { status: 404 });
     const member = room.members[idx];
-    const now = Date.now();
 
     if (action === 'mode') {
       if (!PERMISSION_MODES.has(permissionMode)) {
@@ -449,6 +488,16 @@ class HiveRoomStore {
         senderType: 'system',
         senderName: '蜂巢',
         text: `已将 ${member.label} 的权限调整为「${PERM_LABELS[permissionMode] || permissionMode}」。`,
+        createdAt: now,
+      });
+    } else if (action === 'model') {
+      const nextModel = typeof model === 'string' ? model.trim().slice(0, 120) : '';
+      member.model = nextModel === 'default' ? '' : nextModel;
+      room.messages.push({
+        id: `seat-${now}-${randomUUID().slice(0, 4)}`,
+        senderType: 'system',
+        senderName: '蜂巢',
+        text: `已将 ${member.label} 的模型切换为「${member.model || '默认模型'}」。`,
         createdAt: now,
       });
     } else if (action === 'rebind') {
