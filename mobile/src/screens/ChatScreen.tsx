@@ -40,7 +40,13 @@ import { TypingDots } from '../components/TypingDots';
 import { SupervisorChatStatus } from '../components/SupervisorChatStatus';
 import { CodexDesktopSheet } from '../components/CodexDesktopSheet';
 import { VoiceCallModal } from '../components/VoiceCallModal';
-import { VoiceCallSummaryCard, type VoiceCallSummaryPayload } from '../components/VoiceCallSummaryCard';
+import { VoiceCallSummaryCard } from '../components/VoiceCallSummaryCard';
+import {
+  addVoiceCallSummary,
+  hasMatchingVoiceCallSummary,
+  interleaveMessagesAndCallSummaries,
+  useVoiceCallSummaries,
+} from '../voiceCallSummaryStore';
 import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard, MuseYoloAuditCapsule } from '../components/MuseInlineCards';
 import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { MusePromptModal } from '../components/MusePromptModal';
@@ -163,7 +169,11 @@ export function ChatScreen({ route, navigation }: Props) {
   const [codexSheetOpen, setCodexSheetOpen] = useState(false);
   const [codexSheetInitial, setCodexSheetInitial] = useState<CodexChat | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
-  const [callSummaries, setCallSummaries] = useState<Array<VoiceCallSummaryPayload & { id: string }>>([]);
+  const callSummaries = useVoiceCallSummaries(route.params.threadId);
+  const prevCallSummaryStateRef = useRef<{ threadId: string; count: number }>({
+    threadId: route.params.threadId,
+    count: callSummaries.length,
+  });
   const [voiceExpandNonce, setVoiceExpandNonce] = useState(0);
   const [museSheetOpen, setMuseSheetOpen] = useState(false);
   const openOrExpandVoiceCall = () => {
@@ -750,6 +760,23 @@ export function ChatScreen({ route, navigation }: Props) {
     for (const item of activeTurns) known.add(item.id);
   }, [activeTurns]);
 
+  useEffect(() => {
+    const prev = prevCallSummaryStateRef.current;
+    if (prev.threadId !== threadId) {
+      prevCallSummaryStateRef.current = { threadId, count: callSummaries.length };
+      return;
+    }
+    if (callSummaries.length > prev.count) {
+      prevCallSummaryStateRef.current = { threadId, count: callSummaries.length };
+      nearBottomRef.current = true;
+      setTimeout(() => {
+        scroll.current?.scrollToEnd({ animated: true });
+      }, 60);
+      return;
+    }
+    prevCallSummaryStateRef.current = { threadId, count: callSummaries.length };
+  }, [threadId, callSummaries.length]);
+
   if (!thread) {
     return (
       <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -1120,8 +1147,38 @@ export function ChatScreen({ route, navigation }: Props) {
     </View>;
     const mine = message.from === 'user';
     const rawCallMarker = isRawMuseCallMarkerText(message.text);
-    const hasAnyArtifacts = Boolean(message.artifacts && message.artifacts.length > 0);
-    if (rawCallMarker && !hasAnyArtifacts && message.kind !== 'attachment' && message.kind !== 'voice') {
+    const matchedLocalCallSummary = hasMatchingVoiceCallSummary(
+      callSummaries,
+      message.createdAt,
+      index >= turns.length - 3,
+    );
+    const isSuppressedCallStatusArtifact = (art: MessageArtifact): boolean => {
+      if (art.kind !== 'rich_card') return false;
+      const data = art.cardData || {};
+      const originKind = String(data.originWidgetKind || '').trim();
+      const isCallStatus = art.cardType === 'call_status'
+        || /^(?:end_call|call_end|call_ended|voice_call_end|call_in|start_call)$/i.test(originKind)
+        || /^(?:end_call|call_end|call_ended|voice_call_end|call_in|call\s+in|start_call)$/i.test(String(art.name || '').trim());
+      if (!isCallStatus) return false;
+      const isStarted = data.status === 'started'
+        || /^(?:call_in|call\s+in|start_call)$/i.test(originKind)
+        || /^(?:call_in|call\s+in|start_call|语音通话已接通|已开启语音通话)$/i.test(String(art.name || '').trim());
+      const rawExtra = String(data.summary || data.duration || '').trim();
+      const meaningfulExtra = rawExtra
+        && !/^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|语音通话已接通|已开启语音通话)$/i.test(rawExtra);
+      if (isStarted && !meaningfulExtra) return true;
+      return matchedLocalCallSummary;
+    };
+    const visibleArtifacts = (message.artifacts || []).filter(art => !isSuppressedCallStatusArtifact(art));
+    const hasAnyArtifacts = visibleArtifacts.length > 0;
+    const hadSuppressedCallArtifacts = (message.artifacts?.length ?? 0) > visibleArtifacts.length;
+    if (
+      (rawCallMarker || (hadSuppressedCallArtifacts && !message.text.trim()))
+      && !hasAnyArtifacts
+      && message.kind !== 'attachment'
+      && message.kind !== 'voice'
+      && !(!mine && message.failed)
+    ) {
       return null;
     }
     const author = mine ? null : groupMemberMap.get(message.from) || botById(message.from);
@@ -1171,18 +1228,18 @@ export function ChatScreen({ route, navigation }: Props) {
       handoffTargets.length === 0;
 
     const isFreshBubble = Boolean(knownMessageIdsRef.current && !knownMessageIdsRef.current.has(message.id));
-    const mediaArtifacts = (message.artifacts || []).filter(art => art.kind === 'image' || art.kind === 'audio' || art.kind === 'video');
+    const mediaArtifacts = visibleArtifacts.filter(art => art.kind === 'image' || art.kind === 'audio' || art.kind === 'video');
     const imageOptionArtifacts = mediaArtifacts.filter(
       art => art.kind === 'image' && Boolean(art.widgetId) && art.optionIndex !== undefined,
     );
     const regularMediaArtifacts = mediaArtifacts.filter(
       art => !(art.kind === 'image' && Boolean(art.widgetId) && art.optionIndex !== undefined),
     );
-    const htmlArtifacts = (message.artifacts || []).filter(art => art.kind === 'html');
-    const richCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'rich_card');
-    const actionCardArtifacts = (message.artifacts || []).filter(art => art.kind === 'action_card');
-    const optionGroupArtifacts = (message.artifacts || []).filter(art => art.kind === 'option_group' && art.options && art.options.length > 0);
-    const chipArtifacts = (message.artifacts || []).filter(art => (
+    const htmlArtifacts = visibleArtifacts.filter(art => art.kind === 'html');
+    const richCardArtifacts = visibleArtifacts.filter(art => art.kind === 'rich_card');
+    const actionCardArtifacts = visibleArtifacts.filter(art => art.kind === 'action_card');
+    const optionGroupArtifacts = visibleArtifacts.filter(art => art.kind === 'option_group' && art.options && art.options.length > 0);
+    const chipArtifacts = visibleArtifacts.filter(art => (
       art.kind !== 'image' &&
       art.kind !== 'audio' &&
       art.kind !== 'video' &&
@@ -2289,7 +2346,7 @@ export function ChatScreen({ route, navigation }: Props) {
             />
           ) : null}
 
-          {turns.length === 0 ? (
+          {turns.length === 0 && callSummaries.length === 0 ? (
             <View testID="chat-starter-prompts" style={styles.emptyHero}>
               {isGroup ? (
                 <GroupAvatar members={faces} size={64} active={false} ringColor={C.bg} />
@@ -2385,18 +2442,40 @@ export function ChatScreen({ route, navigation }: Props) {
             </View>
           ) : null}
 
-          {turns.map((turn, idx) => renderMessage(turn, idx))}
-
-          {callSummaries.map(item => (
-            <View key={item.id} style={[styles.msg, styles.msgUser]}>
-              <VoiceCallSummaryCard
-                durationSec={item.durationSec}
-                turns={item.turns}
-                endedAt={item.endedAt}
-                mine
-              />
-            </View>
-          ))}
+          {(() => {
+            const timeline = interleaveMessagesAndCallSummaries(turns, callSummaries);
+            let prevRenderedTs: number | undefined;
+            return timeline.map(entry => {
+              if (entry.kind === 'message') {
+                if (typeof entry.message.createdAt === 'number' && Number.isFinite(entry.message.createdAt)) {
+                  prevRenderedTs = entry.message.createdAt < 1_000_000_000_000
+                    ? entry.message.createdAt * 1000
+                    : entry.message.createdAt;
+                }
+                return renderMessage(entry.message, entry.messageIndex);
+              }
+              const { summary } = entry;
+              const showCallDivider = Boolean(
+                summary.endedAt && (!prevRenderedTs || summary.endedAt - prevRenderedTs >= 15 * 60_000),
+              );
+              if (summary.endedAt) prevRenderedTs = summary.endedAt;
+              return (
+                <View key={summary.id}>
+                  {showCallDivider && summary.endedAt ? (
+                    <Text style={styles.timeDivider}>{formatMessageDivider(summary.endedAt)}</Text>
+                  ) : null}
+                  <View style={[styles.msg, styles.msgUser]}>
+                    <VoiceCallSummaryCard
+                      durationSec={summary.durationSec}
+                      turns={summary.turns}
+                      endedAt={summary.endedAt}
+                      mine
+                    />
+                  </View>
+                </View>
+              );
+            });
+          })()}
 
           {showAuthCheckpoint && nativeBinding ? (
             <View testID="native-auth-checkpoint" style={styles.checkpointCard}>
@@ -2698,15 +2777,14 @@ export function ChatScreen({ route, navigation }: Props) {
           onClose={() => setVoiceCallOpen(false)}
           onCallEnded={summary => {
             if (summary && (summary.durationSec > 0 || summary.turns.length > 0)) {
-              setCallSummaries(prev => [
-                ...prev.slice(-9),
-                {
-                  id: `callsum-${Date.now()}`,
-                  durationSec: summary.durationSec,
-                  turns: summary.turns,
-                  endedAt: Date.now(),
-                },
-              ]);
+              const lastMsg = turns[turns.length - 1];
+              addVoiceCallSummary(threadId, {
+                durationSec: summary.durationSec,
+                turns: summary.turns,
+                startedAt: summary.startedAt,
+                endedAt: summary.endedAt ?? Date.now(),
+                afterMessageId: lastMsg?.id,
+              });
             }
             if ((isMuseBot || isCueBot) && nativeBinding?.accountId) {
               void loadNativeHistory(threadId).catch(() => undefined);

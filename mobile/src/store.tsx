@@ -118,6 +118,7 @@ import { useCodexBridge } from './store/useCodexBridge';
 import { useMusePrompts } from './store/useMusePrompts';
 import { useNativeTargets } from './store/useNativeTargets';
 import { useVoiceCallStore } from './store/useVoiceCallStore';
+import { clearVoiceCallSummaries } from './voiceCallSummaryStore';
 
 export type { Toggles, ConnectionStatus, Connection, Store };
 
@@ -3095,6 +3096,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     invalidateSync();
     retireThread(threadId);
+    clearVoiceCallSummaries(threadId);
     if (thread.kind === 'bot') {
       // A bot's row is the bot itself: deleting the conversation keeps the bot and
       // drops only its server session.
@@ -3116,6 +3118,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const thread = threadsRef.current.find(row => row.id === threadId);
     if (!thread || thread.kind !== 'group') return;
     clearDraft(threadId);
+    clearVoiceCallSummaries(threadId);
     const nextMessages = { ...messagesRef.current, [threadId]: [] };
     messagesRef.current = nextMessages;
     setMessages(nextMessages);

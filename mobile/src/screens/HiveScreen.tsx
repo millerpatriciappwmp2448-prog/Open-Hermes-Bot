@@ -930,7 +930,8 @@ export function HiveScreen() {
       jobId: string,
       mode: 'bridge' | 'direct',
     ): Promise<{ reply?: string; sessionId?: string }> => {
-      const deadline = Date.now() + 330_000;
+      // Allow up to 30 min for slow relay / deep reasoning / Antigravity multi-step turns
+      const deadline = Date.now() + 1_800_000;
       let transientErrors = 0;
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 2000));
@@ -2035,6 +2036,29 @@ export function HiveScreen() {
                     </View>
                   ))}
                 </ScrollView>
+              ) : null}
+
+              {quickOpen ? (
+                <View style={styles.pendingAttachRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={sending}
+                    onPress={() => void handlePickPhoto()}
+                    style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
+                  >
+                    <PhotoIcon size={14} color={C.blue} />
+                    <Text style={styles.quickChipText}>{t('相册图片')}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={sending}
+                    onPress={() => void handlePickFile()}
+                    style={({ pressed }) => [styles.attachFloatPill, pressed && styles.pressed]}
+                  >
+                    <FileIcon size={14} color={C.blue} />
+                    <Text style={styles.quickChipText}>{t('选择文件')}</Text>
+                  </Pressable>
+                </View>
               ) : null}
 
               <View style={styles.composerPill}>

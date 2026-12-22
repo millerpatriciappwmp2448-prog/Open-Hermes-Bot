@@ -918,7 +918,7 @@ class HiveRoomStore {
         !explicitTarget &&
         member.seatId === (room.leaderSeatId || room.members[0]?.seatId);
       const task = eachTasksBySeat.get(member.seatId) || null;
-      this._dispatchToSeat(room, member, dispatchPrompt, task, { allowDelegate, roundId, peerHop: 0 });
+      this._dispatchToSeat(room, member, dispatchPrompt, task, { allowDelegate, roundId, peerHop: 0, attachments: cleanAttachments });
     }
     this.save();
     return structuredClone(room);
@@ -1140,7 +1140,9 @@ class HiveRoomStore {
       overridePermissionMode = '',
       fromPeerName = '',
       peerHop = 0,
+      attachments = [],
     } = opts;
+    const turnAttachments = Array.isArray(attachments) ? attachments : [];
     const effectivePermission = overridePermissionMode || member.permissionMode || 'default';
     const ctrl = this._registerController(room.id, member.seatId);
 
@@ -1176,7 +1178,8 @@ class HiveRoomStore {
           member.agentId === 'codex' &&
           Boolean(member.sessionId) &&
           member.sessionSource !== 'cli' &&
-          !requiresCliSandbox;
+          !requiresCliSandbox &&
+          turnAttachments.length === 0;
 
         let usedDesktopPipe = false;
         const seatKey = this._seatKey(room.id, member.seatId);
@@ -1246,6 +1249,7 @@ class HiveRoomStore {
               model: member.model || '',
               cwd: room.cwd || '',
               permissionMode: effectivePermission,
+              ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
               signal: ctrl.signal,
               onProgress: ({ lastLine, preview }) => {
                 if (ctrl.signal.aborted) return;
@@ -1302,6 +1306,7 @@ class HiveRoomStore {
               model: member.model || '',
               cwd: room.cwd || '',
               permissionMode: effectivePermission,
+              ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
               signal: ctrl.signal,
               onProgress: ({ lastLine, preview }) => {
                 if (ctrl.signal.aborted) return;

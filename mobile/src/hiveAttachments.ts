@@ -17,6 +17,7 @@ export type HivePendingAttachment = {
   uri: string;
   size?: number;
   isImage: boolean;
+  base64?: string;
   file?: File;
 };
 
@@ -24,21 +25,32 @@ export const MAX_HIVE_ATTACHMENTS = 6;
 const MAX_HIVE_FILE_BYTES = 12 * 1024 * 1024;
 
 export async function pickHivePhoto(): Promise<HivePendingAttachment | null> {
+  if (typeof ImagePicker.requestMediaLibraryPermissionsAsync === 'function') {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error('请先在 iPhone 设置中允许访问照片。');
+    }
+  }
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ImagePicker.MediaTypeOptions.Images,
     allowsEditing: false,
-    quality: 0.85,
+    quality: 0.82,
+    base64: true,
   });
   if (result.canceled || !result.assets?.[0]) return null;
   const asset = result.assets[0];
-  const name = asset.fileName || asset.uri.split('/').pop() || `photo-${Date.now()}.jpg`;
+  const rawName = asset.fileName || asset.uri.split('/').pop() || `photo-${Date.now()}.jpg`;
+  const cleanB64 = typeof asset.base64 === 'string' && asset.base64.trim()
+    ? asset.base64.replace(/\s+/g, '')
+    : undefined;
   return {
     id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name,
+    name: rawName,
     mimeType: asset.mimeType || 'image/jpeg',
     uri: asset.uri,
     size: asset.fileSize,
     isImage: true,
+    ...(cleanB64 ? { base64: cleanB64 } : {}),
     file: asset.file,
   };
 }
@@ -68,11 +80,20 @@ export async function uploadHivePendingAttachments(
 ): Promise<HiveUploadedAttachment[]> {
   const uploaded: HiveUploadedAttachment[] = [];
   for (const item of items.slice(0, MAX_HIVE_ATTACHMENTS)) {
-    const { base64, bytes } = await readAttachmentBase64({
-      uri: item.uri,
-      file: item.file,
-      name: item.name,
-    });
+    let base64 = item.base64 || '';
+    let bytes = 0;
+    if (base64) {
+      const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+      bytes = Math.max(0, Math.floor((base64.length * 3) / 4) - pad);
+    } else {
+      const read = await readAttachmentBase64({
+        uri: item.uri,
+        file: item.file,
+        name: item.name,
+      });
+      base64 = read.base64;
+      bytes = read.bytes;
+    }
     if (bytes > MAX_HIVE_FILE_BYTES) {
       throw new Error(`附件「${item.name}」超过 12 MB 限制。`);
     }

@@ -1490,11 +1490,31 @@ function parseMuseRichCardPresentation(
     const cleanedDetail = /^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|已开启语音通话)$/i.test(rawDetail)
       ? ''
       : rawDetail;
+    const durationSec = parseDurationSeconds(data, w);
+    const rawDurationText = typeof data.duration === 'string' ? data.duration.trim() : '';
+    const rawTurns = Array.isArray(data.turns)
+      ? data.turns
+      : Array.isArray(nestedObject(data.transcript).messages)
+        ? nestedObject(data.transcript).messages
+        : [];
+    const parsedTurns = rawTurns
+      .map((item: any) => {
+        if (!item || typeof item !== 'object') return null;
+        const rawRole = String(item.role || item.sender || '').toLowerCase();
+        const role = rawRole === 'user' ? 'user' : rawRole === 'assistant' || rawRole === 'bot' ? 'assistant' : null;
+        const text = String(item.text || item.content || '').trim();
+        return role && text ? { role, text } : null;
+      })
+      .filter(Boolean);
     return base('call_status', defaultTitle, {
       status: isStart ? 'started' : 'ended',
       ...(cleanedDetail ? { summary: cleanedDetail } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      ...(rawDurationText ? { duration: rawDurationText } : {}),
+      ...(parsedTurns.length > 0 ? { turns: parsedTurns } : {}),
     }, {
       ...(cleanedDetail ? { subtitle: cleanedDetail.slice(0, 120) } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
     });
   }
 
@@ -1506,11 +1526,14 @@ function parseMuseRichCardPresentation(
       const isStart = /^(?:call_in|start_call)$/i.test(originKind);
       const defaultTitle = isStart ? '已开启语音通话' : '语音通话已结束';
       const cleanedDetail = /^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|已开启语音通话)$/i.test(md) ? '' : md;
+      const durationSec = parseDurationSeconds(data, w);
       return base('call_status', defaultTitle, {
         status: isStart ? 'started' : 'ended',
         ...(cleanedDetail ? { summary: cleanedDetail } : {}),
+        ...(durationSec !== undefined ? { durationSec } : {}),
       }, {
         ...(cleanedDetail ? { subtitle: cleanedDetail.slice(0, 120) } : {}),
+        ...(durationSec !== undefined ? { durationSec } : {}),
       });
     }
     const cleanTitle = originKind && !/^[a-z0-9_]+$/i.test(originKind) ? originKind : '富媒体卡片';

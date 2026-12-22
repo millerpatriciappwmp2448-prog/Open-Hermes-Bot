@@ -12,6 +12,7 @@ import { themedStyles } from '../theme';
 import { BackIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, PhoneIcon, ShieldIcon } from './Icons';
 import { MarkdownMessage } from './MarkdownMessage';
 import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
+import { VoiceCallSummaryCard, type VoiceCallTranscriptTurn } from './VoiceCallSummaryCard';
 
 function getWebViewComponent(): ComponentType<any> | null {
   try {
@@ -806,7 +807,7 @@ export const MuseRichCard = memo(function MuseRichCard({
   onSendMessage: (text: string) => void;
   onOpenHtml: (title: string, html: string) => void;
   onOpenLiveMap?: (target: MuseLiveMapTarget) => void;
-  onOpenWorkspaceTab?: (tab: 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more') => void;
+  onOpenWorkspaceTab?: (tab: 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'connections' | 'more') => void;
   onOpenFile?: (path: string, name: string) => void;
   onOpenBrowser?: (url?: string) => void;
 }) {
@@ -858,23 +859,40 @@ export const MuseRichCard = memo(function MuseRichCard({
     : null;
 
   if (isCallStatusCard) {
-    // Suppress bare "语音通话已结束" / "end_call" / "call_in" clutter in the chat stream;
-    // real call records are shown cleanly via the compact tappable VoiceCallSummaryCard.
+    // Suppress bare "call_in" / start markers; render ended call records cleanly via the tappable VoiceCallSummaryCard.
+    const isStarted = data.status === 'started'
+      || /^(?:call_in|call\s+in|start_call)$/i.test(originKind)
+      || /^(?:call_in|call\s+in|start_call|语音通话已接通|已开启语音通话)$/i.test(String(artifact.name || '').trim());
     const rawExtra = String(data.summary || data.duration || '').trim();
     const meaningfulExtra = rawExtra
       && !/^(?:end_call|call_end|call_ended|call_in|call\s+in|start_call|语音通话已结束|语音通话已接通|已开启语音通话)$/i.test(rawExtra)
       ? rawExtra
       : '';
-    if (!meaningfulExtra) return null;
+    if (isStarted && !meaningfulExtra) return null;
+    const rawDurSec = typeof data.durationSec === 'number' && Number.isFinite(data.durationSec)
+      ? data.durationSec
+      : typeof artifact.durationSec === 'number' && Number.isFinite(artifact.durationSec)
+        ? artifact.durationSec
+        : (() => {
+            const mmss = /^(\d{1,2}):(\d{2})$/.exec(String(data.duration || meaningfulExtra).trim());
+            if (mmss) return Number(mmss[1]) * 60 + Number(mmss[2]);
+            const secMatch = /^(\d+)\s*(?:s|sec|secs|秒)$/i.exec(String(data.duration || meaningfulExtra).trim());
+            if (secMatch) return Number(secMatch[1]);
+            return undefined;
+          })();
+    const rawTurns: VoiceCallTranscriptTurn[] = Array.isArray(data.turns)
+      ? data.turns
+          .filter((item: any) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.text === 'string' && item.text.trim())
+          .map((item: any) => ({ role: item.role, text: item.text.trim() }))
+      : [];
     return (
-      <View testID={`muse-call-status-${artifact.id}`} style={styles.callStatusPill}>
-        <View style={styles.callStatusIconWrap}>
-          <PhoneIcon size={12} color={C.blue} />
-        </View>
-        <View style={styles.callStatusCopy}>
-          <Text style={styles.callStatusTitle}>{t('语音通话')}</Text>
-          <Text style={styles.callStatusMeta} numberOfLines={2}>{meaningfulExtra}</Text>
-        </View>
+      <View testID={`muse-call-status-${artifact.id}`}>
+        <VoiceCallSummaryCard
+          durationSec={rawDurSec}
+          turns={rawTurns}
+          subtitle={rawDurSec === undefined ? (meaningfulExtra || undefined) : undefined}
+          mine={false}
+        />
       </View>
     );
   }
@@ -1037,6 +1055,15 @@ export const MuseRichCard = memo(function MuseRichCard({
       const targetUrl = String(data.mapUrl || artifact.url || '').trim();
       if (targetUrl) return { label: t('打开苹果地图'), onPress: () => onOpenUrl(targetUrl) };
     }
+    if (cardType === 'pairing_launcher') {
+      return {
+        label: String(data.ctaLabel || data.buttonLabel || t('打开互联')),
+        onPress: () => {
+          if (artifact.url) onOpenUrl(artifact.url);
+          else onOpenWorkspaceTab?.('connections');
+        },
+      };
+    }
     if (cardType === 'navigation') {
       const target = String(data.target || '').toLowerCase();
       return {
@@ -1044,6 +1071,7 @@ export const MuseRichCard = memo(function MuseRichCard({
         onPress: () => {
           if (target.includes('file') || target.includes('artifact')) onOpenWorkspaceTab?.('files');
           else if (target.includes('task') || target.includes('schedule')) onOpenWorkspaceTab?.('tasks');
+          else if (target.includes('connection') || target.includes('peer')) onOpenWorkspaceTab?.('connections');
           else onOpenWorkspaceTab?.('permissions');
         },
       };

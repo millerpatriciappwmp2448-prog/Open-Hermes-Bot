@@ -354,7 +354,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode', 'attachments'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
         }
-        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && (!permissionMode || permissionMode === 'default')) {
+        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && (!permissionMode || permissionMode === 'default') && attachments.length === 0) {
           try {
             await desktop.send(threadId, prompt, 'local');
             json(200, { status: 'sent' });
@@ -363,7 +363,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             if (deskErr?.ambiguous) { json(200, { status: 'ambiguous' }); return; }
           }
         }
-        const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode });
+        const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode, attachments });
         json(200, result);
         return;
       }

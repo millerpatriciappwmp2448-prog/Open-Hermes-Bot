@@ -3,6 +3,7 @@ import type { NavigationContainerRefWithCurrent } from '@react-navigation/native
 import type { RootStackParamList } from '../nav';
 import { getProviderForBot } from '../providers';
 import { useStore } from '../store';
+import { addVoiceCallSummary } from '../voiceCallSummaryStore';
 import { VoiceCallModal } from './VoiceCallModal';
 
 export function VoiceCallOverlay({
@@ -43,7 +44,17 @@ export function VoiceCallOverlay({
       visible
       expandNonce={activeCall.expandNonce}
       onClose={() => endVoiceCall?.()}
-      onCallEnded={() => {
+      onCallEnded={summary => {
+        if (summary && (summary.durationSec > 0 || summary.turns.length > 0)) {
+          const lastMsg = turns[turns.length - 1];
+          addVoiceCallSummary(thread.id, {
+            durationSec: summary.durationSec,
+            turns: summary.turns,
+            startedAt: summary.startedAt,
+            endedAt: summary.endedAt ?? Date.now(),
+            afterMessageId: lastMsg?.id,
+          });
+        }
         if (providerDesc.capabilities.supportsOfficialVoiceCall && accountId) {
           void loadNativeHistory(thread.id).catch(() => undefined);
         }

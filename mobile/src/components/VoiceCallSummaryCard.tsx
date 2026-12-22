@@ -12,9 +12,10 @@ export type VoiceCallTranscriptTurn = {
 };
 
 export type VoiceCallSummaryPayload = {
-  durationSec: number;
+  durationSec?: number;
   turns: VoiceCallTranscriptTurn[];
   endedAt?: number;
+  subtitle?: string;
 };
 
 function formatDuration(sec: number): string {
@@ -32,13 +33,18 @@ function formatDuration(sec: number): string {
 export function VoiceCallSummaryCard({
   durationSec,
   turns,
+  subtitle,
   mine = true,
 }: VoiceCallSummaryPayload & { mine?: boolean }) {
   useTranslation();
   const { styles, C, INK } = useStyles();
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
-  const durationLabel = formatDuration(durationSec);
+  const cleanSubtitle = typeof subtitle === 'string' ? subtitle.trim() : '';
+  const hasDuration = typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0;
+  const durationLabel = hasDuration
+    ? formatDuration(durationSec)
+    : (cleanSubtitle || t('已结束'));
   const validTurns = turns.filter(item => item.text && item.text.trim());
 
   return (
@@ -111,7 +117,9 @@ export function VoiceCallSummaryCard({
               showsVerticalScrollIndicator={false}
             >
               {validTurns.length === 0 ? (
-                <Text style={styles.emptyText}>{t('本次通话暂无可展示的文字记录。')}</Text>
+                <Text style={styles.emptyText}>
+                  {cleanSubtitle || t('本次通话暂无可展示的文字记录。')}
+                </Text>
               ) : (
                 validTurns.map((turn, idx) => {
                   const isUser = turn.role === 'user';
@@ -167,8 +175,8 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     shadowOffset: { width: 0, height: 3 },
   },
   cardMine: {
-    backgroundColor: C.blue,
-    borderColor: 'rgba(255,255,255,0.18)',
+    backgroundColor: C.paper,
+    borderColor: 'rgba(128,128,128,0.22)',
   },
   cardBot: {
     backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
@@ -182,7 +190,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     justifyContent: 'center',
   },
   iconTileMine: {
-    backgroundColor: 'rgba(255,255,255,0.18)',
+    backgroundColor: 'rgba(128,128,128,0.20)',
   },
   iconTileBot: {
     backgroundColor: C.field,
@@ -211,7 +219,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     fontVariant: ['tabular-nums'],
   },
   durationMine: {
-    color: 'rgba(255,255,255,0.78)',
+    color: INK.onPaperQuiet,
   },
   durationBot: {
     color: C.text2,
@@ -294,7 +302,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     borderRadius: 16,
   },
   turnBubbleUser: {
-    backgroundColor: C.blue,
+    backgroundColor: C.paper,
     borderBottomRightRadius: 5,
   },
   turnBubbleBot: {

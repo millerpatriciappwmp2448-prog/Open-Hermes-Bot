@@ -120,7 +120,12 @@ export function VoiceCallModal({
   visible: boolean;
   expandNonce?: number;
   onClose: () => void;
-  onCallEnded?: (summary?: { durationSec: number; turns: Array<{ role: 'user' | 'assistant'; text: string }> }) => void;
+  onCallEnded?: (summary?: {
+    durationSec: number;
+    turns: Array<{ role: 'user' | 'assistant'; text: string }>;
+    startedAt?: number;
+    endedAt?: number;
+  }) => void;
   onOpenChat?: () => void;
   thread: Thread;
   bot?: Bot;
@@ -240,19 +245,50 @@ export function VoiceCallModal({
   });
   const lastWebRtcCaptionAtRef = useRef(0);
   const captionScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
-  const callTranscriptRef = useRef<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
-  const recordTranscriptTurn = (role: 'user' | 'assistant', rawText: string) => {
+  const elapsedSecRef = useRef(0);
+  elapsedSecRef.current = elapsedSec;
+  const callStartedAtRef = useRef(0);
+  const hangUpEmittedRef = useRef(false);
+  const callTranscriptRef = useRef<Array<{ role: 'user' | 'assistant'; text: string; final?: boolean }>>([]);
+  const recordTranscriptTurn = useCallback((role: 'user' | 'assistant', rawText: string, isFinal = false) => {
     const clean = String(rawText || '').trim();
-    if (!clean) return;
+    if (!clean || isNonSpeechCallCaption(clean)) return;
     const list = callTranscriptRef.current;
     const last = list[list.length - 1];
     if (last && last.role === role) {
-      last.text = clean;
-    } else {
-      list.push({ role, text: clean });
-      if (list.length > 80) list.splice(0, list.length - 80);
+      if (last.text === clean) {
+        if (isFinal) last.final = true;
+        return;
+      }
+      if (!last.final || clean.startsWith(last.text) || last.text.startsWith(clean)) {
+        if (!(last.final && last.text.startsWith(clean))) {
+          last.text = clean;
+        }
+        last.final = Boolean(last.final || isFinal);
+        return;
+      }
     }
-  };
+    list.push({ role, text: clean, final: Boolean(isFinal) });
+    if (list.length > 80) list.splice(0, list.length - 80);
+  }, []);
+  const buildCallSummarySnapshot = useCallback(() => {
+    const endedAt = Date.now();
+    const startedAt = callStartedAtRef.current || endedAt;
+    const wallSec = callStartedAtRef.current > 0
+      ? Math.max(0, Math.round((endedAt - callStartedAtRef.current) / 1000))
+      : 0;
+    const rawDuration = Math.max(elapsedSecRef.current, wallSec);
+    const turns = callTranscriptRef.current.map(({ role, text }) => ({ role, text }));
+    const durationSec = rawDuration === 0 && (officialHadConnectedRef.current || turns.length > 0)
+      ? 1
+      : rawDuration;
+    return {
+      durationSec,
+      turns,
+      startedAt,
+      endedAt,
+    };
+  }, []);
 
   const speakGenRef = useRef(0);
   const speechQueueRef = useRef<string[]>([]);
@@ -630,11 +666,12 @@ export function VoiceCallModal({
     setUserCaptionText(clean);
     setUserCaptionFinal(true);
     setAssistantCaptionText('');
+    recordTranscriptTurn('user', clean, true);
     awaitingReplyRef.current = true;
     sawTypingRef.current = false;
     setPhase('thinking');
     onSendRef.current(clean);
-  }, [clearTimer, snapshotSeenMessages, stopSpeechSafely]);
+  }, [clearTimer, recordTranscriptTurn, snapshotSeenMessages, stopSpeechSafely]);
 
   // Re-expand full-screen modal when caller triggers voice call again while minimized
   useEffect(() => {
@@ -657,6 +694,9 @@ export function VoiceCallModal({
       setMinimized(false);
       setMiniDocked(false);
       setElapsedSec(0);
+      elapsedSecRef.current = 0;
+      callStartedAtRef.current = 0;
+      callTranscriptRef.current = [];
       setOfficialConnected(false);
       setKeyboardOpen(false);
       setTextDraft('');
@@ -688,6 +728,11 @@ export function VoiceCallModal({
     officialConnectedRef.current = false;
     officialAutoReconnectRef.current = 0;
     initialConnectRetryRef.current = 0;
+    hangUpEmittedRef.current = false;
+    callTranscriptRef.current = [];
+    callStartedAtRef.current = Date.now();
+    elapsedSecRef.current = 0;
+    setElapsedSec(0);
     setMinimized(false);
     setMiniDocked(false);
     const initialMode: CallVoiceMode = preferOfficialMode ? 'official' : 'local';
@@ -711,9 +756,29 @@ export function VoiceCallModal({
     setOfficialAudioLevel({ input: 0, output: 0 });
     setMicRecovering(false);
 
-    const timer = setInterval(() => setElapsedSec(s => s + 1), 1000);
+    const timer = setInterval(() => {
+      setElapsedSec(s => {
+        const next = s + 1;
+        elapsedSecRef.current = next;
+        return next;
+      });
+    }, 1000);
     return () => clearInterval(timer);
   }, [visible, preferOfficialMode, clearTimer]);
+
+  // Flush call summary if an active call modal is unmounted directly (e.g., switching to another thread's call)
+  useEffect(() => {
+    return () => {
+      if (hangUpEmittedRef.current) return;
+      if (!officialHadConnectedRef.current && callTranscriptRef.current.length === 0) return;
+      hangUpEmittedRef.current = true;
+      const snapshot = buildCallSummarySnapshot();
+      callTranscriptRef.current = [];
+      if (snapshot.durationSec > 0 || snapshot.turns.length > 0) {
+        onCallEndedRef.current?.(snapshot);
+      }
+    };
+  }, [buildCallSummarySnapshot]);
 
   // E16 Blur-scale spring entry when opening or expanding full-screen voice modal
   useEffect(() => {
@@ -1135,13 +1200,13 @@ export function VoiceCallModal({
           setUserCaptionText(cleanTranscript);
           setUserCaptionFinal(Boolean(event.isFinal));
           setAssistantCaptionText('');
-          recordTranscriptTurn('user', cleanTranscript);
+          recordTranscriptTurn('user', cleanTranscript, Boolean(event.isFinal));
         } else {
           setCaptionRole('assistant');
           setCaptionText(cleanTranscript);
           setAssistantCaptionText(cleanTranscript);
           setUserCaptionText('');
-          recordTranscriptTurn('assistant', cleanTranscript);
+          recordTranscriptTurn('assistant', cleanTranscript, Boolean(event.isFinal));
         }
         return;
       }
@@ -1229,6 +1294,7 @@ export function VoiceCallModal({
         if ((!recentWebRtc || !userCaptionText) && !isNonSpeechCallCaption(uText)) {
           setUserCaptionText(uText);
           setUserCaptionFinal(true);
+          recordTranscriptTurn('user', uText, true);
           if (!newestAssistant) {
             setCaptionRole('user');
             setCaptionText(uText);
@@ -1245,10 +1311,11 @@ export function VoiceCallModal({
           setAssistantCaptionText(aText);
           setCaptionRole('assistant');
           setCaptionText(aText);
+          recordTranscriptTurn('assistant', aText, true);
         }
       }
     }
-  }, [visible, voiceMode, officialConnected, messages, userCaptionText, assistantCaptionText]);
+  }, [visible, voiceMode, officialConnected, messages, userCaptionText, assistantCaptionText, recordTranscriptTurn]);
 
   // Local speech recognizer & native MuseVoiceSpeaker lifecycle
   useEffect(() => {
@@ -1423,6 +1490,7 @@ export function VoiceCallModal({
           setCaptionRole('assistant');
           setCaptionText(partialReply);
           setAssistantCaptionText(partialReply);
+          recordTranscriptTurn('assistant', partialReply, false);
         }
         if (voiceMode === 'local' && speakerRef.current) {
           const { sentences, nextConsumed } = extractSpeakableSentences(
@@ -1454,6 +1522,7 @@ export function VoiceCallModal({
         setCaptionRole('assistant');
         setCaptionText(finalReply);
         setAssistantCaptionText(finalReply);
+        recordTranscriptTurn('assistant', finalReply, true);
       }
 
       if (!speakerRef.current || (voiceMode === 'official' && !isMuse)) {
@@ -1529,7 +1598,7 @@ export function VoiceCallModal({
         setPhase(mutedRef.current ? 'muted' : 'listening');
       }
     }
-  }, [visible, voiceMode, thread.typing, messages, beginListening, enqueueSpeechChunks, stopSpeechSafely]);
+  }, [visible, voiceMode, thread.typing, messages, beginListening, enqueueSpeechChunks, recordTranscriptTurn, stopSpeechSafely]);
 
   function handleReplayReply() {
     if (!captionText.trim() || !speakerRef.current) return;
@@ -1690,13 +1759,11 @@ export function VoiceCallModal({
     stopSpeechSafely();
     void officialVoice?.stop().catch(() => undefined);
     void prepareCallVoiceAudio('idle', true);
-    const snapshot = {
-      durationSec: elapsedSec,
-      turns: callTranscriptRef.current.map(item => ({ ...item })),
-    };
+    const snapshot = buildCallSummarySnapshot();
+    hangUpEmittedRef.current = true;
     callTranscriptRef.current = [];
-    onClose();
     onCallEndedRef.current?.(snapshot);
+    onClose();
   }
 
   function handleToggleSpeaker() {

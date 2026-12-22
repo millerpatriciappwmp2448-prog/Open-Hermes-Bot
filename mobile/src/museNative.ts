@@ -62,7 +62,7 @@ export type MuseAccountAvatarPayload = {
   updatedAt?: number;
 };
 
-type MuseModule = {
+export type MuseModule = {
   request(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   currentRequest(path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;
   stagedRequest(accountId: string, path: string, method: string, body?: string | null): Promise<{ status: number; body: string }>;

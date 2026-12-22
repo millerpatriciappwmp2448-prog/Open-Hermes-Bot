@@ -9,6 +9,7 @@ import { ConfirmBlock, PrimaryButton, Segmented } from '../components/UI';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import { hasNativeSession, nativeQuotaLabel, readNativeGroupCandidates, type NativeBinding } from '../nativeAgents';
+import { interconnectMuseGroupAccounts } from '../museConnections';
 import { resolveBotAvatarProps, resolveGroupAvatarMembers, resolveNativeBindingAvatar } from '../utils/groupAvatar';
 
 /**
@@ -43,17 +44,29 @@ export function GroupDetailsSheet({
   const [editingMode, setEditingMode] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [nativeAgents, setNativeAgents] = useState<NativeBinding[]>([]);
+  const [interconnecting, setInterconnecting] = useState(false);
+  const [interconnectNote, setInterconnectNote] = useState('');
   const [pending, setPending] = useState<
     { kind: 'leave' } | { kind: 'remove'; id: string; name: string } | { kind: 'clear' } | null
   >(null);
   const thread = threadById(threadId);
   // Read once: the callbacks below run later, when the narrowing is gone.
   const memberIds = [...(thread?.members ?? []), ...(thread?.nativeMembers ?? []).map(member => member.id)];
+  const museGroupAccounts = (() => {
+    const seen = new Set<string>();
+    const out: Array<{ accountId: string; name: string }> = [];
+    for (const member of thread?.nativeMembers ?? []) {
+      if (member.provider !== 'muse' || !member.accountId || seen.has(member.accountId)) continue;
+      seen.add(member.accountId);
+      out.push({ accountId: member.accountId, name: member.name || member.accountName || member.accountId });
+    }
+    return out;
+  })();
 
   const members = (thread?.members ?? []).map((id) => botById(id)).filter(bot => Boolean(bot) && !bot!.nativeBinding);
   const faces = resolveGroupAvatarMembers(thread, bots, botById);
   useEffect(() => {
-    if (!visible) { setEditing(null); setEditingMode(false); setPending(null); setError(''); }
+    if (!visible) { setEditing(null); setEditingMode(false); setPending(null); setError(''); setInterconnectNote(''); }
     if (!visible) return;
     let current = true;
     const existing = thread?.nativeMembers || [];
@@ -89,6 +102,35 @@ export function GroupDetailsSheet({
     } catch (e) {
       setError(e instanceof Error ? e.message : t('操作失败，请重试。'));
     } finally { changing.current = false; setBusy(false); }
+  }
+
+  async function runGroupInterconnect() {
+    if (interconnecting || museGroupAccounts.length < 2) return;
+    setInterconnecting(true);
+    setError('');
+    setInterconnectNote(t('正在检查 Muse 成员互联状态…'));
+    try {
+      const res = await interconnectMuseGroupAccounts(museGroupAccounts, {
+        preset: 'trusted',
+        onProgress: label => setInterconnectNote(t('正在互连：{0}', { 0: label })),
+      });
+      if (res.errors.length > 0 && res.paired === 0 && res.alreadyPaired === 0 && res.pending === 0) {
+        setInterconnectNote('');
+        setError(res.errors[0]);
+      } else {
+        const parts: string[] = [];
+        if (res.paired > 0) parts.push(t('新配对 {0} 组', { 0: String(res.paired) }));
+        if (res.alreadyPaired > 0) parts.push(t('已互连 {0} 组', { 0: String(res.alreadyPaired) }));
+        if (res.pending > 0) parts.push(t('待确认 {0} 组', { 0: String(res.pending) }));
+        if (res.errors.length > 0) parts.push(t('失败 {0} 组', { 0: String(res.errors.length) }));
+        setInterconnectNote(parts.join(' · ') || t('已完成检查'));
+      }
+    } catch (e) {
+      setInterconnectNote('');
+      setError(e instanceof Error ? e.message : t('云端互连失败，请重试。'));
+    } finally {
+      setInterconnecting(false);
+    }
   }
 
   async function confirm() {
@@ -254,7 +296,28 @@ export function GroupDetailsSheet({
               <Pressable accessibilityRole="button" accessibilityLabel={t('添加成员')} style={[styles.row, styles.line]} onPress={() => edit('members')}>
                 <Text style={[styles.rowName, styles.copy]}>{t('添加成员')}</Text><ChevronIcon />
               </Pressable>
+              {museGroupAccounts.length >= 2 ? (
+                <Pressable
+                  testID="group-muse-interconnect-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel={t('一键云端互连 Muse 成员')}
+                  disabled={busy || interconnecting}
+                  style={[styles.row, styles.line]}
+                  onPress={() => void runGroupInterconnect()}
+                >
+                  <View style={styles.copy}>
+                    <Text style={[styles.rowName, { color: C.blue }]}>
+                      {interconnecting ? t('正在云端互连…') : t('一键云端互连 Muse 成员')}
+                    </Text>
+                    <Text style={styles.rowMeta}>
+                      {interconnectNote || t('让群内 {0} 个 Muse 账号在云端建立原生点对点互连', { 0: String(museGroupAccounts.length) })}
+                    </Text>
+                  </View>
+                  <ChevronIcon />
+                </Pressable>
+              ) : null}
             </View>
+            {!editing && error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
             <Text style={styles.hint}>
               {t("每个成员独立回复，也可通过 @ 提及其他成员并交接任务。")}
             </Text>

@@ -114,6 +114,7 @@ import { Bloub } from './Bloub';
 import { BotAvatar } from './BotAvatar';
 import {
   BackIcon,
+  BotsIcon,
   ChatBubbleIcon,
   CheckIcon,
   ChevronIcon,
@@ -138,6 +139,7 @@ import {
 import { refreshMuseLiveAvatarAsset, selectMuseLiveAvatarStem, useMuseLiveAvatarAsset } from './MuseLiveAvatar';
 import { buildMuseConnectorDeepLink } from '../museConnectorHelpers';
 import { MuseConnectorAuthOverlay } from './MuseConnectorAuthOverlay';
+import { MuseConnectionsPanel } from './MuseConnectionsPanel';
 import { MuseConnectorIcon } from './MuseConnectorIcon';
 import { MuseGoalsPanel } from './MuseGoalsPanel';
 import { MusePersonaPanel } from './MusePersonaPanel';
@@ -157,7 +159,7 @@ import {
   WorkspaceStatusBadge,
 } from './workspace';
 
-export type MuseWorkspaceTab = 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'more';
+export type MuseWorkspaceTab = 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'connections' | 'more';
 
 export type MusePreviewFileInput = {
   path?: string;
@@ -219,6 +221,7 @@ const TAB_ACCENTS: Record<MuseWorkspaceTab, string> = {
   feed: ACCENTS.violet,
   tasks: ACCENTS.orange,
   permissions: ACCENTS.teal,
+  connections: '#0ea5e9',
   more: '#64748b',
 };
 
@@ -1853,6 +1856,7 @@ export function MuseWorkspaceSheet({
               count: approvals.length + permissions.length + connectors.length || undefined,
               alert: approvals.length > 0,
             },
+            { id: 'connections', icon: BotsIcon, label: t('互联'), accent: TAB_ACCENTS.connections },
             { id: 'more', icon: MoreIcon, label: t('更多'), accent: TAB_ACCENTS.more },
           ]}
         />
@@ -3874,6 +3878,14 @@ export function MuseWorkspaceSheet({
                   </>
                 )}
               </>
+            ) : null}
+
+            {tab === 'connections' ? (
+              <MuseConnectionsPanel
+                accountId={accountId}
+                accountName={nativeBinding?.accountName || bot?.name}
+                onOpenSpace={() => handleSelectTab('more')}
+              />
             ) : null}
 
             {tab === 'more' ? (

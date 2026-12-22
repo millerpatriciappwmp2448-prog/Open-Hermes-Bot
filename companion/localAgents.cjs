@@ -773,7 +773,26 @@ function parseClaudeStreamOutput(stdout) {
   };
 }
 
-async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode, signal, onProgress, claudeDir = defaultClaudeDir(), claudeCli } = {}) {
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
+
+function extractAttachmentContext(attachments) {
+  const imagePaths = [];
+  const dirSet = new Set();
+  if (!Array.isArray(attachments)) return { imagePaths, extraDirs: [] };
+  for (const att of attachments.slice(0, 6)) {
+    const filePath = typeof att?.path === 'string' ? att.path.trim() : '';
+    if (!filePath || !fs.existsSync(filePath)) continue;
+    const dir = path.dirname(filePath);
+    if (dir && fs.existsSync(dir)) dirSet.add(dir);
+    const mime = typeof att?.mime === 'string' ? att.mime.toLowerCase() : '';
+    if (mime.startsWith('image/') || IMAGE_EXT_RE.test(filePath)) {
+      imagePaths.push(filePath);
+    }
+  }
+  return { imagePaths, extraDirs: Array.from(dirSet) };
+}
+
+async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, claudeDir = defaultClaudeDir(), claudeCli } = {}) {
   const bin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
   if (!bin) throw Object.assign(new Error('Claude Code CLI is not installed on this computer.'), { status: 409 });
   const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
@@ -801,6 +820,10 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
     args.push('--permission-mode', 'bypassPermissions');
   } else if (permissionMode === 'plan') {
     args.push('--permission-mode', 'plan');
+  }
+  const { extraDirs } = extractAttachmentContext(attachments);
+  for (const dir of extraDirs) {
+    args.push('--add-dir', dir);
   }
 
   let livePreview = '';
@@ -1199,7 +1222,7 @@ function isCodexThreadSourceChanged(err) {
   return /thread source changed during resume|thread\/resume failed|retry with the current thread id or path/i.test(text);
 }
 
-function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, permissionMode }) {
+function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, permissionMode, imagePaths = [], extraDirs = [] }) {
   let args;
   if (existingSessionId) {
     args = ['exec', 'resume', '--all', '--skip-git-repo-check', '-o', outFile];
@@ -1215,11 +1238,17 @@ function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, pe
     } else if (permissionMode === 'fullAuto') {
       args.push('--dangerously-bypass-approvals-and-sandbox');
     }
+    for (const img of imagePaths) {
+      args.push('-i', img);
+    }
     args.push(existingSessionId, '-');
   } else {
     args = ['exec', '--skip-git-repo-check', '-o', outFile];
     if (resolvedCwd) {
       args.push('-C', resolvedCwd);
+    }
+    for (const dir of extraDirs) {
+      args.push('--add-dir', dir);
     }
     if (model && model !== 'default' && MODEL_NAME.test(model)) {
       args.push('-m', model);
@@ -1233,12 +1262,15 @@ function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, pe
     } else if (permissionMode === 'ask') {
       args.push('-s', 'workspace-write', '-c', 'approval_policy="on-request"');
     }
+    for (const img of imagePaths) {
+      args.push('-i', img);
+    }
     args.push('-');
   }
   return args;
 }
 
-async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMode, signal, onProgress, codexCli, codexSessionsDir = defaultCodexSessionsDir() } = {}) {
+async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, codexCli, codexSessionsDir = defaultCodexSessionsDir() } = {}) {
   const bin = codexCli === undefined ? resolveCliBinary('codex') : codexCli;
   if (!bin) throw Object.assign(new Error('Codex CLI is not installed on this computer.'), { status: 409 });
   const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
@@ -1253,10 +1285,12 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
   }
   const pred = name => name.endsWith('.jsonl');
 
+  const { imagePaths, extraDirs } = extractAttachmentContext(attachments);
+
   const runOnce = async (targetSessionId, inputPrompt) => {
     const beforeMap = targetSessionId ? null : snapshotSessionFiles(codexSessionsDir, pred);
     const outFile = path.join(os.tmpdir(), `hermes-codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
-    const args = buildCodexExecArgs({ existingSessionId: targetSessionId, outFile, resolvedCwd, model, permissionMode });
+    const args = buildCodexExecArgs({ existingSessionId: targetSessionId, outFile, resolvedCwd, model, permissionMode, imagePaths, extraDirs });
     let stdout = '';
     let stderr = '';
     let lastMessage = '';
@@ -1928,13 +1962,43 @@ function readAntigravitySession(sessionId, { antigravityDir, agyCli, limit = 40 
         pendingChanges = [];
         if (phase === 'final') pendingTools = [];
       }
+      continue;
     }
+    if (obj.type === 'ERROR_MESSAGE' && typeof obj.content === 'string' && obj.content.trim()) {
+      const errMsg = obj.content.trim().slice(0, 600);
+      const merged = mergeFileChanges(pendingChanges, { maxFiles: 20 });
+      const msg = {
+        role: 'assistant',
+        phase: 'final',
+        content: `执行遇到错误：${errMsg}`,
+      };
+      if (merged.length) msg.fileChanges = merged;
+      if (pendingTools.length) msg.tools = pendingTools.slice(-8);
+      messages.push(msg);
+      pendingChanges = [];
+      pendingTools = [];
+    }
+  }
+
+  // If the latest user turn has tool activity or file edits in progress without a final text reply yet,
+  // surface those steps so the phone visibly shows Antigravity is working instead of looking blank.
+  if (pendingTools.length || pendingChanges.length) {
+    const merged = mergeFileChanges(pendingChanges, { maxFiles: 20 });
+    const latestTool = pendingTools.at(-1)?.name || '';
+    const msg = {
+      role: 'assistant',
+      phase: 'progress',
+      content: latestTool ? `正在执行步骤：${latestTool}…` : '正在处理中…',
+    };
+    if (merged.length) msg.fileChanges = merged;
+    if (pendingTools.length) msg.tools = pendingTools.slice(-8);
+    messages.push(msg);
   }
 
   return {
     messages: messages.slice(-limit),
-    status: 'idle',
-    turnStatus: 'completed',
+    status: pendingTools.length ? 'active' : 'idle',
+    turnStatus: pendingTools.length ? 'inProgress' : 'completed',
     fileChanges: mergeFileChanges(allFileChanges),
     tools: allTools.slice(-24),
     hostName: hostName(),
