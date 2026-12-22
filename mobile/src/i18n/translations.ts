@@ -2829,5 +2829,9 @@ export const english: Readonly<Record<string, string>> = {
   "让群内 {0} 个 Muse 账号在云端建立原生点对点互连": "Pair all {0} Muse accounts in this group via native peer-to-peer cloud links.",
   "打开互联": "Open Connections",
   "互联": "Peers",
-  "请先在 iPhone 设置中允许访问照片。": "Allow photo library access in iPhone Settings first."
+  "请先在 iPhone 设置中允许访问照片。": "Allow photo library access in iPhone Settings first.",
+  "新增 Muse 时自动互连": "Auto-connect new Muse accounts",
+  "以后添加的新 Muse 账号会自动与本机已有 Muse 完成安全码核验并互连": "Newly added Muse accounts will auto-verify safety codes and connect with your existing local Muses.",
+  "最近自动互连：{0}（{1}）": "Last auto-connect: {0} ({1})",
+  "请打开与我共享的 Muse 空间「{0}」（{1}），汇总里面的最新内容、进展与待办。": "Open the Muse space \"{0}\" ({1}) shared with me and summarize the latest content, progress, and to-dos."
 };

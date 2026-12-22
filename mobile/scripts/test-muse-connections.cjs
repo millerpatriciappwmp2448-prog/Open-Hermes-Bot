@@ -301,7 +301,73 @@ async function run() {
     assert.match(hits[1].reqPath, /^\/peers\/muse-b\?.*relationship_generation_id=gen-x.*relationship_revision=4/);
   }
 
-  console.log('test-muse-connections: all 7 groups passed');
+  // 8. museAutoInterconnect: baseline on first run, incremental pairing for new accounts, retry gating
+  {
+    const auto = loadTsModule(path.resolve(__dirname, '../src/museAutoInterconnect.ts'), {
+      './i18n': i18nMock,
+      './museNative': museNativeMock,
+      'expo-secure-store': { getItemAsync: async () => null, setItemAsync: async () => undefined },
+    });
+    const store = new Map();
+    const kvMock = {
+      get: async k => (store.has(k) ? store.get(k) : null),
+      set: async (k, v) => { store.set(k, v); },
+    };
+    const pairs = [];
+    let failFor = '';
+    auto.__setMuseAutoInterconnectDeps({
+      kv: kvMock,
+      pair: async (a, b) => {
+        if (b === failFor) throw new Error('boom');
+        pairs.push(`${a}<->${b}`);
+        return { status: 'paired' };
+      },
+    });
+
+    // default enabled
+    assert.equal(await auto.isMuseAutoInterconnectEnabled(), true);
+
+    // first run: baseline only, no pairing
+    const r1 = await auto.runMuseAutoInterconnect([{ accountId: 'a', name: 'A' }, { accountId: 'b', name: 'B' }], { now: 1000 });
+    assert.equal(r1.baseline, true);
+    assert.equal(pairs.length, 0);
+
+    // nothing new → null
+    const r2 = await auto.runMuseAutoInterconnect([{ accountId: 'a', name: 'A' }, { accountId: 'b', name: 'B' }], { now: 2000 });
+    assert.equal(r2, null);
+
+    // new account c → paired with a and b
+    const r3 = await auto.runMuseAutoInterconnect(
+      [{ accountId: 'a', name: 'A' }, { accountId: 'b', name: 'B' }, { accountId: 'c', name: 'C' }],
+      { now: 3000 },
+    );
+    assert.deepEqual(pairs, ['a<->c', 'b<->c']);
+    assert.equal(r3.paired, 2);
+    assert.deepEqual(JSON.parse(store.get('hermes.mobile.muse-auto-interconnect.known.v1')).sort(), ['a', 'b', 'c']);
+    assert.match(auto.describeMuseAutoInterconnect(r3), /C/);
+
+    // failing new account d stays unknown and respects 10-min cooldown
+    failFor = 'd';
+    const accts = [{ accountId: 'a', name: 'A' }, { accountId: 'b', name: 'B' }, { accountId: 'c', name: 'C' }, { accountId: 'd', name: 'D' }];
+    const r4 = await auto.runMuseAutoInterconnect(accts, { now: 10_000 });
+    assert.equal(r4.errors.length, 3);
+    assert.ok(!JSON.parse(store.get('hermes.mobile.muse-auto-interconnect.known.v1')).includes('d'));
+    const r5 = await auto.runMuseAutoInterconnect(accts, { now: 20_000 });
+    assert.equal(r5, null, 'cooldown should skip retry');
+    failFor = '';
+    const r6 = await auto.runMuseAutoInterconnect(accts, { now: 10_000 + 11 * 60 * 1000 });
+    assert.equal(r6.paired, 3);
+    assert.ok(JSON.parse(store.get('hermes.mobile.muse-auto-interconnect.known.v1')).includes('d'));
+
+    // disabled → no-op
+    await auto.setMuseAutoInterconnectEnabled(false);
+    const before = pairs.length;
+    const r7 = await auto.runMuseAutoInterconnect([...accts, { accountId: 'e', name: 'E' }], { now: 99_999_999 });
+    assert.equal(r7, null);
+    assert.equal(pairs.length, before);
+  }
+
+  console.log('test-muse-connections: all 8 groups passed');
 }
 
 run().catch(err => {

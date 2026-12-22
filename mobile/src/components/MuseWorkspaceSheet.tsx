@@ -3884,7 +3884,10 @@ export function MuseWorkspaceSheet({
               <MuseConnectionsPanel
                 accountId={accountId}
                 accountName={nativeBinding?.accountName || bot?.name}
-                onOpenSpace={() => handleSelectTab('more')}
+                onOpenSpace={(spaceName, slug) => {
+                  onClose();
+                  onSendPrompt(t('请打开与我共享的 Muse 空间「{0}」（{1}），汇总里面的最新内容、进展与待办。', { 0: spaceName, 1: slug }));
+                }}
               />
             ) : null}
 

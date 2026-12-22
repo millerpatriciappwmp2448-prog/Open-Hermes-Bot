@@ -40,6 +40,7 @@ import {
 } from './data';
 import type { BloubShape } from './bloubFrames';
 import { attachMuseBindingSession, autoEnsureBindingsForConnectedAccounts, nativeQuotaLabel, persistNativeBinding, readCrossSpaceMuseSessionId, readNativeBindings, refreshNativeAccountQuota, removeNativeBinding, saveCrossSpaceMuseSessionId, updateNativeBindingCrossSpace, updateNativeBotPresentation, updateNativeBindingsForAccount, type NativeBinding } from './nativeAgents';
+import { scheduleMuseAutoInterconnect } from './museAutoInterconnect';
 import { applyNativeProxyConfig, readNativeProxyConfig } from './nativeProxy';
 import { getCachedMuseLiveAvatarAsset, looksLikeMuseAvatarRedesign, refreshMuseLiveAvatarAsset, resolveMuseLiveAvatarAsset } from './components/MuseLiveAvatar';
 import {
@@ -265,6 +266,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const reloadNativeBindings = useCallback(async () => {
     const rows = await readNativeBindings();
     const canonicalRows = canonicalNativeBindings(rows);
+    scheduleMuseAutoInterconnect(canonicalRows);
     const byId = new Map(rows.map(binding => [binding.id, binding]));
     setBots(current => {
       const updated = current.map(bot => {
@@ -353,6 +355,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot(), readLocalBotSections(), readHermesSnapshot()]))
       .then(([rows, snapshot, localSections, hermesSnap]) => {
       const canonicalRows = canonicalNativeBindings(rows);
+      scheduleMuseAutoInterconnect(canonicalRows, 8000);
       const groups = canonicalizeNativeGroupBindings(snapshot.threads.map(clearInterruptedGroupTurns), rows);
       localPinnedRef.current = { ...hermesSnap.localPinned, ...localPinnedRef.current };
       if (!pinnedOrderRef.current.length && hermesSnap.pinnedOrder.length) {

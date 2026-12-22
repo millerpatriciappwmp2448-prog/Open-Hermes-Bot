@@ -5,6 +5,7 @@ import {
   Pressable,
   Share,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -21,6 +22,7 @@ import {
   disconnectMusePeer,
   dismissMusePeerActivity,
   fetchMusePeersSnapshot,
+  interconnectMuseGroupAccounts,
   pairTwoLocalMuseAccounts,
   readMusePeerSas,
   revokeMusePeerInvite,
@@ -30,6 +32,13 @@ import {
   type MusePeersSnapshot,
   type MuseTrustPreset,
 } from '../museConnections';
+import {
+  describeMuseAutoInterconnect,
+  isMuseAutoInterconnectEnabled,
+  readLastMuseAutoInterconnect,
+  setMuseAutoInterconnectEnabled,
+  subscribeMuseAutoInterconnect,
+} from '../museAutoInterconnect';
 import {
   BotsIcon,
   CheckIcon,
@@ -89,6 +98,25 @@ export function MuseConnectionsPanel({
   const [pairingAccId, setPairingAccId] = useState('');
   const [sasByGenId, setSasByGenId] = useState<Record<string, MusePeerSas>>({});
   const [busyKey, setBusyKey] = useState('');
+  const [autoEnabled, setAutoEnabled] = useState(true);
+  const [autoNote, setAutoNote] = useState('');
+  const [autoBusy, setAutoBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      void Promise.all([isMuseAutoInterconnectEnabled(), readLastMuseAutoInterconnect()])
+        .then(([enabled, last]) => {
+          if (!alive) return;
+          setAutoEnabled(enabled);
+          setAutoNote(describeMuseAutoInterconnect(last));
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    const unsub = subscribeMuseAutoInterconnect(refresh);
+    return () => { alive = false; unsub(); };
+  }, []);
 
   const otherLocalMuseAccounts = useMemo(() => {
     const map = new Map<string, { accountId: string; name: string }>();
@@ -170,6 +198,34 @@ export function MuseConnectionsPanel({
       setError(err instanceof Error ? err.message : t('接受互联邀请失败。'));
     } finally {
       setJoining(false);
+    }
+  }
+
+  async function handleToggleAuto(next: boolean) {
+    setAutoEnabled(next);
+    await setMuseAutoInterconnectEnabled(next).catch(() => undefined);
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (!next || otherLocalMuseAccounts.length === 0) return;
+    // 刚打开时顺手把本机现有账号补齐（已互连的会自动跳过）
+    setAutoBusy(true);
+    setError('');
+    try {
+      const res = await interconnectMuseGroupAccounts(
+        [{ accountId, name: accountName || 'Muse' }, ...otherLocalMuseAccounts],
+        { preset: 'trusted' },
+      );
+      const parts: string[] = [];
+      if (res.paired) parts.push(t('新配对 {0} 组', { 0: String(res.paired) }));
+      if (res.alreadyPaired) parts.push(t('已互连 {0} 组', { 0: String(res.alreadyPaired) }));
+      if (res.pending) parts.push(t('待确认 {0} 组', { 0: String(res.pending) }));
+      if (res.errors.length) parts.push(t('失败 {0} 组', { 0: String(res.errors.length) }));
+      showNotice(parts.join(' · ') || t('已完成检查'));
+      if (res.errors.length && !res.paired && !res.alreadyPaired) setError(res.errors[0]);
+      await loadSnapshot();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('自动互连失败，请稍后重试。'));
+    } finally {
+      setAutoBusy(false);
     }
   }
 
@@ -381,6 +437,25 @@ export function MuseConnectionsPanel({
           <Text style={styles.errorText}>{error}</Text>
         </View>
       ) : null}
+
+      {/* Auto interconnect newly added Muse accounts */}
+      <View style={styles.rowCard} testID="muse-auto-interconnect-row">
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text style={styles.rowTitle}>{t('新增 Muse 时自动互连')}</Text>
+          <Text style={styles.rowSub} numberOfLines={3}>
+            {autoBusy
+              ? t('正在云端互连…')
+              : autoNote || t('以后添加的新 Muse 账号会自动与本机已有 Muse 完成安全码核验并互连')}
+          </Text>
+        </View>
+        {autoBusy ? <ActivityIndicator size="small" color={C.text} /> : (
+          <Switch
+            testID="muse-auto-interconnect-switch"
+            value={autoEnabled}
+            onValueChange={value => void handleToggleAuto(value)}
+          />
+        )}
+      </View>
 
       {/* One-tap local multi-Muse cloud pairing */}
       {otherLocalMuseAccounts.length > 0 ? (
