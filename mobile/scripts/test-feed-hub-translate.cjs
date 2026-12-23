@@ -1,0 +1,174 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+function loadTsModule(filePath, mocks = {}) {
+  const source = fs.readFileSync(filePath, 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    fileName: filePath,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const mod = { exports: {} };
+  const req = spec => {
+    if (Object.prototype.hasOwnProperty.call(mocks, spec)) return mocks[spec];
+    throw new Error(`Unexpected require: ${spec}`);
+  };
+  vm.runInNewContext(`(function(require, module, exports){${transpiled}\n})`, {
+    console, JSON, Promise, Set, Map, Array, Object, String, Number, Error, Boolean,
+    RegExp, Math, URL, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout,
+    AbortController,
+  })(req, mod, mod.exports);
+  return mod.exports;
+}
+
+async function run() {
+  const root = path.resolve(__dirname, '..');
+
+  // 1. feedTranslate language detection, Google primary, MyMemory fallback, and caching
+  const ft = loadTsModule(path.join(root, 'src/feedTranslate.ts'));
+  assert.equal(ft.needsChineseTranslation('Cognition brings its AI coding agent Devin to iPhone and iPad'), true);
+  assert.equal(ft.needsChineseTranslation("China's DR001 returns to 1.25% as funding eases"), true);
+  assert.equal(ft.needsChineseTranslation('科技 · PPT Master v8 generates native PowerPoint from any document'), true);
+  assert.equal(ft.needsChineseTranslation('AfD民调领先，联盟党跌破20%'), false);
+  assert.equal(ft.needsChineseTranslation('Kimi推出首个Flash模型K3.2 Flash'), false);
+  assert.equal(ft.needsChineseTranslation('ROBOTIS带AI Sapiens与HX Friends去CES 2027'), false);
+  assert.equal(ft.needsChineseTranslation('8000多个恶意 skills 占领 skills.sh 榜单投放 Windows 窃密程序'), false);
+  assert.equal(ft.needsChineseTranslation('https://example.com/very/long/url/only'), false);
+
+  let googleCalls = 0;
+  const mockGoogleFetch = async url => {
+    googleCalls += 1;
+    assert.match(url, /translate\.googleapis\.com/);
+    const q = new URL(url).searchParams.get('q') || '';
+    return {
+      ok: true,
+      json: async () => [[[`[中]${q}`, q]]],
+    };
+  };
+
+  const tr1 = await ft.translateFeedEntryToZh(
+    {
+      id: 'u1',
+      kicker: 'AI News',
+      title: 'Cognition brings Devin to iPhone and iPad',
+      summary: 'Developers can now review pull requests and launch coding tasks on mobile.',
+    },
+    mockGoogleFetch,
+  );
+  assert.equal(tr1.title, '[中]Cognition brings Devin to iPhone and iPad');
+  assert.equal(tr1.summary, '[中]Developers can now review pull requests and launch coding tasks on mobile.');
+  assert.equal(tr1.provider, 'google');
+  const callsAfterFirst = googleCalls;
+  assert.ok(callsAfterFirst >= 2);
+
+  // Repeat call must hit cache with 0 network calls
+  const tr1Cached = await ft.translateFeedEntryToZh(
+    {
+      id: 'u1',
+      kicker: 'AI News',
+      title: 'Cognition brings Devin to iPhone and iPad',
+      summary: 'Developers can now review pull requests and launch coding tasks on mobile.',
+    },
+    async () => { throw new Error('Should not refetch cached translation'); },
+  );
+  assert.deepEqual(tr1Cached, tr1);
+
+  // Fallback to MyMemory when Google fails
+  const mockFallbackFetch = async url => {
+    if (url.includes('translate.googleapis.com')) throw new Error('Blocked');
+    assert.match(url, /api\.mymemory\.translated\.net/);
+    const q = new URL(url).searchParams.get('q') || '';
+    return {
+      ok: true,
+      json: async () => ({ responseData: { translatedText: `[MM]${q}` } }),
+    };
+  };
+  const tr2 = await ft.translateFeedEntryToZh(
+    {
+      id: 'u2',
+      title: 'PPT Master v8 generates native PowerPoint from any document',
+      summary: 'Supports slide themes, charts, and speaker notes automatically.',
+    },
+    mockFallbackFetch,
+  );
+  assert.equal(tr2.provider, 'mymemory');
+  assert.equal(tr2.title, '[MM]PPT Master v8 generates native PowerPoint from any document');
+
+  // 2. museNative parseMuseFeed image extraction + Meta linkshim unwrapping + media path normalization
+  const museNativeSrc = fs.readFileSync(path.join(root, 'src/museNative.ts'), 'utf8');
+  assert.match(museNativeSrc, /imageUrls\?:\s*string\[\];/);
+  assert.match(museNativeSrc, /function unwrapMetaLinkShim/);
+  assert.match(museNativeSrc, /function extractFeedImageUrls/);
+  assert.match(museNativeSrc, /export function normalizeMuseFeedMediaPaths/);
+  assert.match(museNativeSrc, /export async function fetchMuseFeedMediaUri/);
+
+  // Test parseMuseFeed directly via harness require
+  require('./helpers/native-screen-harness.cjs');
+  const { parseMuseFeed, normalizeMuseFeedMediaPaths } = require('../src/museNative.ts');
+  assert.deepEqual(
+    normalizeMuseFeedMediaPaths('/feed/units/u123/media/hero.webp'),
+    ['/api/feed/units/u123/media/hero.webp', '/feed/units/u123/media/hero.webp'],
+  );
+
+  const parsedFeed = parseMuseFeed({
+    days: [{
+      local_date: '2026-12-24',
+      editions: [{
+        generated_at_ms: 1798017000000,
+        units: [
+          {
+            unit_id: 'unit-hero',
+            title: 'PPT Master v8 generates native PowerPoint',
+            body_md: 'Read [announcement](https://l.meta.ai/?u=https%3A%2F%2Fexample.com%2Fpost&h=abc) now.',
+            attachment: {
+              kind: 'carousel',
+              image_urls: ['/feed/units/unit-hero/media/img1', '/feed/units/unit-hero/media/img2'],
+            },
+          },
+          {
+            unit_id: 'unit-single',
+            title: 'ROBOTIS at CES 2027',
+            body_md: 'New robot reveal ![photo](https://cdn.example.com/robot.jpg)',
+            attachment: {
+              kind: 'hero_image',
+              hero_image_url: '/feed/units/unit-single/media/cover',
+            },
+          },
+        ],
+      }],
+    }],
+  });
+  assert.equal(parsedFeed.length, 2);
+  assert.equal(parsedFeed[0].sourceUrl, 'https://example.com/post');
+  assert.deepEqual(parsedFeed[0].imageUrls, ['/feed/units/unit-hero/media/img1', '/feed/units/unit-hero/media/img2']);
+  assert.deepEqual(parsedFeed[1].imageUrls, ['/feed/units/unit-single/media/cover', 'https://cdn.example.com/robot.jpg']);
+  assert.equal(parsedFeed[1].summary, 'New robot reveal');
+
+  // 3. MuseSpacesHubScreen integrates Feed tab, SWR feed cache, images lightbox, and MuseFeedCard
+  const hubSrc = fs.readFileSync(path.join(root, 'src/screens/MuseSpacesHubScreen.tsx'), 'utf8');
+  assert.match(hubSrc, /spaces-hub-tab-\$\{seg\.id\}/);
+  assert.match(hubSrc, /id: 'feed'/);
+  assert.match(hubSrc, /FEED_CACHE_KEY/);
+  assert.match(hubSrc, /listMuseFeed\(acc\.accountId,\s*undefined,\s*\{\s*primaryOnly:\s*true\s*\}\)/);
+  assert.match(hubSrc, /<MuseFeedCard/);
+  assert.match(hubSrc, /lightboxImg/);
+
+  // 4. MuseWorkspaceSheet primary nav bar prevents overflow (vertical icon-over-label + minWidth: 0 + overflow: hidden)
+  const wsSrc = fs.readFileSync(path.join(root, 'src/components/MuseWorkspaceSheet.tsx'), 'utf8');
+  assert.match(wsSrc, /primaryNavPill:\s*\{[\s\S]*minWidth:\s*0[\s\S]*overflow:\s*'hidden'[\s\S]*flexDirection:\s*'column'/);
+  assert.match(wsSrc, /adjustsFontSizeToFit/);
+  assert.match(wsSrc, /<MuseFeedCard/);
+
+  console.log('test-feed-hub-translate: all 4 groups passed');
+}
+
+run().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

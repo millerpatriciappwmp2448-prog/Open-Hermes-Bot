@@ -2,13 +2,10 @@ name: iOS simulator launch smoke test
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - codex/ios17-trollstore-ipa
-    paths:
-      - '.github/workflows/ios-sim-smoke.yml'
-      - '.github/scripts/*ios_sim_smoke.py'
-      - 'mobile/**'
+
+concurrency:
+  group: ios-sim-smoke-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

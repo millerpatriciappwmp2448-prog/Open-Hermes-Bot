@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -11,12 +13,15 @@ import {
 } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { openSmartUrl } from '../smartBrowser';
+import { setDraftText } from '../drafts';
 import * as Haptics from 'expo-haptics';
 import { Page } from '../components/Page';
 import { BotAvatar } from '../components/BotAvatar';
+import { MuseFeedCard } from '../components/MuseFeedCard';
 import { MuseDocumentViewerModal } from '../components/MuseRichCards';
 import {
   ChevronIcon,
+  CloseIcon,
   FileIcon,
   GridIcon,
   MonitorIcon,
@@ -29,18 +34,24 @@ import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import {
   isMuseHtmlWebApp,
+  listMuseFeed,
   listMuseSpaces,
   listMuseWebArtifacts,
   listMuseWorkspaceFiles,
+  reactMuseFeedUnit,
   readMuseWorkspaceFile,
+  type MuseFeedItem,
   type MuseSpaceSummary,
   type MuseWorkspaceFile,
 } from '../museNative';
 import { listMuseSharedPeerSpaces, type MuseSharedPeerSpace } from '../museConnections';
 
 const SPACES_CACHE_KEY = 'hermes.mobile.muse-spaces-cache.v1';
+const FEED_CACHE_KEY = 'hermes.mobile.muse-feed-cache.v1';
 const MAX_CACHED_SPACES = 40;
+const MAX_CACHED_FEED = 36;
 let memorySpacesCache: AggregatedSpaceCard[] = [];
+let memoryFeedCache: AggregatedFeedCard[] = [];
 
 type MuseAccountEntry = {
   accountId: string;
@@ -71,6 +82,17 @@ type AggregatedSpaceCard = {
   modifiedAtMs?: number;
 };
 
+type AggregatedFeedCard = {
+  key: string;
+  accountId: string;
+  accountName: string;
+  threadId: string;
+  botColor: string;
+  botShape: any;
+  botAvatarStyle?: any;
+  entry: MuseFeedItem;
+};
+
 export function isWebOrSpaceArtifact(file: MuseWorkspaceFile): boolean {
   return isMuseHtmlWebApp(file);
 }
@@ -82,6 +104,17 @@ export function isExplicitSpaceChatCard(art: { cardType?: string } | null | unde
 function compactSpaceForCache(item: AggregatedSpaceCard): AggregatedSpaceCard {
   const { htmlContent: _drop, ...rest } = item;
   return rest;
+}
+
+function compactFeedForCache(item: AggregatedFeedCard): AggregatedFeedCard {
+  const { widgetHtml: _w, bodyMd: _b, ...entryRest } = item.entry;
+  return {
+    ...item,
+    entry: {
+      ...entryRest,
+      ...(entryRest.summary ? { summary: entryRest.summary.slice(0, 260) } : {}),
+    },
+  };
 }
 
 async function readSpacesCache(): Promise<AggregatedSpaceCard[]> {
@@ -114,6 +147,36 @@ async function writeSpacesCache(items: AggregatedSpaceCard[]): Promise<void> {
   }
 }
 
+async function readFeedCache(): Promise<AggregatedFeedCard[]> {
+  if (memoryFeedCache.length > 0) return memoryFeedCache;
+  if (Platform.OS === 'web') return [];
+  try {
+    const raw = await SecureStore.getItemAsync?.(FEED_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const clean = parsed.filter((row: any) => row && typeof row === 'object' && row.key && row.accountId && row.entry?.id) as AggregatedFeedCard[];
+    memoryFeedCache = clean;
+    return clean;
+  } catch {
+    return [];
+  }
+}
+
+async function writeFeedCache(items: AggregatedFeedCard[]): Promise<void> {
+  const compact = items.slice(0, MAX_CACHED_FEED).map(compactFeedForCache);
+  memoryFeedCache = compact;
+  if (Platform.OS === 'web') return;
+  try {
+    const json = JSON.stringify(compact);
+    if (json.length <= 28000) {
+      await SecureStore.setItemAsync?.(FEED_CACHE_KEY, json);
+    }
+  } catch {
+    // Ignore cache write errors; live fetch still works.
+  }
+}
+
 export function MuseSpacesHubScreen() {
   useTranslation();
   const { styles, C, INK } = useStyles();
@@ -140,18 +203,24 @@ export function MuseSpacesHubScreen() {
   }, [bots, threads]);
 
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
-  const [filterKind, setFilterKind] = useState<'all' | 'space' | 'web_artifact'>('all');
+  const [filterKind, setFilterKind] = useState<'all' | 'space' | 'web_artifact' | 'feed'>('all');
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [remoteItems, setRemoteItems] = useState<AggregatedSpaceCard[]>(() => memorySpacesCache);
+  const [feedItems, setFeedItems] = useState<AggregatedFeedCard[]>(() => memoryFeedCache);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [feedLoadedOnce, setFeedLoadedOnce] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
+  const [previewImage, setPreviewImage] = useState<{ uri: string; title: string } | null>(null);
   const loadGenRef = useRef(0);
+  const feedGenRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       loadGenRef.current += 1;
+      feedGenRef.current += 1;
     };
   }, []);
   const [viewer, setViewer] = useState<{
@@ -358,9 +427,119 @@ export function MuseSpacesHubScreen() {
     setRefreshing(false);
   }, [museAccounts]);
 
+  const loadAllFeeds = useCallback(async (isRefresh = false) => {
+    if (museAccounts.length === 0) return;
+    const gen = ++feedGenRef.current;
+    if (isRefresh) setRefreshing(true);
+    else setFeedLoading(true);
+    setErrors([]);
+
+    if (!isRefresh && memoryFeedCache.length === 0) {
+      const cached = await readFeedCache();
+      if (!mountedRef.current || feedGenRef.current !== gen) return;
+      if (cached.length > 0) setFeedItems(cached);
+    }
+
+    // Prioritize currently selected account first so its feed appears immediately
+    const orderedAccounts = selectedAccountId !== 'all'
+      ? [
+          ...museAccounts.filter(a => a.accountId === selectedAccountId),
+          ...museAccounts.filter(a => a.accountId !== selectedAccountId),
+        ]
+      : museAccounts;
+
+    const byAccount = new Map<string, AggregatedFeedCard[]>();
+    for (const row of memoryFeedCache) {
+      const list = byAccount.get(row.accountId) || [];
+      list.push(row);
+      byAccount.set(row.accountId, list);
+    }
+    const errList: string[] = [];
+
+    const flushFeed = () => {
+      if (!mountedRef.current || feedGenRef.current !== gen) return;
+      const merged: AggregatedFeedCard[] = [];
+      for (const acc of museAccounts) {
+        const rows = byAccount.get(acc.accountId);
+        if (rows) merged.push(...rows);
+      }
+      merged.sort((a, b) => (b.entry.createdAtMs || 0) - (a.entry.createdAtMs || 0));
+      setFeedItems(merged);
+    };
+
+    const CONCURRENCY = Math.min(2, orderedAccounts.length);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (mountedRef.current && feedGenRef.current === gen) {
+        const idx = nextIndex++;
+        if (idx >= orderedAccounts.length) break;
+        const acc = orderedAccounts[idx];
+        try {
+          const rows = await listMuseFeed(acc.accountId, undefined, { primaryOnly: true });
+          const accCards: AggregatedFeedCard[] = rows.map(entry => ({
+            key: `feed:${acc.accountId}:${entry.id}`,
+            accountId: acc.accountId,
+            accountName: acc.name,
+            threadId: acc.threadId,
+            botColor: acc.color,
+            botShape: acc.shape,
+            botAvatarStyle: acc.avatarStyle,
+            entry,
+          }));
+          byAccount.set(acc.accountId, accCards);
+          flushFeed();
+        } catch (err) {
+          errList.push(`${acc.name}: ${err instanceof Error ? err.message : t('同步失败')}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+    if (!mountedRef.current || feedGenRef.current !== gen) return;
+    const finalFeed: AggregatedFeedCard[] = [];
+    for (const acc of museAccounts) {
+      const rows = byAccount.get(acc.accountId);
+      if (rows) finalFeed.push(...rows);
+    }
+    finalFeed.sort((a, b) => (b.entry.createdAtMs || 0) - (a.entry.createdAtMs || 0));
+    setFeedItems(finalFeed);
+    void writeFeedCache(finalFeed);
+    setFeedLoadedOnce(true);
+    setErrors(errList);
+    setFeedLoading(false);
+    setRefreshing(false);
+  }, [museAccounts, selectedAccountId]);
+
   useEffect(() => {
     void loadAllAccounts(false);
   }, [loadAllAccounts]);
+
+  useEffect(() => {
+    if (filterKind === 'feed' && !feedLoadedOnce && !feedLoading) {
+      void loadAllFeeds(false);
+    }
+  }, [filterKind, feedLoadedOnce, feedLoading, loadAllFeeds]);
+
+  const handleRefreshActive = useCallback(() => {
+    if (filterKind === 'feed') {
+      void loadAllFeeds(true);
+    } else {
+      void loadAllAccounts(true);
+    }
+  }, [filterKind, loadAllFeeds, loadAllAccounts]);
+
+  const filteredFeedItems = useMemo(() => {
+    const seen = new Set<string>();
+    const out: AggregatedFeedCard[] = [];
+    for (const item of feedItems) {
+      if (selectedAccountId !== 'all' && item.accountId !== selectedAccountId) continue;
+      const dedup = `${item.accountId}:${item.entry.id}`;
+      if (seen.has(dedup)) continue;
+      seen.add(dedup);
+      out.push(item);
+    }
+    return out;
+  }, [feedItems, selectedAccountId]);
 
   const allItems = useMemo(() => {
     const map = new Map<string, AggregatedSpaceCard>();
@@ -461,10 +640,10 @@ export function MuseSpacesHubScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('刷新')}
-          onPress={() => void loadAllAccounts(true)}
+          onPress={handleRefreshActive}
           style={({ pressed }) => [styles.refreshBtn, pressed && styles.pressed]}
         >
-          {loading || refreshing ? (
+          {loading || feedLoading || refreshing ? (
             <ActivityIndicator size="small" color={C.text} />
           ) : (
             <RefreshIcon size={15} color={C.text} />
@@ -476,7 +655,7 @@ export function MuseSpacesHubScreen() {
         contentContainerStyle={styles.body}
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => void loadAllAccounts(true)} tintColor={C.text2} />
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefreshActive} tintColor={C.text2} />
         }
       >
         {museAccounts.length === 0 ? (
@@ -534,15 +713,27 @@ export function MuseSpacesHubScreen() {
                 { id: 'all', label: t('全部') },
                 { id: 'space', label: t('空间') },
                 { id: 'web_artifact', label: t('网页应用') },
+                { id: 'feed', label: t('动态') },
               ] as const).map(seg => {
                 const active = filterKind === seg.id;
                 return (
                   <Pressable
                     key={seg.id}
-                    onPress={() => setFilterKind(seg.id)}
+                    testID={`spaces-hub-tab-${seg.id}`}
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      setFilterKind(seg.id);
+                    }}
                     style={[styles.segBtn, active && styles.segBtnActive]}
                   >
-                    <Text style={[styles.segText, active && styles.segTextActive]}>{seg.label}</Text>
+                    <Text
+                      style={[styles.segText, active && styles.segTextActive]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.85}
+                    >
+                      {seg.label}
+                    </Text>
                   </Pressable>
                 );
               })}
@@ -554,14 +745,129 @@ export function MuseSpacesHubScreen() {
               </View>
             ) : null}
 
-            {loading && filteredItems.length > 0 ? (
-              <View style={styles.syncStrip}>
-                <ActivityIndicator size="small" color={C.text2} />
-                <Text style={styles.syncStripText}>{t('正在后台同步最新空间…')}</Text>
-              </View>
-            ) : null}
+            {filterKind === 'feed' ? (
+              <>
+                {feedLoading && filteredFeedItems.length > 0 ? (
+                  <View style={styles.syncStrip}>
+                    <ActivityIndicator size="small" color={C.text2} />
+                    <Text style={styles.syncStripText}>{t('正在后台同步最新动态…')}</Text>
+                  </View>
+                ) : null}
 
-            {loading && filteredItems.length === 0 ? (
+                {feedLoading && filteredFeedItems.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <ActivityIndicator size="small" color={C.text} />
+                    <Text style={styles.emptySub}>{t('正在汇总全部 Muse 账号的动态…')}</Text>
+                  </View>
+                ) : filteredFeedItems.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <SparklesIcon size={24} color={C.blue} />
+                    <Text style={styles.emptyTitle}>{t('暂无 Muse 动态')}</Text>
+                    <Text style={styles.emptySub}>{t('当任意一个 Muse 账号生成每日动态、简报或发现卡片后，会汇总到这里并支持图片预览与中英切换。')}</Text>
+                  </View>
+                ) : (
+                  <View style={styles.cardList}>
+                    {filteredFeedItems.map(item => (
+                      <MuseFeedCard
+                        key={item.key}
+                        entry={item.entry}
+                        accountId={item.accountId}
+                        accountMeta={{
+                          accountId: item.accountId,
+                          accountName: item.accountName,
+                          botColor: item.botColor,
+                          botShape: item.botShape,
+                          botAvatarStyle: item.botAvatarStyle,
+                        }}
+                        onToggleReaction={next => {
+                          setFeedItems(prev =>
+                            prev.map(row =>
+                              row.key === item.key
+                                ? { ...row, entry: { ...row.entry, reaction: next } }
+                                : row,
+                            ),
+                          );
+                          void reactMuseFeedUnit(item.accountId, item.entry.id, next).catch(() => undefined);
+                        }}
+                        onOpenWidget={(html, title) => {
+                          setViewer({
+                            visible: true,
+                            title,
+                            loading: false,
+                            text: html,
+                            extBadge: 'HTML',
+                          });
+                        }}
+                        onPreviewImage={(uri, title) => {
+                          setPreviewImage({ uri, title });
+                        }}
+                        onDiscuss={(entry, displayTitle) => {
+                          const prompt = entry.isIdea
+                            ? t('请立即开始处理这条动态建议：「{0}」', { '0': displayTitle })
+                            : t('请帮我展开解读这条 Muse 动态：「{0}」', { '0': displayTitle });
+                          setDraftText(item.threadId, prompt);
+                          navigation.navigate('Chat', { threadId: item.threadId });
+                        }}
+                      />
+                    ))}
+                  </View>
+                )}
+              </>
+            ) : loading && filteredItems.length > 0 ? (
+              <>
+                <View style={styles.syncStrip}>
+                  <ActivityIndicator size="small" color={C.text2} />
+                  <Text style={styles.syncStripText}>{t('正在后台同步最新空间…')}</Text>
+                </View>
+                <View style={styles.cardList}>
+                  {filteredItems.map(item => {
+                    const isWeb = item.kind === 'web_artifact';
+                    const isShared = item.kind === 'shared_space';
+                    return (
+                      <Pressable
+                        key={item.key}
+                        onPress={() => void handleOpenItem(item)}
+                        style={({ pressed }) => [styles.itemCard, pressed && styles.pressed]}
+                      >
+                        <View style={[styles.iconBox, { backgroundColor: isWeb ? '#0ea5e918' : isShared ? '#8b5cf618' : '#2563eb18' }]}>
+                          {isWeb ? (
+                            <MonitorIcon size={18} color="#0ea5e9" />
+                          ) : isShared ? (
+                            <SparklesIcon size={18} color="#8b5cf6" />
+                          ) : (
+                            <FileIcon size={18} color="#2563eb" />
+                          )}
+                        </View>
+                        <View style={styles.itemCopy}>
+                          <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
+                          <View style={styles.itemMetaRow}>
+                            <View style={styles.accBadge}>
+                              <BotAvatar
+                                shape={item.botShape}
+                                color={item.botColor}
+                                provider="muse"
+                                accountId={item.accountId}
+                                avatarStyle={item.botAvatarStyle}
+                                size={13}
+                                animated={false}
+                              />
+                              <Text style={styles.accBadgeText} numberOfLines={1}>{item.accountName}</Text>
+                            </View>
+                            <Text style={styles.kindTag}>
+                              {isWeb ? t('网页') : isShared ? t('共享') : t('空间')}
+                            </Text>
+                          </View>
+                          {item.subtitle ? (
+                            <Text style={styles.itemSub} numberOfLines={1}>{item.subtitle}</Text>
+                          ) : null}
+                        </View>
+                        <ChevronIcon size={14} color={INK.meta} />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </>
+            ) : loading && filteredItems.length === 0 ? (
               <View style={styles.emptyCard}>
                 <ActivityIndicator size="small" color={C.text} />
                 <Text style={styles.emptySub}>{t('正在汇总全部 Muse 账号的空间与网页产物…')}</Text>
@@ -634,6 +940,35 @@ export function MuseSpacesHubScreen() {
         error={viewer.error}
         onClose={() => setViewer({ visible: false, title: '', loading: false })}
       />
+
+      <Modal
+        visible={previewImage !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewImage(null)}
+      >
+        <View style={styles.lightboxBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setPreviewImage(null)} />
+          <View style={styles.lightboxHeader}>
+            <Text style={styles.lightboxTitle} numberOfLines={1}>{previewImage?.title || ''}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('关闭')}
+              onPress={() => setPreviewImage(null)}
+              style={({ pressed }) => [styles.lightboxClose, pressed && styles.pressed]}
+            >
+              <CloseIcon size={14} color="#ffffff" />
+            </Pressable>
+          </View>
+          {previewImage?.uri ? (
+            <Image
+              source={{ uri: previewImage.uri }}
+              resizeMode="contain"
+              style={styles.lightboxImg}
+            />
+          ) : null}
+        </View>
+      </Modal>
     </Page>
   );
 }
@@ -669,7 +1004,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   chipTextActive: { color: INK.onPaper },
   segRow: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 4,
     backgroundColor: atmosphere ? atmosphere.glassSurface : C.field,
     borderRadius: 12,
     padding: 3,
@@ -678,8 +1013,10 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   },
   segBtn: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 4,
     paddingVertical: 7,
     borderRadius: 9,
   },
@@ -763,4 +1100,36 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     paddingVertical: 4,
   },
   syncStripText: { color: C.text2, fontSize: 12, fontWeight: '500' },
+  lightboxBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(3, 6, 16, 0.94)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 48,
+  },
+  lightboxHeader: {
+    position: 'absolute',
+    top: 52,
+    left: 18,
+    right: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    zIndex: 2,
+  },
+  lightboxTitle: { flex: 1, color: '#f8fafc', fontSize: 14, fontWeight: '600' },
+  lightboxClose: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lightboxImg: {
+    width: '100%',
+    height: '78%',
+  },
 }), false);

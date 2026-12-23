@@ -1136,6 +1136,7 @@ export type MuseFeedItem = {
   reaction?: 'like' | 'love' | 'dislike' | null;
   isIdea?: boolean;
   widgetHtml?: string;
+  imageUrls?: string[];
   createdAtMs?: number;
 };
 
@@ -1818,20 +1819,80 @@ export function parseMuseIdeas(raw: unknown): MuseIdeaCard[] {
   });
 }
 
-function stripFeedMarkdown(md: string): { plain: string; firstUrl?: string } {
+function unwrapMetaLinkShim(url: string): string {
+  const clean = String(url || '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    if (parsed.hostname === 'l.meta.ai' || parsed.hostname === 'l.facebook.com') {
+      const inner = parsed.searchParams.get('u');
+      if (inner && /^https?:\/\//i.test(inner)) return inner;
+    }
+  } catch { /* keep raw url */ }
+  return clean;
+}
+
+function stripFeedMarkdown(md: string): { plain: string; firstUrl?: string; imageUrls: string[] } {
   const raw = String(md || '').trim();
-  if (!raw) return { plain: '' };
+  if (!raw) return { plain: '', imageUrls: [] };
   let firstUrl: string | undefined;
+  const imageUrls: string[] = [];
+  const imgRe = /!\[[^\]]*\]\(([^)\s]+)\)/g;
   const linkRe = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
   const plain = raw
+    .replace(imgRe, (_all, src: string) => {
+      const cleanSrc = String(src || '').trim();
+      if (cleanSrc && !imageUrls.includes(cleanSrc)) imageUrls.push(cleanSrc);
+      return '';
+    })
     .replace(linkRe, (_all, label: string, href: string) => {
-      if (!firstUrl) firstUrl = href;
+      if (!firstUrl) firstUrl = unwrapMetaLinkShim(href);
       return label;
     })
     .replace(/[*_`>#~]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return { plain, ...(firstUrl ? { firstUrl } : {}) };
+  return { plain, ...(firstUrl ? { firstUrl } : {}), imageUrls };
+}
+
+function extractFeedImageUrls(row: Record<string, any>, att: Record<string, any> | null, mdImages: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: unknown) => {
+    const s = String(raw || '').trim();
+    if (!s || seen.has(s)) return;
+    if (/^(https?:\/\/|data:image\/|\/(?:api\/)?feed\/|\/(?:api\/)?idea-cards\/)/i.test(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  };
+  if (att) {
+    push(att.hero_image_url);
+    push(att.image_url);
+    if (Array.isArray(att.image_urls)) {
+      for (const u of att.image_urls) push(u);
+    }
+    if (Array.isArray(att.media_items)) {
+      for (const item of att.media_items) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.kind === 'video') push(item.poster_url || item.thumbnail_url);
+        else push(item.url || item.image_url || item.poster_url);
+      }
+    }
+    push(att.social_thumbnail_url);
+    if (Array.isArray(att.social_media_items)) {
+      for (const item of att.social_media_items) {
+        if (!item || typeof item !== 'object') continue;
+        push(item.thumbnail_url || (item.kind === 'image' ? item.media_url : ''));
+      }
+    }
+  }
+  push(row.hero_image_url);
+  push(row.image_url);
+  push(row.cover_url);
+  push(row.thumbnail_url);
+  for (const u of mdImages) push(u);
+  return out.slice(0, 4);
 }
 
 function mapMuseFeedUnit(row: Record<string, any>, idx: number, editionFallbackMs?: number): MuseFeedItem {
@@ -1856,9 +1917,11 @@ function mapMuseFeedUnit(row: Record<string, any>, idx: number, editionFallbackM
   );
   const att = row.attachment && typeof row.attachment === 'object' ? row.attachment : null;
   const widgetHtml = typeof att?.widget_html === 'string' && att.widget_html.trim() ? att.widget_html.trim() : undefined;
+  const imageUrls = extractFeedImageUrls(row, att, stripped.imageUrls);
   const sourceUrl = stripped.firstUrl
-    || (typeof att?.social_embed_url === 'string' && att.social_embed_url.trim() ? att.social_embed_url.trim() : undefined)
-    || (typeof row.url === 'string' && /^https?:\/\//i.test(row.url) ? row.url.trim() : undefined);
+    || (typeof att?.social_embed_url === 'string' && att.social_embed_url.trim() ? unwrapMetaLinkShim(att.social_embed_url) : undefined)
+    || (typeof att?.url === 'string' && /^https?:\/\//i.test(att.url) ? unwrapMetaLinkShim(att.url) : undefined)
+    || (typeof row.url === 'string' && /^https?:\/\//i.test(row.url) ? unwrapMetaLinkShim(row.url) : undefined);
   const reactionRaw = row.reaction;
   const reaction: MuseFeedItem['reaction'] =
     reactionRaw === 'like' || reactionRaw === 'love' || reactionRaw === 'dislike' ? reactionRaw : null;
@@ -1878,6 +1941,7 @@ function mapMuseFeedUnit(row: Record<string, any>, idx: number, editionFallbackM
     ...(reaction !== null ? { reaction } : {}),
     ...(isIdea ? { isIdea } : {}),
     ...(widgetHtml ? { widgetHtml } : {}),
+    ...(imageUrls.length > 0 ? { imageUrls } : {}),
     ...(createdAtMs ? { createdAtMs } : {}),
   };
 }
@@ -2180,9 +2244,105 @@ export async function listMuseIdeas(
   return raw ? parseMuseIdeas(raw) : [];
 }
 
+const FEED_MEDIA_CACHE_MAX = 48;
+const feedMediaUriCache = new Map<string, string>();
+const feedMediaInFlight = new Map<string, Promise<string | null>>();
+let activeFeedMediaFetches = 0;
+const feedMediaWaitQueue: Array<() => void> = [];
+
+function acquireFeedMediaSlot(): Promise<void> {
+  if (activeFeedMediaFetches < 3) {
+    activeFeedMediaFetches += 1;
+    return Promise.resolve();
+  }
+  return new Promise(resolve => {
+    feedMediaWaitQueue.push(() => {
+      activeFeedMediaFetches += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseFeedMediaSlot() {
+  activeFeedMediaFetches = Math.max(0, activeFeedMediaFetches - 1);
+  const next = feedMediaWaitQueue.shift();
+  if (next) next();
+}
+
+export function normalizeMuseFeedMediaPaths(rawUrl: string): string[] {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return [];
+  if (/^\/feed\/units\//i.test(clean)) {
+    return [`/api${clean}`, clean];
+  }
+  if (/^\/api\/feed\/units\//i.test(clean)) {
+    return [clean, clean.replace(/^\/api/i, '')];
+  }
+  if (/^\/feed\/social-source-icon\//i.test(clean)) {
+    return [`/api${clean}`, clean];
+  }
+  return [clean];
+}
+
+/**
+ * Resolve a Muse Feed media URL into a renderable React Native Image URI:
+ * - Direct https/http/data URIs pass through immediately.
+ * - Relative daemon media paths (`/feed/units/{id}/media/{handle}`) are fetched
+ *   via Noise `gatewayBinaryBase64` with LRU caching & concurrency cap (max 3).
+ */
+export async function fetchMuseFeedMediaUri(
+  accountId: string,
+  rawUrl: string,
+  binaryFn: MuseModule['gatewayBinaryBase64'] = museNative.gatewayBinaryBase64,
+): Promise<string | null> {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return null;
+  if (/^(https?:\/\/|data:image\/)/i.test(clean)) return clean;
+  if (!accountId || typeof binaryFn !== 'function') return null;
+
+  const cacheKey = `${accountId}::${clean}`;
+  const cached = feedMediaUriCache.get(cacheKey);
+  if (cached) return cached;
+
+  const pending = feedMediaInFlight.get(cacheKey);
+  if (pending) return pending;
+
+  const task = (async (): Promise<string | null> => {
+    await acquireFeedMediaSlot();
+    try {
+      const paths = normalizeMuseFeedMediaPaths(clean);
+      for (const reqPath of paths) {
+        try {
+          const res = await binaryFn(accountId, reqPath, 'GET', null, 'daemon');
+          if (res && res.status >= 200 && res.status < 300 && res.dataBase64) {
+            const uri = `data:${res.mimeType || 'image/jpeg'};base64,${res.dataBase64}`;
+            if (feedMediaUriCache.size >= FEED_MEDIA_CACHE_MAX) {
+              const firstKey = feedMediaUriCache.keys().next().value;
+              if (firstKey) feedMediaUriCache.delete(firstKey);
+            }
+            feedMediaUriCache.set(cacheKey, uri);
+            return uri;
+          }
+          if (res && ![400, 404, 405, 501].includes(res.status)) break;
+        } catch {
+          // Try next path candidate.
+        }
+      }
+      return null;
+    } finally {
+      releaseFeedMediaSlot();
+      feedMediaInFlight.delete(cacheKey);
+    }
+  })();
+
+  feedMediaInFlight.set(cacheKey, task);
+  return task;
+}
+
 export async function listMuseFeed(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+  opts?: { primaryOnly?: boolean },
 ): Promise<MuseFeedItem[]> {
   let tz = '';
   try {
@@ -2190,35 +2350,41 @@ export async function listMuseFeed(
   } catch { /* ignore */ }
   const tzQuery = tz ? `?timezone=${encodeURIComponent(tz)}` : '';
 
-  const sources = await Promise.allSettled([
-    queryMuseFirstOk(
-      accountId,
-      [
-        ...(tzQuery ? [{ service: 'daemon', path: `/api/feed${tzQuery}`, method: 'GET' as const, body: null }] : []),
-        { service: 'daemon', path: '/api/feed', method: 'GET', body: null },
-        { service: 'daemon', path: '/feed', method: 'GET', body: null },
-        { service: 'daemon', path: '/feed/list', method: 'POST', body: '{}' },
-      ],
-      gatewayRequest,
-    ),
-    queryMuseFirstOk(
-      accountId,
-      [
-        { path: '/api/podcasts/feed', method: 'GET', body: null },
-        { path: '/api/podcasts/episodes', method: 'GET', body: null },
-      ],
-      gatewayRequest,
-    ),
-    queryMuseFirstOk(
-      accountId,
-      [
-        { service: 'daemon', path: '/peers/activity?limit=20&include_space_requests=true', method: 'GET', body: null },
-        { path: '/api/peers/activity', method: 'GET', body: null },
-      ],
-      gatewayRequest,
-    ),
-    queryMuseFirstOk(accountId, [{ path: '/api/email/threads', method: 'GET', body: null }], gatewayRequest),
-  ]);
+  const primaryQuery = queryMuseFirstOk(
+    accountId,
+    [
+      ...(tzQuery ? [{ service: 'daemon', path: `/api/feed${tzQuery}`, method: 'GET' as const, body: null }] : []),
+      { service: 'daemon', path: '/api/feed', method: 'GET', body: null },
+      { service: 'daemon', path: '/feed', method: 'GET', body: null },
+      { service: 'daemon', path: '/feed/list', method: 'POST', body: '{}' },
+    ],
+    gatewayRequest,
+  );
+
+  const probes = opts?.primaryOnly
+    ? [primaryQuery]
+    : [
+        primaryQuery,
+        queryMuseFirstOk(
+          accountId,
+          [
+            { path: '/api/podcasts/feed', method: 'GET', body: null },
+            { path: '/api/podcasts/episodes', method: 'GET', body: null },
+          ],
+          gatewayRequest,
+        ),
+        queryMuseFirstOk(
+          accountId,
+          [
+            { service: 'daemon', path: '/peers/activity?limit=20&include_space_requests=true', method: 'GET', body: null },
+            { path: '/api/peers/activity', method: 'GET', body: null },
+          ],
+          gatewayRequest,
+        ),
+        queryMuseFirstOk(accountId, [{ path: '/api/email/threads', method: 'GET', body: null }], gatewayRequest),
+      ];
+
+  const sources = await Promise.allSettled(probes);
   const merged: MuseFeedItem[] = [];
   const seenIds = new Set<string>();
   for (const res of sources) {

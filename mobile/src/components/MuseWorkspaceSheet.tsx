@@ -144,6 +144,7 @@ import { openSmartUrl } from '../smartBrowser';
 import { MuseConnectorAuthOverlay } from './MuseConnectorAuthOverlay';
 import { MuseConnectionsPanel } from './MuseConnectionsPanel';
 import { MuseConnectorIcon } from './MuseConnectorIcon';
+import { MuseFeedCard } from './MuseFeedCard';
 import { MuseGoalsPanel } from './MuseGoalsPanel';
 import { MusePersonaPanel } from './MusePersonaPanel';
 import { MuseDocumentViewerModal } from './MuseRichCards';
@@ -1922,15 +1923,25 @@ export function MuseWorkspaceSheet({
                     pressed && styles.pressed,
                   ]}
                 >
-                  <IconComp size={13} color={active ? INK.onPaper : item.accent} />
-                  <Text style={[styles.primaryNavText, active && styles.primaryNavTextActive]} numberOfLines={1}>
+                  <View style={styles.primaryNavTop}>
+                    <IconComp size={14} color={active ? INK.onPaper : item.accent} />
+                    {item.count ? (
+                      <Text
+                        style={[styles.primaryNavCount, active && styles.primaryNavCountActive]}
+                        numberOfLines={1}
+                      >
+                        {item.count > 99 ? '99+' : item.count}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text
+                    style={[styles.primaryNavText, active && styles.primaryNavTextActive]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
                     {item.label}
                   </Text>
-                  {item.count ? (
-                    <Text style={[styles.primaryNavCount, active && styles.primaryNavTextActive]}>
-                      {item.count > 99 ? '99+' : item.count}
-                    </Text>
-                  ) : null}
                 </Pressable>
               );
             })}
@@ -1949,11 +1960,18 @@ export function MuseWorkspaceSheet({
                 pressed && styles.pressed,
               ]}
             >
-              <MoreIcon size={13} color={hubOpen ? INK.onPaper : C.text2} />
-              <Text style={[styles.primaryNavText, hubOpen && styles.primaryNavTextActive]} numberOfLines={1}>
+              <View style={styles.primaryNavTop}>
+                <MoreIcon size={14} color={hubOpen ? INK.onPaper : C.text2} />
+                {approvals.length > 0 ? <View style={styles.hubAlertDot} /> : null}
+              </View>
+              <Text
+                style={[styles.primaryNavText, hubOpen && styles.primaryNavTextActive]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
                 {t('功能')}
               </Text>
-              {approvals.length > 0 ? <View style={styles.hubAlertDot} /> : null}
             </Pressable>
           </View>
         )}
@@ -2778,89 +2796,32 @@ export function MuseWorkspaceSheet({
                     </Pressable>
                   </View>
                 ) : (
-                  feedItems.map(entry => {
-                    const loved = entry.reaction === 'love' || entry.reaction === 'like';
-                    return (
-                      <View key={entry.id} style={styles.taskCard}>
-                        <View style={styles.cardHeaderRow}>
-                          <View style={[styles.cardAccentIcon, { backgroundColor: `${TAB_ACCENTS.feed}18` }]}>
-                            {entry.emoji ? (
-                              <Text style={{ fontSize: 13 }}>{entry.emoji}</Text>
-                            ) : (
-                              <SparklesIcon size={14} color={TAB_ACCENTS.feed} />
-                            )}
-                          </View>
-                          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                            {entry.kicker || entry.category ? (
-                              <Text numberOfLines={1} style={[styles.itemSub, { fontWeight: '600', color: TAB_ACCENTS.feed }]}>
-                                {[entry.kicker, entry.category].filter(Boolean).join(' · ')}
-                              </Text>
-                            ) : null}
-                            <Text numberOfLines={2} style={styles.itemTitle}>{entry.title}</Text>
-                          </View>
-                        </View>
-                        {entry.summary ? <Text numberOfLines={4} style={styles.taskPrompt}>{entry.summary}</Text> : null}
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 2 }}>
-                          <Text style={styles.itemSub} numberOfLines={1}>
-                            {entry.createdAtMs ? new Date(entry.createdAtMs).toLocaleString() : ''}
-                          </Text>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <Pressable
-                              accessibilityRole="button"
-                              onPress={() => {
-                                const next = loved ? null : 'love';
-                                setFeedItems(prev => prev.map(x => (x.id === entry.id ? { ...x, reaction: next } : x)));
-                                void reactMuseFeedUnit(accountId, entry.id, next).catch(() => undefined);
-                              }}
-                              style={({ pressed }) => [
-                                styles.tinyBtn,
-                                loved && { backgroundColor: '#ec489922', borderColor: '#ec489966' },
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Text style={[styles.tinyBtnText, loved && { color: '#ec4899' }]}>
-                                {loved ? t('已赞') : t('大爱')}
-                              </Text>
-                            </Pressable>
-                            {entry.sourceUrl ? (
-                              <Pressable
-                                accessibilityRole="button"
-                                onPress={() => void openSmartUrl(entry.sourceUrl!)}
-                                style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
-                              >
-                                <Text style={styles.tinyBtnText}>{t('原文')}</Text>
-                              </Pressable>
-                            ) : null}
-                            {entry.widgetHtml ? (
-                              <Pressable
-                                accessibilityRole="button"
-                                onPress={() => setDocViewer({ title: entry.title, extBadge: 'HTML', text: entry.widgetHtml })}
-                                style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
-                              >
-                                <Text style={styles.tinyBtnText}>{t('查看图表')}</Text>
-                              </Pressable>
-                            ) : null}
-                            <Pressable
-                              accessibilityRole="button"
-                              onPress={() => {
-                                onClose();
-                                onSendPrompt(
-                                  entry.isIdea
-                                    ? t('请立即开始处理这条动态建议：「{0}」', { '0': entry.title })
-                                    : t('请帮我展开解读这条 Muse 动态：「{0}」', { '0': entry.title }),
-                                );
-                              }}
-                              style={({ pressed }) => [styles.primaryPillBtn, { paddingHorizontal: 10, paddingVertical: 5 }, pressed && styles.pressed]}
-                            >
-                              <Text style={[styles.primaryPillText, { fontSize: 11.5 }]}>
-                                {entry.isIdea ? t('立即开始') : t('讨论')}
-                              </Text>
-                            </Pressable>
-                          </View>
-                        </View>
-                      </View>
-                    );
-                  })
+                  feedItems.map(entry => (
+                    <MuseFeedCard
+                      key={entry.id}
+                      entry={entry}
+                      accountId={accountId}
+                      accentColor={TAB_ACCENTS.feed}
+                      onToggleReaction={next => {
+                        setFeedItems(prev => prev.map(x => (x.id === entry.id ? { ...x, reaction: next } : x)));
+                        void reactMuseFeedUnit(accountId, entry.id, next).catch(() => undefined);
+                      }}
+                      onOpenWidget={(html, title) => {
+                        setDocViewer({ title, extBadge: 'HTML', text: html });
+                      }}
+                      onPreviewImage={(uri, title) => {
+                        onPreviewImage(uri, title);
+                      }}
+                      onDiscuss={(item, displayTitle) => {
+                        onClose();
+                        onSendPrompt(
+                          item.isIdea
+                            ? t('请立即开始处理这条动态建议：「{0}」', { '0': displayTitle })
+                            : t('请帮我展开解读这条 Muse 动态：「{0}」', { '0': displayTitle }),
+                        );
+                      }}
+                    />
+                  ))
                 )}
               </View>
             ) : null}
@@ -4994,8 +4955,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderColor: '#10b98140',
   },
   headerCopy: { flex: 1, minWidth: 0, gap: 2 },
-  headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm },
-  headerMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm, minWidth: 0 },
+  headerMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
   quotaCompactText: { fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
   title: { color: C.text, fontSize: T.type.title, fontWeight: '700', flexShrink: 1 },
   sub: { color: INK.quiet, fontSize: T.type.caption, flexShrink: 1 },
@@ -5013,31 +4974,54 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   vmDot: { width: 6, height: 6, borderRadius: 3 },
   quotaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, width: 88, flexShrink: 0 },
   searchBarCollapsed: { display: 'none' },
-  primaryNavRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  primaryNavRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 4,
+    padding: 4,
+    borderRadius: 15,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
   primaryNavPill: {
     flex: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    paddingHorizontal: 3,
+    paddingVertical: 7,
+    borderRadius: 11,
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  primaryNavTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
-    borderColor: C.hairline,
+    gap: 3,
+    maxWidth: '100%',
   },
   primaryNavPillActive: {
     backgroundColor: C.paper,
     borderColor: C.paper,
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
   },
   primaryNavPillAlert: {
-    borderColor: '#f59e0b66',
-    backgroundColor: '#f59e0b0d',
+    borderColor: '#f59e0b55',
+    backgroundColor: '#f59e0b12',
   },
-  primaryNavText: { color: C.text, fontSize: 12, fontWeight: '600' },
+  primaryNavText: { color: C.text, fontSize: 11, fontWeight: '600', textAlign: 'center' },
   primaryNavTextActive: { color: INK.onPaper, fontWeight: '700' },
-  primaryNavCount: { color: INK.quiet, fontSize: 10.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  primaryNavCount: { color: INK.quiet, fontSize: 10, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  primaryNavCountActive: { color: INK.onPaper, opacity: 0.9 },
   hubAlertDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#f59e0b' },
   subpageHeaderBar: {
     flexDirection: 'row',
