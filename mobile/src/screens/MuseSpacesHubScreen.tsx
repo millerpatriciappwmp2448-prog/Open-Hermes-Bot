@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -8,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import { openSmartUrl } from '../smartBrowser';
 import * as Haptics from 'expo-haptics';
 import { Page } from '../components/Page';
@@ -26,14 +28,19 @@ import { useAppNavigation } from '../nav';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import {
-  fetchMuseWorkspaceOverview,
-  listMuseArtifacts,
+  isMuseHtmlWebApp,
+  listMuseSpaces,
+  listMuseWebArtifacts,
   listMuseWorkspaceFiles,
   readMuseWorkspaceFile,
   type MuseSpaceSummary,
   type MuseWorkspaceFile,
 } from '../museNative';
 import { listMuseSharedPeerSpaces, type MuseSharedPeerSpace } from '../museConnections';
+
+const SPACES_CACHE_KEY = 'hermes.mobile.muse-spaces-cache.v1';
+const MAX_CACHED_SPACES = 40;
+let memorySpacesCache: AggregatedSpaceCard[] = [];
 
 type MuseAccountEntry = {
   accountId: string;
@@ -64,11 +71,47 @@ type AggregatedSpaceCard = {
   modifiedAtMs?: number;
 };
 
-function isWebOrSpaceArtifact(file: MuseWorkspaceFile): boolean {
-  const lower = `${file.name || ''} ${file.path || ''}`.toLowerCase();
-  if (/\.(html?|htm|svg)$/i.test(lower)) return true;
-  if (lower.includes('/spaces/') || lower.includes('space')) return true;
-  return Boolean(file.url && /^https?:\/\//i.test(file.url));
+export function isWebOrSpaceArtifact(file: MuseWorkspaceFile): boolean {
+  return isMuseHtmlWebApp(file);
+}
+
+export function isExplicitSpaceChatCard(art: { cardType?: string } | null | undefined): boolean {
+  return art?.cardType === 'space_proposal' || art?.cardType === 'shared_space';
+}
+
+function compactSpaceForCache(item: AggregatedSpaceCard): AggregatedSpaceCard {
+  const { htmlContent: _drop, ...rest } = item;
+  return rest;
+}
+
+async function readSpacesCache(): Promise<AggregatedSpaceCard[]> {
+  if (memorySpacesCache.length > 0) return memorySpacesCache;
+  if (Platform.OS === 'web') return [];
+  try {
+    const raw = await SecureStore.getItemAsync?.(SPACES_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const clean = parsed.filter((row: any) => row && typeof row === 'object' && row.key && row.accountId && row.title) as AggregatedSpaceCard[];
+    memorySpacesCache = clean;
+    return clean;
+  } catch {
+    return [];
+  }
+}
+
+async function writeSpacesCache(items: AggregatedSpaceCard[]): Promise<void> {
+  const compact = items.slice(0, MAX_CACHED_SPACES).map(compactSpaceForCache);
+  memorySpacesCache = compact;
+  if (Platform.OS === 'web') return;
+  try {
+    const json = JSON.stringify(compact);
+    if (json.length <= 24000) {
+      await SecureStore.setItemAsync?.(SPACES_CACHE_KEY, json);
+    }
+  } catch {
+    // Ignore cache write errors; live fetch still works.
+  }
 }
 
 export function MuseSpacesHubScreen() {
@@ -100,8 +143,9 @@ export function MuseSpacesHubScreen() {
   const [filterKind, setFilterKind] = useState<'all' | 'space' | 'web_artifact'>('all');
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [remoteItems, setRemoteItems] = useState<AggregatedSpaceCard[]>([]);
+  const [remoteItems, setRemoteItems] = useState<AggregatedSpaceCard[]>(() => memorySpacesCache);
   const [errors, setErrors] = useState<string[]>([]);
+  const loadGenRef = useRef(0);
   const [viewer, setViewer] = useState<{
     visible: boolean;
     title: string;
@@ -111,7 +155,7 @@ export function MuseSpacesHubScreen() {
     error?: string;
   }>({ visible: false, title: '', loading: false });
 
-  // Always extract already-synced HTML / space cards from local chat history immediately (instant load)
+  // Only include explicit Muse space cards from chat (never transient web links / html previews)
   const localChatItems = useMemo<AggregatedSpaceCard[]>(() => {
     const out: AggregatedSpaceCard[] = [];
     const seen = new Set<string>();
@@ -121,17 +165,13 @@ export function MuseSpacesHubScreen() {
         const msg = rows[i];
         const arts = Array.isArray(msg.artifacts) ? msg.artifacts : [];
         for (const art of arts) {
-          const isSpace = art.cardType === 'space_proposal' || art.cardType === 'shared_space' || art.cardType === 'html_preview';
-          const hasHtml = Boolean(art.htmlContent);
-          const hasWebPath = Boolean(art.path && /\.(html?|svg)$/i.test(art.path));
-          const hasUrl = Boolean(art.url && /^https?:\/\//i.test(art.url) && (isSpace || /muse\.ai|space/i.test(art.url)));
-          if (!isSpace && !hasHtml && !hasWebPath && !hasUrl) continue;
+          if (!isExplicitSpaceChatCard(art)) continue;
           const dedup = `${acc.accountId}:${art.path || art.url || art.name}`;
           if (seen.has(dedup)) continue;
           seen.add(dedup);
           out.push({
             key: `chat:${acc.accountId}:${art.id || dedup}`,
-            kind: hasHtml || hasWebPath ? 'web_artifact' : 'space',
+            kind: art.cardType === 'shared_space' ? 'shared_space' : 'space',
             title: art.name || t('Muse 空间'),
             subtitle: art.subtitle || art.path || art.url,
             accountId: acc.accountId,
@@ -153,26 +193,52 @@ export function MuseSpacesHubScreen() {
 
   const loadAllAccounts = useCallback(async (isRefresh = false) => {
     if (museAccounts.length === 0) return;
+    const gen = ++loadGenRef.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setErrors([]);
 
-    const collected: AggregatedSpaceCard[] = [];
+    // Hydrate cached snapshot immediately for instant open
+    if (!isRefresh && memorySpacesCache.length === 0) {
+      const cached = await readSpacesCache();
+      if (loadGenRef.current !== gen) return;
+      if (cached.length > 0) setRemoteItems(cached);
+    }
+
+    const byAccount = new Map<string, AggregatedSpaceCard[]>();
+    const seedItems = memorySpacesCache.length > 0 ? memorySpacesCache : [];
+    for (const row of seedItems) {
+      const list = byAccount.get(row.accountId) || [];
+      list.push(row);
+      byAccount.set(row.accountId, list);
+    }
     const errList: string[] = [];
+
+    const flush = () => {
+      if (loadGenRef.current !== gen) return;
+      const merged: AggregatedSpaceCard[] = [];
+      for (const acc of museAccounts) {
+        const rows = byAccount.get(acc.accountId);
+        if (rows) merged.push(...rows);
+      }
+      setRemoteItems(merged);
+    };
 
     await Promise.allSettled(
       museAccounts.map(async acc => {
         try {
-          const [overviewRes, sharedRes, artifactsRes, spacesDirRes] = await Promise.allSettled([
-            fetchMuseWorkspaceOverview(acc.accountId),
+          const [spacesRes, sharedRes, artifactsRes, spacesDirRes] = await Promise.allSettled([
+            listMuseSpaces(acc.accountId),
             listMuseSharedPeerSpaces(acc.accountId),
-            listMuseArtifacts(acc.accountId),
+            listMuseWebArtifacts(acc.accountId),
             listMuseWorkspaceFiles(acc.accountId, 'workspace/spaces'),
           ]);
 
-          if (overviewRes.status === 'fulfilled' && Array.isArray(overviewRes.value.spaces)) {
-            for (const sp of overviewRes.value.spaces as MuseSpaceSummary[]) {
-              collected.push({
+          const accItems: AggregatedSpaceCard[] = [];
+
+          if (spacesRes.status === 'fulfilled' && Array.isArray(spacesRes.value)) {
+            for (const sp of spacesRes.value as MuseSpaceSummary[]) {
+              accItems.push({
                 key: `sp:${acc.accountId}:${sp.id || sp.slug || sp.name}`,
                 kind: 'space',
                 title: sp.name || sp.slug || t('Muse 空间'),
@@ -193,8 +259,9 @@ export function MuseSpacesHubScreen() {
 
           if (spacesDirRes.status === 'fulfilled' && Array.isArray(spacesDirRes.value)) {
             for (const entry of spacesDirRes.value) {
+              if (!entry.isDir && !isWebOrSpaceArtifact(entry)) continue;
               const slugGuess = entry.name.replace(/\.[^.]+$/, '');
-              collected.push({
+              accItems.push({
                 key: `spdir:${acc.accountId}:${entry.path}`,
                 kind: entry.isDir ? 'space' : 'web_artifact',
                 title: entry.name,
@@ -214,7 +281,7 @@ export function MuseSpacesHubScreen() {
 
           if (sharedRes.status === 'fulfilled' && Array.isArray(sharedRes.value)) {
             for (const sp of sharedRes.value as MuseSharedPeerSpace[]) {
-              collected.push({
+              accItems.push({
                 key: `shared:${acc.accountId}:${sp.hostMuse}:${sp.slug}`,
                 kind: 'shared_space',
                 title: sp.spaceName || sp.slug,
@@ -236,7 +303,7 @@ export function MuseSpacesHubScreen() {
           if (artifactsRes.status === 'fulfilled' && Array.isArray(artifactsRes.value)) {
             for (const file of artifactsRes.value) {
               if (!isWebOrSpaceArtifact(file)) continue;
-              collected.push({
+              accItems.push({
                 key: `art:${acc.accountId}:${file.path}`,
                 kind: 'web_artifact',
                 title: file.name || file.path,
@@ -253,13 +320,24 @@ export function MuseSpacesHubScreen() {
               });
             }
           }
+
+          // Stream this account's results to the UI immediately upon completion
+          byAccount.set(acc.accountId, accItems);
+          flush();
         } catch (err) {
           errList.push(`${acc.name}: ${err instanceof Error ? err.message : t('同步失败')}`);
         }
       }),
     );
 
-    setRemoteItems(collected);
+    if (loadGenRef.current !== gen) return;
+    const finalItems: AggregatedSpaceCard[] = [];
+    for (const acc of museAccounts) {
+      const rows = byAccount.get(acc.accountId);
+      if (rows) finalItems.push(...rows);
+    }
+    setRemoteItems(finalItems);
+    void writeSpacesCache(finalItems);
     setErrors(errList);
     setLoading(false);
     setRefreshing(false);
@@ -461,6 +539,13 @@ export function MuseSpacesHubScreen() {
               </View>
             ) : null}
 
+            {loading && filteredItems.length > 0 ? (
+              <View style={styles.syncStrip}>
+                <ActivityIndicator size="small" color={C.text2} />
+                <Text style={styles.syncStripText}>{t('正在后台同步最新空间…')}</Text>
+              </View>
+            ) : null}
+
             {loading && filteredItems.length === 0 ? (
               <View style={styles.emptyCard}>
                 <ActivityIndicator size="small" color={C.text} />
@@ -655,4 +740,12 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     borderColor: `${C.warning}44`,
   },
   warnText: { color: C.warning, fontSize: 12 },
+  syncStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  syncStripText: { color: C.text2, fontSize: 12, fontWeight: '500' },
 }), false);

@@ -231,11 +231,14 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   private var phaseValue: Float = 0.0
   private var accentColor: SIMD3<Float> = SIMD3<Float>(0.42, 0.38, 0.95)
   private var activeRendering: Bool = true
+  private var appInBackground: Bool = false
+  private var lifecycleObservers: [NSObjectProtocol] = []
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
     isUserInteractionEnabled = false
+    setupLifecycleObservers()
     setupMetalIfAvailable()
   }
 
@@ -243,7 +246,39 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
     super.init(coder: coder)
     backgroundColor = .clear
     isUserInteractionEnabled = false
+    setupLifecycleObservers()
     setupMetalIfAvailable()
+  }
+
+  deinit {
+    for obs in lifecycleObservers {
+      NotificationCenter.default.removeObserver(obs)
+    }
+    lifecycleObservers.removeAll()
+    mtkView?.isPaused = true
+    mtkView?.delegate = nil
+  }
+
+  private func setupLifecycleObservers() {
+    appInBackground = UIApplication.shared.applicationState == .background
+    let nc = NotificationCenter.default
+    let resign = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = true
+      self?.updatePauseState()
+    }
+    let bg = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = true
+      self?.updatePauseState()
+    }
+    let fg = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = false
+      self?.updatePauseState()
+    }
+    let active = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = false
+      self?.updatePauseState()
+    }
+    lifecycleObservers = [resign, bg, fg, active]
   }
 
   public override func layoutSubviews() {
@@ -290,7 +325,8 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   }
 
   private func updatePauseState() {
-    let shouldRun = activeRendering && window != nil && !isHidden && alpha > 0.01 && pipelineState != nil
+    let isBg = appInBackground || UIApplication.shared.applicationState == .background
+    let shouldRun = !isBg && activeRendering && window != nil && !isHidden && alpha > 0.01 && pipelineState != nil
     mtkView?.isPaused = !shouldRun
   }
 
@@ -339,7 +375,10 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
   public func draw(in view: MTKView) {
-    guard let pipeline = pipelineState,
+    guard !appInBackground,
+          UIApplication.shared.applicationState != .background,
+          window != nil,
+          let pipeline = pipelineState,
           let queue = commandQueue,
           let passDesc = view.currentRenderPassDescriptor,
           let drawable = view.currentDrawable,

@@ -2864,6 +2864,7 @@ export const english: Readonly<Record<string, string>> = {
   "全部账号": "All Accounts",
   "网页应用": "Web Apps",
   "正在汇总全部 Muse 账号的空间与网页产物…": "Collecting spaces and web apps across all Muse accounts…",
+  "正在后台同步最新空间…": "Syncing latest spaces in the background…",
   "暂无已创建的空间或网页": "No spaces or web apps yet",
   "让任意一个 Muse 帮你创建交互空间、看板或 HTML 网页后，下拉刷新即可在这里一键打开使用。": "Ask any Muse to build a space, board, or HTML web app, then pull to refresh here.",
   "网页": "Web",

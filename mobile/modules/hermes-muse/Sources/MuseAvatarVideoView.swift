@@ -112,6 +112,15 @@ final class MuseSharedAvatarPlayerPool {
         self?.resumeAllActive()
       }
     }
+    let resign = NotificationCenter.default.addObserver(
+      forName: UIApplication.willResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.pauseAll()
+      }
+    }
     let bg = NotificationCenter.default.addObserver(
       forName: UIApplication.didEnterBackgroundNotification,
       object: nil,
@@ -121,7 +130,16 @@ final class MuseSharedAvatarPlayerPool {
         self?.pauseAll()
       }
     }
-    appObservers = [fg, active, bg]
+    let mem = NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.handleMemoryWarning()
+      }
+    }
+    appObservers = [fg, active, resign, bg, mem]
   }
 
   func acquire(url: URL, ownerId: ObjectIdentifier, onFrame: @escaping (CGImage) -> Void) {
@@ -180,6 +198,23 @@ final class MuseSharedAvatarPlayerPool {
     }
   }
 
+  private func handleMemoryWarning() {
+    var emptyKeys: [String] = []
+    for (key, entry) in entries {
+      entry.lastFrame = nil
+      if entry.frameHandlers.isEmpty {
+        entry.cleanupTask?.cancel()
+        entry.cleanupTask = nil
+        entry.pumpTask?.cancel()
+        entry.pumpTask = nil
+        emptyKeys.append(key)
+      }
+    }
+    for key in emptyKeys {
+      entries.removeValue(forKey: key)
+    }
+  }
+
   private func startPumpIfNeeded(_ entry: Entry) {
     guard entry.pumpTask == nil else { return }
     let url = entry.url
@@ -195,6 +230,8 @@ final class MuseSharedAvatarPlayerPool {
       let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
 
       while !Task.isCancelled {
+        let canRun = await MainActor.run { UIApplication.shared.applicationState != .background }
+        if !canRun || Task.isCancelled { break }
         guard let reader = try? AVAssetReader(asset: asset) else { break }
         let outputSettings: [String: Any] = [
           kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -269,11 +306,14 @@ final class MuseSharedAvatarPlayerPool {
     let height = CVPixelBufferGetHeight(pixelBuffer)
     let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
     guard width > 0, height > 0, bytesPerRow > 0,
+          width <= 4096, height <= 4096, bytesPerRow <= 32768,
           let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
       return nil
     }
+    let byteCount = bytesPerRow * height
+    guard byteCount > 0, byteCount <= 32 * 1024 * 1024 else { return nil }
 
-    let copiedData = Data(bytes: baseAddress, count: bytesPerRow * height)
+    let copiedData = Data(bytes: baseAddress, count: byteCount)
     guard let provider = CGDataProvider(data: copiedData as CFData) else { return nil }
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let bitmapInfoRaw = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue

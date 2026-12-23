@@ -19,9 +19,14 @@ private final class MuseSafariAuthPresenter: NSObject, SFSafariViewControllerDel
   }
 
   func present(url: URL) async -> [String: Any] {
-    await withCheckedContinuation { cont in
+    if let previous = Self.active, previous !== self {
+      previous.finish(false)
+    }
+    return await withCheckedContinuation { cont in
       self.continuation = cont
-      guard let root = Self.topViewController() else {
+      guard let root = Self.topViewController(),
+            !root.isBeingDismissed,
+            root.viewIfLoaded?.window != nil else {
         self.finish(false)
         return
       }

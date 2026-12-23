@@ -852,8 +852,20 @@ public final class HermesFireworksView: UIView {
   private var lastVoiceBurstAt = -4.0
   private var lastSalvoAt = -5.0
 
+  private final class DisplayLinkProxy: NSObject {
+    weak var target: HermesFireworksView?
+    init(target: HermesFireworksView) {
+      self.target = target
+    }
+    @objc func tick(_ link: CADisplayLink) {
+      target?.handleFrame(link)
+    }
+  }
+
   private var displayLink: CADisplayLink?
   private var activeRendering = false
+  private var appInBackground = false
+  private var lifecycleObservers: [NSObjectProtocol] = []
   private var targetAudioLevel: Double = 0.0
   private var smoothedAudioLevel: Double = 0.0
   private var isSpeakingPhase = false
@@ -874,10 +886,39 @@ public final class HermesFireworksView: UIView {
     isUserInteractionEnabled = false
     contentMode = .redraw
     contentScaleFactor = 2.0
+    appInBackground = UIApplication.shared.applicationState == .background
+    let nc = NotificationCenter.default
+    let resign = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = true
+      self?.updateDisplayLink()
+    }
+    let bg = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = true
+      self?.invalidateDisplayLink()
+    }
+    let fg = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = false
+      self?.updateDisplayLink()
+    }
+    let active = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.appInBackground = false
+      self?.updateDisplayLink()
+    }
+    lifecycleObservers = [resign, bg, fg, active]
   }
 
   deinit {
+    for obs in lifecycleObservers {
+      NotificationCenter.default.removeObserver(obs)
+    }
+    lifecycleObservers.removeAll()
+    invalidateDisplayLink()
+  }
+
+  private func invalidateDisplayLink() {
     displayLink?.invalidate()
+    displayLink = nil
+    lastFrameTimestamp = 0
   }
 
   public override func didMoveToWindow() {
@@ -968,10 +1009,12 @@ public final class HermesFireworksView: UIView {
   }
 
   private func updateDisplayLink() {
-    let shouldRun = activeRendering && window != nil && !isHidden && alpha > 0.01
+    let isBg = appInBackground || UIApplication.shared.applicationState == .background
+    let shouldRun = !isBg && activeRendering && window != nil && !isHidden && alpha > 0.01
     if shouldRun {
       if displayLink == nil {
-        let link = CADisplayLink(target: self, selector: #selector(handleFrame(_:)))
+        let proxy = DisplayLinkProxy(target: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
         if #available(iOS 15.0, *) {
           link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         } else {
@@ -982,13 +1025,19 @@ public final class HermesFireworksView: UIView {
       }
       lastFrameTimestamp = 0
       displayLink?.isPaused = false
+    } else if window == nil || isBg || !activeRendering {
+      invalidateDisplayLink()
     } else {
       lastFrameTimestamp = 0
       displayLink?.isPaused = true
     }
   }
 
-  @objc private func handleFrame(_ link: CADisplayLink) {
+  private func handleFrame(_ link: CADisplayLink) {
+    guard !appInBackground, UIApplication.shared.applicationState != .background else {
+      invalidateDisplayLink()
+      return
+    }
     let ts = link.timestamp
     if lastFrameTimestamp > 0 {
       let rawDt = ts - lastFrameTimestamp
@@ -1003,7 +1052,11 @@ public final class HermesFireworksView: UIView {
   }
 
   public override func draw(_ rect: CGRect) {
-    guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 1, bounds.height > 1 else { return }
+    guard !appInBackground,
+          UIApplication.shared.applicationState != .background,
+          let ctx = UIGraphicsGetCurrentContext(),
+          bounds.width > 1,
+          bounds.height > 1 else { return }
     let now = animTime
     let stageHeight = 420.0 * Double(bounds.height / bounds.width)
     var cues = baseScore.compactMap { Cue($0, time: now, height: stageHeight) }

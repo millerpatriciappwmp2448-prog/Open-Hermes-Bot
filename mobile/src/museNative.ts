@@ -1516,6 +1516,92 @@ export async function listMuseWorkspaceFiles(
   throw new Error(t('读取工作区文件失败（HTTP {0}）。', { '0': `${lastStatus || 0}${lastSnippet ? ` · ${lastSnippet}` : ''}` }));
 }
 
+export function isMuseHtmlWebApp(file: Pick<MuseWorkspaceFile, 'name' | 'path' | 'isDir' | 'kind' | 'mimeType'>): boolean {
+  if (file.isDir || file.kind === 'image') return false;
+  const rawName = String(file.name || '').split(/[?#]/)[0].trim().toLowerCase();
+  const rawPath = String(file.path || '').split(/[?#]/)[0].trim().toLowerCase();
+  const target = rawName || rawPath;
+  const isHtmlExt = /\.(html?)$/i.test(target) || /\.(html?)$/i.test(rawPath);
+  const nonWebExt = /\.(mp3|wav|m4a|aac|ogg|flac|wma|opus|mp4|mov|m4v|webm|avi|mkv|png|jpe?g|gif|webp|heic|heif|bmp|tiff?|ico|svg|pdf|docx?|xlsx?|pptx?|zip|rar|7z|tar|gz|txt|json|csv|md|markdown|xml|yaml|yml|js|mjs|cjs|ts|tsx|jsx|css|py|sh|log|sql|db|sqlite|bin)$/i;
+  if (nonWebExt.test(rawName) || nonWebExt.test(rawPath)) return false;
+  if (isHtmlExt) return true;
+  const mime = String(file.mimeType || '').split(';')[0].trim().toLowerCase();
+  return mime === 'text/html' || mime === 'application/xhtml+xml';
+}
+
+export async function listMuseWebArtifacts(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseWorkspaceFile[]> {
+  const routes: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { path: '/api/artifacts', method: 'GET', body: null },
+    { path: '/fs/library', method: 'POST', body: JSON.stringify({ preset: 'artifacts', limit: 60, offset: 0 }) },
+  ];
+  const results = await Promise.allSettled(
+    routes.map(r => gatewayRequest(accountId, r.path, r.method, r.body)),
+  );
+  const merged = new Map<string, MuseWorkspaceFile>();
+  for (const res of results) {
+    if (res.status !== 'fulfilled' || res.value.status < 200 || res.value.status >= 300) continue;
+    for (const item of parseMuseWorkspaceEntries(res.value.body, 'workspace/artifacts', 'artifact')) {
+      if (!isMuseHtmlWebApp(item)) continue;
+      const key = item.path.toLowerCase();
+      if (!merged.has(key)) merged.set(key, { ...item, source: 'artifact' });
+    }
+  }
+  return Array.from(merged.values()).sort((a, b) => (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0));
+}
+
+function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
+  return unwrapMuseCollection(raw, ['spaces', 'saved_spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => {
+    const sid = String(row.session_id || row.sessionId || row.thread_id || '').trim() || undefined;
+    const desc = String(row.description || row.summary || '').trim() || undefined;
+    const rawUrl = String(row.url || row.web_url || row.preview_url || row.share_url || '').trim() || undefined;
+    const rawIdx = String(row.index_path || row.entry_path || row.html_path || row.path || '').trim() || undefined;
+    return {
+      id: String(row.id || row.space_id || row.slug || idx),
+      name: String(row.name || row.title || row.space_name || row.slug || 'Space').trim(),
+      ...(row.slug ? { slug: String(row.slug).trim() } : {}),
+      ...(sid ? { sessionId: sid } : {}),
+      ...(desc ? { description: desc } : {}),
+      ...(rawUrl ? { url: rawUrl } : {}),
+      ...(rawIdx ? { indexPath: rawIdx } : {}),
+    };
+  });
+}
+
+export async function listMuseSpaces(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseSpaceSummary[]> {
+  const primaryRoutes: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
+    { path: '/saved-spaces', method: 'GET', body: null },
+    { path: '/api/peer-spaces', method: 'GET', body: null },
+    { path: '/spaces', method: 'GET', body: null },
+  ];
+  const primaryResults = await Promise.allSettled(
+    primaryRoutes.map(r => gatewayRequest(accountId, r.path, r.method, r.body)),
+  );
+  const merged = new Map<string, MuseSpaceSummary>();
+  for (const res of primaryResults) {
+    if (res.status !== 'fulfilled' || res.value.status < 200 || res.value.status >= 300) continue;
+    for (const sp of parseMuseSpaceSummaries(museJson(res.value.body))) {
+      const key = (sp.slug || sp.id || sp.name).toLowerCase();
+      if (!merged.has(key)) merged.set(key, sp);
+    }
+  }
+  if (merged.size > 0) return Array.from(merged.values());
+  const fallbackRaw = await queryMuseFirstOk(
+    accountId,
+    [
+      { path: '/api/spaces', method: 'GET', body: null },
+      { path: '/spaces/list', method: 'POST', body: '{}' },
+    ],
+    gatewayRequest,
+  );
+  return fallbackRaw ? parseMuseSpaceSummaries(fallbackRaw) : [];
+}
+
 export async function listMuseArtifacts(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
@@ -2355,21 +2441,7 @@ export async function fetchMuseWorkspaceOverview(
     : [];
 
   const spaces: MuseSpaceSummary[] = spacesRaw.status === 'fulfilled' && spacesRaw.value
-    ? unwrapMuseCollection(spacesRaw.value, ['spaces', 'saved_spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => {
-        const sid = String(row.session_id || row.sessionId || row.thread_id || '').trim() || undefined;
-        const desc = String(row.description || row.summary || '').trim() || undefined;
-        const rawUrl = String(row.url || row.web_url || row.preview_url || row.share_url || '').trim() || undefined;
-        const rawIdx = String(row.index_path || row.entry_path || row.html_path || row.path || '').trim() || undefined;
-        return {
-          id: String(row.id || row.space_id || row.slug || idx),
-          name: String(row.name || row.title || row.space_name || row.slug || 'Space').trim(),
-          ...(row.slug ? { slug: String(row.slug).trim() } : {}),
-          ...(sid ? { sessionId: sid } : {}),
-          ...(desc ? { description: desc } : {}),
-          ...(rawUrl ? { url: rawUrl } : {}),
-          ...(rawIdx ? { indexPath: rawIdx } : {}),
-        };
-      })
+    ? parseMuseSpaceSummaries(spacesRaw.value)
     : [];
 
   const sharedAgents = sharedRes.status === 'fulfilled' ? sharedRes.value : [];
