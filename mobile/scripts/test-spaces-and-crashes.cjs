@@ -66,6 +66,8 @@ function run() {
   assert.match(hubSrc, /memorySpacesCache/);
   assert.match(hubSrc, /readSpacesCache\(/);
   assert.match(hubSrc, /writeSpacesCache\(/);
+  assert.match(hubSrc, /CONCURRENCY = Math\.min\(2, museAccounts\.length\)/);
+  assert.match(hubSrc, /mountedRef\.current/);
   assert.match(hubSrc, /if \(!entry\.isDir && !isWebOrSpaceArtifact\(entry\)\) continue;/);
   assert.doesNotMatch(hubSrc, /html_preview/);
   assert.match(hubSrc, /art\?\.cardType === 'space_proposal' \|\| art\?\.cardType === 'shared_space'/);
@@ -99,7 +101,17 @@ function run() {
   assert.match(museModSrc, /previous\.finish\(false\)/);
   assert.match(museModSrc, /root\.viewIfLoaded\?\.window != nil/);
 
-  console.log('test-spaces-and-crashes: all 4 groups passed');
+  // 5. PhonePilot YouTube/media recovery, return-to-Hermes scheme, and unstructured reply auto-retry
+  const pilotSrc = fs.readFileSync(path.join(root, 'src/phonePilot.ts'), 'utf8');
+  assert.match(pilotSrc, /com\.hermesbot\.mobile/);
+  assert.match(pilotSrc, /swipe DOWN/i);
+  const pilotRunnerSrc = fs.readFileSync(path.join(root, 'src/phonePilotRunner.ts'), 'utf8');
+  assert.match(pilotRunnerSrc, /parseWarning === 'unstructured_reply'/);
+  const nativeTouchSrc = fs.readFileSync(path.join(root, 'modules/hermes-pilot/Sources/NativeTouchCaptureEngine.swift'), 'utf8');
+  assert.match(nativeTouchSrc, /"com\.google\.ios\.youtube":\s*"youtube:\/\/"/);
+  assert.match(nativeTouchSrc, /"com\.hermesbot\.mobile":\s*"hermesbot:\/\/"/);
+
+  console.log('test-spaces-and-crashes: all 5 groups passed');
 }
 
 run();

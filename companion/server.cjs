@@ -134,7 +134,10 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         onProgress: ({ lastLine, preview, sessionId }) => {
           if (lastLine) job.doing = lastLine.slice(0, 80);
           if (preview) job.liveText = preview.slice(-400);
-          if (sessionId && !job.sessionId) job.sessionId = sessionId;
+          if (sessionId && sessionId !== job.sessionId) {
+            job.sessionId = sessionId;
+            job.conversationId = sessionId;
+          }
           job.updatedAt = Date.now();
         },
       },
@@ -152,6 +155,8 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       err => {
         job.status = 'error';
         job.error = err instanceof Error ? err.message.slice(0, 360) : 'Agent execution failed.';
+        if (err?.sessionId) job.sessionId = err.sessionId;
+        if (err?.conversationId) job.conversationId = err.conversationId;
         job.doing = '';
         job.updatedAt = Date.now();
         return { ok: false, err };

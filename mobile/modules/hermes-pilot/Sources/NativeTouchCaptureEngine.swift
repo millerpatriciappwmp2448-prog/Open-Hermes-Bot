@@ -81,6 +81,11 @@ final class NativeTouchCaptureEngine {
     "com.apple.MobileSMS": "message://",
     "com.apple.shortcuts": "shortcuts://",
     "com.apple.mobilephone": "tel://",
+    "com.google.ios.youtube": "youtube://",
+    "com.hermesbot.mobile": "hermesbot://",
+    "com.netflix.Netflix": "nflx://",
+    "com.spotify.client": "spotify://",
+    "com.apple.Music": "music://",
   ]
 
   private init() {}

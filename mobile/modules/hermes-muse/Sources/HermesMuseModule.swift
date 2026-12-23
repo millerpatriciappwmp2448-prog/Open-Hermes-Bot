@@ -10,25 +10,17 @@ private final class MuseSafariAuthPresenter: NSObject, SFSafariViewControllerDel
   private var continuation: CheckedContinuation<[String: Any], Never>?
 
   private func finish(_ dismissed: Bool) {
-    let cont = continuation
-    continuation = nil
-    if Self.active === self {
-      Self.active = nil
-    }
+    let cont = continuation; continuation = nil
+    if Self.active === self { Self.active = nil }
     cont?.resume(returning: ["dismissed": dismissed])
   }
 
   func present(url: URL) async -> [String: Any] {
-    if let previous = Self.active, previous !== self {
-      previous.finish(false)
-    }
+    if let previous = Self.active, previous !== self { previous.finish(false) }
     return await withCheckedContinuation { cont in
       self.continuation = cont
-      guard let root = Self.topViewController(),
-            !root.isBeingDismissed,
-            root.viewIfLoaded?.window != nil else {
-        self.finish(false)
-        return
+      guard let root = Self.topViewController(), !root.isBeingDismissed, root.viewIfLoaded?.window != nil else {
+        self.finish(false); return
       }
       let config = SFSafariViewController.Configuration()
       config.entersReaderIfAvailable = false
@@ -43,24 +35,14 @@ private final class MuseSafariAuthPresenter: NSObject, SFSafariViewControllerDel
     }
   }
 
-  func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-    finish(true)
-  }
-
-  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-    finish(true)
-  }
+  func safariViewControllerDidFinish(_ controller: SFSafariViewController) { finish(true) }
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(true) }
 
   private static func topViewController() -> UIViewController? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let window = scenes
-      .flatMap { $0.windows }
-      .first { $0.isKeyWindow }
-      ?? scenes.flatMap { $0.windows }.first
+    let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.flatMap { $0.windows }.first
     var top = window?.rootViewController
-    while let presented = top?.presentedViewController {
-      top = presented
-    }
+    while let presented = top?.presentedViewController { top = presented }
     return top
   }
 }

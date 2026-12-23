@@ -346,10 +346,16 @@ function spawnCliWithStdin(binPath, args, stdinText, { cwd, timeoutMs = CLI_TIME
       } catch {}
     };
 
+    const MAX_STDOUT_CHARS = 2 * 1024 * 1024;
     child.stdout.on('data', chunk => {
       touchActivity();
       const str = chunk.toString('utf8');
-      if (stdout.length < 256 * 1024) stdout += str;
+      stdout += str;
+      if (stdout.length > MAX_STDOUT_CHARS) {
+        const sliced = stdout.slice(-MAX_STDOUT_CHARS);
+        const nl = sliced.indexOf('\n');
+        stdout = nl >= 0 ? sliced.slice(nl + 1) : sliced;
+      }
       emitProgress(str, 'stdout');
     });
     child.stderr.on('data', chunk => {
@@ -1785,6 +1791,14 @@ function cleanAntigravityUserContent(raw) {
   return cleanUserNoise(body.replace(/<[^>]+>/g, '')).trim();
 }
 
+function extractAntigravityContinuation(cleanText) {
+  const str = String(cleanText || '').trim();
+  const m = str.match(/^\[续接 Antigravity 历史会话 ([a-zA-Z0-9_-]{1,160})\]\s*\n近期上下文：[\s\S]*?\n\n用户最新消息：\s*\n([\s\S]*)$/);
+  if (!m) return { continuedFrom: '', prompt: str };
+  const prompt = (m[2] || '').trim();
+  return { continuedFrom: m[1] || '', prompt: prompt || str };
+}
+
 function resolveProjectRootFromPath(rawPath) {
   let clean = unwrapAntigravityArg(rawPath)
     .replace(/^file:\/\/\/?/i, '')
@@ -1895,10 +1909,16 @@ function antigravityCanWrite({ agyCli } = {}) {
 
 function listAntigravitySessions({ antigravityDir, agyCli, limit = 40 } = {}) {
   const roots = resolveAntigravityDirs(antigravityDir);
+  const cliRootLower = antigravityDir === undefined ? path.resolve(defaultAntigravityCliDir()).toLowerCase() : '';
+  const desktopRootLower = antigravityDir === undefined ? path.resolve(defaultAntigravityDir()).toLowerCase() : '';
   const canWrite = antigravityCanWrite({ agyCli });
   const byId = new Map();
   for (const rootDir of roots) {
     if (!rootDir || !fs.existsSync(rootDir)) continue;
+    const rootLower = path.resolve(rootDir).toLowerCase();
+    const origin = cliRootLower && rootLower === cliRootLower
+      ? 'cli'
+      : (desktopRootLower && rootLower === desktopRootLower ? 'desktop' : '');
     let dirs;
     try { dirs = fs.readdirSync(rootDir, { withFileTypes: true }); } catch { continue; }
     for (const dir of dirs) {
@@ -1909,7 +1929,7 @@ function listAntigravitySessions({ antigravityDir, agyCli, limit = 40 } = {}) {
         if (stat.size <= 0) continue;
         const prev = byId.get(dir.name);
         if (!prev || stat.mtimeMs > prev.mtimeMs) {
-          byId.set(dir.name, { id: dir.name, file: tf, mtimeMs: stat.mtimeMs, size: stat.size });
+          byId.set(dir.name, { id: dir.name, file: tf, mtimeMs: stat.mtimeMs, size: stat.size, origin });
         }
       } catch {
         // Ignore folders without transcripts.
@@ -1934,7 +1954,9 @@ function listAntigravitySessions({ antigravityDir, agyCli, limit = 40 } = {}) {
           let obj;
           try { obj = JSON.parse(line); } catch { continue; }
           if (!title && obj.type === 'USER_INPUT' && obj.source === 'USER_EXPLICIT' && typeof obj.content === 'string') {
-            const cleaned = cleanAntigravityUserContent(obj.content).replace(/\s+/g, ' ').trim();
+            const rawCleaned = cleanAntigravityUserContent(obj.content);
+            const { prompt: unwrapped } = extractAntigravityContinuation(rawCleaned);
+            const cleaned = unwrapped.replace(/\s+/g, ' ').trim();
             if (cleaned) title = cleaned.slice(0, 100);
           }
           if (!model && typeof obj.model === 'string' && obj.model) model = obj.model;
@@ -1946,10 +1968,13 @@ function listAntigravitySessions({ antigravityDir, agyCli, limit = 40 } = {}) {
       }
       if (!title) return null;
       const proj = projectName(cwd);
+      const originLabel = item.origin === 'cli'
+        ? 'Antigravity CLI'
+        : (item.origin === 'desktop' ? 'Antigravity 桌面' : 'Antigravity');
       return {
         id: item.id,
         title,
-        summary: model ? `Antigravity · ${model}` : 'Antigravity',
+        summary: model ? `${originLabel} · ${model}` : originLabel,
         cwd,
         project: proj || 'Antigravity',
         projectId: cwd ? `cwd:${cwd.toLowerCase()}` : null,
@@ -2005,8 +2030,10 @@ function readAntigravitySession(sessionId, { antigravityDir, agyCli, limit = 40 
     if (obj.type === 'USER_INPUT' && obj.source === 'USER_EXPLICIT' && typeof obj.content === 'string') {
       const clean = cleanAntigravityUserContent(obj.content);
       if (!clean) continue;
-      if (title === sessionId) title = clean.replace(/\s+/g, ' ').slice(0, 100);
-      messages.push({ role: 'user', phase: 'prompt', content: clean.slice(0, MAX_MESSAGE_CHARS) });
+      const { continuedFrom, prompt: unwrapped } = extractAntigravityContinuation(clean);
+      const displayContent = continuedFrom ? `[续接会话 ${continuedFrom.slice(0, 8)}]\n${unwrapped}` : unwrapped;
+      if (title === sessionId) title = unwrapped.replace(/\s+/g, ' ').slice(0, 100);
+      messages.push({ role: 'user', phase: 'prompt', content: displayContent.slice(0, MAX_MESSAGE_CHARS) });
       pendingChanges = [];
       pendingTools = [];
       continue;
@@ -2157,12 +2184,57 @@ function isLegacyAgyModelAlias(model) {
   return !model || model === 'default' || model === 'flash' || model === 'pro' || model === 'flash_lite';
 }
 
+function snapshotAntigravityCliDirs(cliBrainDir) {
+  const map = new Map();
+  if (!cliBrainDir || !fs.existsSync(cliBrainDir)) return map;
+  let dirs;
+  try { dirs = fs.readdirSync(cliBrainDir, { withFileTypes: true }); } catch { return map; }
+  for (const dir of dirs) {
+    if (!dir.isDirectory() || !SESSION_ID.test(dir.name)) continue;
+    const tf = path.join(cliBrainDir, dir.name, '.system_generated', 'logs', 'transcript.jsonl');
+    try {
+      const st = fs.statSync(tf);
+      map.set(dir.name, st.mtimeMs);
+    } catch {
+      map.set(dir.name, 0);
+    }
+  }
+  return map;
+}
+
+function detectCreatedAntigravityCliSession(cliBrainDir, beforeMap) {
+  if (!cliBrainDir || !fs.existsSync(cliBrainDir)) return '';
+  let dirs;
+  try { dirs = fs.readdirSync(cliBrainDir, { withFileTypes: true }); } catch { return ''; }
+  const created = [];
+  const updated = [];
+  for (const dir of dirs) {
+    if (!dir.isDirectory() || !SESSION_ID.test(dir.name)) continue;
+    const tf = path.join(cliBrainDir, dir.name, '.system_generated', 'logs', 'transcript.jsonl');
+    let mtimeMs = 0;
+    try {
+      const st = fs.statSync(tf);
+      if (st.size <= 0) continue;
+      mtimeMs = st.mtimeMs;
+    } catch {
+      continue;
+    }
+    const prev = beforeMap.get(dir.name);
+    if (prev === undefined) created.push({ id: dir.name, mtimeMs });
+    else if (mtimeMs > prev) updated.push({ id: dir.name, mtimeMs });
+  }
+  const pool = created.length ? created : updated;
+  pool.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return pool[0]?.id || '';
+}
+
 async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, antigravityDir } = {}) {
   const existingId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
   const cliBrainDir = antigravityDir || defaultAntigravityCliDir();
   const hasCliSession = Boolean(
     existingId && cliBrainDir && fs.existsSync(path.join(cliBrainDir, existingId, '.system_generated', 'logs', 'transcript.jsonl')),
   );
+  const beforeCliMap = hasCliSession ? null : snapshotAntigravityCliDirs(cliBrainDir);
   let resolvedCwd = cwd && fs.existsSync(cwd) ? cwd : '';
   let effectivePrompt = prompt;
   const { extraDirs } = extractAttachmentContext(attachments);
@@ -2201,6 +2273,9 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
     args.push('--mode', 'accept-edits');
   } else if (permissionMode === 'plan') {
     args.push('--mode', 'plan');
+  } else {
+    // Non-interactive stream-json mode has no TTY for approval prompts; use auto mode by default.
+    args.push('--mode', 'auto');
   }
 
   if (typeof onProgress === 'function') {
@@ -2209,47 +2284,177 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
 
   const payload = `${JSON.stringify({ event: 'user', message: { content: effectivePrompt } })}\n`;
   let livePreview = '';
-  const { stdout } = await spawnCliWithStdin(bin, args, payload, {
-    cwd: resolvedCwd || undefined,
-    signal,
-    onProgress: typeof onProgress === 'function'
-      ? info => {
-          const line = String(info?.lastLine || '').trim();
-          if (line.startsWith('{')) {
-            try {
-              const ev = JSON.parse(line);
-              if (ev?.event === 'step_update' && ev.step_update?.text_delta) {
-                livePreview = (livePreview + ev.step_update.text_delta).slice(-500);
-                onProgress({
-                  source: 'stdout',
-                  lastLine: livePreview.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
-                  preview: livePreview,
-                });
-                return;
-              }
-              if (ev?.event === 'step_update' && ev.step_update?.tool_name) {
-                onProgress({
-                  source: 'stdout',
-                  lastLine: `正在调用 ${ev.step_update.tool_name}`,
-                  preview: livePreview,
-                });
-                return;
-              }
-            } catch {
-              // Fall through to raw progress.
-            }
+  let liveConversationId = hasCliSession ? existingId : '';
+  let streamResponse = '';
+  let streamDeltaAcc = '';
+  let streamStatus = '';
+  let streamError = '';
+  let lineBuffer = '';
+
+  const emitProgress = (obj, setStatusLine) => {
+    if (typeof setStatusLine === 'function' && obj?.lastLine) {
+      setStatusLine(obj.lastLine);
+    }
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({
+          ...obj,
+          ...(liveConversationId ? { sessionId: liveConversationId } : {}),
+        });
+      } catch {}
+    }
+  };
+
+  const handleAgyJsonLine = (rawLine, setStatusLine) => {
+    const line = String(rawLine || '').trim();
+    if (!line) return;
+    if (!line.startsWith('{')) {
+      livePreview = (livePreview ? `${livePreview}\n${line}` : line).slice(-500);
+      emitProgress({ source: 'stdout', lastLine: line.slice(0, 140), preview: livePreview }, setStatusLine);
+      return;
+    }
+    let ev;
+    try { ev = JSON.parse(line); } catch { return; }
+    if (!ev || typeof ev !== 'object') return;
+    const evCid = String(
+      ev.conversation_id ||
+      ev.step_update?.conversation_id ||
+      ev.result?.conversation_id ||
+      '',
+    ).trim();
+    const newlyDiscoveredCid = Boolean(evCid && SESSION_ID.test(evCid) && evCid !== liveConversationId);
+    if (evCid && SESSION_ID.test(evCid)) {
+      liveConversationId = evCid;
+    }
+
+    if (ev.event === 'init') {
+      emitProgress({
+        source: 'stdout',
+        lastLine: hasCliSession ? 'Antigravity 会话已连接，执行中…' : '已创建 Antigravity CLI 会话，执行中…',
+        preview: livePreview,
+      }, setStatusLine);
+      return;
+    }
+    if (ev.event === 'step_update' && ev.step_update) {
+      const su = ev.step_update;
+      if (typeof su.text_delta === 'string' && su.text_delta) {
+        streamDeltaAcc += su.text_delta;
+        livePreview = (livePreview + su.text_delta).slice(-500);
+        emitProgress({
+          source: 'stdout',
+          lastLine: livePreview.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || 'Antigravity 正在回复…',
+          preview: livePreview,
+        }, setStatusLine);
+        return;
+      }
+      if (typeof su.tool_name === 'string' && su.tool_name.trim()) {
+        emitProgress({
+          source: 'stdout',
+          lastLine: `正在调用 ${su.tool_name.trim()}`,
+          preview: livePreview,
+        }, setStatusLine);
+        return;
+      }
+      if (newlyDiscoveredCid) {
+        emitProgress({
+          source: 'stdout',
+          lastLine: 'Antigravity 正在处理…',
+          preview: livePreview,
+        }, setStatusLine);
+      }
+      return;
+    }
+    if (ev.event === 'result' && ev.result) {
+      const r = ev.result;
+      if (typeof r.status === 'string') streamStatus = r.status;
+      if (typeof r.response === 'string' && r.response.trim()) {
+        streamResponse = r.response.trim();
+        livePreview = streamResponse.slice(-500);
+        emitProgress({
+          source: 'stdout',
+          lastLine: livePreview.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '已完成回复',
+          preview: livePreview,
+        }, setStatusLine);
+      }
+      if (typeof r.error === 'string' && r.error.trim()) {
+        streamError = r.error.trim();
+      }
+      return;
+    }
+    if (typeof ev.response === 'string' && !ev.event) {
+      if (typeof ev.status === 'string') streamStatus = ev.status;
+      if (ev.response.trim()) streamResponse = ev.response.trim();
+      if (typeof ev.error === 'string' && ev.error.trim()) streamError = ev.error.trim();
+    }
+  };
+
+  let stdout = '';
+  try {
+    const runResult = await spawnCliWithStdin(bin, args, payload, {
+      cwd: resolvedCwd || undefined,
+      signal,
+      onProgress: info => {
+        const setStatusLine = info?.setStatusLine;
+        if (info?.source === 'stderr') {
+          const cleaned = String(info.lastLine || '').trim();
+          if (cleaned) {
+            emitProgress({ source: 'stderr', lastLine: cleaned.slice(0, 140), preview: livePreview }, setStatusLine);
           }
-          onProgress(info);
+          return;
         }
-      : undefined,
-  });
+        lineBuffer += String(info?.rawChunk || '');
+        const parts = lineBuffer.split(/\r?\n/);
+        lineBuffer = parts.pop() || '';
+        for (const rawLine of parts) {
+          handleAgyJsonLine(rawLine, setStatusLine);
+        }
+      },
+    });
+    stdout = runResult.stdout || '';
+    if (lineBuffer.trim()) {
+      handleAgyJsonLine(lineBuffer);
+      lineBuffer = '';
+    }
+  } catch (err) {
+    if (lineBuffer.trim()) {
+      handleAgyJsonLine(lineBuffer);
+      lineBuffer = '';
+    }
+    const discoveredId = liveConversationId || (beforeCliMap ? detectCreatedAntigravityCliSession(cliBrainDir, beforeCliMap) : '');
+    if (discoveredId && err && typeof err === 'object') {
+      err.sessionId = discoveredId;
+      err.conversationId = discoveredId;
+    }
+    throw err;
+  }
 
   const parsed = parseAgyStreamOutput(stdout);
-  if (parsed.status === 'ERROR' && parsed.errorText) {
-    throw new Error(parsed.errorText.slice(0, 300));
+  const finalStatus = streamStatus || parsed.status;
+  const finalError = streamError || parsed.errorText;
+  const conversationId =
+    liveConversationId ||
+    parsed.conversationId ||
+    (hasCliSession ? existingId : '') ||
+    (beforeCliMap ? detectCreatedAntigravityCliSession(cliBrainDir, beforeCliMap) : '');
+  if (finalStatus === 'ERROR' && finalError) {
+    const err = new Error(finalError.slice(0, 300));
+    if (conversationId) {
+      err.sessionId = conversationId;
+      err.conversationId = conversationId;
+    }
+    throw err;
   }
-  const conversationId = parsed.conversationId || (hasCliSession ? existingId : '');
-  const reply = (parsed.response || livePreview || '').trim();
+
+  let reply = (streamResponse || parsed.response || streamDeltaAcc.trim() || livePreview || '').trim();
+  if (!reply && conversationId && SESSION_ID.test(conversationId)) {
+    try {
+      const snap = readAntigravitySession(conversationId, { antigravityDir: cliBrainDir, agyCli: bin, limit: 12 });
+      const latestAssistant = (snap.messages || []).filter(m => m.role === 'assistant' && m.content).at(-1);
+      if (latestAssistant?.content) reply = latestAssistant.content.trim();
+    } catch {
+      // Ignore fallback read failure.
+    }
+  }
   return {
     status: 'sent',
     ...(conversationId ? { conversationId, sessionId: conversationId } : {}),

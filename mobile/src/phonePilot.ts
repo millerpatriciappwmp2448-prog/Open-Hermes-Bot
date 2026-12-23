@@ -584,6 +584,9 @@ export function buildPhonePilotStepPrompt(opts: {
     '4. If the screen shows the target goal is already achieved, immediately return {"type":"done","summary":"..."}.',
     '5. Avoid repeating the exact same tap twice if the screen did not change; try scrolling, open_app, or ask_user.',
     '6. If open_app did not leave the current app, do NOT repeat open_app again — use press_key {"key":"home"} and tap the target app icon, or return {"type":"ask_user","reason":"..."}.',
+    '7. In video/media apps (e.g. YouTube, Bilibili), if a comments drawer, description panel, or bottom sheet covers the player, tap its close/X button or swipe DOWN (e.g. x1:500,y1:320 -> x2:500,y2:780) to dismiss it and reveal the video player — do NOT swipe up into more comments or give up with ask_user. Once the player is visible, tap the upper video area to reveal controls, then tap Play to resume.',
+    '8. To return to Hermes Bot after finishing inside another app, call {"type":"open_app","app":"com.hermesbot.mobile"}.',
+    '9. Never return ask_user merely because an app opened to an unexpected tab/comments/overlay; attempt to close the overlay, navigate back, or swipe first.',
   ].join('\n');
 }
 

@@ -507,7 +507,33 @@ export async function runPhonePilotTask(opts: {
         break;
       }
 
-      const parsed = parseMusePilotAction(rawReply);
+      let parsed = parseMusePilotAction(rawReply);
+      // Auto-retry once when Muse replies with prose instead of strict JSON so we don't stall on benign screens (e.g. YouTube comments).
+      if (parsed.parseWarning === 'unstructured_reply' && !opts.signal.aborted) {
+        try {
+          const retryPrompt = `${prompt}\n\nIMPORTANT: Your previous reply was NOT valid JSON (${rawReply.slice(0, 120)}). Reply NOW with ONE single valid JSON object only: {"thought":"...","action":{"type":"..."}}.`;
+          const retryReply = await askMuseFn({
+            accountId: opts.accountId,
+            sessionId,
+            prompt: retryPrompt,
+            jpegBase64: frame.jpegBase64!,
+            step,
+            signal: opts.signal,
+            onSessionResolved: nextSid => {
+              if (opts.config.isolateSession && nextSid && !isMuseLazySessionId(nextSid)) {
+                sessionId = nextSid;
+                pilotSessionByAccount.set(opts.accountId, nextSid);
+                registerPhonePilotSessionId(opts.accountId, nextSid);
+                void saveCachedSessionFn(opts.accountId, nextSid).catch(() => undefined);
+              }
+            },
+          });
+          const retryParsed = parseMusePilotAction(retryReply);
+          if (!retryParsed.parseWarning) parsed = retryParsed;
+        } catch {
+          // Keep original parsed result if retry fails.
+        }
+      }
       let action = parsed.action;
       const safety = classifySensitivePilotAction(action, parsed.thought);
 

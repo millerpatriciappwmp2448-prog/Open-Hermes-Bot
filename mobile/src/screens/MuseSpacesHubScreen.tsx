@@ -146,6 +146,14 @@ export function MuseSpacesHubScreen() {
   const [remoteItems, setRemoteItems] = useState<AggregatedSpaceCard[]>(() => memorySpacesCache);
   const [errors, setErrors] = useState<string[]>([]);
   const loadGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadGenRef.current += 1;
+    };
+  }, []);
   const [viewer, setViewer] = useState<{
     visible: boolean;
     title: string;
@@ -215,7 +223,7 @@ export function MuseSpacesHubScreen() {
     const errList: string[] = [];
 
     const flush = () => {
-      if (loadGenRef.current !== gen) return;
+      if (!mountedRef.current || loadGenRef.current !== gen) return;
       const merged: AggregatedSpaceCard[] = [];
       for (const acc of museAccounts) {
         const rows = byAccount.get(acc.accountId);
@@ -224,8 +232,14 @@ export function MuseSpacesHubScreen() {
       setRemoteItems(merged);
     };
 
-    await Promise.allSettled(
-      museAccounts.map(async acc => {
+    // Match MuseGatewayPool's warm cap (2) so 6+ accounts never trigger simultaneous Noise handshakes / OOM spikes
+    const CONCURRENCY = Math.min(2, museAccounts.length);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (mountedRef.current && loadGenRef.current === gen) {
+        const idx = nextIndex++;
+        if (idx >= museAccounts.length) break;
+        const acc = museAccounts[idx];
         try {
           const [spacesRes, sharedRes, artifactsRes, spacesDirRes] = await Promise.allSettled([
             listMuseSpaces(acc.accountId),
@@ -327,10 +341,11 @@ export function MuseSpacesHubScreen() {
         } catch (err) {
           errList.push(`${acc.name}: ${err instanceof Error ? err.message : t('同步失败')}`);
         }
-      }),
-    );
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
-    if (loadGenRef.current !== gen) return;
+    if (!mountedRef.current || loadGenRef.current !== gen) return;
     const finalItems: AggregatedSpaceCard[] = [];
     for (const acc of museAccounts) {
       const rows = byAccount.get(acc.accountId);
