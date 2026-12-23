@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
-export type VoiceCallVisualStyle = 'nebula' | 'fireworks';
+export type VoiceCallVisualStyle = 'nebula' | 'fireworks' | 'skywheel';
 
 const STORAGE_KEY = 'hermes.interface.voiceCallStyle';
 
@@ -15,7 +15,7 @@ function notify() {
 }
 
 function isVoiceCallVisualStyle(value: string | null): value is VoiceCallVisualStyle {
-  return value === 'nebula' || value === 'fireworks';
+  return value === 'nebula' || value === 'fireworks' || value === 'skywheel';
 }
 
 export async function hydrateVoiceCallStyle(): Promise<VoiceCallVisualStyle> {

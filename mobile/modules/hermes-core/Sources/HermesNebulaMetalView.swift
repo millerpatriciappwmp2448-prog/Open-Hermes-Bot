@@ -132,7 +132,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
       bandCol = mix(bandCol, violetTop, smoothstep(0.38, 0.95, alt));
 
       // Horizontal framing so curtains glow brightest across the stage and soften gently near side edges
-      float sideSoft = smoothstep(1.32, 0.15, abs(x + (fi - 1.0) * 0.25));
+      float sideSoft = 1.0 - smoothstep(0.15, 1.32, abs(x + (fi - 1.0) * 0.25));
       float weight = (i == 0 ? 0.82 : (i == 1 ? 0.56 : 0.38));
       sum += bandCol * curtainEnvelope * rays * sideSoft * weight;
     }
@@ -211,7 +211,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
     col += mix(float3(0.18, 0.82, 0.86), float3(0.56, 0.48, 0.98), isSpeaking * 0.45) * avatarHalo * (0.08 + energy * 0.20) * muteScale;
 
     // Subtle lower readability veil so frameless speech captions & buttons stay crystal clear
-    float captionScrim = smoothstep(0.42, 0.0, uv.y);
+    float captionScrim = 1.0 - smoothstep(0.0, 0.42, uv.y);
     col = mix(col, float3(0.006, 0.010, 0.022), captionScrim * 0.42);
 
     // Smooth filmic roll-off + OLED anti-banding dither

@@ -106,6 +106,7 @@ const native = {
   Easing: { quad: (x) => x * x, in: (fn) => fn, out: (fn) => fn },
   Animated: {
     Value, View: 'Animated.View', Text: 'Animated.Text',
+    createAnimatedComponent: (component) => component,
     timing: animation, spring: animation, parallel: animation, sequence: animation,
     loop: () => ({ start() {}, stop() {} }),
   },

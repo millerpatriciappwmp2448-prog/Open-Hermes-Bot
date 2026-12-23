@@ -28,6 +28,7 @@ export function isNativeNebulaAvailable(): boolean {
  * Hardware-accelerated native backdrop for iOS 17+ VoiceCallModal:
  * - 'nebula': 60fps Metal GPU fluid nebula shader
  * - 'fireworks': 60fps Midnight Starry City Fireworks Particle Gala (CoreGraphics)
+ * - 'skywheel': 60fps Midnight Sky Wheel star trails & 3D moon shader (Metal)
  * Returns null in non-iOS or headless test environments so SVG fallback renders seamlessly.
  */
 export function NativeNebulaBackdrop({

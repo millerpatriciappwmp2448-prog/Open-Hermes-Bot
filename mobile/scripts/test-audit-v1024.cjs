@@ -84,7 +84,49 @@ async function run() {
   assert.match(roomsSrc, /\^\(\?:📋\|💬\)\\s\*\/u/);
   assert.doesNotMatch(roomsSrc, /\[📋💬\]/);
 
-  console.log('test-audit-v1024: all 5 regression groups passed');
+  // 6. SpringPressable uses single AnimatedPressable node + BubbleStyleScreen uses explicit 2-column flex rows
+  const springSrc = fs.readFileSync(path.resolve(__dirname, '../src/components/SpringPressable.tsx'), 'utf8');
+  assert.match(springSrc, /Animated\.createAnimatedComponent\(Pressable\)/);
+  assert.doesNotMatch(springSrc, /<Animated\.View/);
+  const bubbleScreenSrc = fs.readFileSync(path.resolve(__dirname, '../src/screens/BubbleStyleScreen.tsx'), 'utf8');
+  assert.match(bubbleScreenSrc, /gridRow:/);
+  assert.doesNotMatch(bubbleScreenSrc, /width:\s*'48\.2%'/);
+
+  // 7. VoiceCallModal & AppearanceScreen support 3 native scenes (nebula, fireworks, skywheel) & safe SkyWheel Metal shader
+  const voiceStyleSrc = fs.readFileSync(path.resolve(__dirname, '../src/voiceStyleStore.ts'), 'utf8');
+  assert.match(voiceStyleSrc, /'skywheel'/);
+  const appearanceScreenSrc = fs.readFileSync(path.resolve(__dirname, '../src/screens/AppearanceScreen.tsx'), 'utf8');
+  assert.match(appearanceScreenSrc, /styleId="skywheel"/);
+  const skyWheelSrc = fs.readFileSync(
+    path.resolve(__dirname, '../modules/hermes-core/Sources/HermesSkyWheelMetalView.swift'),
+    'utf8',
+  );
+  assert.match(skyWheelSrc, /float2x2\(float2\(0\.80,\s*-0\.60\),\s*float2\(0\.60,\s*0\.80\)\)/);
+  assert.doesNotMatch(skyWheelSrc, /float2x2\(\s*0\.80\s*,/);
+  assert.match(skyWheelSrc, /didEnterBackgroundNotification/);
+  assert.match(skyWheelSrc, /min\(0\.186,\s*u\.aspect \* 0\.405\)/);
+  // Metal spec forbids smoothstep(edge0, edge1, x) with edge0 >= edge1
+  for (const [name, src] of [['HermesNebulaMetalView', metalSrc], ['HermesSkyWheelMetalView', skyWheelSrc]]) {
+    for (const m of src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)) {
+      assert.ok(Number(m[1]) < Number(m[2]), `${name} has invalid reversed smoothstep(${m[1]}, ${m[2]})`);
+    }
+  }
+  assert.doesNotMatch(skyWheelSrc, /smoothstep\(\s*moonR\s*,/);
+  const orbHostSrc = fs.readFileSync(
+    path.resolve(__dirname, '../modules/hermes-pilot/Sources/HermesNebulaOrbExpoView.swift'),
+    'utf8',
+  );
+  assert.match(orbHostSrc, /HermesSkyWheelMetalView/);
+  assert.match(orbHostSrc, /skywheel/);
+  const fwSrc = fs.readFileSync(
+    path.resolve(__dirname, '../modules/hermes-core/Sources/HermesFireworksView.swift'),
+    'utf8',
+  );
+  assert.match(fwSrc, /case crown, peony, willow, crackle, ring, palm, mine/);
+  assert.match(fwSrc, /Shell\(\s*0\.35,\s*210,\s*0\.148,\s*200,\s*96,\s*1\.38,\s*\.ring/);
+  assert.match(fwSrc, /drawWheel\(/);
+
+  console.log('test-audit-v1024: all 7 regression groups passed');
 }
 
 run().catch(err => {

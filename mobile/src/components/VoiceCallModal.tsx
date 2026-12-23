@@ -188,6 +188,7 @@ export function VoiceCallModal({
   const { voiceStyle, setVoiceStyle } = useVoiceCallStyle();
   const [fireworksBurstNonce, setFireworksBurstNonce] = useState(0);
   const isFireworksStyle = voiceStyle === 'fireworks';
+  const isSkyWheelStyle = voiceStyle === 'skywheel';
 
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -1902,22 +1903,22 @@ export function VoiceCallModal({
             <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
               <Defs>
                 <LinearGradient id={baseBgId} x1="0%" y1="0%" x2="0%" y2="100%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#030514' : '#05070e'} stopOpacity="1" />
-                  <Stop offset="52%" stopColor={isFireworksStyle ? '#151034' : '#090d1a'} stopOpacity="1" />
-                  <Stop offset="100%" stopColor={isFireworksStyle ? '#08091b' : '#05070e'} stopOpacity="1" />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#030411' : isSkyWheelStyle ? '#03061a' : '#05070e'} stopOpacity="1" />
+                  <Stop offset="52%" stopColor={isFireworksStyle ? '#151034' : isSkyWheelStyle ? '#0c2748' : '#090d1a'} stopOpacity="1" />
+                  <Stop offset="100%" stopColor={isFireworksStyle ? '#050614' : isSkyWheelStyle ? '#05101d' : '#05070e'} stopOpacity="1" />
                 </LinearGradient>
                 <RadialGradient id={topGlowId} cx="50%" cy="32%" r="60%" fx="50%" fy="32%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#ffcf78' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.36 : 0.92)).toFixed(2)))} />
-                  <Stop offset="48%" stopColor={isFireworksStyle ? '#49e8ce' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.16 : 0.32)).toFixed(2)))} />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#ffcf78' : isSkyWheelStyle ? '#8eb8ff' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.32 : isSkyWheelStyle ? 0.36 : 0.92)).toFixed(2)))} />
+                  <Stop offset="48%" stopColor={isFireworksStyle ? '#49e8ce' : isSkyWheelStyle ? '#3b6ca8' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.14 : isSkyWheelStyle ? 0.18 : 0.32)).toFixed(2)))} />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id={sideGlowId} cx="78%" cy="22%" r="44%" fx="78%" fy="22%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#b48aff' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.30).toFixed(2)))} />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#b48aff' : isSkyWheelStyle ? '#fff4de' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isSkyWheelStyle ? 0.24 : 0.30)).toFixed(2)))} />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id={bottomGlowId} cx="50%" cy="96%" r="58%" fx="50%" fy="96%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#523562' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.55 : 0.72)).toFixed(2)))} />
-                  <Stop offset="55%" stopColor={isFireworksStyle ? '#241c40' : phaseGlow.bottom} stopOpacity="0.16" />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#3f2856' : isSkyWheelStyle ? '#ff8b4a' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.45 : isSkyWheelStyle ? 0.24 : 0.72)).toFixed(2)))} />
+                  <Stop offset="55%" stopColor={isFireworksStyle ? '#1c1636' : isSkyWheelStyle ? '#1a4257' : phaseGlow.bottom} stopOpacity="0.16" />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
@@ -1939,7 +1940,7 @@ export function VoiceCallModal({
               visualStyle={voiceStyle}
               burstNonce={fireworksBurstNonce}
             />
-            {/* Fallback SVG ambient glow ONLY when native Metal shader is unavailable (web/test), so iOS Polar Aurora Metal scene stays razor-crisp without muddy SVG blobs */}
+            {/* Fallback SVG ambient glow ONLY when native Metal shader is unavailable (web/test), so iOS Polar Aurora / SkyWheel Metal scenes stay razor-crisp without muddy SVG blobs */}
             {!isFireworksStyle && !isNativeNebulaAvailable() ? (
             <>
             <Animated.View
@@ -2133,28 +2134,52 @@ export function VoiceCallModal({
             </View>
           </View>
 
-          {/* Compact frosted-glass scene style switcher (Nebula Liquid vs Midnight Starry City Fireworks Gala) */}
+          {/* Compact frosted-glass 3-scene style switcher (Polar Aurora · Midnight Fireworks · Midnight Sky Wheel) */}
           <View style={styles.sceneBar}>
-            <Pressable
-              testID="voice-style-toggle"
-              accessibilityRole="button"
-              accessibilityLabel={t('切换通话动效样式')}
-              onPress={() => {
-                void Haptics.selectionAsync?.().catch(() => undefined);
-                const next = isFireworksStyle ? 'nebula' : 'fireworks';
-                void setVoiceStyle(next);
-              }}
-              style={({ pressed }) => [
-                styles.scenePill,
-                isFireworksStyle && styles.scenePillFireworks,
-                pressed && styles.pressed,
-              ]}
-            >
-              <SparklesIcon size={11} color={isFireworksStyle ? '#ffcf78' : '#5eead4'} />
-              <Text style={[styles.scenePillText, isFireworksStyle && styles.scenePillTextFireworks]}>
-                {isFireworksStyle ? t('午夜星城烟花') : t('冰岛极光')}
-              </Text>
-            </Pressable>
+            <View style={styles.sceneSegWrap}>
+              {([
+                { id: 'nebula', label: t('冰岛极光'), accent: '#5eead4' },
+                { id: 'fireworks', label: t('午夜星城烟花'), accent: '#ffcf78' },
+                { id: 'skywheel', label: t('午夜星轮'), accent: '#fff4de' },
+              ] as const).map(opt => {
+                const active = voiceStyle === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    testID={opt.id === 'nebula' ? 'voice-style-toggle' : `voice-style-${opt.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={opt.label}
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      void setVoiceStyle(opt.id);
+                    }}
+                    style={({ pressed }) => [
+                      styles.scenePill,
+                      active && (opt.id === 'fireworks'
+                        ? styles.scenePillFireworks
+                        : opt.id === 'skywheel'
+                          ? styles.scenePillSkyWheel
+                          : styles.scenePillAurora),
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <SparklesIcon size={10} color={active ? opt.accent : 'rgba(203,213,225,0.65)'} />
+                    <Text
+                      style={[
+                        styles.scenePillText,
+                        active && (opt.id === 'fireworks'
+                          ? styles.scenePillTextFireworks
+                          : opt.id === 'skywheel'
+                            ? styles.scenePillTextSkyWheel
+                            : styles.scenePillTextAurora),
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
             {isFireworksStyle ? (
               <Pressable
                 testID="voice-fireworks-salvo"
@@ -2901,33 +2926,57 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    flexWrap: 'wrap',
+    gap: 6,
     marginTop: 4,
     marginBottom: 2,
+  },
+  sceneSegWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    padding: 3,
+    borderRadius: 99,
+    backgroundColor: 'rgba(12,16,32,0.52)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.10)',
   },
   scenePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
     borderRadius: 99,
-    backgroundColor: 'rgba(20,24,42,0.56)',
     borderWidth: 1,
-    borderColor: 'rgba(165,180,252,0.28)',
+    borderColor: 'transparent',
+  },
+  scenePillAurora: {
+    backgroundColor: 'rgba(20,56,58,0.68)',
+    borderColor: 'rgba(94,234,212,0.40)',
   },
   scenePillFireworks: {
-    backgroundColor: 'rgba(28,17,58,0.64)',
-    borderColor: 'rgba(255,207,120,0.40)',
+    backgroundColor: 'rgba(38,20,68,0.72)',
+    borderColor: 'rgba(255,207,120,0.42)',
+  },
+  scenePillSkyWheel: {
+    backgroundColor: 'rgba(18,40,74,0.76)',
+    borderColor: 'rgba(255,244,222,0.42)',
   },
   scenePillText: {
-    color: '#c7d2fe',
-    fontSize: 11,
+    color: 'rgba(203,213,225,0.78)',
+    fontSize: 10.5,
     fontWeight: '600',
-    letterSpacing: 0.2,
+    letterSpacing: 0.15,
+  },
+  scenePillTextAurora: {
+    color: '#99f6e4',
   },
   scenePillTextFireworks: {
     color: '#fde68a',
+  },
+  scenePillTextSkyWheel: {
+    color: '#fff4de',
   },
   salvoPill: {
     paddingHorizontal: 11,

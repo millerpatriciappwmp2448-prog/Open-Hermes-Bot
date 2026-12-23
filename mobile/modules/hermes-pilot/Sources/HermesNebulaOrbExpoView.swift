@@ -2,12 +2,14 @@ import ExpoModulesCore
 import HermesCore
 import UIKit
 
-/// ExpoView host supporting two native 60fps VoiceCallModal visual styles:
+/// ExpoView host supporting three native 60fps VoiceCallModal visual styles:
 /// - "nebula": GPU-accelerated Metal fluid nebula shader (HermesNebulaMetalView)
 /// - "fireworks": Authentic Midnight Starry City Fireworks Particle Gala (HermesFireworksView)
+/// - "skywheel": Midnight Sky Wheel concentric star trails & 3D moon Metal shader (HermesSkyWheelMetalView)
 public final class HermesNebulaOrbExpoView: ExpoView {
   private let nebulaView = HermesNebulaMetalView(frame: .zero)
   private let fireworksView = HermesFireworksView(frame: .zero)
+  private let skyWheelView = HermesSkyWheelMetalView(frame: .zero)
   private var visualStyle: String = "nebula"
   private var activeRendering: Bool = true
   private var lastBurstNonce: Int = 0
@@ -19,11 +21,15 @@ public final class HermesNebulaOrbExpoView: ExpoView {
 
     nebulaView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     fireworksView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    skyWheelView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     fireworksView.isHidden = true
     fireworksView.setActive(false)
+    skyWheelView.isHidden = true
+    skyWheelView.setActive(false)
 
     addSubview(nebulaView)
     addSubview(fireworksView)
+    addSubview(skyWheelView)
     syncStyleVisibility()
   }
 
@@ -31,14 +37,19 @@ public final class HermesNebulaOrbExpoView: ExpoView {
     super.layoutSubviews()
     nebulaView.frame = bounds
     fireworksView.frame = bounds
+    skyWheelView.frame = bounds
   }
 
   private func syncStyleVisibility() {
     let useFireworks = visualStyle == "fireworks"
-    nebulaView.isHidden = useFireworks
+    let useSkyWheel = visualStyle == "skywheel"
+    let useNebula = !useFireworks && !useSkyWheel
+    nebulaView.isHidden = !useNebula
     fireworksView.isHidden = !useFireworks
-    nebulaView.setActive(activeRendering && !useFireworks)
+    skyWheelView.isHidden = !useSkyWheel
+    nebulaView.setActive(activeRendering && useNebula)
     fireworksView.setActive(activeRendering && useFireworks)
+    skyWheelView.setActive(activeRendering && useSkyWheel)
   }
 
   public func setActive(_ active: Bool) {
@@ -47,7 +58,8 @@ public final class HermesNebulaOrbExpoView: ExpoView {
   }
 
   public func setVisualStyle(_ style: String) {
-    let next = style.lowercased() == "fireworks" ? "fireworks" : "nebula"
+    let lower = style.lowercased()
+    let next = lower == "fireworks" ? "fireworks" : (lower == "skywheel" ? "skywheel" : "nebula")
     guard next != visualStyle else { return }
     visualStyle = next
     syncStyleVisibility()
@@ -64,14 +76,17 @@ public final class HermesNebulaOrbExpoView: ExpoView {
   public func setAudioLevel(_ level: Double) {
     nebulaView.setAudioLevel(level)
     fireworksView.setAudioLevel(level)
+    skyWheelView.setAudioLevel(level)
   }
 
   public func setPhase(_ phase: String) {
     nebulaView.setPhase(phase)
     fireworksView.setPhase(phase)
+    skyWheelView.setPhase(phase)
   }
 
   public func setAccentHex(_ hex: String) {
     nebulaView.setAccentHex(hex)
+    skyWheelView.setAccentHex(hex)
   }
 }

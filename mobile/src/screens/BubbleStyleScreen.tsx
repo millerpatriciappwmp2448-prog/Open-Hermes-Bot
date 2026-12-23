@@ -70,55 +70,63 @@ export function BubbleStyleScreen() {
         </View>
 
         <View style={styles.grid}>
-          {CHAT_BUBBLE_STYLES.map(id => {
-            const selected = bubbleStyle === id;
-            const itemTheme = resolveBubbleTheme(id, palette, scheme);
+          {Array.from({ length: Math.ceil(CHAT_BUBBLE_STYLES.length / 2) }, (_, rowIdx) => {
+            const pair = CHAT_BUBBLE_STYLES.slice(rowIdx * 2, rowIdx * 2 + 2);
             return (
-              <SpringPressable
-                key={id}
-                haptic
-                scaleTo={0.97}
-                testID={`bubble-style-card-${id}`}
-                accessibilityRole="radio"
-                accessibilityLabel={bubbleStyleDisplayName(id)}
-                aria-checked={selected}
-                onPress={() => { void setBubbleStyle(id); }}
-                style={[styles.card, selected && styles.cardSelected]}
-              >
-                <View style={styles.miniStage} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-                  <ThemeBackdrop intensity={0.95} />
-                  <View style={styles.miniBotRow}>
-                    <ChatBubbleFrame
-                      styleId={id}
-                      surface={itemTheme.bot}
-                      mine={false}
-                      compact
-                      extraStyle={styles.miniBotFrame}
+              <View key={`bubble-row-${rowIdx}`} style={styles.gridRow}>
+                {pair.map(id => {
+                  const selected = bubbleStyle === id;
+                  const itemTheme = resolveBubbleTheme(id, palette, scheme);
+                  return (
+                    <SpringPressable
+                      key={id}
+                      haptic
+                      scaleTo={0.97}
+                      testID={`bubble-style-card-${id}`}
+                      accessibilityRole="radio"
+                      accessibilityLabel={bubbleStyleDisplayName(id)}
+                      aria-checked={selected}
+                      onPress={() => { void setBubbleStyle(id); }}
+                      style={[styles.card, selected && styles.cardSelected]}
                     >
-                      <View style={[styles.miniLineLong, { backgroundColor: itemTheme.bot.textColor, opacity: 0.62 }]} />
-                      <View style={[styles.miniLineShort, { backgroundColor: itemTheme.bot.textColor, opacity: 0.34 }]} />
-                    </ChatBubbleFrame>
-                  </View>
-                  <View style={styles.miniUserRow}>
-                    <ChatBubbleFrame
-                      styleId={id}
-                      surface={itemTheme.user}
-                      mine
-                      compact
-                      extraStyle={styles.miniUserFrame}
-                    >
-                      <View style={[styles.miniLineMed, { backgroundColor: itemTheme.user.textColor, opacity: 0.88 }]} />
-                    </ChatBubbleFrame>
-                  </View>
-                </View>
+                      <View style={styles.miniStage} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+                        <ThemeBackdrop intensity={0.95} />
+                        <View style={styles.miniBotRow}>
+                          <ChatBubbleFrame
+                            styleId={id}
+                            surface={itemTheme.bot}
+                            mine={false}
+                            compact
+                            extraStyle={styles.miniBotFrame}
+                          >
+                            <View style={[styles.miniLineLong, { backgroundColor: itemTheme.bot.textColor, opacity: 0.62 }]} />
+                            <View style={[styles.miniLineShort, { backgroundColor: itemTheme.bot.textColor, opacity: 0.34 }]} />
+                          </ChatBubbleFrame>
+                        </View>
+                        <View style={styles.miniUserRow}>
+                          <ChatBubbleFrame
+                            styleId={id}
+                            surface={itemTheme.user}
+                            mine
+                            compact
+                            extraStyle={styles.miniUserFrame}
+                          >
+                            <View style={[styles.miniLineMed, { backgroundColor: itemTheme.user.textColor, opacity: 0.88 }]} />
+                          </ChatBubbleFrame>
+                        </View>
+                      </View>
 
-                <View style={styles.cardFooter}>
-                  <Text style={styles.cardTitle} numberOfLines={1}>{bubbleStyleDisplayName(id)}</Text>
-                  <View style={[styles.radio, selected && styles.radioChecked]}>
-                    {selected ? <CheckIcon size={10} color={C.bg} /> : null}
-                  </View>
-                </View>
-              </SpringPressable>
+                      <View style={styles.cardFooter}>
+                        <Text style={styles.cardTitle} numberOfLines={1}>{bubbleStyleDisplayName(id)}</Text>
+                        <View style={[styles.radio, selected && styles.radioChecked]}>
+                          {selected ? <CheckIcon size={10} color={C.bg} /> : null}
+                        </View>
+                      </View>
+                    </SpringPressable>
+                  );
+                })}
+                {pair.length === 1 ? <View style={styles.cardSpacer} /> : null}
+              </View>
             );
           })}
         </View>
@@ -179,12 +187,15 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     lineHeight: 21,
   },
   grid: {
+    gap: 11,
+  },
+  gridRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     gap: 11,
   },
   card: {
-    width: '48.2%',
+    flex: 1,
+    minWidth: 0,
     padding: 9,
     gap: 9,
     borderRadius: 20,
@@ -196,6 +207,9 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 3 },
   },
+  cardSpacer: {
+    flex: 1,
+  },
   cardSelected: {
     borderWidth: 1.6,
     borderColor: C.paper,
@@ -203,7 +217,7 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
   },
   miniStage: {
     width: '100%',
-    height: 92,
+    height: 104,
     borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: C.bg,
@@ -212,19 +226,21 @@ const useStyles = themedStyles(({ C, atmosphere }) => ({
     paddingHorizontal: 11,
     paddingVertical: 10,
     justifyContent: 'center',
-    gap: 9,
+    gap: 8,
   },
   miniBotRow: {
+    width: '100%',
     alignItems: 'flex-start',
   },
   miniUserRow: {
+    width: '100%',
     alignItems: 'flex-end',
   },
   miniBotFrame: {
-    width: '74%',
+    width: '78%',
   },
   miniUserFrame: {
-    width: '66%',
+    width: '68%',
   },
   miniLineLong: {
     height: 3.5,

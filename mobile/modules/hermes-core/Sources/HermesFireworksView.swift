@@ -54,22 +54,24 @@ public final class HermesFireworksView: UIView {
   }
 
   private enum Hue: Int, CaseIterable {
-    case champagne, amber, rose, jade, blue, lilac, pearl
+    case champagne, amber, vermilion, rose, jade, blue, ice, lilac, pearl
 
     var rgb: Int {
       switch self {
-      case .champagne: return 0xffcf78
-      case .amber:     return 0xff8946
-      case .rose:      return 0xff518b
-      case .jade:      return 0x49e8ce
-      case .blue:      return 0x69acff
-      case .lilac:     return 0xb48aff
-      case .pearl:     return 0xfff2d8
+      case .champagne: return 0xffd98a
+      case .amber:     return 0xff8b3d
+      case .vermilion: return 0xff422b
+      case .rose:      return 0xff4782
+      case .jade:      return 0x28ebaa
+      case .blue:      return 0x4b8bff
+      case .ice:       return 0x9ee0ff
+      case .lilac:     return 0xc08cff
+      case .pearl:     return 0xfff8ec
       }
     }
   }
 
-  private enum Flower { case crown, peony, willow, crackle }
+  private enum Flower { case crown, peony, willow, crackle, ring, palm, mine }
 
   private struct Star {
     let origin: Vec
@@ -131,34 +133,72 @@ public final class HermesFireworksView: UIView {
       let count: Int
       let drag, duration, tail, fall: Double
       switch flower {
-      case .crown:   (count, drag, duration, tail, fall) = (54, 2.45, 2.75, 0.36, 0.34)
-      case .peony:   (count, drag, duration, tail, fall) = (44, 2.85, 2.45, 0.31, 0.40)
-      case .willow:  (count, drag, duration, tail, fall) = (44, 1.95, 3.45, 0.64, 0.48)
-      case .crackle: (count, drag, duration, tail, fall) = (30, 2.95, 2.15, 0.21, 0.46)
+      case .crown:   (count, drag, duration, tail, fall) = (56, 2.40, 2.75, 0.36, 0.34)
+      case .peony:   (count, drag, duration, tail, fall) = (48, 2.80, 2.45, 0.31, 0.40)
+      case .willow:  (count, drag, duration, tail, fall) = (46, 1.92, 3.45, 0.66, 0.48)
+      case .crackle: (count, drag, duration, tail, fall) = (32, 2.95, 2.15, 0.21, 0.46)
+      case .ring:    (count, drag, duration, tail, fall) = (42, 2.55, 2.55, 0.28, 0.26)
+      case .palm:    (count, drag, duration, tail, fall) = (16, 1.85, 2.85, 0.56, 0.44)
+      case .mine:    (count, drag, duration, tail, fall) = (20, 2.10, 1.85, 0.34, 0.62)
       }
       life = duration
-      let outer = live ? max(22, count * 2 / 3) : count
-      let inner = live ? 9 : (flower == .crown ? 18 : 13)
+      let outer = live ? max(20, count * 2 / 3) : count
+      let inner: Int
+      if flower == .mine {
+        inner = 0
+      } else if flower == .palm {
+        inner = 8
+      } else if flower == .ring {
+        inner = live ? 10 : 18
+      } else {
+        inner = live ? 9 : (flower == .crown ? 18 : 13)
+      }
       let rotation = rng.between(0, HermesFireworksView.turn)
       let wind = rng.between(-0.024, 0.024)
+      let ringTilt = (x < 210 ? -0.34 : 0.34) + rng.between(-0.08, 0.08)
       var grains: [Star] = []
-      grains.reserveCapacity(outer + inner + 32)
+      grains.reserveCapacity(outer + inner + 36)
       for i in 0..<(outer + inner) {
         let core = i >= outer
         let u = (Double(i % outer) + 0.5) / Double(outer)
-        let z = core ? rng.between(-1, 1) : 1 - 2 * u
-        let a = rotation + Double(i) * 2.39996323 + rng.between(-0.072, 0.072)
-        let speed = core ? rng.between(0.28, 0.54) : rng.between(0.88, 1.03)
-        let radial = sqrt(max(0, 1 - z * z)) * speed
+        let z: Double
+        let v: Vec
         let k = (core && flower == .willow ? 3.8 : drag) * rng.between(0.90, 1.10)
-        let heartDelay = flower == .willow ? 0.48 : (flower == .crown ? 0.24 : 0.18)
-        let delay = core ? rng.between(heartDelay, heartDelay + 0.14) : rng.between(0, 0.05)
-        let lift = flower == .willow && !core ? -0.085 : -0.022
-        let v = Vec(cos(a) * radial, sin(a) * radial + lift) * k
+        if flower == .ring && !core {
+          // Tilted Saturn-ring ellipse framing the core (inspired by stringers.io/motion/?m=midnight-fireworks-celebration)
+          let pAng = HermesFireworksView.turn * Double(i) / Double(outer) + rng.between(-0.04, 0.04)
+          let rx = cos(pAng) * rng.between(0.96, 1.05)
+          let ry = sin(pAng) * 0.36 * rng.between(0.96, 1.05)
+          let ct = cos(ringTilt), st = sin(ringTilt)
+          z = sin(pAng) * 0.85
+          v = Vec(rx * ct - ry * st, rx * st + ry * ct - 0.02) * k
+        } else if flower == .mine {
+          // Harbor-front upward fan fountain shooting from the promenade waterline
+          let spread = -Double.pi * 0.5 + rng.between(-0.34, 0.34)
+          let spd = rng.between(0.55, 1.25)
+          z = rng.between(-0.5, 0.5)
+          v = Vec(cos(spread) * spd, sin(spread) * spd) * k
+        } else if flower == .palm && !core {
+          // Thick golden palm fronds arching gracefully outward
+          let a = rotation + HermesFireworksView.turn * Double(i) / Double(outer) + rng.between(-0.06, 0.06)
+          let spd = rng.between(0.86, 1.08)
+          z = rng.between(-0.4, 0.4)
+          v = Vec(cos(a) * spd, sin(a) * spd - 0.14) * k
+        } else {
+          z = core ? rng.between(-1, 1) : 1 - 2 * u
+          let a = rotation + Double(i) * 2.39996323 + rng.between(-0.072, 0.072)
+          let speed = core ? rng.between(0.28, 0.52) : rng.between(0.88, 1.03)
+          let radial = sqrt(max(0, 1 - z * z)) * speed
+          let lift = flower == .willow && !core ? -0.085 : -0.022
+          v = Vec(cos(a) * radial, sin(a) * radial + lift) * k
+        }
+        let heartDelay = flower == .willow ? 0.48 : (flower == .crown ? 0.24 : 0.16)
+        let delay = core ? rng.between(heartDelay, heartDelay + 0.14) : rng.between(0, flower == .mine ? 0.14 : 0.05)
         let terminal = Vec(wind, fall * rng.between(0.86, 1.12))
         let sparkLife = ((core ? min(duration, 2.35) : duration) - delay) * rng.between(core ? 0.52 : 0.72, core ? 0.80 : 1.0)
         let secondary = flower == .crackle && !core && i.isMultiple(of: 3)
         let fuse = rng.between(0.50, 0.85)
+        let baseWidth = flower == .palm && !core ? rng.between(2.25, 2.85) : rng.between(1.40, 2.35)
         let grain = Star(
           origin: Vec(0, 0),
           velocity: v,
@@ -166,19 +206,20 @@ public final class HermesFireworksView: UIView {
           drag: k,
           delay: delay,
           life: secondary ? fuse + 0.09 : sparkLife,
-          width: rng.between(1.40, 2.35) * (core ? 0.78 : 1),
+          width: baseWidth * (core ? 0.78 : 1),
           depth: z,
           trail: tail * rng.between(0.75, 1.24) * (core ? 0.56 : 1),
           phase: rng.between(0, HermesFireworksView.turn),
           hue: core ? heart : hue,
-          dust: !core && (flower == .willow || i.isMultiple(of: 4)),
+          dust: !core && (flower == .willow || flower == .palm || i.isMultiple(of: 4)),
           split: false
         )
         grains.append(grain)
         if secondary {
+          let baseAngle = atan2(v.y, v.x)
           let inherited = terminal + (v - terminal) * exp(-k * fuse)
           for j in 0..<3 {
-            let angle = a + Double(j) * HermesFireworksView.turn / 3 + rng.between(-0.28, 0.28)
+            let angle = baseAngle + Double(j) * HermesFireworksView.turn / 3 + rng.between(-0.28, 0.28)
             let kick = Vec(cos(angle), sin(angle)) * rng.between(0.45, 0.72)
             grains.append(
               Star(
@@ -204,14 +245,20 @@ public final class HermesFireworksView: UIView {
     }
 
     static func score() -> [Shell] {
+      // Choreographed around the VoiceCallModal center avatar (x=210, y=0.36):
+      // zenith Saturn-ring & golden crown directly above avatar + symmetrical left/right wing bursts
+      // + subtle flanking waterfront mine fountains (zero bottom countdown digits).
       [
-        Shell( 0.40, 210, 0.240, 182, 146, 1.55, .crown,   .champagne, .amber,     11),
-        Shell( 2.55, 118, 0.340, 158, 102, 1.50, .peony,   .rose,      .lilac,     27),
-        Shell( 4.65, 300, 0.250, 260, 106, 1.62, .peony,   .jade,      .pearl,     31),
-        Shell( 7.10, 188, 0.235, 224, 152, 1.78, .willow,  .champagne, .pearl,     44),
-        Shell( 9.85, 298, 0.380, 250,  94, 1.48, .crackle, .rose,      .pearl,     51),
-        Shell(11.95, 124, 0.270, 162, 104, 1.60, .peony,   .blue,      .lilac,     64),
-        Shell(13.85, 246, 0.320, 206, 138, 1.58, .crown,   .amber,     .champagne, 73),
+        Shell( 0.35, 210, 0.148, 200,  96, 1.38, .ring,    .champagne, .ice,       11),
+        Shell( 1.95,  88, 0.245, 138,  88, 1.44, .peony,   .rose,      .pearl,     27),
+        Shell( 3.55, 332, 0.240, 282,  90, 1.46, .peony,   .jade,      .ice,       31),
+        Shell( 5.20,  66, 0.785,  66,  92, 0.02, .mine,    .champagne, .amber,     37),
+        Shell( 5.38, 354, 0.785, 354,  92, 0.02, .mine,    .champagne, .rose,      39),
+        Shell( 5.95, 210, 0.155, 218, 102, 1.48, .palm,    .amber,     .champagne, 44),
+        Shell( 7.85,  80, 0.435, 124,  70, 1.40, .crackle, .vermilion, .pearl,     51),
+        Shell( 9.45, 340, 0.430, 296,  72, 1.42, .ring,    .blue,      .ice,       64),
+        Shell(11.35, 118, 0.185, 158,  92, 1.50, .willow,  .champagne, .amber,     73),
+        Shell(13.25, 304, 0.190, 264,  94, 1.48, .crown,   .rose,      .lilac,     82),
       ]
     }
   }
@@ -232,12 +279,16 @@ public final class HermesFireworksView: UIView {
       self.shell = shell
       self.age = t
       self.gain = gain
-      let r = min(shell.radius, 0.185 * height)
-      let margin = r * (shell.flower == .crackle ? 1.20 : 1.10) + 7
-      let x = min(420 - margin, max(margin, shell.target.x))
-      let upper = min(height * 0.076, 65) + r * 1.01
-      let lower = height * 0.795 - r * (shell.live ? 2.05 : 1.58) - 14
-      center = Vec(x, max(upper, min(lower, height * shell.target.y)))
+      let r = min(shell.radius, 0.175 * height)
+      if shell.flower == .mine {
+        center = Vec(min(392, max(28, shell.target.x)), height * 0.795 - 5)
+      } else {
+        let margin = r * (shell.flower == .crackle ? 1.15 : 1.06) + 7
+        let x = min(420 - margin, max(margin, shell.target.x))
+        let upper = min(height * 0.082, 72) + r * 0.72
+        let lower = height * 0.785 - r * (shell.live ? 1.95 : 1.55) - 14
+        center = Vec(x, max(upper, min(lower, height * shell.target.y)))
+      }
       radius = r
       let on = HermesFireworksView.ramp(-0.035, 0.045, t)
       let off = 1 - HermesFireworksView.ramp(0.45, 1, max(0, t) / shell.life)
@@ -323,10 +374,12 @@ public final class HermesFireworksView: UIView {
   private struct CityLayer {
     let buildings: CGImage?
     let edges: CGPath
+    let spires: [Double]
     static let bounds = CGRect(x: 0, y: -116, width: 420, height: 116)
 
     init(_ index: Int) {
       var rng = RNG(seed: UInt64(709 + index))
+      var spireXs: [Double] = []
       let body = CGMutablePath()
       let side = CGMutablePath()
       let trim = CGMutablePath()
@@ -356,15 +409,15 @@ public final class HermesFireworksView: UIView {
         body.addLine(to: CGPoint(x: 426, y: 0))
         body.closeSubpath()
       } else {
-        // Clean, low-profile modern waterfront skyline (no jagged triangles or bulky blocks)
+        // Clean stepped modern waterfront skyline inspired by stringers.io/motion/?m=midnight-fireworks-celebration
         var x = -6.0
         while x < 422 {
-          var w = rng.between(12, 24) * (index == 1 ? 0.96 : 1.10)
-          var h = rng.between(0.42, 0.96) * (index == 1 ? 44.0 : 18.0)
-          // Gentle focal silhouettes on the left & far right, keeping the Ferris wheel bay (244..338) open
-          if index == 1 && (34.0...56.0).contains(x) { h = 58; w = 20 }
-          if index == 1 && (122.0...144.0).contains(x) { h = 52; w = 18 }
-          if index == 1 && (360.0...382.0).contains(x) { h = 50; w = 20 }
+          var w = rng.between(12, 22) * (index == 1 ? 0.96 : 1.08)
+          var h = rng.between(0.42, 0.94) * (index == 1 ? 42.0 : 17.0)
+          // Twin-peak urban envelope on left & far right, keeping the center avatar horizon & Ferris wheel bay (244..338) open
+          if index == 1 && (34.0...58.0).contains(x) { h = 62; w = 20 }
+          if index == 1 && (118.0...140.0).contains(x) { h = 54; w = 18 }
+          if index == 1 && (362.0...384.0).contains(x) { h = 52; w = 20 }
           if x > 236 && x < 342 {
             h = index == 2 ? rng.between(7.5, 11.5) : rng.between(12.0, 19.0)
           }
@@ -374,10 +427,19 @@ public final class HermesFireworksView: UIView {
           trim.move(to: CGPoint(x: x, y: -h))
           trim.addLine(to: CGPoint(x: x + w, y: -h))
 
-          // Subtle architectural rooftop terrace only on taller mid-ground buildings
-          if index == 1 && h >= 36 && rng.next() < 0.38 {
+          // Tapered architectural spires & rooftop crowns on signature mid-ground towers
+          if index == 1 && h >= 52 {
             let capW = w * 0.56
-            let capH = 3.5
+            let capH = 4.0
+            body.addRect(CGRect(x: x + (w - capW) * 0.5, y: -h - capH, width: capW, height: capH + 0.5))
+            let sx = x + w * 0.5
+            let spireTop = -h - capH - (h >= 60 ? 14.0 : 10.0)
+            body.addRect(CGRect(x: sx - 0.8, y: spireTop, width: 1.6, height: -h - capH - spireTop))
+            spireXs.append(sx)
+            spireXs.append(spireTop)
+          } else if index == 1 && h >= 36 && rng.next() < 0.35 {
+            let capW = w * 0.54
+            let capH = 3.2
             body.addRect(CGRect(x: x + (w - capW) * 0.5, y: -h - capH, width: capW, height: capH + 0.5))
           }
 
@@ -442,9 +504,10 @@ public final class HermesFireworksView: UIView {
       }
       buildings = img
       edges = trim
+      spires = spireXs
     }
 
-    func paint(_ c: CGContext, _ exposure: Double) {
+    func paint(_ c: CGContext, _ exposure: Double, _ time: Double = 0) {
       c.setAlpha(1)
       if let buildings {
         c.draw(buildings, in: Self.bounds)
@@ -453,6 +516,16 @@ public final class HermesFireworksView: UIView {
       c.setStrokeColor(HermesFireworksView.cgColor(0xe6c7ff, 0.13 + 0.17 * exposure))
       c.addPath(edges)
       c.strokePath()
+      // Subtle blinking red aviation beacons on tall tower spires
+      var idx = 0
+      while idx + 1 < spires.count {
+        let sx = spires[idx]
+        let sy = spires[idx + 1]
+        let pulse = pow(0.5 + 0.5 * sin(time * 3.49 + Double(idx)), 3.0)
+        c.setFillColor(HermesFireworksView.cgColor(0xff4769, 0.25 + 0.72 * pulse))
+        c.fillEllipse(in: CGRect(x: sx - 1.1, y: sy - 1.1, width: 2.2, height: 2.2))
+        idx += 2
+      }
     }
   }
 
@@ -468,22 +541,22 @@ public final class HermesFireworksView: UIView {
     init() {
       sky = HermesFireworksView.makeGradient(
         [
-          HermesFireworksView.cgColor(0x030514),
-          HermesFireworksView.cgColor(0x0c0a27),
-          HermesFireworksView.cgColor(0x1c1140),
-          HermesFireworksView.cgColor(0x2b194c),
-          HermesFireworksView.cgColor(0x523562),
+          HermesFireworksView.cgColor(0x030411),
+          HermesFireworksView.cgColor(0x07132c),
+          HermesFireworksView.cgColor(0x102140),
+          HermesFireworksView.cgColor(0x1b2949),
+          HermesFireworksView.cgColor(0x2d2948),
         ],
-        [0, 0.46, 0.76, 0.925, 1]
+        [0, 0.42, 0.72, 0.90, 1]
       )
       water = HermesFireworksView.makeGradient(
         [
-          HermesFireworksView.cgColor(0x241c40),
-          HermesFireworksView.cgColor(0x100f28),
-          HermesFireworksView.cgColor(0x08091b),
-          HermesFireworksView.cgColor(0x040511),
+          HermesFireworksView.cgColor(0x162038),
+          HermesFireworksView.cgColor(0x0a1024),
+          HermesFireworksView.cgColor(0x050713),
+          HermesFireworksView.cgColor(0x020309),
         ],
-        [0, 0.17, 0.53, 1]
+        [0, 0.18, 0.56, 1]
       )
       var rng = RNG(seed: 872)
       stars = (0..<72).map { i in
@@ -541,8 +614,8 @@ public final class HermesFireworksView: UIView {
         c.drawLinearGradient(sky, start: .zero, end: Vec(0, g).point, options: [.drawsAfterEndLocation])
       }
       c.setBlendMode(.plusLighter)
-      stamp(c, self[.lilac].halo, Vec(182, g - 48), 315, 250, 0.105 + audioBoost * 0.08)
-      stamp(c, self[.amber].halo, Vec(85, g), 190, 92, 0.21 + audioBoost * 0.08)
+      stamp(c, self[.lilac].halo, Vec(210, g - 54), 300, 210, 0.085 + audioBoost * 0.06)
+      stamp(c, self[.amber].halo, Vec(102, g), 160, 62, 0.11 + audioBoost * 0.05)
       c.setFillColor(HermesFireworksView.cgColor(0xdde3ff))
       for (i, star) in stars.enumerated() {
         let p = Vec(star.p.x, star.p.y * h)
@@ -557,33 +630,32 @@ public final class HermesFireworksView: UIView {
 
     private func drawWheel(_ c: CGContext, _ angle: Double, _ exposure: Double) {
       c.saveGState()
-      // Firmly anchored behind the foreground seawall (y=0); rim dips gracefully to y=-7
-      c.translateBy(x: 291, y: -46)
+      // Slender indigo-lit Ferris wheel anchored cleanly behind the waterfront seawall (y=0) on the right bay
+      c.translateBy(x: 292, y: -44)
       let outerR = 39.0
       let innerR = 34.5
 
-      // Pass 1: Solid structural A-frame legs, double rim & 18 rotating spokes at uniform crisp alpha
       c.setBlendMode(.normal)
       c.setAlpha(1)
-      c.setStrokeColor(HermesFireworksView.cgColor(0xa696c8, 0.80))
-      c.setLineWidth(1.9)
-      c.move(to: CGPoint(x: -22, y: 46))
+      c.setStrokeColor(HermesFireworksView.cgColor(0x52487d, 0.86))
+      c.setLineWidth(1.6)
+      c.move(to: CGPoint(x: -20, y: 44))
       c.addLine(to: .zero)
-      c.addLine(to: CGPoint(x: 22, y: 46))
-      c.move(to: CGPoint(x: -13, y: 27))
-      c.addLine(to: CGPoint(x: 13, y: 27))
+      c.addLine(to: CGPoint(x: 20, y: 44))
+      c.move(to: CGPoint(x: -11, y: 24))
+      c.addLine(to: CGPoint(x: 11, y: 24))
       c.strokePath()
 
-      c.setStrokeColor(HermesFireworksView.cgColor(0xcabce8, 0.82))
-      c.setLineWidth(1.0)
+      c.setStrokeColor(HermesFireworksView.cgColor(0xa694d8, 0.72))
+      c.setLineWidth(0.95)
       c.strokeEllipse(in: CGRect(x: -outerR, y: -outerR, width: outerR * 2, height: outerR * 2))
-      c.setStrokeColor(HermesFireworksView.cgColor(0xa696c8, 0.68))
-      c.setLineWidth(0.7)
+      c.setStrokeColor(HermesFireworksView.cgColor(0x8878ba, 0.56))
+      c.setLineWidth(0.65)
       c.strokeEllipse(in: CGRect(x: -innerR, y: -innerR, width: innerR * 2, height: innerR * 2))
 
-      let count = 18
-      c.setStrokeColor(HermesFireworksView.cgColor(0xb5a4d6, 0.64))
-      c.setLineWidth(0.6)
+      let count = 16
+      c.setStrokeColor(HermesFireworksView.cgColor(0x9888c8, 0.44))
+      c.setLineWidth(0.55)
       for i in 0..<count {
         let a = angle + HermesFireworksView.turn * Double(i) / Double(count)
         let p = Vec(cos(a), sin(a)) * outerR
@@ -592,30 +664,28 @@ public final class HermesFireworksView: UIView {
       }
       c.strokePath()
 
-      // Pass 2: Illuminated rim capsules centered directly on each spoke tip (zero floating/detachment)
       c.setBlendMode(.plusLighter)
       for i in 0..<count {
         let a = angle + HermesFireworksView.turn * Double(i) / Double(count)
         let p = Vec(cos(a), sin(a)) * outerR
-        let b = 0.70 + 0.18 * cos(3.0 * a - angle) + exposure * 0.14
-        stamp(c, self[.champagne].halo, p, 4.8, 4.8, b * 0.62)
+        let b = 0.66 + 0.20 * cos(3.0 * a - angle) + exposure * 0.14
+        stamp(c, self[.champagne].halo, p, 4.2, 4.2, b * 0.52)
         c.setFillColor(HermesFireworksView.cgColor(0xffe0a3))
-        dot(c, p, 1.45, b)
+        dot(c, p, 1.30, b)
       }
-      // Luminous axle hub
       c.setFillColor(HermesFireworksView.cgColor(0xffe6b3))
-      dot(c, Vec(0, 0), 2.6, 0.98)
-      stamp(c, self[.champagne].halo, Vec(0, 0), 10, 10, 0.62)
+      dot(c, Vec(0, 0), 2.2, 0.94)
+      stamp(c, self[.champagne].halo, Vec(0, 0), 8, 8, 0.52)
       c.restoreGState()
     }
 
-    private func drawHarbour(_ c: CGContext, _ cues: [Cue], _ wheelAngle: Double, _ waterAngle: Double, _ h: Double, _ g: Double, _ audioBoost: Double) {
+    private func drawHarbour(_ c: CGContext, _ cues: [Cue], _ wheelAngle: Double, _ waterAngle: Double, _ time: Double, _ h: Double, _ g: Double, _ audioBoost: Double) {
       c.saveGState()
       c.translateBy(x: 0, y: g)
       c.setBlendMode(.normal)
       let exposure = HermesFireworksView.unit(cues.reduce(0.0) { $0 + $1.energy } + audioBoost * 0.25)
-      city[0].paint(c, exposure)
-      city[1].paint(c, exposure)
+      city[0].paint(c, exposure, time)
+      city[1].paint(c, exposure, time)
       c.setBlendMode(.plusLighter)
       for cue in cues where cue.energy > 0.015 {
         let light = self[cue.shell.hue]
@@ -625,7 +695,7 @@ public final class HermesFireworksView: UIView {
       c.setBlendMode(.normal)
       // Anchor the Ferris wheel cleanly behind the low waterfront seawall (city[2])
       drawWheel(c, wheelAngle, exposure)
-      city[2].paint(c, exposure)
+      city[2].paint(c, exposure, time)
       if let water {
         c.drawLinearGradient(water, start: .zero, end: Vec(0, h - g).point, options: [.drawsAfterEndLocation])
       }
@@ -644,6 +714,16 @@ public final class HermesFireworksView: UIView {
         }
       }
       c.clip(to: CGRect(x: 0, y: 0, width: 420, height: max(1, h - g)))
+      // Subtle golden Ferris wheel reflection shimmering on the right bay water
+      stamp(c, self[.champagne].halo, Vec(292, 6), 44, 34, 0.16 + exposure * 0.08)
+      c.setFillColor(self[.champagne].tint)
+      for j in 0..<6 {
+        let k = Double(j)
+        let sway = sin(k * 2.1 + waterAngle * 1.5)
+        let w = (28.0 - k * 2.4) * (0.85 + 0.15 * sway)
+        c.setAlpha((0.20 - k * 0.025) * (0.8 + 0.2 * sway))
+        c.fill(CGRect(x: 292 - w * 0.5 + sway * 3.0, y: 4.0 + k * 7.5, width: w, height: 1.0))
+      }
       for cue in cues where cue.energy > 0.03 {
         let light = self[cue.shell.hue]
         let strength = cue.energy
@@ -668,6 +748,7 @@ public final class HermesFireworksView: UIView {
 
     private func drawLift(_ c: CGContext, _ cue: Cue, _ ground: Double) {
       let s = cue.shell
+      if s.flower == .mine { return }
       let elapsed = cue.age + s.flight
       guard cue.age < 0.49 else { return }
       let gold = self[.champagne], white = self[.pearl], hot = self[.amber]
@@ -834,7 +915,7 @@ public final class HermesFireworksView: UIView {
       c.interpolationQuality = .low
       drawBackdrop(c, starAngle, h, ground, audioBoost)
       for cue in cues where cue.energy > 0.005 { drawBreakLight(c, cue) }
-      drawHarbour(c, cues, wheelAngle, waterAngle, h, ground, audioBoost)
+      drawHarbour(c, cues, wheelAngle, waterAngle, time, h, ground, audioBoost)
       c.clip(to: CGRect(x: 0, y: 0, width: 420, height: ground))
       for cue in cues { drawLift(c, cue, ground) }
       for cue in cues where cue.age > 0 { drawBloom(c, cue) }
@@ -957,25 +1038,25 @@ public final class HermesFireworksView: UIView {
     pruneLive(t)
     guard t - lastSalvoAt > 2.2, liveShells.count <= 3 else { return }
     lastSalvoAt = t
-    let fan: [(Double, Double, Hue)] = [
-      (94,  0.37, .rose),
-      (326, 0.37, .jade),
-      (152, 0.27, .champagne),
-      (210, 0.21, .pearl),
+    let fan: [(Double, Double, Hue, Flower)] = [
+      (82,  0.32, .rose,      .peony),
+      (338, 0.32, .jade,      .peony),
+      (210, 0.15, .champagne, .ring),
+      (132, 0.19, .ice,       .palm),
     ]
     for (i, entry) in fan.enumerated() {
-      let flight = 1.25 + 0.10 * Double(i)
-      let beat = t + 0.14 + 0.24 * Double(i) + flight
+      let flight = 1.22 + 0.10 * Double(i)
+      let beat = t + 0.12 + 0.22 * Double(i) + flight
       let x = entry.0
       liveShells.append(
         Shell(
           beat,
           x,
           entry.1,
-          210 + (x - 210) * 0.22,
-          i == 3 ? 116 : 78,
+          210 + (x - 210) * 0.25,
+          i == 2 ? 98 : 84,
           flight,
-          i == 3 ? .crown : .peony,
+          entry.3,
           entry.2,
           .champagne,
           serial,
@@ -994,19 +1075,21 @@ public final class HermesFireworksView: UIView {
     guard smoothedAudioLevel > 0.42 || (isSpeakingPhase && smoothedAudioLevel > 0.20) else { return }
     guard now - lastVoiceBurstAt > 3.6, liveShells.count < 3 else { return }
     lastVoiceBurstAt = now
-    let x = rng.between(88, 332)
-    let y = rng.between(0.20, 0.40)
-    let flight = rng.between(1.28, 1.56)
-    let hues: [Hue] = [.champagne, .jade, .rose, .lilac, .blue]
+    // Strictly frame left wing, right wing, or zenith crown around the center VoiceCallModal avatar
+    let zone = Int(serial % 3)
+    let x = zone == 0 ? rng.between(74, 118) : (zone == 1 ? rng.between(302, 346) : rng.between(178, 242))
+    let y = zone == 2 ? rng.between(0.135, 0.185) : rng.between(0.22, 0.37)
+    let flight = rng.between(1.22, 1.46)
+    let hues: [Hue] = [.champagne, .jade, .rose, .ice, .blue, .vermilion]
     let hue = hues[Int(serial % UInt64(hues.count))]
-    let flower: Flower = serial % 3 == 0 ? .willow : .peony
+    let flower: Flower = zone == 2 ? .ring : (serial % 3 == 0 ? .palm : .peony)
     liveShells.append(
       Shell(
         now + 0.12 + flight,
         x,
         y,
         210 + (x - 210) * 0.42,
-        rng.between(82, 108),
+        rng.between(76, 94),
         flight,
         flower,
         hue,

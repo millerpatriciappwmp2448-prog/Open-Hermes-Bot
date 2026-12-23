@@ -102,16 +102,22 @@ export function AppearanceScreen() {
         </View>
         <View style={styles.previews}>
           <VoiceStyleCard
-            styleId="nebula"
-            selected={voiceStyle === 'nebula'}
-            onPress={() => { void setVoiceStyle('nebula'); }}
-          />
-          <VoiceStyleCard
             styleId="fireworks"
             selected={voiceStyle === 'fireworks'}
             onPress={() => { void setVoiceStyle('fireworks'); }}
           />
+          <VoiceStyleCard
+            styleId="skywheel"
+            selected={voiceStyle === 'skywheel'}
+            onPress={() => { void setVoiceStyle('skywheel'); }}
+          />
         </View>
+        <VoiceStyleCard
+          styleId="nebula"
+          featured
+          selected={voiceStyle === 'nebula'}
+          onPress={() => { void setVoiceStyle('nebula'); }}
+        />
 
         <View style={styles.feedbackCard}>
           <View style={styles.flex}>
@@ -245,21 +251,32 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
 function VoiceStyleCard({
   styleId,
   selected,
+  featured = false,
   onPress,
 }: {
   styleId: VoiceCallVisualStyle;
   selected: boolean;
+  featured?: boolean;
   onPress: () => void;
 }) {
   const { styles, C } = useStyles();
   const rawId = useId();
   const prefix = `vstyle-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const isFireworks = styleId === 'fireworks';
-  const label = isFireworks ? t('午夜星城烟花') : t('冰岛极光');
-  const subtitle = isFireworks ? t('60fps 粒子盛典 · 摩天轮港湾') : t('60fps 极地极光 · 雪山倒影');
+  const isSkyWheel = styleId === 'skywheel';
+  const label = isFireworks
+    ? t('午夜星城烟花')
+    : isSkyWheel
+      ? t('午夜星轮')
+      : t('冰岛极光');
+  const subtitle = isFireworks
+    ? t('60fps 粒子盛典 · 摩天轮港湾')
+    : isSkyWheel
+      ? t('60fps 旋转星轨 · 3D 新月山峦')
+      : t('60fps 极地极光 · 雪山倒影');
 
   return (
-    <View style={styles.regular}>
+    <View style={featured ? undefined : styles.regular}>
       <SpringPressable
         haptic
         scaleTo={0.97}
@@ -268,9 +285,13 @@ function VoiceStyleCard({
         accessibilityLabel={label}
         aria-checked={selected}
         onPress={onPress}
-        style={[styles.option, selected && styles.selected]}
+        style={[styles.option, featured && styles.featured, selected && styles.selected]}
       >
-        <View style={styles.voicePreview} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+        <View
+          style={[styles.voicePreview, featured && styles.featuredPreview]}
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+        >
           {isFireworks ? (
             <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
               <Defs>
@@ -348,6 +369,62 @@ function VoiceStyleCard({
               <Line x1="82" y1="96" x2="118" y2="96" stroke="#ffcf78" strokeWidth="1.2" opacity="0.58" />
               <Line x1="90" y1="101" x2="112" y2="101" stroke="#ff8946" strokeWidth="1" opacity="0.4" />
             </Svg>
+          ) : isSkyWheel ? (
+            <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
+              <Defs>
+                <LinearGradient id={`${prefix}-swbg`} x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0%" stopColor="#03061a" />
+                  <Stop offset="48%" stopColor="#0c2748" />
+                  <Stop offset="76%" stopColor="#1a4257" />
+                  <Stop offset="100%" stopColor="#040812" />
+                </LinearGradient>
+                <RadialGradient id={`${prefix}-dusk`} cx="75%" cy="74%" r="40%">
+                  <Stop offset="0%" stopColor="#ff7a33" stopOpacity="0.46" />
+                  <Stop offset="100%" stopColor="#1a4257" stopOpacity="0" />
+                </RadialGradient>
+              </Defs>
+              <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-swbg)`} />
+              <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-dusk)`} />
+              {/* Concentric circular star trails */}
+              <Circle cx="80" cy="44" r="24" fill="none" stroke="#fff4de" strokeWidth="0.8" strokeDasharray="16 20 8 18" opacity="0.72" />
+              <Circle cx="80" cy="44" r="36" fill="none" stroke="#a8cbff" strokeWidth="0.85" strokeDasharray="24 22 14 26" opacity="0.64" />
+              <Circle cx="80" cy="44" r="49" fill="none" stroke="#fff4de" strokeWidth="0.75" strokeDasharray="18 28 22 24" opacity="0.50" />
+              <Circle cx="80" cy="44" r="62" fill="none" stroke="#b9d6ff" strokeWidth="0.65" strokeDasharray="28 32 12 28" opacity="0.36" />
+              {/* Fine celestial dial ring */}
+              <Circle cx="80" cy="44" r="19" fill="none" stroke="#fff4de" strokeWidth="0.6" strokeDasharray="2 3" opacity="0.45" />
+              {/* Curved side rim ticks */}
+              {[28, 36, 44, 52, 60].map((yy, idx) => (
+                <Line
+                  key={`swl-${yy}`}
+                  x1="6"
+                  y1={String(yy)}
+                  x2={idx === 2 ? '15' : '11'}
+                  y2={String(yy)}
+                  stroke="#fff4de"
+                  strokeWidth={idx === 2 ? '1.2' : '0.8'}
+                  opacity={idx === 2 ? '0.75' : '0.42'}
+                />
+              ))}
+              {[28, 36, 44, 52, 60].map((yy, idx) => (
+                <Line
+                  key={`swr-${yy}`}
+                  x1={idx === 2 ? '145' : '149'}
+                  y1={String(yy)}
+                  x2="154"
+                  y2={String(yy)}
+                  stroke="#fff4de"
+                  strokeWidth={idx === 2 ? '1.2' : '0.8'}
+                  opacity={idx === 2 ? '0.75' : '0.42'}
+                />
+              ))}
+              {/* 3D crescent moon in upper-right sky */}
+              <Circle cx="126" cy="24" r="7.5" fill="#fff4de" opacity="0.92" />
+              <Circle cx="129.5" cy="22.5" r="6.8" fill="#0b203d" />
+              {/* Layered mountain silhouettes */}
+              <Path d="M 0 82 Q 36 68, 76 77 T 160 72 L 160 112 L 0 112 Z" fill="#13334f" />
+              <Path d="M 0 90 Q 48 76, 98 86 T 160 83 L 160 112 L 0 112 Z" fill="#0a2036" />
+              <Path d="M 0 98 L 28 89 L 58 95 L 92 88 L 128 96 L 160 91 L 160 112 L 0 112 Z" fill="#051120" />
+            </Svg>
           ) : (
             <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
               <Defs>
@@ -403,7 +480,7 @@ function VoiceStyleCard({
             </Svg>
           )}
         </View>
-        <View style={[styles.optionLabel, styles.atmosphericLabel]}>
+        <View style={[styles.optionLabel, featured ? styles.featuredCopy : styles.atmosphericLabel]}>
           <View style={styles.labelCopy}>
             <Text style={styles.name} numberOfLines={1}>{label}</Text>
             <Text style={styles.meta} numberOfLines={1}>{subtitle}</Text>
