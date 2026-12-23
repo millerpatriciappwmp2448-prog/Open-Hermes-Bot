@@ -221,7 +221,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   }
   """
 
-  private var mtkView: MTKView?
+  private nonisolated(unsafe) var mtkView: MTKView?
   private var commandQueue: MTLCommandQueue?
   private var pipelineState: MTLRenderPipelineState?
   private var startTime: CFTimeInterval = CACurrentMediaTime()
@@ -232,7 +232,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   private var accentColor: SIMD3<Float> = SIMD3<Float>(0.42, 0.38, 0.95)
   private var activeRendering: Bool = true
   private var appInBackground: Bool = false
-  private var lifecycleObservers: [NSObjectProtocol] = []
+  private nonisolated(unsafe) var lifecycleObservers: [NSObjectProtocol] = []
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -255,28 +255,40 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
       NotificationCenter.default.removeObserver(obs)
     }
     lifecycleObservers.removeAll()
-    mtkView?.isPaused = true
-    mtkView?.delegate = nil
+    let view = mtkView
+    mtkView = nil
+    Task { @MainActor in
+      view?.isPaused = true
+      view?.delegate = nil
+    }
   }
 
   private func setupLifecycleObservers() {
     appInBackground = UIApplication.shared.applicationState == .background
     let nc = NotificationCenter.default
     let resign = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = true
-      self?.updatePauseState()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = true
+        self?.updatePauseState()
+      }
     }
     let bg = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = true
-      self?.updatePauseState()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = true
+        self?.updatePauseState()
+      }
     }
     let fg = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = false
-      self?.updatePauseState()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = false
+        self?.updatePauseState()
+      }
     }
     let active = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = false
-      self?.updatePauseState()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = false
+        self?.updatePauseState()
+      }
     }
     lifecycleObservers = [resign, bg, fg, active]
   }

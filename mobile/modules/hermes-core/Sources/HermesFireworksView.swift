@@ -858,14 +858,16 @@ public final class HermesFireworksView: UIView {
       self.target = target
     }
     @objc func tick(_ link: CADisplayLink) {
-      target?.handleFrame(link)
+      MainActor.assumeIsolated {
+        target?.handleFrame(link)
+      }
     }
   }
 
   private var displayLink: CADisplayLink?
   private var activeRendering = false
   private var appInBackground = false
-  private var lifecycleObservers: [NSObjectProtocol] = []
+  private nonisolated(unsafe) var lifecycleObservers: [NSObjectProtocol] = []
   private var targetAudioLevel: Double = 0.0
   private var smoothedAudioLevel: Double = 0.0
   private var isSpeakingPhase = false
@@ -889,20 +891,28 @@ public final class HermesFireworksView: UIView {
     appInBackground = UIApplication.shared.applicationState == .background
     let nc = NotificationCenter.default
     let resign = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = true
-      self?.updateDisplayLink()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = true
+        self?.updateDisplayLink()
+      }
     }
     let bg = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = true
-      self?.invalidateDisplayLink()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = true
+        self?.invalidateDisplayLink()
+      }
     }
     let fg = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = false
-      self?.updateDisplayLink()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = false
+        self?.updateDisplayLink()
+      }
     }
     let active = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.appInBackground = false
-      self?.updateDisplayLink()
+      Task { @MainActor [weak self] in
+        self?.appInBackground = false
+        self?.updateDisplayLink()
+      }
     }
     lifecycleObservers = [resign, bg, fg, active]
   }
@@ -912,7 +922,7 @@ public final class HermesFireworksView: UIView {
       NotificationCenter.default.removeObserver(obs)
     }
     lifecycleObservers.removeAll()
-    invalidateDisplayLink()
+    displayLink?.invalidate()
   }
 
   private func invalidateDisplayLink() {
