@@ -34,6 +34,7 @@ import {
   disconnectMuseConnector,
   fetchMuseActiveVoice,
   fetchMuseChatDocumentFile,
+  fetchMuseSpaceHtml,
   fetchMuseUnreadCount,
   fetchMuseVoicePipelineProfiles,
   fetchMuseWorkspaceOverview,
@@ -192,11 +193,14 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function fileBadgeFor(item: Pick<MuseWorkspaceFile, 'name' | 'isDir' | 'kind' | 'mimeType' | 'source'>): {
+function fileBadgeFor(item: Pick<MuseWorkspaceFile, 'name' | 'isDir' | 'kind' | 'mimeType' | 'source'> & { path?: string }): {
   label: string;
   bg: string;
   color: string;
 } {
+  if (item.mimeType === 'application/x-muse-space' || /\/spaces\/[^/]+\/index\.html$/i.test(item.path || '')) {
+    return { label: t('空间'), bg: '#7c3aed18', color: '#7c3aed' };
+  }
   if (item.isDir) return { label: 'DIR', bg: '#2563eb18', color: '#2563eb' };
   const lower = (item.name || '').toLowerCase();
   if (item.kind === 'image' || item.mimeType?.toLowerCase().startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i.test(lower)) {
@@ -560,16 +564,35 @@ export function MuseWorkspaceSheet({
   const chatArtifacts = useMemo<MuseWorkspaceFile[]>(() => {
     const map = new Map<string, MuseWorkspaceFile>();
     const addArtifact = (art: MessageArtifact, createdAt?: number) => {
-      const path = art.path || art.url || art.name;
-      const key = path.toLowerCase();
+      // Only include real deliverables (files, images, HTML, media, or built spaces) —
+      // never pollute Artifacts with transient chat UI widgets like browser_task / call_status / node_card.
+      const isRichCard = art.kind === 'rich_card';
+      const isBuiltSpaceCard = isRichCard && (
+        art.cardType === 'space_build_completed'
+        || art.cardType === 'shared_space'
+        || art.cardType === 'shared_game'
+      );
+      if (isRichCard && !isBuiltSpaceCard && !art.htmlContent) return;
+      if (art.cardType === 'browser_task' || art.cardType === 'browser_activity' || art.cardType === 'call_status') return;
+      const cd = art.cardData && typeof art.cardData === 'object' ? art.cardData : {};
+      const slug = typeof cd.slug === 'string' && cd.slug ? cd.slug : '';
+      const rawPath = isBuiltSpaceCard
+        ? (slug ? `workspace/spaces/${slug}/index.html` : (art.path || art.url || art.name))
+        : (art.path || art.url || art.name);
+      if (!rawPath) return;
+      // Reject bare external web browsing URLs without file extensions
+      if (!isBuiltSpaceCard && !art.htmlContent && /^https?:\/\//i.test(rawPath) && !/\.(html?|pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|mp4|mp3|md|txt|json|csv|zip)(?:[?#]|$)/i.test(rawPath)) {
+        return;
+      }
+      const key = rawPath.toLowerCase();
       if (map.has(key)) return;
       map.set(key, {
-        path,
+        path: rawPath,
         name: art.name,
         isDir: false,
         sizeBytes: art.sizeBytes,
         modifiedAtMs: createdAt,
-        mimeType: art.mimeType,
+        mimeType: isBuiltSpaceCard ? 'application/x-muse-space' : art.mimeType,
         kind: art.kind === 'image' ? 'image' : 'artifact',
         source: 'chat',
         url: art.url || (art.dataBase64 ? `data:${art.mimeType || 'image/png'};base64,${art.dataBase64}` : undefined),
@@ -1151,6 +1174,28 @@ export function MuseWorkspaceSheet({
     const isVideo = /\.(mp4|mov|m4v|webm|avi|mkv)(\?|#|$)/i.test(item.name || sourceCandidate)
       || mime.toLowerCase().startsWith('video/');
 
+    const spaceSlugMatch = /^\/?workspace\/spaces\/([^/]+)\/index\.html$/i.exec(filePath);
+    if (accountId && (mime === 'application/x-muse-space' || spaceSlugMatch)) {
+      const slug = spaceSlugMatch ? spaceSlugMatch[1] : '';
+      if (slug) {
+        setDocViewer({ path: filePath, title: item.name, extBadge: 'HTML', text: '' });
+        try {
+          const spHtml = await fetchMuseSpaceHtml(accountId, { slug, indexPath: filePath });
+          if (spHtml?.html) {
+            setDocViewer({ path: filePath, title: item.name, extBadge: 'HTML', text: spHtml.html });
+            return;
+          }
+        } catch {
+          // Fall through to URL or workspace file preview.
+        }
+        setDocViewer(null);
+        if (item.url && /^https?:\/\//i.test(item.url)) {
+          void openSmartUrl(item.url, { preferInAppSafari: true });
+          return;
+        }
+      }
+    }
+
     if (isImageCandidate(item.name, mime)) {
       if (item.dataBase64) {
         onClose();
@@ -1677,10 +1722,10 @@ export function MuseWorkspaceSheet({
   const quotaDetail = String((quota as any)?.detail || (quota as any)?.statusSubtitle || '').trim();
   const vmOnline = overview?.status === 'assigned' || Boolean(overview?.vmState);
   const vmTypeLabel = overview?.vmType === 'hatch_cvm' || overview?.vmType === 'confidential'
-    ? t('机密虚拟机 (CVM)')
-    : overview?.vmType
-      ? t('标准云端主机')
-      : t('Muse 云端工作区');
+    ? 'CVM'
+    : vmOnline
+      ? t('在线')
+      : t('云端');
   const quotaFillColor = remainingPct !== null && remainingPct <= 15
     ? C.red
     : remainingPct !== null && remainingPct <= 30
@@ -1759,16 +1804,18 @@ export function MuseWorkspaceSheet({
               <WorkspaceStatusBadge label={vmTypeLabel} online={vmOnline} dot />
             </View>
             <View style={styles.headerMetaRow}>
-              <Text style={styles.sub} numberOfLines={1}>
-                {overviewLoading
-                  ? t('正在同步 Muse 空间状态…')
-                  : [quotaText, nativeBinding?.accountEmail || nativeBinding?.accountName].filter(Boolean).join(' · ') || 'muse.ai'}
-              </Text>
               {remainingPct !== null ? (
                 <View style={styles.quotaRow}>
                   <WorkspaceQuotaBar percent={remainingPct} showPercent tintColor={quotaFillColor} />
                 </View>
               ) : null}
+              <Text style={styles.sub} numberOfLines={1}>
+                {overviewLoading
+                  ? t('正在同步…')
+                  : (remainingPct !== null
+                    ? (nativeBinding?.accountEmail || nativeBinding?.accountName || 'muse.ai')
+                    : ([quotaText, nativeBinding?.accountEmail || nativeBinding?.accountName].filter(Boolean).join(' · ') || 'muse.ai'))}
+              </Text>
             </View>
           </View>
           <View style={styles.headerActions}>
@@ -2394,6 +2441,10 @@ export function MuseWorkspaceSheet({
                 ) : (
                   combinedArtifacts.map(item => {
                     const badge = fileBadgeFor(item);
+                    const isSpaceRow = item.mimeType === 'application/x-muse-space' || /\/spaces\/[^/]+\/index\.html$/i.test(item.path || '');
+                    const showSub = Boolean(
+                      (item.path && item.path.trim().toLowerCase() !== item.name.trim().toLowerCase()) || item.sizeBytes,
+                    );
                     return (
                       <Pressable
                         key={item.path}
@@ -2401,18 +2452,26 @@ export function MuseWorkspaceSheet({
                         style={({ pressed }) => [styles.itemRow, pressed && styles.pressed]}
                       >
                         <View style={[styles.itemIcon, { backgroundColor: badge.bg }]}>
-                          {item.kind === 'image' ? <PhotoIcon size={16} color={badge.color} /> : <FileIcon size={16} color={badge.color} />}
+                          {isSpaceRow ? (
+                            <GridIcon size={16} color={badge.color} />
+                          ) : item.kind === 'image' ? (
+                            <PhotoIcon size={16} color={badge.color} />
+                          ) : (
+                            <FileIcon size={16} color={badge.color} />
+                          )}
                         </View>
                         <View style={styles.itemCopy}>
                           <Text numberOfLines={1} style={styles.itemTitle}>{item.name}</Text>
-                          <Text numberOfLines={1} style={styles.itemSub}>
-                            {item.path}
-                            {item.sizeBytes ? ` · ${formatFileSize(item.sizeBytes)}` : ''}
-                          </Text>
+                          {showSub ? (
+                            <Text numberOfLines={1} style={styles.itemSub}>
+                              {item.path.trim().toLowerCase() !== item.name.trim().toLowerCase() ? item.path : ''}
+                              {item.sizeBytes ? `${item.path.trim().toLowerCase() !== item.name.trim().toLowerCase() ? ' · ' : ''}${formatFileSize(item.sizeBytes)}` : ''}
+                            </Text>
+                          ) : null}
                         </View>
                         <View style={[styles.kindBadge, { backgroundColor: badge.bg }]}>
                           <Text style={[styles.kindBadgeText, { color: badge.color }]}>
-                            {item.source === 'chat' ? t('对话') : badge.label}
+                            {badge.label}
                           </Text>
                         </View>
                         <ChevronIcon size={13} color={INK.meta} />
@@ -4958,13 +5017,13 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm, minWidth: 0 },
   headerMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
   quotaCompactText: { fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  title: { color: C.text, fontSize: T.type.title, fontWeight: '700', flexShrink: 1 },
-  sub: { color: INK.quiet, fontSize: T.type.caption, flexShrink: 1 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: T.space.sm, flexShrink: 0 },
+  title: { color: C.text, fontSize: T.type.title, fontWeight: '700', flex: 1, minWidth: 0 },
+  sub: { color: INK.quiet, fontSize: T.type.caption, flex: 1, minWidth: 0 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 31,
+    height: 31,
+    borderRadius: 15.5,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.field,
@@ -4972,7 +5031,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderColor: C.line,
   },
   vmDot: { width: 6, height: 6, borderRadius: 3 },
-  quotaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, width: 88, flexShrink: 0 },
+  quotaRow: { flexDirection: 'row', alignItems: 'center', gap: 5, width: 78, flexShrink: 0 },
   searchBarCollapsed: { display: 'none' },
   primaryNavRow: {
     flexDirection: 'row',

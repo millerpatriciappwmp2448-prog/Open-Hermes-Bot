@@ -33,6 +33,8 @@ import { useAppNavigation } from '../nav';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import {
+  fetchMuseFeedMediaUri,
+  fetchMuseSpaceHtml,
   isMuseHtmlWebApp,
   listMuseFeed,
   listMuseSpaces,
@@ -75,9 +77,15 @@ type AggregatedSpaceCard = {
   botShape: any;
   botAvatarStyle?: any;
   slug?: string;
+  spaceId?: string;
+  hostMuse?: string;
   sessionId?: string;
   path?: string;
   url?: string;
+  imageUrl?: string;
+  previewImageUrl?: string;
+  iconUrl?: string;
+  constructionStatus?: string;
   htmlContent?: string;
   modifiedAtMs?: number;
 };
@@ -98,7 +106,68 @@ export function isWebOrSpaceArtifact(file: MuseWorkspaceFile): boolean {
 }
 
 export function isExplicitSpaceChatCard(art: { cardType?: string } | null | undefined): boolean {
-  return art?.cardType === 'space_proposal' || art?.cardType === 'shared_space';
+  return (
+    art?.cardType === 'space_proposal'
+    || art?.cardType === 'space_build_completed'
+    || art?.cardType === 'shared_space'
+    || art?.cardType === 'shared_game'
+  );
+}
+
+function formatSpaceRelativeTime(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return t('刚刚');
+  if (diffSec < 3600) return t('{0} 分钟前', { '0': String(Math.floor(diffSec / 60)) });
+  if (diffSec < 86400) return t('{0} 小时前', { '0': String(Math.floor(diffSec / 3600)) });
+  if (diffSec < 7 * 86400) return t('{0} 天前', { '0': String(Math.floor(diffSec / 86400)) });
+  try {
+    const d = new Date(ms);
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  } catch {
+    return '';
+  }
+}
+
+function SpaceCardThumb({
+  accountId,
+  rawUrl,
+  mode = 'cover',
+}: {
+  accountId: string;
+  rawUrl?: string;
+  mode?: 'cover' | 'icon';
+}) {
+  const { styles } = useStyles();
+  const clean = String(rawUrl || '').trim();
+  const isDirect = /^(https?:\/\/|data:image\/)/i.test(clean);
+  const [uri, setUri] = useState<string | null>(isDirect ? clean : null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    if (!clean || /^icon:/i.test(clean)) { setUri(null); return; }
+    if (isDirect) { setUri(clean); return; }
+    if (!accountId || !/^\/(?!\/)[^\s]+$/.test(clean)) {
+      setUri(null);
+      return;
+    }
+    let alive = true;
+    void fetchMuseFeedMediaUri(accountId, clean)
+      .then(res => { if (alive) setUri(res); })
+      .catch(() => { if (alive) setUri(null); });
+    return () => { alive = false; };
+  }, [accountId, clean, isDirect]);
+
+  if (!uri || failed) return null;
+  return (
+    <Image
+      source={{ uri }}
+      style={mode === 'icon' ? styles.spaceGlyphImg : styles.spaceThumbImg}
+      resizeMode={mode === 'icon' ? 'contain' : 'cover'}
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
 function compactSpaceForCache(item: AggregatedSpaceCard): AggregatedSpaceCard {
@@ -243,22 +312,33 @@ export function MuseSpacesHubScreen() {
         const arts = Array.isArray(msg.artifacts) ? msg.artifacts : [];
         for (const art of arts) {
           if (!isExplicitSpaceChatCard(art)) continue;
-          const dedup = `${acc.accountId}:${art.path || art.url || art.name}`;
+          const cd = art.cardData && typeof art.cardData === 'object' ? art.cardData : {};
+          const slug = typeof cd.slug === 'string' && cd.slug ? cd.slug : undefined;
+          const spaceId = typeof cd.spaceId === 'string' && cd.spaceId ? cd.spaceId : undefined;
+          const hostMuse = typeof cd.hostMuse === 'string' && cd.hostMuse ? cd.hostMuse : undefined;
+          const dedup = `${acc.accountId}:${slug || art.path || art.url || art.name}`;
           if (seen.has(dedup)) continue;
           seen.add(dedup);
           out.push({
             key: `chat:${acc.accountId}:${art.id || dedup}`,
-            kind: art.cardType === 'shared_space' ? 'shared_space' : 'space',
+            kind: art.cardType === 'shared_space' || art.cardType === 'shared_game' ? 'shared_space' : 'space',
             title: art.name || t('Muse 空间'),
-            subtitle: art.subtitle || art.path || art.url,
+            subtitle: (typeof cd.description === 'string' && cd.description) || art.subtitle || slug || art.path || art.url,
             accountId: acc.accountId,
             accountName: acc.name,
             threadId: acc.threadId,
             botColor: acc.color,
             botShape: acc.shape,
             botAvatarStyle: acc.avatarStyle,
-            path: art.path,
+            slug,
+            spaceId,
+            hostMuse,
+            path: art.path || (typeof cd.indexPath === 'string' ? cd.indexPath : undefined),
             url: art.url,
+            imageUrl: art.imageUrl,
+            previewImageUrl: typeof cd.previewImageUrl === 'string' ? cd.previewImageUrl : art.imageUrl,
+            iconUrl: typeof cd.iconUrl === 'string' ? cd.iconUrl : undefined,
+            constructionStatus: typeof cd.state === 'string' ? cd.state : undefined,
             htmlContent: art.htmlContent,
             modifiedAtMs: msg.createdAt,
           });
@@ -322,8 +402,8 @@ export function MuseSpacesHubScreen() {
           if (spacesRes.status === 'fulfilled' && Array.isArray(spacesRes.value)) {
             for (const sp of spacesRes.value as MuseSpaceSummary[]) {
               accItems.push({
-                key: `sp:${acc.accountId}:${sp.id || sp.slug || sp.name}`,
-                kind: 'space',
+                key: `sp:${acc.accountId}:${sp.slug || sp.id || sp.name}`,
+                kind: sp.isShared ? 'shared_space' : 'space',
                 title: sp.name || sp.slug || t('Muse 空间'),
                 subtitle: sp.description || sp.slug,
                 accountId: acc.accountId,
@@ -333,9 +413,15 @@ export function MuseSpacesHubScreen() {
                 botShape: acc.shape,
                 botAvatarStyle: acc.avatarStyle,
                 slug: sp.slug,
+                spaceId: sp.spaceId,
                 sessionId: sp.sessionId,
                 path: sp.indexPath,
                 url: sp.url,
+                imageUrl: sp.imageUrl,
+                previewImageUrl: sp.previewImageUrl || sp.imageUrl,
+                iconUrl: sp.iconUrl,
+                constructionStatus: sp.constructionStatus,
+                modifiedAtMs: sp.updatedAtMs,
               });
             }
           }
@@ -378,6 +464,7 @@ export function MuseSpacesHubScreen() {
                 botShape: acc.shape,
                 botAvatarStyle: acc.avatarStyle,
                 slug: sp.slug,
+                hostMuse: sp.hostMuse,
                 modifiedAtMs: sp.sharedAtMs,
               });
             }
@@ -606,23 +693,33 @@ export function MuseSpacesHubScreen() {
       }
       return;
     }
-    if (item.slug && !item.url) {
-      // Try loading workspace/spaces/<slug>/index.html directly inside the interactive viewer first
+    if (item.slug || item.hostMuse) {
+      // Load official Muse space bundle via `/spaces/{slug}/export.html` -> `/spaces/cvm/{slug}/` -> `workspace/spaces/{slug}/index.html`
       setViewer({ visible: true, title: item.title, loading: true, extBadge: 'HTML' });
       try {
-        const res = await readMuseWorkspaceFile(item.accountId, `workspace/spaces/${item.slug}/index.html`);
-        if (res.text) {
+        const res = await fetchMuseSpaceHtml(item.accountId, {
+          slug: item.slug,
+          hostMuse: item.hostMuse,
+          spaceId: item.spaceId,
+          indexPath: item.path,
+        });
+        if (res?.html) {
           setViewer({
             visible: true,
             title: item.title,
             loading: false,
-            text: res.text,
+            text: res.html,
             extBadge: 'HTML',
           });
           return;
         }
       } catch {
-        // Fall back to Muse conversation if space has no standalone index.html
+        // Fall back to published URL or error hint below.
+      }
+      if (item.url && /^https?:\/\//i.test(item.url)) {
+        setViewer({ visible: false, title: '', loading: false });
+        void openSmartUrl(item.url, { preferInAppSafari: true });
+        return;
       }
       setViewer({ visible: false, title: '', loading: false });
     }
@@ -632,6 +729,141 @@ export function MuseSpacesHubScreen() {
     }
     navigation.navigate('Chat', { threadId: item.threadId });
   }
+
+  const spaceGridItems = useMemo(
+    () => filteredItems.filter(item => item.kind !== 'web_artifact'),
+    [filteredItems],
+  );
+  const webArtifactItems = useMemo(
+    () => filteredItems.filter(item => item.kind === 'web_artifact'),
+    [filteredItems],
+  );
+
+  const renderMuseVisualSpaceCard = (item: AggregatedSpaceCard) => {
+    const isShared = item.kind === 'shared_space';
+    const isBuilding = /^(building|constructing|creating|in[_\s-]?progress|running|queued)$/i.test(
+      String(item.constructionStatus || '').trim(),
+    );
+    const relTime = formatSpaceRelativeTime(item.modifiedAtMs);
+    const previewRaw = item.previewImageUrl || item.imageUrl;
+    const glyphRaw = item.iconUrl && item.iconUrl !== previewRaw ? item.iconUrl : undefined;
+    const typeText = isBuilding ? t('构建中') : isShared ? t('共享') : t('空间');
+    const detailLine = relTime ? `${typeText} · ${relTime}` : typeText;
+    return (
+      <Pressable
+        key={item.key}
+        onPress={() => void handleOpenItem(item)}
+        style={({ pressed }) => [styles.visualSpaceCard, pressed && styles.pressed]}
+      >
+        <View style={[styles.visualPreviewBox, { backgroundColor: isShared ? '#8b5cf618' : '#2563eb14' }]}>
+          <View style={styles.visualPlaceholderCenter}>
+            {isShared ? (
+              <SparklesIcon size={26} color="#8b5cf6" />
+            ) : (
+              <GridIcon size={26} color="#2563eb" />
+            )}
+          </View>
+          {previewRaw ? (
+            <SpaceCardThumb accountId={item.accountId} rawUrl={previewRaw} mode="cover" />
+          ) : null}
+          <View style={styles.visualAccountPill}>
+            <BotAvatar
+              shape={item.botShape}
+              color={item.botColor}
+              provider="muse"
+              accountId={item.accountId}
+              avatarStyle={item.botAvatarStyle}
+              size={12}
+              animated={false}
+            />
+            <Text style={styles.visualAccountPillText} numberOfLines={1}>{item.accountName}</Text>
+          </View>
+        </View>
+        <View style={styles.visualSpaceFooter}>
+          <View style={[styles.visualGlyphBox, !glyphRaw && { backgroundColor: isShared ? '#8b5cf618' : '#2563eb16' }]}>
+            {glyphRaw ? (
+              <SpaceCardThumb accountId={item.accountId} rawUrl={glyphRaw} mode="icon" />
+            ) : isShared ? (
+              <SparklesIcon size={15} color="#8b5cf6" />
+            ) : (
+              <GridIcon size={15} color="#2563eb" />
+            )}
+          </View>
+          <View style={styles.visualSpaceCopy}>
+            <Text style={styles.visualSpaceTitle} numberOfLines={1}>{item.title}</Text>
+            <Text style={[styles.visualSpaceSub, isBuilding && { color: '#f59e0b' }]} numberOfLines={1}>
+              {detailLine}
+            </Text>
+          </View>
+        </View>
+      </Pressable>
+    );
+  };
+
+  const renderSpaceItemCard = (item: AggregatedSpaceCard) => {
+    const isWeb = item.kind === 'web_artifact';
+    const isShared = item.kind === 'shared_space';
+    return (
+      <Pressable
+        key={item.key}
+        onPress={() => void handleOpenItem(item)}
+        style={({ pressed }) => [styles.itemCard, pressed && styles.pressed]}
+      >
+        <View style={[styles.iconBox, { backgroundColor: isWeb ? '#0ea5e918' : isShared ? '#8b5cf618' : '#2563eb18' }]}>
+          {isWeb ? (
+            <MonitorIcon size={18} color="#0ea5e9" />
+          ) : isShared ? (
+            <SparklesIcon size={18} color="#8b5cf6" />
+          ) : (
+            <GridIcon size={18} color="#2563eb" />
+          )}
+        </View>
+        <View style={styles.itemCopy}>
+          <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
+          <View style={styles.itemMetaRow}>
+            <View style={styles.accBadge}>
+              <BotAvatar
+                shape={item.botShape}
+                color={item.botColor}
+                provider="muse"
+                accountId={item.accountId}
+                avatarStyle={item.botAvatarStyle}
+                size={13}
+                animated={false}
+              />
+              <Text style={styles.accBadgeText} numberOfLines={1}>{item.accountName}</Text>
+            </View>
+            <Text style={styles.kindTag}>
+              {isWeb ? t('网页') : isShared ? t('共享') : t('空间')}
+            </Text>
+          </View>
+          {item.subtitle ? (
+            <Text style={styles.itemSub} numberOfLines={1}>{item.subtitle}</Text>
+          ) : null}
+        </View>
+        <ChevronIcon size={14} color={INK.meta} />
+      </Pressable>
+    );
+  };
+
+  const renderSpaceCollection = () => (
+    <View style={styles.cardList}>
+      {spaceGridItems.length > 0 ? (
+        <View style={styles.visualGrid}>
+          {Array.from({ length: Math.ceil(spaceGridItems.length / 2) }, (_, rowIdx) => {
+            const pair = spaceGridItems.slice(rowIdx * 2, rowIdx * 2 + 2);
+            return (
+              <View key={`sp-row-${rowIdx}`} style={styles.visualGridRow}>
+                {pair.map(renderMuseVisualSpaceCard)}
+                {pair.length === 1 ? <View style={styles.visualGridSpacer} /> : null}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+      {webArtifactItems.length > 0 ? webArtifactItems.map(renderSpaceItemCard) : null}
+    </View>
+  );
 
   return (
     <Page
@@ -819,53 +1051,7 @@ export function MuseSpacesHubScreen() {
                   <ActivityIndicator size="small" color={C.text2} />
                   <Text style={styles.syncStripText}>{t('正在后台同步最新空间…')}</Text>
                 </View>
-                <View style={styles.cardList}>
-                  {filteredItems.map(item => {
-                    const isWeb = item.kind === 'web_artifact';
-                    const isShared = item.kind === 'shared_space';
-                    return (
-                      <Pressable
-                        key={item.key}
-                        onPress={() => void handleOpenItem(item)}
-                        style={({ pressed }) => [styles.itemCard, pressed && styles.pressed]}
-                      >
-                        <View style={[styles.iconBox, { backgroundColor: isWeb ? '#0ea5e918' : isShared ? '#8b5cf618' : '#2563eb18' }]}>
-                          {isWeb ? (
-                            <MonitorIcon size={18} color="#0ea5e9" />
-                          ) : isShared ? (
-                            <SparklesIcon size={18} color="#8b5cf6" />
-                          ) : (
-                            <FileIcon size={18} color="#2563eb" />
-                          )}
-                        </View>
-                        <View style={styles.itemCopy}>
-                          <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
-                          <View style={styles.itemMetaRow}>
-                            <View style={styles.accBadge}>
-                              <BotAvatar
-                                shape={item.botShape}
-                                color={item.botColor}
-                                provider="muse"
-                                accountId={item.accountId}
-                                avatarStyle={item.botAvatarStyle}
-                                size={13}
-                                animated={false}
-                              />
-                              <Text style={styles.accBadgeText} numberOfLines={1}>{item.accountName}</Text>
-                            </View>
-                            <Text style={styles.kindTag}>
-                              {isWeb ? t('网页') : isShared ? t('共享') : t('空间')}
-                            </Text>
-                          </View>
-                          {item.subtitle ? (
-                            <Text style={styles.itemSub} numberOfLines={1}>{item.subtitle}</Text>
-                          ) : null}
-                        </View>
-                        <ChevronIcon size={14} color={INK.meta} />
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                {renderSpaceCollection()}
               </>
             ) : loading && filteredItems.length === 0 ? (
               <View style={styles.emptyCard}>
@@ -879,53 +1065,7 @@ export function MuseSpacesHubScreen() {
                 <Text style={styles.emptySub}>{t('让任意一个 Muse 帮你创建交互空间、看板或 HTML 网页后，下拉刷新即可在这里一键打开使用。')}</Text>
               </View>
             ) : (
-              <View style={styles.cardList}>
-                {filteredItems.map(item => {
-                  const isWeb = item.kind === 'web_artifact';
-                  const isShared = item.kind === 'shared_space';
-                  return (
-                    <Pressable
-                      key={item.key}
-                      onPress={() => void handleOpenItem(item)}
-                      style={({ pressed }) => [styles.itemCard, pressed && styles.pressed]}
-                    >
-                      <View style={[styles.iconBox, { backgroundColor: isWeb ? '#0ea5e918' : isShared ? '#8b5cf618' : '#2563eb18' }]}>
-                        {isWeb ? (
-                          <MonitorIcon size={18} color="#0ea5e9" />
-                        ) : isShared ? (
-                          <SparklesIcon size={18} color="#8b5cf6" />
-                        ) : (
-                          <FileIcon size={18} color="#2563eb" />
-                        )}
-                      </View>
-                      <View style={styles.itemCopy}>
-                        <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
-                        <View style={styles.itemMetaRow}>
-                          <View style={styles.accBadge}>
-                            <BotAvatar
-                              shape={item.botShape}
-                              color={item.botColor}
-                              provider="muse"
-                              accountId={item.accountId}
-                              avatarStyle={item.botAvatarStyle}
-                              size={13}
-                              animated={false}
-                            />
-                            <Text style={styles.accBadgeText} numberOfLines={1}>{item.accountName}</Text>
-                          </View>
-                          <Text style={styles.kindTag}>
-                            {isWeb ? t('网页') : isShared ? t('共享') : t('空间')}
-                          </Text>
-                        </View>
-                        {item.subtitle ? (
-                          <Text style={styles.itemSub} numberOfLines={1}>{item.subtitle}</Text>
-                        ) : null}
-                      </View>
-                      <ChevronIcon size={14} color={INK.meta} />
-                    </Pressable>
-                  );
-                })}
-              </View>
+              renderSpaceCollection()
             )}
           </>
         )}
@@ -1044,8 +1184,106 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     width: 42,
     height: 42,
     borderRadius: 13,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  spaceThumbImg: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 2,
+  },
+  spaceGlyphImg: {
+    width: '86%',
+    height: '86%',
+  },
+  visualGrid: {
+    gap: 11,
+  },
+  visualGridRow: {
+    flexDirection: 'row',
+    gap: 11,
+  },
+  visualGridSpacer: {
+    flex: 1,
+  },
+  visualSpaceCard: {
+    flex: 1,
+    minWidth: 0,
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+  },
+  visualPreviewBox: {
+    width: '100%',
+    aspectRatio: 16 / 10,
+    position: 'relative',
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  visualPlaceholderCenter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: 0.72,
+  },
+  visualAccountPill: {
+    position: 'absolute',
+    top: 7,
+    left: 7,
+    zIndex: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '86%',
+    paddingHorizontal: 6,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(12, 16, 28, 0.68)',
+  },
+  visualAccountPillText: {
+    color: '#f8fafc',
+    fontSize: 10,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  visualSpaceFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: atmosphere ? atmosphere.glassBorder : C.line,
+  },
+  visualGlyphBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    flexShrink: 0,
+  },
+  visualSpaceCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  visualSpaceTitle: {
+    color: C.text,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  visualSpaceSub: {
+    color: C.text2,
+    fontSize: 11,
   },
   itemCopy: { flex: 1, minWidth: 0, gap: 4 },
   itemTitle: { color: C.text, fontSize: 14.5, fontWeight: '700' },

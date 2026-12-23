@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { t, useTranslation } from '../i18n';
-import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Image, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { Page } from '../components/Page';
 import { CheckIcon, SparklesIcon } from '../components/Icons';
@@ -426,58 +426,15 @@ function VoiceStyleCard({
               <Path d="M 0 98 L 28 89 L 58 95 L 92 88 L 128 96 L 160 91 L 160 112 L 0 112 Z" fill="#051120" />
             </Svg>
           ) : (
-            <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
-              <Defs>
-                <LinearGradient id={`${prefix}-nbg`} x1="0" y1="0" x2="0" y2="1">
-                  <Stop offset="0%" stopColor="#040a18" />
-                  <Stop offset="58%" stopColor="#081b2e" />
-                  <Stop offset="100%" stopColor="#050d1a" />
-                </LinearGradient>
-                <LinearGradient id={`${prefix}-silk1`} x1="0" y1="1" x2="0" y2="0">
-                  <Stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.90" />
-                  <Stop offset="48%" stopColor="#38bdf8" stopOpacity="0.65" />
-                  <Stop offset="100%" stopColor="#a855f7" stopOpacity="0.0" />
-                </LinearGradient>
-                <LinearGradient id={`${prefix}-silk2`} x1="0" y1="1" x2="0" y2="0">
-                  <Stop offset="0%" stopColor="#34d399" stopOpacity="0.72" />
-                  <Stop offset="55%" stopColor="#6366f1" stopOpacity="0.44" />
-                  <Stop offset="100%" stopColor="#ec4899" stopOpacity="0.0" />
-                </LinearGradient>
-                <RadialGradient id={`${prefix}-orb`} cx="50%" cy="44%" r="48%">
-                  <Stop offset="0%" stopColor="#5eead4" stopOpacity="0.40" />
-                  <Stop offset="52%" stopColor="#38bdf8" stopOpacity="0.16" />
-                  <Stop offset="100%" stopColor="#040a18" stopOpacity="0" />
-                </RadialGradient>
-              </Defs>
-              <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-nbg)`} />
-              <Circle cx="80" cy="48" r="54" fill={`url(#${prefix}-orb)`} />
-              {/* Polar Aurora Borealis vertical curtain bands */}
-              <Path
-                d="M -6 66 Q 38 44, 82 54 T 166 42 L 166 10 Q 112 24, 72 18 T -6 26 Z"
-                fill={`url(#${prefix}-silk1)`}
-                opacity="0.78"
+            <View style={{ width: '100%', height: '100%', position: 'relative' }}>
+              <Image
+                source={require('../../assets/themes/aurora.jpg')}
+                resizeMode="cover"
+                fadeDuration={0}
+                style={{ width: '100%', height: '100%' }}
               />
-              <Path
-                d="M -4 56 Q 48 64, 96 44 T 164 56 L 164 16 Q 116 14, 76 26 T -4 20 Z"
-                fill={`url(#${prefix}-silk2)`}
-                opacity="0.62"
-              />
-              {/* Crisp arctic stars */}
-              <Circle cx="24" cy="18" r="1.1" fill="#e0f2fe" opacity="0.9" />
-              <Circle cx="62" cy="12" r="0.9" fill="#fef3c7" opacity="0.8" />
-              <Circle cx="132" cy="16" r="1.1" fill="#e0f2fe" opacity="0.88" />
-              <Circle cx="110" cy="28" r="0.8" fill="#fde68a" opacity="0.75" />
-              {/* Nordic mountain ridge silhouette */}
-              <Path
-                d="M 0 84 L 28 70 L 54 78 L 88 68 L 122 76 L 146 69 L 160 75 L 160 88 L 0 88 Z"
-                fill="#071322"
-              />
-              {/* Glacial lake reflection with aurora shimmer */}
-              <Rect x="0" y="88" width="160" height="24" fill="#061220" />
-              <Line x1="18" y1="93" x2="64" y2="93" stroke="#2dd4bf" strokeWidth="1.4" opacity="0.55" />
-              <Line x1="78" y1="96" x2="128" y2="96" stroke="#38bdf8" strokeWidth="1.3" opacity="0.48" />
-              <Line x1="42" y1="101" x2="96" y2="101" stroke="#818cf8" strokeWidth="1.1" opacity="0.40" />
-            </Svg>
+              <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(3, 8, 18, 0.22)' }} />
+            </View>
           )}
         </View>
         <View style={[styles.optionLabel, featured ? styles.featuredCopy : styles.atmosphericLabel]}>

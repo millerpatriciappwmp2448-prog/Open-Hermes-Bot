@@ -5,9 +5,11 @@ import MetalKit
 import QuartzCore
 import UIKit
 
-/// Hardware-accelerated Metal fluid nebula & aurora backdrop for VoiceCallModal.
-/// Compiles its MSL shader at runtime with zero external dependencies and automatically
-/// pauses rendering when hidden or off-window to preserve battery.
+/// Hardware-accelerated 60fps transparent volumetric Aurora & Starlight Metal overlay ("冰岛极光").
+/// Floats smoothly over the HD Icelandic nightscape artwork with alpha blending:
+/// - Domain-warped silk aurora curtains (zero harsh sine stripes, zero blocky hills)
+/// - Crisp pinpoint twinkling stars + subtle voice-reactive cosmic halo behind the caller avatar
+/// - Soft emerald shimmer reflected along the lower dark glacial water
 @MainActor
 public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   private struct NebulaUniforms {
@@ -16,7 +18,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
     var phase: Float
     var aspect: Float
     var accent: SIMD3<Float>
-    var pad: Float
+    var invHeight: Float
   }
 
   private static let shaderSource = """
@@ -34,7 +36,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
     float phase;
     float aspect;
     float3 accent;
-    float pad;
+    float invHeight;
   };
 
   vertex VertexOut hermesNebulaVertex(uint vid [[vertex_id]]) {
@@ -49,17 +51,19 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
     return out;
   }
 
-  float hermesHash(float2 p) {
-    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
+  static float hermesHash(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
   }
 
-  float2 hermesHash2(float2 p) {
-    float n = sin(dot(p, float2(127.1, 311.7))) * 43758.5453;
-    float m = sin(dot(p, float2(269.5, 183.3))) * 43758.5453;
-    return fract(float2(n, m));
+  static float2 hermesHash2(float2 p) {
+    float n = hermesHash(p);
+    float m = hermesHash(p + float2(37.2, 19.7));
+    return float2(n, m);
   }
 
-  float hermesNoise(float2 p) {
+  static float hermesNoise(float2 p) {
     float2 i = floor(p);
     float2 f = fract(p);
     float2 u = f * f * (3.0 - 2.0 * f);
@@ -70,154 +74,108 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
   }
 
-  float hermesFbm(float2 p) {
+  static float hermesFbm(float2 p) {
     float v = 0.0;
     float amp = 0.5;
     float2x2 rot = float2x2(float2(0.80, -0.60), float2(0.60, 0.80));
     for (int i = 0; i < 4; i++) {
       v += amp * hermesNoise(p);
-      p = rot * p * 2.03 + float2(13.1, 7.7);
+      p = rot * p * 2.02 + float2(11.3, 6.7);
       amp *= 0.5;
     }
     return v;
   }
 
-  // Crisp twinkling starfield layer with randomized cell offsets (never looks like a grid)
-  float3 hermesStarLayer(float2 uv, float scale, float time, float seed) {
+  // Ultra-fine twinkling pinpoint stars (1-2px crisp cores)
+  static float3 hermesPinpointStars(float2 uv, float scale, float time, float seed) {
     float2 gv = uv * scale;
     float2 id = floor(gv);
     float2 f = fract(gv) - 0.5;
     float2 rnd = hermesHash2(id + seed);
     float2 offset = (rnd - 0.5) * 0.72;
     float d = length(f - offset);
-    float presence = step(0.84, hermesHash(id * 1.37 + seed * 7.1));
-    float twinkle = 0.58 + 0.42 * sin(time * (1.2 + rnd.x * 2.8) + rnd.y * 28.0);
-    float core = exp(-d * d * 240.0) * presence * twinkle;
-    float halo = exp(-d * 18.0) * 0.16 * presence * twinkle;
-    float3 tint = mix(float3(0.76, 0.88, 1.0), float3(1.0, 0.93, 0.82), rnd.x);
+    float presence = step(0.86, hermesHash(id * 1.41 + seed * 9.3));
+    float twinkle = 0.52 + 0.48 * sin(time * (1.1 + rnd.x * 2.2) + rnd.y * 36.0);
+    float core = exp(-d * d * 420.0) * presence * twinkle;
+    float halo = exp(-d * 24.0) * 0.10 * presence * twinkle;
+    float3 tint = mix(float3(0.76, 0.90, 1.0), float3(1.0, 0.95, 0.85), rnd.x);
     return tint * (core * 1.15 + halo);
   }
 
-  // Multi-curtain volumetric Northern Lights (Aurora Borealis) with vertical ray striations
-  float3 hermesAuroraSky(float2 uv, float t, float energy, float isSpeaking, float muteScale) {
-    float3 sum = float3(0.0);
-    float x = (uv.x - 0.5) * 2.1;
+  // Silky domain-warped volumetric northern lights curtains (soft, translucent, non-striped)
+  static float3 hermesSilkAurora(float2 uv, float t, float energy, float isSpeaking) {
+    float3 total = float3(0.0);
+    float x = (uv.x - 0.5) * 1.75;
 
-    // 3 sweeping aurora curtains at distinct altitudes & phases
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
       float fi = float(i);
-      float phase = t * (0.26 + fi * 0.07) + fi * 2.15;
-      float wave = sin(x * (1.45 + fi * 0.45) + phase) * 0.085
-                 + sin(x * (2.8 - fi * 0.35) - phase * 0.72) * 0.042
-                 + (hermesFbm(float2(x * 1.2 + fi * 3.1, t * 0.16 + fi)) - 0.5) * 0.12;
-      float baseH = 0.50 + fi * 0.11 + wave + energy * 0.025;
-      float dy = uv.y - baseH;
+      float drift = t * (0.14 + fi * 0.05) + fi * 2.4;
+      float warpA = hermesFbm(float2(x * 1.15 + drift * 0.42, uv.y * 0.9 - drift * 0.16));
+      float warpB = hermesFbm(float2(x * 2.10 - drift * 0.30 + warpA * 1.35, uv.y * 1.6 + fi * 4.1));
+      float ridge = 0.48 + fi * 0.13 + sin(x * (1.3 + fi * 0.4) + drift) * 0.075 + (warpA - 0.5) * 0.14;
+      float dy = uv.y - ridge;
 
-      // Sharp glowing lower edge tapering softly upward into translucent veil
-      float lowerCut = smoothstep(-0.045, 0.028, dy);
-      float upperFade = exp(-max(dy, 0.0) * (4.4 - fi * 0.45));
-      float curtainEnvelope = lowerCut * upperFade;
+      // Soft lower glowing ribbon rising smoothly upward into sheer twilight veil
+      float lower = smoothstep(-0.07, 0.035, dy);
+      float upper = exp(-max(dy, 0.0) * (3.6 - fi * 0.5));
+      float veil = lower * upper * smoothstep(0.28, 0.84, warpB);
 
-      // Vertical luminous plasma rays shimmering along the ribbon
-      float rayField = hermesFbm(float2(x * (5.2 + fi * 1.6) + sin(t * 0.22 + fi) * 0.6, uv.y * 1.3 - t * 0.18));
-      float fineRay = 0.52 + 0.48 * sin(x * (16.0 + fi * 5.0) + rayField * 7.5 + t * (0.9 + fi * 0.3));
-      float rays = mix(0.45, 1.25, rayField) * mix(0.65, 1.15, fineRay);
+      float alt = clamp(dy * 2.9, 0.0, 1.0);
+      float3 emerald = float3(0.16, 0.94, 0.72);
+      float3 aqua    = float3(0.22, 0.78, 0.98);
+      float3 orchid  = mix(float3(0.56, 0.40, 0.96), float3(0.86, 0.46, 0.82), isSpeaking * 0.45);
+      float3 bandCol = mix(emerald, aqua, smoothstep(0.06, 0.46, alt));
+      bandCol = mix(bandCol, orchid, smoothstep(0.42, 0.95, alt));
 
-      // Authentic boreal altitude gradient: emerald-teal base -> turquoise mid -> violet-magenta crown
-      float alt = clamp(dy * 3.6, 0.0, 1.0);
-      float3 emerald = mix(float3(0.14, 0.96, 0.72), float3(0.24, 0.90, 1.00), fi * 0.32);
-      float3 cyanMid = float3(0.22, 0.76, 0.98);
-      float3 violetTop = mix(float3(0.58, 0.36, 0.96), float3(0.92, 0.40, 0.76), isSpeaking * 0.42 + fi * 0.18);
-      float3 bandCol = mix(emerald, cyanMid, smoothstep(0.05, 0.42, alt));
-      bandCol = mix(bandCol, violetTop, smoothstep(0.38, 0.95, alt));
-
-      // Horizontal framing so curtains glow brightest across the stage and soften gently near side edges
-      float sideSoft = 1.0 - smoothstep(0.15, 1.32, abs(x + (fi - 1.0) * 0.25));
-      float weight = (i == 0 ? 0.82 : (i == 1 ? 0.56 : 0.38));
-      sum += bandCol * curtainEnvelope * rays * sideSoft * weight;
+      float sideSoft = 1.0 - smoothstep(0.12, 1.25, abs(x + (fi - 0.5) * 0.22));
+      total += bandCol * veil * sideSoft * (i == 0 ? 0.68 : 0.44);
     }
-    return sum * (0.76 + energy * 0.52) * muteScale;
-  }
-
-  // Serene alpine mountain ridge height in normalized uv.y
-  float hermesRidgeHeight(float x) {
-    float farRidge = 0.225
-      + 0.036 * exp(-pow((x - 0.18) * 3.4, 2.0))
-      + 0.052 * exp(-pow((x - 0.78) * 3.0, 2.0))
-      + 0.022 * sin(x * 9.5 + 0.6) * 0.5
-      + 0.012 * hermesNoise(float2(x * 16.0, 2.3));
-    return farRidge;
+    return total * (0.62 + energy * 0.48);
   }
 
   fragment float4 hermesNebulaFragment(VertexOut in [[stage_in]], constant NebulaUniforms &u [[buffer(0)]]) {
-    float2 uv = in.uv;
+    float2 uv = in.uv; // Metal NDC: uv.y = 0 bottom, 1 top
     float isSpeaking = (u.phase > 0.5 && u.phase < 1.5) ? 1.0 : 0.0;
     float isThinking = (u.phase > 1.5 && u.phase < 2.5) ? 1.0 : 0.0;
     float isMuted = (u.phase > 2.5 && u.phase < 3.5) ? 1.0 : 0.0;
-    float speed = isThinking > 0.5 ? 1.35 : (isSpeaking > 0.5 ? 1.15 : (isMuted > 0.5 ? 0.42 : 0.78));
+    float speed = isThinking > 0.5 ? 1.25 : (isSpeaking > 0.5 ? 1.08 : (isMuted > 0.5 ? 0.40 : 0.75));
     float t = u.time * speed;
     float energy = clamp(u.audioLevel, 0.0, 1.0);
-    float muteScale = isMuted > 0.5 ? 0.52 : 1.0;
+    float muteScale = isMuted > 0.5 ? 0.48 : 1.0;
 
-    float horizon = 0.215;
+    float3 glow = float3(0.0);
 
-    // Deep arctic midnight gradient sky
-    float3 zenithCol = float3(0.008, 0.014, 0.038);
-    float3 midSkyCol = float3(0.018, 0.044, 0.095);
-    float3 lowSkyCol = float3(0.026, 0.082, 0.138);
-    float skyT = clamp((uv.y - horizon) / (1.0 - horizon), 0.0, 1.0);
-    float3 col = mix(lowSkyCol, mix(midSkyCol, zenithCol, smoothstep(0.28, 0.96, skyT)), smoothstep(0.0, 0.42, skyT));
+    // 1. Silky volumetric aurora veils in upper 68% of frame (uv.y >= 0.30)
+    float skyMask = smoothstep(0.24, 0.44, uv.y);
+    glow += hermesSilkAurora(uv, t, energy, isSpeaking) * skyMask * muteScale;
 
-    if (uv.y >= horizon) {
-      // Crisp twinkling starfield (brightest high in sky, softly dimmed by horizon haze)
-      float2 starUv = float2(uv.x * u.aspect, uv.y);
-      float starMask = smoothstep(horizon + 0.04, 0.46, uv.y);
-      col += hermesStarLayer(starUv, 14.0, u.time, 1.3) * starMask * 0.85;
-      col += hermesStarLayer(starUv, 26.0, u.time * 0.8, 5.7) * starMask * 0.55;
+    // 2. Delicate twinkling stars across upper sky
+    float2 starUv = float2(uv.x * u.aspect, uv.y);
+    float starMask = smoothstep(0.38, 0.68, uv.y);
+    glow += hermesPinpointStars(starUv, 15.0, u.time, 1.7) * starMask * 0.78 * muteScale;
+    glow += hermesPinpointStars(starUv, 26.0, u.time * 0.85, 7.3) * starMask * 0.46 * muteScale;
 
-      // Sweeping volumetric Northern Lights curtains
-      float3 aurora = hermesAuroraSky(uv, t, energy, isSpeaking, muteScale);
-      col += aurora;
-
-      // Subtle atmospheric aurora glow near the mountain horizon
-      float horizonMist = exp(-pow((uv.y - horizon) * 8.5, 2.0));
-      col += float3(0.10, 0.48, 0.52) * horizonMist * (0.20 + energy * 0.14) * muteScale;
-
-      // Distant silhouetted Nordic mountain range framing the horizon
-      float ridgeY = hermesRidgeHeight(uv.x);
-      float mountainMask = 1.0 - smoothstep(ridgeY - 0.004, ridgeY + 0.004, uv.y);
-      float ridgeRim = exp(-abs(uv.y - ridgeY) * 260.0) * smoothstep(horizon, horizon + 0.015, uv.y);
-      float3 mountainCol = float3(0.010, 0.018, 0.036) + float3(0.05, 0.14, 0.18) * smoothstep(horizon, ridgeY, uv.y) * 0.45;
-      col = mix(col, mountainCol, mountainMask);
-      col += float3(0.32, 0.88, 0.82) * ridgeRim * (0.24 + energy * 0.14) * muteScale;
-    } else {
-      // Serene arctic glacial lake mirroring the dancing Northern Lights with subtle ripples
-      float depth = clamp((horizon - uv.y) / horizon, 0.0, 1.0);
-      float ripple = sin(uv.y * 165.0 + t * 2.4 + hermesNoise(float2(uv.x * 12.0, uv.y * 24.0)) * 4.0) * (0.004 + depth * 0.012);
-      float2 reflUv = float2(uv.x + ripple, horizon + (horizon - uv.y) * 2.55);
-      float3 reflAurora = hermesAuroraSky(reflUv, t, energy, isSpeaking, muteScale);
-      float waterSparkle = 0.72 + 0.28 * sin(uv.y * 210.0 - t * 3.0 + uv.x * 18.0);
-      float3 lakeBase = mix(float3(0.014, 0.036, 0.068), float3(0.006, 0.010, 0.024), smoothstep(0.0, 0.92, depth));
-      col = lakeBase + reflAurora * 0.44 * waterSparkle * (1.0 - depth * 0.65);
-
-      // Clean razor-thin shore glint right along the water's edge
-      float shoreLine = exp(-abs(uv.y - horizon) * 320.0);
-      col += float3(0.36, 0.88, 0.84) * shoreLine * 0.30 * muteScale;
+    // 3. Soft reflective aurora shimmer across lower glacial water (uv.y < 0.24)
+    float waterMask = 1.0 - smoothstep(0.14, 0.26, uv.y);
+    if (waterMask > 0.01) {
+      float ripple = hermesNoise(float2(uv.x * 11.0 + t * 0.35, uv.y * 42.0 - t * 0.9));
+      float2 reflUv = float2(uv.x + (ripple - 0.5) * 0.025, 0.55 + (0.24 - uv.y) * 1.4);
+      float3 refl = hermesSilkAurora(reflUv, t, energy, isSpeaking);
+      float depthFade = smoothstep(0.0, 0.20, uv.y);
+      glow += refl * waterMask * depthFade * (0.26 + 0.16 * ripple) * muteScale;
     }
 
-    // Gentle center halo boost behind the caller avatar when speaking
-    float2 avatarP = (uv - float2(0.5, 0.60)) * float2(u.aspect, 1.0);
-    float avatarHalo = exp(-dot(avatarP, avatarP) * 7.5);
-    col += mix(float3(0.18, 0.82, 0.86), float3(0.56, 0.48, 0.98), isSpeaking * 0.45) * avatarHalo * (0.08 + energy * 0.20) * muteScale;
+    // 4. Subtle voice-reactive luminous breath centered behind caller avatar (uv.y ≈ 0.62)
+    float2 avatarP = (uv - float2(0.50, 0.62)) * float2(u.aspect, 1.0);
+    float avatarHalo = exp(-dot(avatarP, avatarP) * 9.5);
+    float3 haloTint = mix(float3(0.20, 0.86, 0.84), u.accent, 0.35);
+    glow += haloTint * avatarHalo * (0.07 + energy * 0.24) * muteScale;
 
-    // Subtle lower readability veil so frameless speech captions & buttons stay crystal clear
-    float captionScrim = 1.0 - smoothstep(0.0, 0.42, uv.y);
-    col = mix(col, float3(0.006, 0.010, 0.022), captionScrim * 0.42);
-
-    // Smooth filmic roll-off + OLED anti-banding dither
-    col = col / (1.0 + col * 0.24);
-    float dither = (hermesHash(in.position.xy + fract(u.time)) - 0.5) / 255.0;
-    return float4(clamp(col + dither, 0.0, 1.0), 1.0);
+    // Filmic roll-off and transparent alpha so the HD Icelandic backdrop shines crisply beneath
+    glow = glow / (1.0 + glow * 0.35);
+    float lum = max(glow.r, max(glow.g, glow.b));
+    float alpha = clamp(lum * 1.15, 0.0, 0.82);
+    return float4(clamp(glow, 0.0, 1.0), alpha);
   }
   """
 
@@ -229,13 +187,14 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
   private var targetAudioLevel: Float = 0.0
   private var smoothedAudioLevel: Float = 0.0
   private var phaseValue: Float = 0.0
-  private var accentColor: SIMD3<Float> = SIMD3<Float>(0.42, 0.38, 0.95)
+  private var accentColor: SIMD3<Float> = SIMD3<Float>(0.36, 0.78, 0.96)
   private var activeRendering: Bool = true
   private var appInBackground: Bool = false
   private nonisolated(unsafe) var lifecycleObservers: [NSObjectProtocol] = []
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
+    isOpaque = false
     backgroundColor = .clear
     isUserInteractionEnabled = false
     setupLifecycleObservers()
@@ -244,6 +203,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
 
   public required init?(coder: NSCoder) {
     super.init(coder: coder)
+    isOpaque = false
     backgroundColor = .clear
     isUserInteractionEnabled = false
     setupLifecycleObservers()
@@ -360,7 +320,16 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
       let desc = MTLRenderPipelineDescriptor()
       desc.vertexFunction = vFn
       desc.fragmentFunction = fFn
-      desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+      if let att = desc.colorAttachments[0] {
+        att.pixelFormat = .bgra8Unorm
+        att.isBlendingEnabled = true
+        att.rgbBlendOperation = .add
+        att.alphaBlendOperation = .add
+        att.sourceRGBBlendFactor = .sourceAlpha
+        att.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        att.sourceAlphaBlendFactor = .one
+        att.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+      }
       let pipeline = try device.makeRenderPipelineState(descriptor: desc)
 
       let view = MTKView(frame: bounds, device: device)
@@ -369,8 +338,10 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
       view.enableSetNeedsDisplay = false
       view.isPaused = true
       view.framebufferOnly = true
+      view.isOpaque = false
+      view.backgroundColor = .clear
       view.colorPixelFormat = .bgra8Unorm
-      view.clearColor = MTLClearColorMake(0.039, 0.043, 0.063, 1.0)
+      view.clearColor = MTLClearColorMake(0, 0, 0, 0)
       view.isUserInteractionEnabled = false
       view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       addSubview(view)
@@ -380,7 +351,7 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
       self.mtkView = view
       updatePauseState()
     } catch {
-      // Silently keep clear view so JS/SVG fallback remains visible.
+      // Silently keep clear view so HD artwork backdrop remains visible.
     }
   }
 
@@ -403,13 +374,14 @@ public final class HermesNebulaMetalView: UIView, MTKViewDelegate {
     smoothedAudioLevel += (targetAudioLevel - smoothedAudioLevel) * 0.16
     let size = view.drawableSize
     let aspect = size.height > 1 ? Float(size.width / size.height) : 0.56
+    let invH = Float(1.0 / max(400.0, Double(size.height)))
     var uniforms = NebulaUniforms(
       time: Float(CACurrentMediaTime() - startTime),
       audioLevel: smoothedAudioLevel,
       phase: phaseValue,
       aspect: aspect,
       accent: accentColor,
-      pad: 0
+      invHeight: invH
     )
 
     encoder.setRenderPipelineState(pipeline)

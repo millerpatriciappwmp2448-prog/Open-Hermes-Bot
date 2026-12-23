@@ -117,6 +117,8 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       id: jobId,
       agent,
       status: 'running',
+      title: String(input.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 60) || '新对话',
+      cwd: input.cwd || '',
       doing: '正在电脑端执行…',
       liveText: '',
       reply: '',
@@ -186,6 +188,124 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     return outcome.res;
   }
 
+  function collectLiveRunsForAgent(agentId) {
+    const bySession = new Map();
+    const pendingNew = [];
+    for (const job of agentJobs.values()) {
+      if (job.status !== 'running' || job.agent !== agentId) continue;
+      const sid = job.sessionId || job.conversationId || '';
+      const info = {
+        doing: job.doing || '正在电脑端执行…',
+        updatedAt: job.updatedAt || Date.now(),
+        title: job.title || '新对话',
+        cwd: job.cwd || '',
+        jobId: job.id,
+      };
+      if (sid) bySession.set(sid, info);
+      else pendingNew.push(info);
+    }
+    try {
+      for (const roomSummary of hiveRooms.list()) {
+        const room = hiveRooms.get(roomSummary.id);
+        for (const member of (room?.members || [])) {
+          if (member.status !== 'working' || member.agentId !== agentId) continue;
+          const sid = String(member.sessionId || '').trim();
+          if (!sid) continue;
+          if (!bySession.has(sid)) {
+            bySession.set(sid, {
+              doing: member.doing || `蜂巢群「${room.name || '协作群'}」执行中…`,
+              updatedAt: room.updatedAt || Date.now(),
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore if hiveRooms state is unavailable.
+    }
+    return { bySession, pendingNew };
+  }
+
+  function overlayRunningSessions(agentId, payload) {
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.threads)) return payload;
+    const { bySession, pendingNew } = collectLiveRunsForAgent(agentId);
+    const seenIds = new Set();
+    const threads = payload.threads.map(row => {
+      if (!row || typeof row !== 'object') return row;
+      seenIds.add(row.id);
+      const live = bySession.get(row.id);
+      if (live) {
+        return {
+          ...row,
+          status: { type: 'active' },
+          running: true,
+          doing: live.doing,
+          updatedAt: Math.max(Number(row.updatedAt) || 0, live.updatedAt || 0),
+        };
+      }
+      const isAlreadyActive = row.running === true || row.status?.type === 'active' || row.status === 'active';
+      if (isAlreadyActive) {
+        return {
+          ...row,
+          status: typeof row.status === 'object' ? row.status : { type: 'active' },
+          running: true,
+          doing: row.doing || '正在运行…',
+        };
+      }
+      return row;
+    });
+
+    // Surface brand-new running jobs (not yet flushed to disk) at the top of the session list
+    const synthetic = [];
+    for (const [sid, live] of bySession.entries()) {
+      if (seenIds.has(sid)) continue;
+      synthetic.push({
+        id: sid,
+        title: live.title || sid,
+        cwd: live.cwd || '',
+        updatedAt: live.updatedAt,
+        status: { type: 'active' },
+        running: true,
+        doing: live.doing,
+        agentId,
+        readOnly: false,
+      });
+    }
+    for (const live of pendingNew) {
+      synthetic.push({
+        id: live.jobId,
+        title: live.title || '新对话',
+        cwd: live.cwd || '',
+        updatedAt: live.updatedAt,
+        status: { type: 'active' },
+        running: true,
+        doing: live.doing,
+        agentId,
+        readOnly: false,
+      });
+    }
+    return { ...payload, threads: synthetic.length ? [...synthetic, ...threads] : threads };
+  }
+
+  function attachAgentRunningCounts(discovery) {
+    if (!discovery || !Array.isArray(discovery.agents)) return discovery;
+    const agents = discovery.agents.map(ag => {
+      const { bySession, pendingNew } = collectLiveRunsForAgent(ag.agentId);
+      let liveCount = bySession.size + pendingNew.length;
+      if (liveCount === 0 && ['claude', 'antigravity', 'codex'].includes(ag.agentId)) {
+        try {
+          const sample = ag.agentId === 'codex'
+            ? listCodexDiskSessions({ ...agentOpts, limit: 8 })
+            : (listAgentSessions(ag.agentId, { ...agentOpts, limit: 8 }).threads || []);
+          liveCount = sample.filter(t => t && (t.running || t.status?.type === 'active')).length;
+        } catch {
+          // Ignore probe errors.
+        }
+      }
+      return { ...ag, runningCount: liveCount };
+    });
+    return { ...discovery, agents };
+  }
+
   async function collectDiscoveredCwds() {
     const cwds = [];
     for (const s of listClaudeSessions({ ...agentOpts, limit: 40 })) {
@@ -228,13 +348,13 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       if (route === 'GET /threads') {
         try {
           if (!desktop) throw new Error('Codex desktop unavailable');
-          json(200, await desktop.sidebar());
+          json(200, overlayRunningSessions('codex', await desktop.sidebar()));
         } catch {
-          json(200, buildCodexDiskSidebar(agentOpts));
+          json(200, overlayRunningSessions('codex', buildCodexDiskSidebar(agentOpts)));
         }
         return;
       }
-      if (route === 'GET /agents') { json(200, discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts })); return; }
+      if (route === 'GET /agents') { json(200, attachAgentRunningCounts(discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts }))); return; }
       if (route === 'GET /hive/rooms') { json(200, { hostName: hostName(), rooms: hiveRooms.list() }); return; }
       if (route === 'GET /hive/workspaces') {
         const cwds = await collectDiscoveredCwds();
@@ -262,7 +382,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             Object.keys(body).some(key => key !== 'cursor')) throw Object.assign(new Error('Use the next cursor returned by the chat list.'), { status: 400 });
         try {
           if (!desktop) throw new Error('Codex desktop unavailable');
-          json(200, await desktop.sidebar(body.cursor));
+          json(200, overlayRunningSessions('codex', await desktop.sidebar(body.cursor)));
         } catch {
           json(200, { threads: [], projects: [], sections: [], nextCursor: null, fallback: 'disk' });
         }
@@ -326,7 +446,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         if (!LOCAL_AGENTS.has(body.agent) || Object.keys(body).some(key => key !== 'agent')) {
           throw Object.assign(new Error('Choose a supported local agent.'), { status: 400 });
         }
-        json(200, listAgentSessions(body.agent, agentOpts));
+        json(200, overlayRunningSessions(body.agent, listAgentSessions(body.agent, agentOpts)));
         return;
       }
       if (route === 'POST /agent/messages') {
@@ -361,7 +481,11 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode', 'attachments'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
         }
-        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && (!permissionMode || permissionMode === 'default') && attachments.length === 0) {
+        const hasImageAttachments = attachments.some(a =>
+          /^image\//i.test(String(a?.mime || a?.mimeType || ''))
+          || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(String(a?.name || a?.path || '')),
+        );
+        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && (!permissionMode || permissionMode === 'default') && !hasImageAttachments) {
           try {
             await desktop.send(threadId, prompt, 'local');
             json(200, { status: 'sent' });

@@ -5,12 +5,13 @@ import MetalKit
 import QuartzCore
 import UIKit
 
-/// Hardware-accelerated 60fps Midnight Sky Wheel Metal shader ("午夜星轮") inspired by stringers.io/motion/?m=midnight-sky-timer-wheel:
-/// - Deep twilight-to-dusk sky gradient with subtle Milky Way band & warm horizon glow
-/// - Concentric rotating polar star trails centered smoothly on the voice-call avatar stage
-/// - Minimalist luminous astronomical dial ticks rotating around the center halo (zero blocking digits)
-/// - Crisp 3D cratered crescent moon + occasional meteor streaking across the upper sky
-/// - 5 parallax ridged mountain & pine forest silhouettes along the bottom edge
+/// Hardware-accelerated 60fps Midnight Sky Wheel Metal shader ("午夜星轮"),
+/// faithfully crafted from stringers.io/motion/?m=midnight-sky-timer-wheel:
+/// - Deep sapphire-to-twilight-teal celestial sky with subtle Milky Way dust lane & warm amber horizon dusk
+/// - Razor-sharp screen-pixel fine concentric star trails rotating smoothly around the center avatar hub
+/// - Ultra-delicate warm-ivory curved side rim ticks (zero digits, zero colliding center rings)
+/// - Photorealistic 3D cratered crescent moon with cobalt earthshine + intermittent shooting star
+/// - Five misty layered alpine ridges & organic pine conifer horizons fading into OLED midnight black
 @MainActor
 public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
   private struct SkyWheelUniforms {
@@ -19,7 +20,7 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
     var phase: Float
     var aspect: Float
     var accent: SIMD3<Float>
-    var pad: Float
+    var invHeight: Float
   }
 
   private static let shaderSource = """
@@ -37,7 +38,7 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
     float phase;
     float aspect;
     float3 accent;
-    float pad;
+    float invHeight;
   };
 
   vertex VertexOut hermesSkyWheelVertex(uint vid [[vertex_id]]) {
@@ -89,181 +90,187 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
       float n = swNoise(float2(x * freq, float(i) * 17.3 + 2.1));
       float r = 1.0 - abs(n * 2.0 - 1.0);
       v += a * r * r;
-      freq *= 2.07;
+      freq *= 2.05;
       a *= 0.48;
     }
     return v;
   }
 
-  static float3 starShell(float2 p, float rot, float gap, float cellLen, float arcLen, float time, float seedOffset) {
+  // Pixel-crisp concentric star trails modeled after Stringers `orbit()` polar shell renderer
+  static float3 starShell(
+    float2 p,
+    float rot,
+    float gap,
+    float cellLen,
+    float arcLen,
+    float px,
+    float time,
+    float seedOffset
+  ) {
     float r = length(p);
-    if (r < 0.115) return float3(0.0);
-    float innerFade = smoothstep(0.118, 0.165, r);
+    if (r < 0.105) return float3(0.0);
+    float innerFade = smoothstep(0.11, 0.16, r);
     float ringIdx = floor(r / gap);
     float rNorm = (ringIdx + 0.5) * gap;
-    float jitterR = (swHash(float2(ringIdx, 7.1 + seedOffset)) - 0.5) * gap * 0.58;
-    float targetR = max(0.125, rNorm + jitterR);
+    float jitterR = (swHash(float2(ringIdx, 7.1 + seedOffset)) - 0.5) * gap * 0.62;
+    float targetR = max(0.115, rNorm + jitterR);
     float radialDist = abs(r - targetR);
-    float radialWidth = mix(0.0018, 0.0032, swHash(float2(ringIdx, 19.4 + seedOffset)));
-    if (radialDist > radialWidth * 2.8) return float3(0.0);
+
+    // Hair-fine ~1.2 to 2.2 physical pixels wide (never blurry caterpillars)
+    float sizeRand = swHash(float2(ringIdx, 19.4 + seedOffset));
+    float radialWidth = max(0.00055, px * mix(1.25, 2.25, sizeRand));
+    if (radialDist > radialWidth * 3.0) return float3(0.0);
 
     float angle = atan2(p.y, p.x) - rot;
-    float circ = max(0.25, 6.2831853 * targetR);
+    float circ = max(0.22, 6.2831853 * targetR);
     float cells = max(5.0, floor(circ / cellLen));
     float cellSpan = 6.2831853 / cells;
     float wrapped = fmod(fmod(angle, 6.2831853) + 6.2831853, 6.2831853);
     float baseCell = floor(wrapped / cellSpan);
 
-    // Check current and next angular cell so long concentric star-trail arcs never clip at cell boundaries
     float3 accum = float3(0.0);
-    for (int stepCell = 0; stepCell < 2; stepCell++) {
-      float cellIdx = fmod(baseCell + float(stepCell), cells);
+    for (int stepCell = -1; stepCell <= 1; stepCell++) {
+      float cellIdx = fmod(baseCell + float(stepCell) + cells, cells);
       float cellHash = swHash(float2(ringIdx, cellIdx + seedOffset));
-      if (cellHash < 0.52) continue;
+      if (cellHash < 0.50) continue;
 
-      float starCenter = (cellIdx + 0.22 + 0.56 * swHash(float2(cellIdx, ringIdx + 31.0))) * cellSpan;
+      float starCenter = (cellIdx + 0.20 + 0.60 * swHash(float2(cellIdx, ringIdx + 31.0))) * cellSpan;
       float dAng = wrapped - starCenter;
       if (dAng > 3.1415926) dAng -= 6.2831853;
       if (dAng < -3.1415926) dAng += 6.2831853;
 
-      float arcRad = clamp((arcLen * (0.72 + 0.58 * cellHash)) / max(0.16, targetR), 0.025, cellSpan * 0.88);
-      if (dAng < -arcRad || dAng > 0.012) continue;
+      float arcLinear = arcLen * (0.68 + 0.64 * cellHash);
+      float arcRad = clamp(arcLinear / max(0.14, targetR), 0.018, cellSpan * 0.92);
+      float headPad = max(0.003, (radialWidth * 1.4) / max(0.14, targetR));
+      if (dAng < -arcRad || dAng > headPad * 2.5) continue;
 
       float headDist = max(0.0, dAng);
       float tailDist = max(0.0, -dAng);
-      float alongT = clamp(tailDist / arcRad, 0.0, 1.0);
-      float taper = mix(1.0, 0.06, pow(max(0.0001, alongT), 0.68));
+      float alongT = clamp(tailDist / max(0.0001, arcRad), 0.0, 1.0);
+      // Silky filament taper + bright crisp leading star head
+      float taper = mix(1.0, 0.04, pow(max(0.0001, alongT), 0.72));
       float rRatio = radialDist / radialWidth;
-      float hRatio = headDist / 0.007;
+      float hRatio = headDist / headPad;
       float core = exp(-(rRatio * rRatio)) * exp(-(hRatio * hRatio));
-      float twinkle = 0.78 + 0.22 * sin(time * (1.1 + cellHash * 1.8) + cellHash * 42.0);
+      float headPin = exp(-(rRatio * rRatio * 0.85)) * exp(-pow(dAng / (headPad * 1.15), 2.0));
+
+      float twinkle = 0.78 + 0.22 * sin(time * (1.1 + cellHash * 1.9) + cellHash * 48.0);
       float temp = swHash(float2(ringIdx + 5.0, cellIdx + 9.0));
-      float3 starCol = mix(float3(0.70, 0.83, 1.0), float3(1.0, 0.89, 0.72), temp);
-      float brightness = core * taper * twinkle * innerFade * (0.44 + 0.68 * cellHash);
+      float3 starCol = mix(float3(0.72, 0.86, 1.0), float3(1.0, 0.90, 0.74), temp);
+      float normGain = 1.0 / pow(1.0 + arcLinear * 11.0, 0.36);
+      float brightness = (core * taper * 0.78 + headPin * 0.62) * twinkle * innerFade * normGain * (0.45 + 0.75 * cellHash);
       accum += starCol * brightness;
     }
     return accum;
   }
 
   fragment float4 hermesSkyWheelFragment(VertexOut in [[stage_in]], constant SkyWheelUniforms &u [[buffer(0)]]) {
-    // Flip Y so uv.y = 0 is top of screen, 1 is bottom (matches portrait stage coordinates)
+    // Flip Y so uv.y = 0 is top of screen, 1 is bottom
     float2 uv = float2(in.uv.x, 1.0 - in.uv.y);
     float t = u.time;
-    float mutedFade = (abs(u.phase - 3.0) < 0.5) ? 0.48 : 1.0;
-    float speakBoost = (abs(u.phase - 1.0) < 0.5) ? (0.30 + u.audioLevel * 0.85) : (u.audioLevel * 0.35);
+    float px = max(0.0005, u.invHeight);
+    float mutedFade = (abs(u.phase - 3.0) < 0.5) ? 0.50 : 1.0;
+    float speakBoost = (abs(u.phase - 1.0) < 0.5) ? (0.30 + u.audioLevel * 0.85) : (u.audioLevel * 0.32);
 
-    // Aspect-corrected space centered dead-on the VoiceCallModal avatar hub (x=0.50, y=0.365)
-    float2 centerUV = float2(0.50, 0.365);
-    float2 p = float2((uv.x - centerUV.x) * u.aspect, uv.y - centerUV.y);
+    // Celestial pole centered smoothly behind the VoiceCallModal avatar hub (x=0.50, y=0.36)
+    float2 poleUV = float2(0.50, 0.36);
+    float2 p = float2((uv.x - poleUV.x) * u.aspect, uv.y - poleUV.y);
 
-    // 1. Deep nocturnal sky gradient + warm dusk horizon glow
-    float skyT = clamp(uv.y / 0.82, 0.0, 1.0);
-    float3 colZenith = float3(0.010, 0.020, 0.062);
-    float3 colMid    = float3(0.026, 0.082, 0.190);
-    float3 colHoriz  = float3(0.090, 0.255, 0.390);
-    float3 sky = mix(colZenith, colMid, smoothstep(0.0, 0.54, skyT));
-    sky = mix(sky, colHoriz, smoothstep(0.44, 1.0, skyT));
+    // 1. Authentic Stringers nocturnal sapphire-to-twilight-teal sky gradient
+    float skyT = clamp(uv.y / 0.78, 0.0, 1.0);
+    float3 colZenith = float3(0.008, 0.016, 0.052);
+    float3 colMid    = float3(0.024, 0.078, 0.184);
+    float3 colHoriz  = float3(0.088, 0.245, 0.378);
+    float3 sky = mix(colZenith, colMid, smoothstep(0.0, 0.52, skyT));
+    sky = mix(sky, colHoriz, smoothstep(0.42, 1.0, skyT));
 
-    // Warm horizon amber-peach mist behind right ridge
-    float2 duskDelta = float2((uv.x - 0.72) * u.aspect, (uv.y - 0.74) * 1.9);
-    float duskGlow = exp(-dot(duskDelta, duskDelta) * 3.8);
-    sky += float3(1.0, 0.46, 0.17) * duskGlow * (0.24 + 0.06 * speakBoost) * mutedFade;
+    // Warm peach-amber twilight afterglow behind right alpine valley
+    float2 duskDelta = float2((uv.x - 0.72) * u.aspect, (uv.y - 0.73) * 1.95);
+    float duskGlow = exp(-dot(duskDelta, duskDelta) * 3.6);
+    sky += float3(1.0, 0.46, 0.17) * duskGlow * (0.26 + 0.06 * speakBoost) * mutedFade;
 
-    // Subtle Milky Way nebula band + dust lane
-    float bandCoord = (uv.x - 0.5) * 0.72 + (uv.y - 0.34) * 0.55;
-    float bandMask = exp(-bandCoord * bandCoord * 7.5) * (1.0 - smoothstep(0.54, 0.86, uv.y));
-    float dust = swFbm(float2(uv.x * 4.2 + 0.8, uv.y * 4.2 - 0.4) + float2(t * 0.004, 0.0));
-    sky += float3(0.16, 0.24, 0.44) * bandMask * smoothstep(0.28, 0.78, dust) * 0.48 * mutedFade;
+    // Subtle Milky Way nebula diagonal band & dark cosmic dust rift
+    float bandCoord = (uv.x - 0.48) * 0.70 + (uv.y - 0.34) * 0.56;
+    float bandMask = exp(-bandCoord * bandCoord * 7.8) * (1.0 - smoothstep(0.52, 0.82, uv.y));
+    float dust = swFbm(float2(uv.x * 4.0 + 0.8, uv.y * 4.0 - 0.4) + float2(t * 0.003, 0.0));
+    float rift = smoothstep(0.32, 0.76, dust);
+    sky += float3(0.16, 0.25, 0.45) * bandMask * rift * 0.48 * mutedFade;
 
-    // 2. Long concentric rotating polar star trails around the hero avatar center
-    float rot = t * 0.068;
-    float arcBase = (0.088 + 0.072 * speakBoost) * mutedFade;
+    // 2. Razor-sharp concentric rotating star trails across 3 depth shells
+    float rot = t * 0.058;
+    float arcBase = (0.072 + 0.064 * speakBoost) * mutedFade;
     float3 trails = float3(0.0);
-    trails += starShell(p, rot,         0.0145, 0.135, arcBase,        t,  3.1);
-    trails += starShell(p, rot * 0.90,  0.0245, 0.205, arcBase * 1.25, t, 17.7);
-    trails += starShell(p, rot * 0.82,  0.0460, 0.340, arcBase * 1.05, t, 41.9);
-    // Horizon fade so stars stay clean behind atmospheric mist
-    float starVis = (1.0 - smoothstep(0.54, 0.78, uv.y)) * mutedFade;
+    trails += starShell(p, rot,         0.0120, 0.110, arcBase,        px, t,  3.1);
+    trails += starShell(p, rot * 0.90,  0.0210, 0.175, arcBase * 1.25, px, t, 17.7);
+    trails += starShell(p, rot * 0.82,  0.0400, 0.295, arcBase * 1.05, px, t, 41.9);
+    float starVis = (1.0 - smoothstep(0.54, 0.77, uv.y)) * mutedFade;
     sky += trails * starVis;
 
-    // 3. Minimalist astronomical dial ring framing the avatar (clamped strictly inside screen width)
+    // 3. Soft cosmic voice-reactive halo behind center avatar (NO harsh colliding ring!)
     float rad = length(p);
-    float ringR = min(0.186, u.aspect * 0.405);
-    float ringDist = abs(rad - ringR);
-    float thinRing = exp(-pow(ringDist / 0.0013, 2.0)) * 0.20;
-    float outerGuideDist = abs(rad - (ringR + 0.022));
-    float outerGuide = exp(-pow(outerGuideDist / 0.0010, 2.0)) * 0.09;
-    float dialAngle = atan2(p.y, p.x) - rot * 0.65;
-    float ticks60 = abs(fract((dialAngle + 3.1415926) * 60.0 / 6.2831853 + 0.5) - 0.5);
-    float isMajor = step(fract((dialAngle + 3.1415926) * 12.0 / 6.2831853 + 0.08), 0.16);
-    float tickLen = mix(0.007, 0.015, isMajor);
-    float inTickBand = step(ringR - tickLen * 0.35, rad) * step(rad, ringR + tickLen);
-    float tickCrisp = (1.0 - smoothstep(0.02, 0.11, ticks60)) * inTickBand * mix(0.24, 0.56, isMajor);
-    float dialAlpha = (thinRing + outerGuide + tickCrisp) * (0.68 + 0.32 * speakBoost) * mutedFade;
-    sky += float3(1.0, 0.955, 0.87) * dialAlpha;
+    float haloGlow = exp(-pow(max(0.0, rad - 0.09) / 0.15, 2.0));
+    sky += mix(float3(0.24, 0.44, 0.76), u.accent, 0.22) * haloGlow * (0.11 + 0.14 * speakBoost) * mutedFade;
 
-    // 3b. Curved left & right cylindrical rim ticks (signature detail from midnight-sky-timer-wheel, zero digits)
-    float sideY = (uv.y - 0.43) / 0.21;
-    if (abs(sideY) < 1.0) {
-      float th = asin(clamp(sideY, -0.99, 0.99));
-      float rimEnv = cos(min(1.57, abs(th) * 1.08));
-      float tickCoord = th * 11.5 - t * 0.38;
-      float tickFrac = abs(fract(tickCoord + 0.5) - 0.5);
-      float isMajRim = step(fract(tickCoord * 0.2 + 0.08), 0.16);
+    // 4. Ultra-fine 1px curved left & right cylindrical rim ticks (signature Stringers detail, zero digits)
+    float sideY = (uv.y - 0.44) / 0.21;
+    if (abs(sideY) < 0.98) {
+      float th = asin(clamp(sideY, -0.98, 0.98));
+      float rimEnv = cos(min(1.57, abs(th) * 1.10));
+      float tickCoord = th * 12.5 - t * 0.34;
+      float tickDist = abs(fract(tickCoord + 0.5) - 0.5);
+      float isMajRim = step(fract(tickCoord * 0.2 + 0.07), 0.14);
       float edgeDist = min(uv.x, 1.0 - uv.x);
-      float inset = 0.046 - (1.0 - cos(th)) * 0.020;
-      float rimLen = mix(0.022, 0.044, isMajRim) * (0.75 + 0.25 * rimEnv);
+      float inset = 0.036 - (1.0 - cos(th)) * 0.018;
+      float rimLen = mix(0.018, 0.038, isMajRim) * (0.78 + 0.22 * rimEnv);
       float inX = step(inset, edgeDist) * step(edgeDist, inset + rimLen);
-      float rimLine = (1.0 - smoothstep(0.02, 0.10, tickFrac)) * inX * rimEnv * rimEnv * mix(0.22, 0.52, isMajRim);
+      float lineHalf = mix(0.038, 0.056, isMajRim);
+      float rimLine = (1.0 - smoothstep(lineHalf * 0.4, lineHalf, tickDist)) * inX * rimEnv * rimEnv * mix(0.22, 0.56, isMajRim);
       sky += float3(1.0, 0.955, 0.87) * rimLine * mutedFade;
     }
 
-    // Soft nocturnal halo behind avatar
-    float haloGlow = exp(-pow((rad - 0.11) / 0.15, 2.0));
-    sky += mix(float3(0.24, 0.38, 0.68), u.accent, 0.25) * haloGlow * (0.14 + 0.12 * speakBoost) * mutedFade;
-
-    // 4. Occasional subtle shooting star in upper-left sky
-    float meteorCycle = fmod(t, 11.0);
-    if (meteorCycle < 0.85) {
-      float mProg = meteorCycle / 0.85;
-      float2 mHead = float2(0.12 + mProg * 0.24, 0.15 + mProg * 0.10);
+    // 5. Delicate 1px diagonal shooting star in upper-left sky
+    float meteorCycle = fmod(t, 9.5);
+    if (meteorCycle < 0.82) {
+      float mProg = meteorCycle / 0.82;
+      float2 mHead = float2(0.11 + mProg * 0.24, 0.14 + mProg * 0.10);
       float2 mDir = normalize(float2(0.24, 0.10));
       float2 metP = float2((uv.x - mHead.x) * u.aspect, uv.y - mHead.y);
       float proj = dot(metP, -mDir);
       float perp = length(metP + mDir * proj);
       float mEnv = sin(mProg * 3.1415926);
       if (proj >= 0.0 && proj < 0.095) {
-        float pRatio = perp / 0.0014;
+        float pRatio = perp / max(0.00075, px * 1.5);
         float streak = exp(-(pRatio * pRatio)) * (1.0 - proj / 0.095) * mEnv;
-        sky += float3(1.0, 0.95, 0.86) * streak * 1.15 * mutedFade;
+        sky += float3(1.0, 0.96, 0.88) * streak * 1.25 * mutedFade;
       }
     }
 
-    // 5. Procedural 3D cratered crescent moon nestled cleanly at upper-right sky
-    float2 moonCenter = float2(0.79, 0.195);
-    float moonR = 0.044;
+    // 6. Photorealistic 3D cratered crescent moon at upper-right sky
+    float2 moonCenter = float2(0.77, 0.185);
+    float moonR = 0.062;
     float2 mp = float2((uv.x - moonCenter.x) * u.aspect, uv.y - moonCenter.y);
     float mDist = length(mp);
-    float mGlow = exp(-mDist * 14.0) * 0.24 * mutedFade;
-    sky += float3(0.55, 0.72, 0.96) * mGlow;
+    float mCorona = exp(-mDist * 11.5) * 0.24 * mutedFade + exp(-mDist * 26.0) * 0.14 * mutedFade;
+    sky += float3(0.58, 0.76, 0.98) * mCorona;
     if (mDist < moonR) {
       float2 q = mp / moonR;
       float z = sqrt(max(0.0, 1.0 - dot(q, q)));
       float3 N = normalize(float3(q.x, -q.y, z));
-      float sunAngle = 2.15 + 0.18 * sin(t * 0.08);
-      float3 S = normalize(float3(cos(sunAngle), 0.22, sin(sunAngle)));
-      float maria = swFbm(q * 3.2 + float2(1.7, -0.9));
-      float craters = swFbm(q * 11.5 - float2(0.4, 2.1));
-      float3 bumpyN = normalize(N + float3(craters - 0.5, maria - 0.5, 0.0) * 0.34);
-      float diffuse = smoothstep(-0.06, 0.85, dot(bumpyN, S));
-      float3 albedo = mix(float3(0.58, 0.60, 0.64), float3(0.96, 0.93, 0.86), smoothstep(0.32, 0.72, maria));
-      float3 earthshine = float3(0.08, 0.13, 0.24) * (1.0 - diffuse);
-      float3 moonCol = albedo * diffuse * 1.08 + earthshine;
-      float edgeAA = 1.0 - smoothstep(moonR * 0.94, moonR, mDist);
+      float sunAngle = 2.08 + 0.16 * sin(t * 0.07);
+      float3 S = normalize(float3(cos(sunAngle), 0.24, sin(sunAngle)));
+      float maria = swFbm(q * 3.0 + float2(1.7, -0.9));
+      float cratersA = swFbm(q * 9.5 - float2(0.4, 2.1));
+      float cratersB = swFbm(q * 21.0 + float2(3.1, 1.2));
+      float3 bumpyN = normalize(N + float3(cratersA - 0.5, cratersB - 0.5, 0.0) * 0.36);
+      float diffuse = smoothstep(-0.08, 0.82, dot(bumpyN, S));
+      float3 albedo = mix(float3(0.56, 0.59, 0.65), float3(0.99, 0.95, 0.87), smoothstep(0.30, 0.72, maria));
+      float3 earthshine = float3(0.09, 0.15, 0.28) * (1.0 - diffuse);
+      float3 moonCol = albedo * diffuse * 1.10 + earthshine;
+      float edgeAA = 1.0 - smoothstep(moonR * 0.95, moonR, mDist);
       sky = mix(sky, moonCol, edgeAA);
     }
 
-    // 6. Five parallax ridged mountain & pine conifer ranges along bottom (y = 0.69 .. 1.0)
+    // 7. Five misty layered alpine ridges + organic pine treeline silhouettes along bottom
     float3 mColors[5] = {
       float3(0.080, 0.205, 0.315),
       float3(0.048, 0.135, 0.225),
@@ -271,34 +278,36 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
       float3(0.014, 0.041, 0.082),
       float3(0.006, 0.014, 0.032)
     };
-    float mBases[5]  = { 0.692, 0.746, 0.798, 0.852, 0.912 };
-    float mAmps[5]   = { 0.070, 0.058, 0.048, 0.038, 0.024 };
-    float mScales[5] = { 2.40,  3.35,  4.40,  5.80,  8.50 };
+    float mBases[5]  = { 0.690, 0.745, 0.798, 0.854, 0.916 };
+    float mAmps[5]   = { 0.072, 0.060, 0.050, 0.038, 0.024 };
+    float mScales[5] = { 2.35,  3.25,  4.35,  5.70,  8.20 };
     float mShift[5]  = { 0.4,   3.9,   8.2,   12.7,  19.1 };
 
     float3 col = sky;
     for (int i = 0; i < 5; i++) {
-      float drift = t * (0.0018 * float(i + 1));
+      float drift = t * (0.0014 * float(i + 1));
       float ridgeH = mBases[i] - swRidge(uv.x * mScales[i] + mShift[i] + drift) * mAmps[i];
       if (i >= 3) {
-        // Subtle pine tree crown silhouettes along foreground ridges
-        float pinePhase = fract(uv.x * (38.0 + float(i) * 18.0) + mShift[i]);
-        float pine = (1.0 - abs(pinePhase * 2.0 - 1.0)) * (0.009 + 0.005 * swHash(float2(floor(uv.x * 46.0), float(i))));
-        ridgeH -= pine;
+        // Multi-frequency organic conifer silhouettes (never mechanical sawtooth)
+        float f1 = swNoise(float2(uv.x * (58.0 + float(i) * 14.0) + mShift[i], float(i) * 5.3));
+        float f2 = swNoise(float2(uv.x * (124.0 + float(i) * 24.0) + mShift[i] * 2.1, float(i) * 11.7));
+        float treeSpike = pow(clamp(f1 * 0.62 + f2 * 0.38, 0.0, 1.0), 1.8) * (i == 3 ? 0.014 : 0.018);
+        ridgeH -= treeSpike;
       }
       if (uv.y >= ridgeH - 0.0025) {
         float depthInLayer = clamp((uv.y - ridgeH) / 0.14, 0.0, 1.0);
-        float mist = exp(-max(0.0, uv.y - ridgeH) * 18.0) * (i < 4 ? 0.42 : 0.18);
-        float3 mc = mix(mColors[i], mColors[i] * 1.75 + float3(0.015, 0.032, 0.052), mist);
-        float rim = exp(-abs(uv.y - ridgeH) * 420.0) * (i < 4 ? 0.20 : 0.07);
-        mc += float3(0.30, 0.42, 0.56) * rim;
-        mc *= mix(1.0, 0.78, depthInLayer * 0.5);
-        float mask = smoothstep(ridgeH - 0.002, ridgeH + 0.0015, uv.y);
+        float mist = exp(-max(0.0, uv.y - ridgeH) * 18.0) * (i < 4 ? 0.44 : 0.16);
+        float3 mc = mix(mColors[i], mColors[i] * 1.78 + float3(0.015, 0.034, 0.054), mist);
+        float rim = exp(-abs(uv.y - ridgeH) * 440.0) * (i < 4 ? 0.22 : 0.06);
+        mc += float3(0.32, 0.46, 0.60) * rim;
+        mc *= mix(1.0, 0.76, depthInLayer * 0.5);
+        float mask = smoothstep(ridgeH - 0.0018, ridgeH + 0.0014, uv.y);
         col = mix(col, mc, mask);
       }
     }
 
-    // Subtle dithering to avoid gradient banding on OLED
+    // Subtle filmic tone roll-off + OLED anti-banding dither
+    col = col / (1.0 + col * 0.16);
     float dither = (swHash(in.position.xy + fract(t)) - 0.5) / 255.0;
     return float4(clamp(col + dither, 0.0, 1.0), 1.0);
   }
@@ -312,7 +321,7 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
   private var targetAudioLevel: Float = 0.0
   private var smoothedAudioLevel: Float = 0.0
   private var phaseValue: Float = 0.0
-  private var accentColor: SIMD3<Float> = SIMD3<Float>(0.42, 0.55, 0.95)
+  private var accentColor: SIMD3<Float> = SIMD3<Float>(0.42, 0.58, 0.96)
   private var activeRendering: Bool = false
   private var appInBackground: Bool = false
   private nonisolated(unsafe) var lifecycleObservers: [NSObjectProtocol] = []
@@ -453,7 +462,7 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
       view.isPaused = true
       view.framebufferOnly = true
       view.colorPixelFormat = .bgra8Unorm
-      view.clearColor = MTLClearColorMake(0.012, 0.024, 0.075, 1.0)
+      view.clearColor = MTLClearColorMake(0.008, 0.016, 0.052, 1.0)
       view.isUserInteractionEnabled = false
       view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       addSubview(view)
@@ -486,13 +495,14 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
     smoothedAudioLevel += (targetAudioLevel - smoothedAudioLevel) * 0.16
     let size = view.drawableSize
     let aspect = size.height > 1 ? Float(size.width / size.height) : 0.56
+    let invH = Float(1.0 / max(400.0, Double(size.height)))
     var uniforms = SkyWheelUniforms(
       time: Float(CACurrentMediaTime() - startTime),
       audioLevel: smoothedAudioLevel,
       phase: phaseValue,
       aspect: aspect,
       accent: accentColor,
-      pad: 0
+      invHeight: invH
     )
 
     encoder.setRenderPipelineState(pipeline)

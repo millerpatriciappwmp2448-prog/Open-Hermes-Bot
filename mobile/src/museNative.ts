@@ -1144,10 +1144,18 @@ export type MuseSpaceSummary = {
   id: string;
   name: string;
   slug?: string;
+  spaceId?: string;
   sessionId?: string;
   description?: string;
   url?: string;
   indexPath?: string;
+  imageUrl?: string;
+  previewImageUrl?: string;
+  iconUrl?: string;
+  constructionStatus?: string;
+  isShared?: boolean;
+  shortcode?: string;
+  updatedAtMs?: number;
 };
 
 export type MuseIdentityInfo = {
@@ -1553,21 +1561,60 @@ export async function listMuseWebArtifacts(
   return Array.from(merged.values()).sort((a, b) => (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0));
 }
 
-function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
-  return unwrapMuseCollection(raw, ['spaces', 'saved_spaces', 'peer_spaces', 'items', 'results']).map((row, idx) => {
+export function isRenderableMuseImageUrl(raw: unknown): raw is string {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (/^icon:/i.test(s)) return false;
+  return /^(https?:\/\/|data:image\/)/i.test(s) || /^\/(?!\/)[^\s]+$/.test(s);
+}
+
+export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
+  return unwrapMuseCollection(raw, ['spaces', 'saved_spaces', 'peer_spaces', 'items', 'results']).flatMap((row, idx) => {
+    const slug = String(row.slug || '').trim() || undefined;
+    const spaceId = String(row.space_id || row.spaceId || '').trim() || undefined;
+    const name = String(row.name || row.title || row.space_name || slug || spaceId || '').trim();
+    if (!name && !slug && !spaceId) return [];
     const sid = String(row.session_id || row.sessionId || row.thread_id || '').trim() || undefined;
     const desc = String(row.description || row.summary || '').trim() || undefined;
-    const rawUrl = String(row.url || row.web_url || row.preview_url || row.share_url || '').trim() || undefined;
+    const rawUrl = String(
+      row.share_url || row.view_url || row.source_url || row.url || row.web_url || row.preview_url || '',
+    ).trim() || undefined;
     const rawIdx = String(row.index_path || row.entry_path || row.html_path || row.path || '').trim() || undefined;
-    return {
-      id: String(row.id || row.space_id || row.slug || idx),
-      name: String(row.name || row.title || row.space_name || row.slug || 'Space').trim(),
-      ...(row.slug ? { slug: String(row.slug).trim() } : {}),
+    const previewObj = row.preview_image && typeof row.preview_image === 'object' ? row.preview_image as Record<string, any> : null;
+    const previewImageUrl = [
+      previewObj?.preview_card_url,
+      previewObj?.thumbnail_url,
+      row.preview_card_url,
+      row.thumbnail_url,
+    ].find(isRenderableMuseImageUrl)?.trim();
+    const iconUrl = [
+      previewObj?.icon_url,
+      row.icon_url,
+      row.image_url,
+      row.imageUrl,
+    ].find(isRenderableMuseImageUrl)?.trim();
+    const imageUrl = previewImageUrl || iconUrl;
+    const constructionStatus = String(row.construction_status || row.build_status || row.status || '').trim() || undefined;
+    const shortcode = String(row.shortcode || '').trim() || undefined;
+    const isShared = Boolean(row.is_shared || row.is_saved_foreign_share);
+    const updatedAtMs = museEpochMs(row.updated_at_ms ?? row.accessed_at_ms ?? row.updated_at ?? row.created_at_ms) || undefined;
+    return [{
+      id: String(row.id || spaceId || slug || idx),
+      name: name || slug || 'Space',
+      ...(slug ? { slug } : spaceId ? { slug: spaceId } : {}),
+      ...(spaceId ? { spaceId } : {}),
       ...(sid ? { sessionId: sid } : {}),
       ...(desc ? { description: desc } : {}),
-      ...(rawUrl ? { url: rawUrl } : {}),
+      ...(rawUrl && /^https?:\/\//i.test(rawUrl) ? { url: rawUrl } : {}),
       ...(rawIdx ? { indexPath: rawIdx } : {}),
-    };
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(previewImageUrl ? { previewImageUrl } : {}),
+      ...(iconUrl ? { iconUrl } : {}),
+      ...(constructionStatus ? { constructionStatus } : {}),
+      ...(isShared ? { isShared } : {}),
+      ...(shortcode ? { shortcode } : {}),
+      ...(updatedAtMs ? { updatedAtMs } : {}),
+    }];
   });
 }
 
@@ -1575,32 +1622,88 @@ export async function listMuseSpaces(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<MuseSpaceSummary[]> {
-  const primaryRoutes: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
-    { path: '/saved-spaces', method: 'GET', body: null },
-    { path: '/api/peer-spaces', method: 'GET', body: null },
-    { path: '/spaces', method: 'GET', body: null },
-  ];
-  const primaryResults = await Promise.allSettled(
-    primaryRoutes.map(r => gatewayRequest(accountId, r.path, r.method, r.body)),
-  );
-  const merged = new Map<string, MuseSpaceSummary>();
-  for (const res of primaryResults) {
-    if (res.status !== 'fulfilled' || res.value.status < 200 || res.value.status >= 300) continue;
-    for (const sp of parseMuseSpaceSummaries(museJson(res.value.body))) {
-      const key = (sp.slug || sp.id || sp.name).toLowerCase();
-      if (!merged.has(key)) merged.set(key, sp);
-    }
-  }
-  if (merged.size > 0) return Array.from(merged.values());
-  const fallbackRaw = await queryMuseFirstOk(
+  // Official Muse spaces.list RPC is `GET /spaces/v2?include_constructing=true` on service "daemon"
+  // (includes own spaces and saved foreign shared spaces; `/api/hatch/saved-spaces` is DELETE-only).
+  const raw = await queryMuseFirstOk(
     accountId,
     [
-      { path: '/api/spaces', method: 'GET', body: null },
-      { path: '/spaces/list', method: 'POST', body: '{}' },
+      { service: 'daemon', path: '/spaces/v2?include_constructing=true', method: 'GET', body: null },
+      { service: 'daemon', path: '/spaces/v2', method: 'GET', body: null },
+      { service: 'daemon', path: '/spaces', method: 'GET', body: null },
+      { service: 'daemon', path: '/api/spaces', method: 'GET', body: null },
+      { service: 'daemon', path: '/spaces/list', method: 'POST', body: '{}' },
     ],
     gatewayRequest,
   );
-  return fallbackRaw ? parseMuseSpaceSummaries(fallbackRaw) : [];
+  if (!raw) return [];
+  const merged = new Map<string, MuseSpaceSummary>();
+  for (const sp of parseMuseSpaceSummaries(raw)) {
+    const key = (sp.slug || sp.spaceId || sp.id || sp.name).toLowerCase();
+    if (!merged.has(key)) merged.set(key, sp);
+  }
+  return Array.from(merged.values()).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+}
+
+function looksLikeHtmlDocument(text: string): boolean {
+  const s = String(text || '').trim();
+  if (s.length < 24) return false;
+  return /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<div[\s>]|<script[\s>]|<style[\s>]/i.test(s);
+}
+
+/**
+ * Fetch renderable HTML for a Muse Space using official daemon routes:
+ * - Own spaces: `GET /spaces/{slug}/export.html` (standalone bundle) -> `GET /spaces/cvm/{slug}/` -> `workspace/spaces/{slug}/index.html`
+ * - Peer shared spaces: `GET /peer-spaces/{host_muse}/{slug}/` -> `GET /peer-spaces/by-id/{host_muse}/{space_id}/export.html`
+ */
+export async function fetchMuseSpaceHtml(
+  accountId: string,
+  opts: { slug?: string; hostMuse?: string; spaceId?: string; indexPath?: string },
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ html: string; source: string } | null> {
+  if (!accountId) return null;
+  const slug = String(opts.slug || '').trim();
+  const hostMuse = String(opts.hostMuse || '').trim();
+  const spaceId = String(opts.spaceId || '').trim();
+  const indexPath = String(opts.indexPath || '').trim();
+
+  const daemonPaths: string[] = [];
+  if (hostMuse && slug) {
+    daemonPaths.push(`/peer-spaces/${encodeURIComponent(hostMuse)}/${encodeURIComponent(slug)}/`);
+  }
+  if (hostMuse && spaceId) {
+    daemonPaths.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/export.html`);
+  }
+  if (slug) {
+    daemonPaths.push(`/spaces/${encodeURIComponent(slug)}/export.html`);
+    daemonPaths.push(`/spaces/cvm/${encodeURIComponent(slug)}/`);
+  }
+
+  for (const p of daemonPaths) {
+    try {
+      const res = await museServiceGatewayRequest(accountId, 'daemon', p, 'GET', null, gatewayRequest);
+      if (res.status >= 200 && res.status < 300 && looksLikeHtmlDocument(res.body)) {
+        return { html: res.body, source: p };
+      }
+    } catch {
+      // Try next space render endpoint.
+    }
+  }
+
+  const fileCandidates = [
+    ...(indexPath && /\.html?$/i.test(indexPath) ? [indexPath] : []),
+    ...(slug ? [`workspace/spaces/${slug}/index.html`] : []),
+  ];
+  for (const fp of fileCandidates) {
+    try {
+      const file = await readMuseWorkspaceFile(accountId, fp, gatewayRequest);
+      if (file.text && looksLikeHtmlDocument(file.text)) {
+        return { html: file.text, source: fp };
+      }
+    } catch {
+      // Ignore missing index.html file.
+    }
+  }
+  return null;
 }
 
 export async function listMuseArtifacts(
@@ -2556,7 +2659,18 @@ export async function fetchMuseWorkspaceOverview(
     fetchMuseIdentity(accountId, gwReq),
     queryMuseFirstOk(accountId, [{ path: '/skills', method: 'GET', body: null }, { path: '/skills/list', method: 'POST', body: '{}' }], gwReq),
     listMuseFeed(accountId, gwReq),
-    queryMuseFirstOk(accountId, [{ path: '/saved-spaces', method: 'GET', body: null }, { path: '/api/peer-spaces', method: 'GET', body: null }, { path: '/spaces', method: 'GET', body: null }, { path: '/api/spaces', method: 'GET', body: null }, { path: '/spaces/list', method: 'POST', body: '{}' }], gwReq),
+    queryMuseFirstOk(
+      accountId,
+      [
+        { service: 'daemon', path: '/spaces/v2?include_constructing=true', method: 'GET', body: null },
+        { service: 'daemon', path: '/spaces/v2', method: 'GET', body: null },
+        { service: 'daemon', path: '/api/peer-spaces', method: 'GET', body: null },
+        { service: 'daemon', path: '/spaces', method: 'GET', body: null },
+        { service: 'daemon', path: '/api/spaces', method: 'GET', body: null },
+        { service: 'daemon', path: '/spaces/list', method: 'POST', body: '{}' },
+      ],
+      gwReq,
+    ),
     listMuseSharedAgents(accountId, gwReq),
     listMusePodcasts(accountId, gwReq),
     queryMuseFirstOk(accountId, [{ path: '/api/email/mailbox', method: 'GET', body: null }], gwReq),

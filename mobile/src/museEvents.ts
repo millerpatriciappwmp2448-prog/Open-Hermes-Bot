@@ -1321,23 +1321,120 @@ function parseMuseRichCardPresentation(
 
   if (kind === 'space_proposal' || kind === 'space_build_completed' || kind === 'shared_space' || kind === 'shared_game') {
     const proposal = nestedObject(data.proposal);
-    const previewImg = nestedObject(data.preview_image);
+    const spaceObj = nestedObject(data.space);
+    const previewImg = nestedObject(data.preview_image || proposal.preview_image || spaceObj.preview_image);
     const title = String(
-      proposal.name || data.display_name || data.name || data.title || data.game || '共享空间',
+      proposal.name
+        || proposal.title
+        || data.space_name
+        || spaceObj.name
+        || data.display_name
+        || data.name
+        || data.title
+        || data.game
+        || (kind === 'space_build_completed' ? 'Muse 空间' : '共享空间'),
     ).trim();
-    const subtitle = String(
-      proposal.description || data.sender_name || proposal.constructionStatus || proposal.proposalState || '',
+    const slug = String(
+      data.slug
+        || data.space_slug
+        || proposal.slug
+        || proposal.space_slug
+        || spaceObj.slug
+        || data.space_id
+        || proposal.space_id
+        || spaceObj.space_id
+        || '',
     ).trim() || undefined;
-    const imgUrl = String(
-      proposal.imageUrl || data.image_url || previewImg.preview_card_url || previewImg.thumbnail_url || '',
+    const spaceId = String(data.space_id || proposal.space_id || spaceObj.space_id || '').trim() || undefined;
+    const hostMuse = String(data.host_muse || data.hostMuse || spaceObj.host_muse || '').trim() || undefined;
+    const rawState = String(
+      proposal.constructionStatus
+        || proposal.construction_status
+        || proposal.proposalState
+        || proposal.proposal_state
+        || data.construction_status
+        || data.build_status
+        || data.status
+        || data.state
+        || '',
     ).trim() || undefined;
+    const description = String(
+      proposal.description || data.description || data.summary || spaceObj.description || '',
+    ).trim() || undefined;
+    const senderName = String(data.sender_name || data.owner_name || '').trim() || undefined;
+    const subtitle = description || (senderName ? `来自 ${senderName}` : undefined);
+    const rawFeatures = Array.isArray(proposal.features)
+      ? proposal.features
+      : Array.isArray(data.features)
+        ? data.features
+        : [];
+    const features = rawFeatures
+      .map((f: any) => {
+        if (typeof f === 'string') return f.trim();
+        if (f && typeof f === 'object') {
+          const head = String(f.title || f.name || f.label || '').trim();
+          const desc = String(f.description || f.summary || '').trim();
+          return head && desc ? `${head}：${desc}` : head || desc;
+        }
+        return '';
+      })
+      .filter(Boolean);
+    const urlCandidates = [
+      data.share_url,
+      data.view_url,
+      data.space_url,
+      data.url,
+      proposal.share_url,
+      proposal.view_url,
+      proposal.url,
+      spaceObj.share_url,
+      spaceObj.view_url,
+      spaceObj.url,
+    ];
+    const spaceUrl = urlCandidates
+      .map(u => String(u || '').trim())
+      .find(u => /^https?:\/\//i.test(u));
+    const indexPath = String(
+      data.index_path || data.entry_path || data.path || proposal.index_path || spaceObj.index_path || '',
+    ).trim() || undefined;
+    const isRenderable = (u: string) =>
+      Boolean(u) && !/^icon:/i.test(u) && (/^(https?:\/\/|data:image\/)/i.test(u) || /^\/(?!\/)[^\s]+$/.test(u));
+    const previewImgUrl = [
+      previewImg.preview_card_url,
+      previewImg.thumbnail_url,
+      data.preview_card_url,
+      data.thumbnail_url,
+    ]
+      .map(u => String(u || '').trim())
+      .find(isRenderable);
+    const iconUrl = [
+      previewImg.icon_url,
+      data.icon_url,
+      proposal.icon_url,
+      proposal.imageUrl,
+      proposal.image_url,
+      data.image_url,
+      spaceObj.image_url,
+    ]
+      .map(u => String(u || '').trim())
+      .find(isRenderable);
+    const imgUrl = previewImgUrl || iconUrl;
     return base(kind, title, {
-      features: Array.isArray(proposal.features) ? proposal.features : [],
-      state: String(proposal.constructionStatus || proposal.proposalState || '').trim() || undefined,
+      ...(slug ? { slug } : {}),
+      ...(spaceId ? { spaceId } : {}),
+      ...(hostMuse ? { hostMuse } : {}),
+      ...(indexPath ? { indexPath } : {}),
+      ...(description ? { description } : {}),
+      ...(previewImgUrl ? { previewImageUrl: previewImgUrl } : {}),
+      ...(iconUrl ? { iconUrl } : {}),
+      features,
+      ...(rawState ? { state: rawState } : {}),
       players: Array.isArray(data.players) ? data.players.map((p: any) => String(p?.name || '')).filter(Boolean) : [],
-      senderName: String(data.sender_name || '').trim() || undefined,
+      ...(senderName ? { senderName } : {}),
     }, {
-      subtitle,
+      ...(subtitle ? { subtitle } : {}),
+      ...(spaceUrl ? { url: spaceUrl } : {}),
+      ...(indexPath ? { path: indexPath } : {}),
       ...(imgUrl ? { imageUrl: imgUrl } : {}),
     });
   }

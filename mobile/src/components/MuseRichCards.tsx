@@ -5,11 +5,11 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
-import { readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnapshotResult } from '../museNative';
+import { fetchMuseFeedMediaUri, readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnapshotResult } from '../museNative';
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
-import { BackIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, MonitorIcon, PhoneIcon, ShieldIcon } from './Icons';
+import { BackIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, GridIcon, MonitorIcon, PhoneIcon, ShieldIcon, SparklesIcon } from './Icons';
 import { MarkdownMessage } from './MarkdownMessage';
 import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
 import { VoiceCallSummaryCard, type VoiceCallTranscriptTurn } from './VoiceCallSummaryCard';
@@ -180,7 +180,7 @@ export function MuseDocumentViewerModal({
   onClose: () => void;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, INK } = useStyles();
   const insets = useSafeAreaInsets();
   const [copied, setCopied] = useState(false);
   const [pptxSlides, setPptxSlides] = useState<MusePptxSlide[]>([]);
@@ -792,8 +792,28 @@ function collectNormalizedRows(cardType: string, data: Record<string, any>): Lis
   return [];
 }
 
+export type MuseSpaceCardOpenTarget = {
+  title: string;
+  slug?: string;
+  spaceId?: string;
+  hostMuse?: string;
+  url?: string;
+  path?: string;
+};
+
+function isDirectRenderableImgUri(raw?: string): boolean {
+  const s = String(raw || '').trim();
+  return /^(https?:\/\/|data:image\/)/i.test(s);
+}
+
+function isRelativeDaemonImgPath(raw?: string): boolean {
+  const s = String(raw || '').trim();
+  return Boolean(s) && !/^icon:/i.test(s) && /^\/(?!\/)[^\s]+$/.test(s);
+}
+
 export const MuseRichCard = memo(function MuseRichCard({
   artifact,
+  accountId,
   onOpenUrl,
   onSendMessage,
   onOpenHtml,
@@ -801,8 +821,10 @@ export const MuseRichCard = memo(function MuseRichCard({
   onOpenWorkspaceTab,
   onOpenFile,
   onOpenBrowser,
+  onOpenSpace,
 }: {
   artifact: MessageArtifact;
+  accountId?: string;
   onOpenUrl: (url: string) => void;
   onSendMessage: (text: string) => void;
   onOpenHtml: (title: string, html: string) => void;
@@ -810,9 +832,10 @@ export const MuseRichCard = memo(function MuseRichCard({
   onOpenWorkspaceTab?: (tab: 'artifacts' | 'files' | 'ideas' | 'goals' | 'feed' | 'tasks' | 'permissions' | 'sessions' | 'connections' | 'more') => void;
   onOpenFile?: (path: string, name: string) => void;
   onOpenBrowser?: (url?: string) => void;
+  onOpenSpace?: (target: MuseSpaceCardOpenTarget) => void;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, INK } = useStyles();
   const [expanded, setExpanded] = useState(false);
 
   const cardType = artifact.cardType || 'fallback';
@@ -823,6 +846,48 @@ export const MuseRichCard = memo(function MuseRichCard({
     || /^(?:end_call|call_end|call_ended|voice_call_end|call_in|start_call)$/i.test(originKind)
     || /^(?:end_call|call_end|call_ended|voice_call_end|call_in|call\s+in|start_call)$/i.test(String(artifact.name || '').trim());
   const isMapCard = !isCallStatusCard && (cardType === 'local_map' || cardType === 'maps_navigation');
+  const isSpaceCard = !isCallStatusCard && (
+    cardType === 'space_proposal'
+    || cardType === 'space_build_completed'
+    || cardType === 'shared_space'
+    || cardType === 'shared_game'
+  );
+  const rawSpacePreview = isSpaceCard
+    ? String(data.previewImageUrl || artifact.imageUrl || data.imageUrl || '').trim()
+    : '';
+  const rawSpaceIcon = isSpaceCard ? String(data.iconUrl || '').trim() : '';
+  const [spaceCoverUri, setSpaceCoverUri] = useState<string | null>(
+    isDirectRenderableImgUri(rawSpacePreview) ? rawSpacePreview : null,
+  );
+  const [spaceIconUri, setSpaceIconUri] = useState<string | null>(
+    isDirectRenderableImgUri(rawSpaceIcon) ? rawSpaceIcon : null,
+  );
+  const [spaceCoverFailed, setSpaceCoverFailed] = useState(false);
+  const [spaceIconFailed, setSpaceIconFailed] = useState(false);
+
+  useEffect(() => {
+    setSpaceCoverFailed(false);
+    if (!rawSpacePreview) { setSpaceCoverUri(null); return; }
+    if (isDirectRenderableImgUri(rawSpacePreview)) { setSpaceCoverUri(rawSpacePreview); return; }
+    if (!accountId || !isRelativeDaemonImgPath(rawSpacePreview)) { setSpaceCoverUri(null); return; }
+    let alive = true;
+    void fetchMuseFeedMediaUri(accountId, rawSpacePreview)
+      .then(resolved => { if (alive) setSpaceCoverUri(resolved); })
+      .catch(() => { if (alive) setSpaceCoverUri(null); });
+    return () => { alive = false; };
+  }, [accountId, rawSpacePreview]);
+
+  useEffect(() => {
+    setSpaceIconFailed(false);
+    if (!rawSpaceIcon || rawSpaceIcon === rawSpacePreview) { setSpaceIconUri(null); return; }
+    if (isDirectRenderableImgUri(rawSpaceIcon)) { setSpaceIconUri(rawSpaceIcon); return; }
+    if (!accountId || !isRelativeDaemonImgPath(rawSpaceIcon)) { setSpaceIconUri(null); return; }
+    let alive = true;
+    void fetchMuseFeedMediaUri(accountId, rawSpaceIcon)
+      .then(resolved => { if (alive) setSpaceIconUri(resolved); })
+      .catch(() => { if (alive) setSpaceIconUri(null); });
+    return () => { alive = false; };
+  }, [accountId, rawSpaceIcon, rawSpacePreview]);
   const mapDestName = String(data.destinationName || data.destination || artifact.name || '').trim();
   const mapLat = typeof data.latitude === 'number' ? data.latitude : undefined;
   const mapLng = typeof data.longitude === 'number' ? data.longitude : undefined;
@@ -893,6 +958,202 @@ export const MuseRichCard = memo(function MuseRichCard({
           subtitle={rawDurSec === undefined ? (meaningfulExtra || undefined) : undefined}
           mine={false}
         />
+      </View>
+    );
+  }
+
+  if (isSpaceCard) {
+    const rawState = String(data.state || '').trim().toLowerCase();
+    const isCompleted = cardType === 'space_build_completed'
+      || /^(completed|done|ready|built|published|succeeded|active|live)$/.test(rawState);
+    const isBuilding = /^(building|constructing|creating|in[_\\s-]?progress|running|pending[_\\s-]?build|queued)$/.test(rawState);
+    const isShared = cardType === 'shared_space';
+    const isGame = cardType === 'shared_game';
+    const statusLabel = isCompleted
+      ? t('已就绪')
+      : isBuilding
+        ? t('构建中')
+        : isShared
+          ? t('共享空间')
+          : isGame
+            ? t('联机互动')
+            : t('待确认');
+    const accentFg = isCompleted
+      ? '#10b981'
+      : isBuilding
+        ? '#f59e0b'
+        : isGame
+          ? '#ec4899'
+          : '#6366f1';
+    const accentBg = `${accentFg}1a`;
+
+    const titleText = String(artifact.name || '').trim() || t('Muse 空间');
+    const rawDesc = String(data.description || artifact.subtitle || '').trim();
+    const cleanDesc = rawDesc
+      && !/^(completed|done|ready|built|building|constructing|proposed|pending|approved)$/i.test(rawDesc)
+      && rawDesc.toLowerCase() !== titleText.toLowerCase()
+      ? rawDesc
+      : '';
+    const features: string[] = Array.isArray(data.features)
+      ? data.features
+          .map((f: any) => (typeof f === 'string' ? f.trim() : String(f?.title || f?.name || f?.description || '').trim()))
+          .filter(Boolean)
+          .slice(0, 4)
+      : [];
+    const players: string[] = Array.isArray(data.players)
+      ? data.players.map((p: unknown) => String(p || '').trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const senderName = String(data.senderName || '').trim();
+    const spaceTarget: MuseSpaceCardOpenTarget = {
+      title: titleText,
+      ...(typeof data.slug === 'string' && data.slug ? { slug: data.slug } : {}),
+      ...(typeof data.spaceId === 'string' && data.spaceId ? { spaceId: data.spaceId } : {}),
+      ...(typeof data.hostMuse === 'string' && data.hostMuse ? { hostMuse: data.hostMuse } : {}),
+      ...(artifact.url ? { url: artifact.url } : {}),
+      ...(artifact.path || data.indexPath ? { path: String(artifact.path || data.indexPath) } : {}),
+    };
+    const canOpenNow = isCompleted || isShared || isGame || Boolean(spaceTarget.url || spaceTarget.path);
+    const handleOpen = () => {
+      void Haptics.selectionAsync?.().catch(() => undefined);
+      if (onOpenSpace) {
+        onOpenSpace(spaceTarget);
+      } else if (spaceTarget.url) {
+        onOpenUrl(spaceTarget.url);
+      } else {
+        onOpenWorkspaceTab?.('artifacts');
+      }
+    };
+
+    // Match Muse web's signature chat Space card (16:10 inset preview + clean 40px icon footer, whole card clickable)
+    if (canOpenNow) {
+      const footerSub = isBuilding
+        ? t('构建中')
+        : isShared
+          ? (senderName ? `${t('共享空间')} · ${senderName}` : t('共享空间'))
+          : isGame
+            ? (players.length > 0 ? `${t('联机互动')} · ${players.join(' · ')}` : t('联机互动'))
+            : (cleanDesc || t('空间'));
+      return (
+        <Pressable
+          testID={`muse-rich-card-${artifact.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={titleText}
+          onPress={handleOpen}
+          style={({ pressed }) => [styles.spaceBubbleCard, pressed && styles.pressed]}
+        >
+          {spaceCoverUri && !spaceCoverFailed && NativeImage ? (
+            <View style={styles.spaceBubblePreviewInset}>
+              <View style={styles.spaceBubblePreviewFrame}>
+                <NativeImage
+                  source={{ uri: spaceCoverUri }}
+                  style={styles.spaceThumb}
+                  resizeMode="cover"
+                  onError={() => setSpaceCoverFailed(true)}
+                />
+              </View>
+            </View>
+          ) : null}
+          <View style={styles.spaceBubbleFooter} testID={`muse-space-open-${artifact.id}`}>
+            <View style={[styles.spaceBubbleIconWrap, !spaceIconUri && { backgroundColor: accentBg }]}>
+              {spaceIconUri && !spaceIconFailed && NativeImage ? (
+                <NativeImage
+                  source={{ uri: spaceIconUri }}
+                  style={styles.spaceBubbleIconImg}
+                  resizeMode="contain"
+                  onError={() => setSpaceIconFailed(true)}
+                />
+              ) : isShared || isGame ? (
+                <SparklesIcon size={18} color={accentFg} />
+              ) : (
+                <GridIcon size={18} color={accentFg} />
+              )}
+            </View>
+            <View style={styles.spaceBubbleMeta}>
+              <Text numberOfLines={1} style={styles.spaceBubbleTitle}>{titleText}</Text>
+              <Text numberOfLines={1} style={styles.spaceBubbleSub}>{footerSub}</Text>
+            </View>
+            <ChevronIcon size={14} color={INK.meta} />
+          </View>
+        </Pressable>
+      );
+    }
+
+    // Pending space_proposal card (awaiting user tap to start building)
+    return (
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.spaceCard}>
+        <View style={styles.spaceHeadRow}>
+          <View style={[styles.spaceIconBox, { backgroundColor: accentBg }]}>
+            {spaceIconUri && !spaceIconFailed && NativeImage ? (
+              <NativeImage
+                source={{ uri: spaceIconUri }}
+                style={styles.spaceBubbleIconImg}
+                resizeMode="contain"
+                onError={() => setSpaceIconFailed(true)}
+              />
+            ) : (
+              <GridIcon size={17} color={accentFg} />
+            )}
+          </View>
+          <View style={styles.spaceHeadCopy}>
+            <View style={styles.titleLine}>
+              <Text numberOfLines={2} style={styles.spaceTitle}>{titleText}</Text>
+              <View style={[styles.spaceStatusBadge, { backgroundColor: accentBg }]}>
+                <Text style={[styles.spaceStatusText, { color: accentFg }]}>{statusLabel}</Text>
+              </View>
+            </View>
+            {cleanDesc ? (
+              <Text numberOfLines={3} style={styles.spaceDesc}>{cleanDesc}</Text>
+            ) : null}
+          </View>
+        </View>
+
+        {spaceCoverUri && !spaceCoverFailed && NativeImage ? (
+          <View style={styles.spaceThumbWrap}>
+            <NativeImage
+              source={{ uri: spaceCoverUri }}
+              style={styles.spaceThumb}
+              resizeMode="cover"
+              onError={() => setSpaceCoverFailed(true)}
+            />
+          </View>
+        ) : null}
+
+        {features.length > 0 ? (
+          <View style={styles.spaceFeatureList}>
+            {features.map((feat, idx) => (
+              <View key={`sf-${idx}`} style={styles.spaceFeatureRow}>
+                <View style={[styles.spaceFeatureDot, { backgroundColor: accentFg }]} />
+                <Text numberOfLines={2} style={styles.spaceFeatureText}>{feat}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={styles.spaceBtnRow}>
+          <Pressable
+            testID={`muse-space-build-${artifact.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={t('开始创建空间')}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              onSendMessage(t('请开始创建空间「{0}」', { '0': titleText }));
+            }}
+            style={({ pressed }) => [styles.spacePrimaryBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.spacePrimaryBtnText}>{t('开始创建空间')}</Text>
+          </Pressable>
+          {spaceTarget.slug ? (
+            <Pressable
+              testID={`muse-space-open-${artifact.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={t('打开空间')}
+              onPress={handleOpen}
+              style={({ pressed }) => [styles.spaceSecondaryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.spaceSecondaryBtnText}>{t('打开空间')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
     );
   }
@@ -1140,7 +1401,7 @@ export const MuseRichCard = memo(function MuseRichCard({
   return (
     <View testID={`muse-rich-card-${artifact.id}`} style={styles.card}>
       <View style={styles.cardHeaderRow}>
-        {artifact.imageUrl && NativeImage ? (
+        {isDirectRenderableImgUri(artifact.imageUrl) && NativeImage ? (
           <NativeImage source={{ uri: artifact.imageUrl }} style={styles.headerThumb} resizeMode="cover" />
         ) : (
           <View style={styles.iconCircle}>
@@ -1889,5 +2150,184 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   },
   pressed: {
     opacity: 0.72,
+  },
+  spaceCard: {
+    borderRadius: 20,
+    padding: 13,
+    gap: 10,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  spaceBubbleCard: {
+    width: '100%',
+    maxWidth: 320,
+    borderRadius: 20,
+    borderTopLeftRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  spaceBubblePreviewInset: {
+    paddingHorizontal: 4,
+    paddingTop: 4,
+  },
+  spaceBubblePreviewFrame: {
+    width: '100%',
+    aspectRatio: 16 / 10,
+    borderRadius: 16,
+    borderTopLeftRadius: 5,
+    overflow: 'hidden',
+    backgroundColor: C.field,
+  },
+  spaceBubbleFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  spaceBubbleIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    flexShrink: 0,
+  },
+  spaceBubbleIconImg: {
+    width: '88%',
+    height: '88%',
+  },
+  spaceBubbleMeta: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  spaceBubbleTitle: {
+    color: C.text,
+    fontSize: 14.5,
+    fontWeight: '700',
+    lineHeight: 19,
+  },
+  spaceBubbleSub: {
+    color: C.text2,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  spaceHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  spaceIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  spaceHeadCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  spaceTitle: {
+    color: C.text,
+    fontSize: 15,
+    fontWeight: '700',
+    lineHeight: 20,
+    flexShrink: 1,
+  },
+  spaceStatusBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  spaceStatusText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  spaceDesc: {
+    color: C.text2,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  spaceMeta: {
+    color: INK.meta,
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  spaceThumbWrap: {
+    width: '100%',
+    height: 156,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  spaceThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  spaceFeatureList: {
+    gap: 5,
+    paddingHorizontal: 2,
+  },
+  spaceFeatureRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+  },
+  spaceFeatureDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    marginTop: 6.5,
+    flexShrink: 0,
+  },
+  spaceFeatureText: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  spaceBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  spacePrimaryBtn: {
+    flex: 1,
+    paddingVertical: 9.5,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: C.paper,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  spacePrimaryBtnText: {
+    color: INK.onPaper,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  spaceSecondaryBtn: {
+    paddingVertical: 9.5,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  spaceSecondaryBtnText: {
+    color: C.text,
+    fontSize: 13,
+    fontWeight: '600',
   },
 }));

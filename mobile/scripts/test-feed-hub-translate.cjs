@@ -165,7 +165,97 @@ async function run() {
   assert.match(wsSrc, /adjustsFontSizeToFit/);
   assert.match(wsSrc, /<MuseFeedCard/);
 
-  console.log('test-feed-hub-translate: all 4 groups passed');
+  // 5. Official Muse Spaces v2 protocol (/spaces/v2, /api/hatch/saved-spaces, /spaces/{slug}/export.html) & chat space cards
+  const { listMuseSpaces, fetchMuseSpaceHtml, isRenderableMuseImageUrl } = require('../src/museNative.ts');
+  const { museEventArtifacts } = require('../src/museEvents.ts');
+
+  assert.equal(isRenderableMuseImageUrl('icon:coopicon?glyph=star&mask=circle'), false);
+  assert.equal(isRenderableMuseImageUrl('https://abc.s.metaaiusercontent.com/icon.jpg'), true);
+  assert.equal(isRenderableMuseImageUrl('/api/spaces/icons/badge.png'), true);
+
+  const gwCalls = [];
+  const spaces = await listMuseSpaces(
+    'acc-1',
+    async (_acc, p, m) => {
+      gwCalls.push(`${m} ${p}`);
+      if (p.startsWith('/spaces/v2')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            spaces: [
+              {
+                slug: 'daily-board',
+                space_id: 'sp-1',
+                name: '每日看板',
+                image_url: 'icon:coopicon?glyph=grid',
+                preview_image: {
+                  version: '1',
+                  icon_url: '/api/spaces/icons/calc.png',
+                  thumbnail_url: '/spaces/cvm/daily-board/thumb.webp',
+                  preview_card_url: '/spaces/cvm/daily-board/card.webp',
+                },
+                construction_status: 'completed',
+                updated_at_ms: 1798018000000,
+              },
+              {
+                slug: 'friend-tracker',
+                name: '好友协作面板',
+                is_shared: true,
+                view_url: 'https://muse.ai/s/friend-tracker',
+                updated_at_ms: 1798017000000,
+              },
+            ],
+          }),
+        };
+      }
+      return { status: 404, body: '{}' };
+    },
+  );
+  assert.ok(gwCalls.some(c => c.includes('/spaces/v2?include_constructing=true')));
+  assert.equal(spaces.length, 2);
+  assert.equal(spaces[0].slug, 'daily-board');
+  assert.equal(spaces[0].previewImageUrl, '/spaces/cvm/daily-board/card.webp');
+  assert.equal(spaces[0].iconUrl, '/api/spaces/icons/calc.png');
+  assert.equal(spaces[1].slug, 'friend-tracker');
+  assert.equal(spaces[1].isShared, true);
+
+  const htmlRes = await fetchMuseSpaceHtml('acc-1', { slug: 'daily-board' }, async (_acc, p) => {
+    if (p === '/spaces/daily-board/export.html') {
+      return { status: 200, body: '<!doctype html><html><body><h1>Daily Board</h1></body></html>' };
+    }
+    return { status: 404, body: '' };
+  });
+  assert.ok(htmlRes && htmlRes.html.includes('Daily Board'));
+
+  const spArts = museEventArtifacts({
+    event_name: 'delta.presentation',
+    payload: {
+      presentation: {
+        presentation_id: 'sp-card-1',
+        kind: 'space_build_completed',
+        data: {
+          slug: 'daily-board',
+          space_name: '每日看板',
+          description: '汇总任务与灵感',
+          construction_status: 'completed',
+          image_url: 'icon:coopicon?glyph=grid',
+          preview_image: { preview_card_url: '/spaces/cvm/daily-board/card.webp' },
+          features: [{ title: '任务板', description: '拖拽排序' }],
+        },
+      },
+    },
+  });
+  assert.equal(spArts.length, 1);
+  assert.equal(spArts[0].cardType, 'space_build_completed');
+  assert.equal(spArts[0].cardData.slug, 'daily-board');
+  assert.equal(spArts[0].imageUrl, '/spaces/cvm/daily-board/card.webp');
+  assert.deepEqual(spArts[0].cardData.features, ['任务板：拖拽排序']);
+
+  const richSrc = fs.readFileSync(path.join(root, 'src/components/MuseRichCards.tsx'), 'utf8');
+  assert.match(richSrc, /muse-space-open-\$\{artifact\.id\}/);
+  assert.match(richSrc, /muse-space-build-\$\{artifact\.id\}/);
+
+  console.log('test-feed-hub-translate: all 5 groups passed');
 }
 
 run().catch(err => {

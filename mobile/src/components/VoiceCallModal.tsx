@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ComponentRef } fr
 import {
   Animated,
   Easing,
+  Image,
   KeyboardAvoidingView,
   Modal,
   PanResponder,
@@ -1927,7 +1928,24 @@ export function VoiceCallModal({
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${sideGlowId})`} />
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${bottomGlowId})`} />
             </Svg>
-            {/* Native iOS 17 backdrop: 60fps Metal fluid nebula OR 60fps Midnight Starry City Fireworks Gala */}
+            {/* HD Icelandic Polar Aurora landscape beneath transparent 60fps Metal volumetric aurora ribbons */}
+            {!isFireworksStyle && !isSkyWheelStyle ? (
+              <>
+                <Image
+                  source={require('../../assets/themes/aurora.jpg')}
+                  resizeMode="cover"
+                  fadeDuration={0}
+                  style={StyleSheet.absoluteFill}
+                />
+                <View
+                  style={[
+                    StyleSheet.absoluteFill,
+                    { backgroundColor: 'rgba(3, 8, 18, 0.48)' },
+                  ]}
+                />
+              </>
+            ) : null}
+            {/* Native iOS 17 backdrop: 60fps transparent Metal aurora OR Midnight Fireworks OR Midnight Sky Wheel */}
             <NativeNebulaBackdrop
               active={visible && !minimized}
               audioLevel={
@@ -2215,31 +2233,33 @@ export function VoiceCallModal({
                 onPressOut={handleOrbPressOut}
                 style={[styles.orbTouch, { width: orbTouchSize, height: orbTouchSize }]}
               >
-                <Animated.View
-                  pointerEvents="none"
-                  style={[
-                    styles.orbHalosSvg,
-                    {
-                      transform: [
-                        {
-                          rotate: orbitSpinAnim.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: ['0deg', '360deg'],
-                          }),
-                        },
-                      ],
-                    },
-                  ]}
-                >
-                  <Svg
-                    width={orbHaloSvgSize}
-                    height={orbHaloSvgSize}
-                    viewBox="0 0 320 320"
+                {!isFireworksStyle && !isSkyWheelStyle ? (
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.orbHalosSvg,
+                      {
+                        transform: [
+                          {
+                            rotate: orbitSpinAnim.interpolate({
+                              inputRange: [0, 1],
+                              outputRange: ['0deg', '360deg'],
+                            }),
+                          },
+                        ],
+                      },
+                    ]}
                   >
-                    <Circle cx="160" cy="160" r="118" fill="none" stroke="rgba(255,255,255,0.09)" strokeWidth="1" />
-                    <Circle cx="160" cy="160" r="150" fill="none" stroke="rgba(255,255,255,0.055)" strokeWidth="1" strokeDasharray="3 6" />
-                  </Svg>
-                </Animated.View>
+                    <Svg
+                      width={orbHaloSvgSize}
+                      height={orbHaloSvgSize}
+                      viewBox="0 0 320 320"
+                    >
+                      <Circle cx="160" cy="160" r="118" fill="none" stroke="rgba(255,255,255,0.055)" strokeWidth="0.9" />
+                      <Circle cx="160" cy="160" r="150" fill="none" stroke="rgba(255,255,255,0.032)" strokeWidth="0.8" strokeDasharray="3 7" />
+                    </Svg>
+                  </Animated.View>
+                ) : null}
                 <Animated.View
                   pointerEvents="none"
                   style={[

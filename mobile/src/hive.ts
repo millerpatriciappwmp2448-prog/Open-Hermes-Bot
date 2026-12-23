@@ -32,6 +32,8 @@ export type HiveThread = {
   projectId: string;
   agentId?: string;
   readOnly?: boolean;
+  running?: boolean;
+  doing?: string;
 };
 
 export type HiveRoom = {
@@ -320,13 +322,17 @@ export async function listHiveThreads(cursor?: string): Promise<{ threads: HiveT
   const threads = Array.isArray(result.threads) ? result.threads.flatMap((row): HiveThread[] => {
     if (!row || typeof row !== 'object' || typeof (row as { id?: unknown }).id !== 'string' ||
         !THREAD_ID.test((row as { id: string }).id)) return [];
-    const item = row as { id: string; title?: unknown; updatedAt?: unknown; status?: unknown; cwd?: unknown; projectId?: unknown };
+    const item = row as { id: string; title?: unknown; updatedAt?: unknown; status?: unknown; cwd?: unknown; projectId?: unknown; running?: unknown; doing?: unknown };
     const status = typeof item.status === 'string' ? item.status :
       item.status && typeof item.status === 'object' && typeof (item.status as { type?: unknown }).type === 'string'
         ? (item.status as { type: string }).type : 'unknown';
+    const running = item.running === true || status === 'active';
+    const doing = typeof item.doing === 'string' && item.doing.trim() ? item.doing.trim() : undefined;
     return [{ id: item.id, title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : item.id,
       updatedAt: Number(item.updatedAt) || 0, status, cwd: typeof item.cwd === 'string' ? item.cwd : '',
-      projectId: typeof item.projectId === 'string' ? item.projectId : '', agentId: 'codex', readOnly: false }];
+      projectId: typeof item.projectId === 'string' ? item.projectId : '', agentId: 'codex', readOnly: false,
+      ...(running ? { running: true } : {}),
+      ...(doing ? { doing } : {}) }];
   }).slice(0, 100) : [];
   return { threads, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
 }

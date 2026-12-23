@@ -16,6 +16,8 @@ export type CodexChat = {
   isUnread?: boolean;
   agentId?: string;
   readOnly?: boolean;
+  running?: boolean;
+  doing?: string;
 };
 
 /** Resolve legacy and explicit Workgroup member IDs through one session DTO. */
@@ -59,6 +61,8 @@ export type CodexMessagesResponse = {
   cwd?: string;
   agentId?: string;
   readOnly?: boolean;
+  running?: boolean;
+  doing?: string;
 };
 
 export type HostAgentInfo = {
@@ -68,6 +72,7 @@ export type HostAgentInfo = {
   online: boolean;
   readOnly: boolean;
   sessionCount?: number;
+  runningCount?: number;
   models?: string[];
   activeModel?: string;
   note?: string;

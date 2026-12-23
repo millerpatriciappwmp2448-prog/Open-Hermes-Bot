@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { chatProject, groupChatsByProject, type CodexChat, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
@@ -47,6 +47,7 @@ export function HiveDrawer({
   onSelectAgent,
   sessions,
   selectedSessionId,
+  activeJob,
   onSelectSession,
   onDeleteSession,
   onNewChat,
@@ -73,6 +74,7 @@ export function HiveDrawer({
   onSelectAgent: (agentId: string) => void;
   sessions: CodexChat[];
   selectedSessionId: string;
+  activeJob?: { jobId: string; agentId: string; sessionId: string; doing: string } | null;
   onSelectSession: (session: CodexChat) => void;
   onDeleteSession?: (session: CodexChat) => Promise<void> | void;
   onNewChat: () => void;
@@ -152,14 +154,29 @@ export function HiveDrawer({
     });
   }, [sessions, query, selectedWorkspacePath]);
 
+  const isSessionRunning = (item: CodexChat) =>
+    item.running === true
+    || item.status?.type === 'active'
+    || Boolean(activeJob && activeJob.agentId === activeAgentId && activeJob.sessionId === item.id);
+
+  const runningSessions = useMemo(
+    () => filtered.filter(item => isSessionRunning(item)),
+    [filtered, activeJob, activeAgentId],
+  );
+  const runningIdSet = useMemo(() => new Set(runningSessions.map(s => s.id)), [runningSessions]);
+  const nonRunningFiltered = useMemo(
+    () => (runningSessions.length > 0 ? filtered.filter(item => !runningIdSet.has(item.id)) : filtered),
+    [filtered, runningSessions.length, runningIdSet],
+  );
+
   const projectGroups = useMemo(() => {
-    const groups = groupChatsByProject(filtered);
+    const groups = groupChatsByProject(nonRunningFiltered);
     return groups.map(group => ({
       ...group,
       key: group.id || '__unassigned__',
       label: group.name || t('未指定项目'),
     }));
-  }, [filtered]);
+  }, [nonRunningFiltered]);
 
   const showGrouped = groupByProject && !query.trim() && !selectedWorkspacePath && projectGroups.length > 0;
 
@@ -167,12 +184,18 @@ export function HiveDrawer({
     const active = item.id === selectedSessionId;
     const proj = chatProject(item);
     const when = formatSessionTime(item.updatedAt);
-    const isRunning = item.status?.type === 'active';
-    const needsAttention = item.status?.type === 'needsAttention';
+    const isRunning = isSessionRunning(item);
+    const needsAttention = !isRunning && item.status?.type === 'needsAttention';
+    const doingText = isRunning
+      ? ((activeJob && activeJob.agentId === activeAgentId && activeJob.sessionId === item.id && activeJob.doing)
+        || item.doing
+        || t('正在执行…'))
+      : '';
     const isDeleting = deletingId === item.id;
     return (
       <Pressable
         key={item.id}
+        testID={isRunning ? `hive-session-running-${item.id}` : `hive-session-${item.id}`}
         accessibilityRole="button"
         accessibilityState={{ selected: active }}
         disabled={isDeleting}
@@ -183,18 +206,37 @@ export function HiveDrawer({
         onLongPress={() => confirmDeleteSession(item)}
         style={({ pressed }) => [
           styles.sessionRow,
+          isRunning && styles.sessionRowRunning,
           active && styles.sessionRowActive,
           isDeleting && { opacity: 0.45 },
           pressed && styles.pressed,
         ]}
       >
         <View style={styles.sessionCopy}>
-          <Text
-            style={[styles.sessionTitle, active && styles.sessionTitleActive]}
-            numberOfLines={2}
-          >
-            {item.title || item.id}
-          </Text>
+          <View style={styles.sessionTitleRow}>
+            <Text
+              style={[styles.sessionTitle, active && styles.sessionTitleActive]}
+              numberOfLines={2}
+            >
+              {item.title || item.id}
+            </Text>
+            {isRunning ? (
+              <View style={styles.runningBadge}>
+                <ActivityIndicator size="small" color={statusPalette.online} style={styles.runningSpinner} />
+                <Text style={[styles.runningBadgeText, { color: statusPalette.online }]}>{t('运行中')}</Text>
+              </View>
+            ) : needsAttention ? (
+              <View style={styles.attentionBadge}>
+                <View style={[styles.statusDot, { backgroundColor: statusPalette.waiting }]} />
+                <Text style={[styles.runningBadgeText, { color: statusPalette.waiting }]}>{t('待处理')}</Text>
+              </View>
+            ) : null}
+          </View>
+          {doingText ? (
+            <Text style={[styles.sessionDoingText, { color: statusPalette.online }]} numberOfLines={1}>
+              {doingText}
+            </Text>
+          ) : null}
           <View style={styles.sessionMetaRow}>
             {showProjectBadge && proj ? (
               <View style={[styles.projectBadge, active && styles.projectBadgeActive]}>
@@ -214,15 +256,7 @@ export function HiveDrawer({
             ) : null}
           </View>
         </View>
-        {isRunning || needsAttention ? (
-          <View
-            style={[
-              styles.statusDot,
-              { backgroundColor: needsAttention ? statusPalette.waiting : statusPalette.online },
-            ]}
-          />
-        ) : null}
-        {onDeleteSession ? (
+        {onDeleteSession && !isRunning ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('删除会话')}
@@ -304,6 +338,10 @@ export function HiveDrawer({
           >
             {agents.map(agent => {
               const selected = agent.agentId === activeAgentId;
+              const agentRunningCount = Math.max(
+                Number(agent.runningCount) || 0,
+                selected ? runningSessions.length : (activeJob?.agentId === agent.agentId ? 1 : 0),
+              );
               return (
                 <Pressable
                   key={agent.agentId}
@@ -320,16 +358,25 @@ export function HiveDrawer({
                   <Text style={[styles.agentPillText, selected && styles.agentPillTextActive]}>
                     {agent.displayName}
                   </Text>
-                  <View
-                    style={[
-                      styles.agentOnlineDot,
-                      {
-                        backgroundColor: agent.online
-                          ? statusPalette.online
-                          : C.text3,
-                      },
-                    ]}
-                  />
+                  {agentRunningCount > 0 ? (
+                    <View style={[styles.agentRunPill, { backgroundColor: `${statusPalette.online}24` }]}>
+                      <View style={[styles.agentOnlineDot, { backgroundColor: statusPalette.online }]} />
+                      <Text style={[styles.agentRunPillText, { color: statusPalette.online }]}>
+                        {agentRunningCount}
+                      </Text>
+                    </View>
+                  ) : (
+                    <View
+                      style={[
+                        styles.agentOnlineDot,
+                        {
+                          backgroundColor: agent.online
+                            ? statusPalette.online
+                            : C.text3,
+                        },
+                      ]}
+                    />
+                  )}
                   {agent.readOnly ? (
                     <Text style={[styles.roTag, selected && styles.roTagActive]}>{t('只读')}</Text>
                   ) : null}
@@ -419,6 +466,17 @@ export function HiveDrawer({
               </View>
             ) : filtered.length ? (
               <>
+                {runningSessions.length > 0 ? (
+                  <View style={styles.runningSection} testID="hive-drawer-running-section">
+                    <View style={styles.runningSectionHead}>
+                      <View style={[styles.runningLiveDot, { backgroundColor: statusPalette.online }]} />
+                      <Text style={[styles.runningSectionTitle, { color: statusPalette.online }]}>
+                        {t('正在运行')} · {runningSessions.length}
+                      </Text>
+                    </View>
+                    {runningSessions.map(item => renderSessionRow(item, true))}
+                  </View>
+                ) : null}
                 {showGrouped
                   ? projectGroups.map(group => {
                       const collapsed = Boolean(collapsedProjects[group.key]);
@@ -445,7 +503,7 @@ export function HiveDrawer({
                         </View>
                       );
                     })
-                  : filtered.map(item => renderSessionRow(item, true))}
+                  : nonRunningFiltered.map(item => renderSessionRow(item, true))}
                 {hasMore ? (
                   <Pressable
                     accessibilityRole="button"
@@ -816,14 +874,27 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     paddingVertical: 10,
     borderRadius: 12,
   },
+  sessionRowRunning: {
+    backgroundColor: 'rgba(16, 185, 129, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.34)',
+  },
   sessionRowActive: {
     backgroundColor: C.active,
   },
   sessionCopy: {
     flex: 1,
+    minWidth: 0,
     gap: 3,
   },
+  sessionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
   sessionTitle: {
+    flex: 1,
     color: C.text,
     fontSize: 13.5,
     fontWeight: '500',
@@ -831,6 +902,76 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   sessionTitleActive: {
     fontWeight: '700',
+  },
+  sessionDoingText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  runningBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+    flexShrink: 0,
+  },
+  attentionBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    flexShrink: 0,
+  },
+  runningSpinner: {
+    transform: [{ scale: 0.65 }],
+    width: 12,
+    height: 12,
+  },
+  runningBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  runningSection: {
+    marginBottom: 8,
+    paddingBottom: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+    gap: 4,
+  },
+  runningSectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+  },
+  runningLiveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  runningSectionTitle: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  agentRunPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+  },
+  agentRunPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   sessionMeta: {
     color: C.text2,

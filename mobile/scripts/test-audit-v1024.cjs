@@ -104,7 +104,7 @@ async function run() {
   assert.match(skyWheelSrc, /float2x2\(float2\(0\.80,\s*-0\.60\),\s*float2\(0\.60,\s*0\.80\)\)/);
   assert.doesNotMatch(skyWheelSrc, /float2x2\(\s*0\.80\s*,/);
   assert.match(skyWheelSrc, /didEnterBackgroundNotification/);
-  assert.match(skyWheelSrc, /min\(0\.186,\s*u\.aspect \* 0\.405\)/);
+  assert.match(skyWheelSrc, /invHeight/);
   // Metal spec forbids smoothstep(edge0, edge1, x) with edge0 >= edge1
   for (const [name, src] of [['HermesNebulaMetalView', metalSrc], ['HermesSkyWheelMetalView', skyWheelSrc]]) {
     for (const m of src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)) {
@@ -123,7 +123,7 @@ async function run() {
     'utf8',
   );
   assert.match(fwSrc, /case crown, peony, willow, crackle, ring, palm, mine/);
-  assert.match(fwSrc, /Shell\(\s*0\.35,\s*210,\s*0\.148,\s*200,\s*96,\s*1\.38,\s*\.ring/);
+  assert.match(fwSrc, /Shell\(\s*0\.35,\s*210,\s*0\.165,\s*196,\s*134,\s*1\.44,\s*\.ring/);
   assert.match(fwSrc, /drawWheel\(/);
 
   console.log('test-audit-v1024: all 7 regression groups passed');

@@ -70,7 +70,9 @@ function run() {
   assert.match(hubSrc, /mountedRef\.current/);
   assert.match(hubSrc, /if \(!entry\.isDir && !isWebOrSpaceArtifact\(entry\)\) continue;/);
   assert.doesNotMatch(hubSrc, /html_preview/);
-  assert.match(hubSrc, /art\?\.cardType === 'space_proposal' \|\| art\?\.cardType === 'shared_space'/);
+  assert.match(hubSrc, /art\?\.cardType === 'space_proposal'/);
+  assert.match(hubSrc, /art\?\.cardType === 'space_build_completed'/);
+  assert.match(hubSrc, /fetchMuseSpaceHtml\(/);
 
   // 3. listMuseWebArtifacts skips media preset
   const webArtSection = museNativeSrc.match(/export async function listMuseWebArtifacts[\s\S]*?\n\}/);
@@ -111,7 +113,17 @@ function run() {
   assert.match(nativeTouchSrc, /"com\.google\.ios\.youtube":\s*"youtube:\/\/"/);
   assert.match(nativeTouchSrc, /"com\.hermesbot\.mobile":\s*"hermesbot:\/\/"/);
 
-  console.log('test-spaces-and-crashes: all 5 groups passed');
+  // 6. Muse gateway heartbeat /api/ping zombie recovery + PhonePilot channel-drop retry + Workspace clean artifacts
+  assert.match(pilotRunnerSrc, /isTransientChannelError/);
+  const gwTransportSrc = fs.readFileSync(path.join(root, 'modules/hermes-muse/Sources/MuseGatewayTransport.swift'), 'utf8');
+  assert.match(gwTransportSrc, /requiredFailures = hasInFlightActivity\(\) \? 3 : 2/);
+  const museOpsSrc = fs.readFileSync(path.join(root, 'modules/hermes-muse/Sources/MuseModuleOperations.swift'), 'utf8');
+  assert.match(museOpsSrc, /let isPingProbe = path == "\/api\/ping"/);
+  const wsSheetSrc = fs.readFileSync(path.join(root, 'src/components/MuseWorkspaceSheet.tsx'), 'utf8');
+  assert.match(wsSheetSrc, /isBuiltSpaceCard/);
+  assert.match(wsSheetSrc, /fetchMuseSpaceHtml\(accountId/);
+
+  console.log('test-spaces-and-crashes: all 6 groups passed');
 }
 
 run();

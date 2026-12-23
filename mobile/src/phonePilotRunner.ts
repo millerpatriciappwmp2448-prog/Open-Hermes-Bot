@@ -480,26 +480,45 @@ export async function runPhonePilotTask(opts: {
           }
         },
       });
-      let rawReply: string;
-      try {
-        rawReply = await runStepAsk();
-      } catch (askErr) {
-        const askMsg = askErr instanceof Error ? askErr.message : String(askErr);
-        if (opts.config.isolateSession && sessionFromCache && step === 1 && !opts.signal.aborted && /\b404\b|session.*not\s*found/i.test(askMsg)) {
-          pilotSessionByAccount.delete(opts.accountId);
-          await clearPhonePilotStoredSessionId(opts.accountId).catch(() => undefined);
-          const freshSid = await createIsolatedSession();
-          if (!freshSid) throw askErr;
-          sessionId = freshSid;
-          sessionFromCache = false;
-          pilotSessionByAccount.set(opts.accountId, freshSid);
-          registerPhonePilotSessionId(opts.accountId, freshSid);
-          await saveCachedSessionFn(opts.accountId, freshSid).catch(() => undefined);
+      const isTransientChannelError = (errMsg: string) =>
+        /timed?\s*out|timeout|通道|断|disconnect|closed|reset|network|socket|eof|502|503|504|cancelled|canceled|连接/i.test(errMsg);
+
+      let rawReply = '';
+      let askSucceeded = false;
+      let lastAskErr: unknown = null;
+      for (let askAttempt = 0; askAttempt < 3; askAttempt += 1) {
+        try {
           rawReply = await runStepAsk();
-        } else {
+          askSucceeded = true;
+          break;
+        } catch (askErr) {
+          lastAskErr = askErr;
+          if (opts.signal.aborted) throw askErr;
+          const askMsg = askErr instanceof Error ? askErr.message : String(askErr);
+          if (opts.config.isolateSession && sessionFromCache && step === 1 && /\b404\b|session.*not\s*found/i.test(askMsg)) {
+            pilotSessionByAccount.delete(opts.accountId);
+            await clearPhonePilotStoredSessionId(opts.accountId).catch(() => undefined);
+            const freshSid = await createIsolatedSession();
+            if (!freshSid) throw askErr;
+            sessionId = freshSid;
+            sessionFromCache = false;
+            pilotSessionByAccount.set(opts.accountId, freshSid);
+            registerPhonePilotSessionId(opts.accountId, freshSid);
+            await saveCachedSessionFn(opts.accountId, freshSid).catch(() => undefined);
+            continue;
+          }
+          if (askAttempt < 2 && isTransientChannelError(askMsg)) {
+            const backoffMs = askAttempt === 0 ? 1200 : 2400;
+            callbacks.onPhase?.(t('通道波动，正在自动重连 Muse…'));
+            syncBubble(step, t('通道波动，正在重连…'), 'running');
+            await sleepFn(backoffMs, opts.signal);
+            if (opts.signal.aborted) throw askErr;
+            continue;
+          }
           throw askErr;
         }
       }
+      if (!askSucceeded) throw (lastAskErr || new Error(t('Muse 看图决策超时，请重试。')));
 
       if (opts.signal.aborted) {
         finalStatus = 'stopped';

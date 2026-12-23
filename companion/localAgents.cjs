@@ -584,17 +584,114 @@ function summarizeClaudeFile(entry, canWrite) {
   return cached ? { ...cached, readOnly: !canWrite } : null;
 }
 
+const DISK_LIVE_WINDOW_MS = 22_000;
+
+function readTailLines(filePath, maxBytes = 12 * 1024) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.size) return [];
+    const readLen = Math.min(stat.size, maxBytes);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(readLen);
+      fs.readSync(fd, buf, 0, readLen, Math.max(0, stat.size - readLen));
+      return buf.toString('utf8').split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('{'));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+}
+
+function readCodexWriterLockSet(codexSessionsDir) {
+  const locked = new Set();
+  if (!codexSessionsDir) return locked;
+  const lockDir = path.join(path.dirname(codexSessionsDir), 'thread-writer-locks');
+  if (!fs.existsSync(lockDir)) return locked;
+  try {
+    const now = Date.now();
+    for (const ent of fs.readdirSync(lockDir, { withFileTypes: true })) {
+      if (!ent.isFile()) continue;
+      const full = path.join(lockDir, ent.name);
+      try {
+        const st = fs.statSync(full);
+        if (now - st.mtimeMs > 10 * 60_000) continue;
+      } catch {
+        continue;
+      }
+      const id = ent.name.replace(/\.lock$/i, '').trim();
+      if (id) locked.add(id);
+    }
+  } catch {
+    // Ignore unreadable lock dir.
+  }
+  return locked;
+}
+
+function detectLiveDiskActivity(agentId, sessionId, filePath, mtimeMs, { now = Date.now(), codexLocks = null } = {}) {
+  if (agentId === 'codex' && codexLocks && codexLocks.has(sessionId)) {
+    return { running: true, doing: '电脑端正在运行…' };
+  }
+  if (!mtimeMs || now - mtimeMs > DISK_LIVE_WINDOW_MS) return null;
+  const lines = readTailLines(filePath);
+  if (lines.length === 0) return { running: true, doing: '电脑端正在运行…' };
+  let lastObj = null;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try { lastObj = JSON.parse(lines[i]); break; } catch { /* ignore partial trailing line */ }
+  }
+  if (!lastObj || typeof lastObj !== 'object') return null;
+
+  if (agentId === 'codex') {
+    const p = lastObj.payload || {};
+    if (lastObj.type === 'event_msg' && (p.type === 'task_complete' || p.type === 'turn_aborted')) return null;
+    if (lastObj.type === 'response_item' && p.type === 'reasoning' && Array.isArray(p.summary)) {
+      const txt = p.summary.map(s => s?.text || '').join(' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+      return { running: true, doing: txt ? `正在思考：${txt.slice(0, 60)}` : '电脑端正在思考…' };
+    }
+    if (lastObj.type === 'response_item' && (p.type === 'custom_tool_call' || p.type === 'function_call')) {
+      return { running: true, doing: `正在调用工具：${String(p.name || 'tool')}` };
+    }
+    return { running: true, doing: '电脑端正在运行…' };
+  }
+
+  if (agentId === 'claude') {
+    if (lastObj.type === 'result') return null;
+    if (lastObj.type === 'assistant' && lastObj.message?.stop_reason === 'end_turn') return null;
+    return { running: true, doing: '电脑端正在运行…' };
+  }
+
+  if (agentId === 'antigravity') {
+    const st = String(lastObj.status || '').toUpperCase();
+    if (st === 'IN_PROGRESS' || st === 'RUNNING' || st === 'PENDING') {
+      return { running: true, doing: '电脑端正在运行…' };
+    }
+    if (lastObj.type === 'PLANNER_RESPONSE' && !Array.isArray(lastObj.tool_calls)) {
+      return null;
+    }
+    if (lastObj.type === 'PLANNER_RESPONSE' && Array.isArray(lastObj.tool_calls) && lastObj.tool_calls.length > 0) {
+      const tool = String(lastObj.tool_calls[0]?.name || 'tool');
+      return { running: true, doing: `正在调用工具：${tool}` };
+    }
+    return { running: true, doing: '电脑端正在运行…' };
+  }
+
+  return null;
+}
+
 function listClaudeSessions({ claudeDir = defaultClaudeDir(), claudeCli, limit = 50 } = {}) {
   const bin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
   const canWrite = Boolean(bin);
   const files = walkFiles(claudeDir, name => name.endsWith('.jsonl') && !name.startsWith('.'), Math.min(Math.max(limit * 2, 40), MAX_SCAN_FILES));
   const sessions = [];
   const seen = new Set();
+  const now = Date.now();
   for (const entry of files) {
     const summary = summarizeClaudeFile(entry, canWrite);
     if (!summary || seen.has(summary.id)) continue;
     seen.add(summary.id);
-    sessions.push(summary);
+    const live = detectLiveDiskActivity('claude', summary.id, entry.file, entry.mtimeMs, { now });
+    sessions.push(live ? { ...summary, status: { type: 'active' }, running: true, doing: live.doing } : summary);
     if (sessions.length >= limit) break;
   }
   return sessions;
@@ -1591,13 +1688,16 @@ function listCodexDiskSessions({ codexSessionsDir = defaultCodexSessionsDir(), c
   const canWrite = Boolean(bin);
   const files = walkFiles(codexSessionsDir, name => name.endsWith('.jsonl'), Math.min(Math.max(limit * 2, 40), MAX_SCAN_FILES));
   const indexTitles = readCodexSessionIndex(codexSessionsDir);
+  const codexLocks = readCodexWriterLockSet(codexSessionsDir);
+  const now = Date.now();
   const sessions = [];
   const seen = new Set();
   for (const entry of files) {
     const summary = summarizeCodexDiskFile(entry, indexTitles, canWrite);
     if (!summary || seen.has(summary.id)) continue;
     seen.add(summary.id);
-    sessions.push(summary);
+    const live = detectLiveDiskActivity('codex', summary.id, entry.file, entry.mtimeMs, { now, codexLocks });
+    sessions.push(live ? { ...summary, status: { type: 'active' }, running: true, doing: live.doing } : summary);
     if (sessions.length >= limit) break;
   }
   return sessions;
@@ -1987,7 +2087,12 @@ function listAntigravitySessions({ antigravityDir, agyCli, limit = 40 } = {}) {
       };
     });
     if (!summary) continue;
-    sessions.push({ ...summary, readOnly: !canWrite });
+    const live = detectLiveDiskActivity('antigravity', summary.id, item.file, item.mtimeMs);
+    sessions.push(
+      live
+        ? { ...summary, readOnly: !canWrite, status: { type: 'active' }, running: true, doing: live.doing }
+        : { ...summary, readOnly: !canWrite },
+    );
   }
   return sessions;
 }

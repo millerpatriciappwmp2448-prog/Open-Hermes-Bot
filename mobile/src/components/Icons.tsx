@@ -578,3 +578,16 @@ export function PlanListIcon({ size = 15, color: customColor }: IconProps) {
     </Svg>
   );
 }
+
+export function HeartIcon({ size = 15, color: customColor, filled = false }: IconProps & { filled?: boolean }) {
+  const { C } = useTheme();
+  const c = customColor ?? C.text2;
+  return (
+    <Svg width={box(size)} height={box(size)} viewBox="0 0 24 24" {...stroke(c, 1.85)}>
+      <Path
+        d="M12 20.4s-7.2-4.6-9.1-9C1.6 8.3 3.4 5 6.8 5c2 0 3.6 1.1 5.2 2.9C13.6 6.1 15.2 5 17.2 5c3.4 0 5.2 3.3 3.9 6.4-1.9 4.4-9.1 9-9.1 9Z"
+        fill={filled ? c : 'none'}
+      />
+    </Svg>
+  );
+}

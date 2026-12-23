@@ -715,13 +715,13 @@ actor MusePersistentGateway {
   func probeOnForeground() async {
     let currentGen = generation
     guard socket != nil, sendCipher != nil, recvCipher != nil else { return }
-    if Date().timeIntervalSince(lastActivityAt) < 8 { return }
+    if Date().timeIntervalSince(lastActivityAt) < 10 { return }
     do {
       _ = try await executeStreamOnActiveSocket(
         path: "/api/ping",
         method: "POST",
         body: "{\"presence\":\"visible\"}",
-        timeoutSeconds: 4,
+        timeoutSeconds: 8,
         isSubscription: false,
         resolveOnFirstAck: false,
         subscriptionId: nil,
@@ -737,7 +737,7 @@ actor MusePersistentGateway {
   private func runHeartbeatLoop(connectionGeneration: Int) async {
     var consecutiveFailures = 0
     while !Task.isCancelled {
-      let intervalNs: UInt64 = consecutiveFailures == 0 ? 15_000_000_000 : 3_000_000_000
+      let intervalNs: UInt64 = consecutiveFailures == 0 ? 15_000_000_000 : 4_000_000_000
       try? await Task.sleep(nanoseconds: intervalNs)
       guard !Task.isCancelled, generation == connectionGeneration, socket != nil else { return }
       do {
@@ -745,7 +745,7 @@ actor MusePersistentGateway {
           path: "/api/ping",
           method: "POST",
           body: "{\"presence\":\"visible\"}",
-          timeoutSeconds: 6,
+          timeoutSeconds: 10,
           isSubscription: false,
           resolveOnFirstAck: false,
           subscriptionId: nil,
@@ -756,12 +756,14 @@ actor MusePersistentGateway {
       } catch {
         guard generation == connectionGeneration else { return }
         let idleTime = Date().timeIntervalSince(lastActivityAt)
-        if idleTime < 12 {
+        if idleTime < 15 {
           consecutiveFailures = 0
           continue
         }
         consecutiveFailures += 1
-        if idleTime >= 15 || consecutiveFailures >= 2 {
+        // Require consecutive ping failures so a single slow upload / background hiccup never kills an active channel.
+        let requiredFailures = hasInFlightActivity() ? 3 : 2
+        if consecutiveFailures >= requiredFailures && idleTime >= 24 {
           failConnection(generation: connectionGeneration, error: error)
           return
         }

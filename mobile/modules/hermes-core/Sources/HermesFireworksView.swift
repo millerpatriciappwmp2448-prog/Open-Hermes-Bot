@@ -133,13 +133,13 @@ public final class HermesFireworksView: UIView {
       let count: Int
       let drag, duration, tail, fall: Double
       switch flower {
-      case .crown:   (count, drag, duration, tail, fall) = (56, 2.40, 2.75, 0.36, 0.34)
-      case .peony:   (count, drag, duration, tail, fall) = (48, 2.80, 2.45, 0.31, 0.40)
-      case .willow:  (count, drag, duration, tail, fall) = (46, 1.92, 3.45, 0.66, 0.48)
-      case .crackle: (count, drag, duration, tail, fall) = (32, 2.95, 2.15, 0.21, 0.46)
-      case .ring:    (count, drag, duration, tail, fall) = (42, 2.55, 2.55, 0.28, 0.26)
-      case .palm:    (count, drag, duration, tail, fall) = (16, 1.85, 2.85, 0.56, 0.44)
-      case .mine:    (count, drag, duration, tail, fall) = (20, 2.10, 1.85, 0.34, 0.62)
+      case .crown:   (count, drag, duration, tail, fall) = (72, 2.38, 2.85, 0.38, 0.33)
+      case .peony:   (count, drag, duration, tail, fall) = (64, 2.76, 2.55, 0.33, 0.38)
+      case .willow:  (count, drag, duration, tail, fall) = (60, 1.90, 3.55, 0.68, 0.46)
+      case .crackle: (count, drag, duration, tail, fall) = (40, 2.92, 2.25, 0.23, 0.44)
+      case .ring:    (count, drag, duration, tail, fall) = (56, 2.52, 2.65, 0.30, 0.25)
+      case .palm:    (count, drag, duration, tail, fall) = (20, 1.82, 2.95, 0.58, 0.42)
+      case .mine:    (count, drag, duration, tail, fall) = (24, 2.08, 1.90, 0.36, 0.60)
       }
       life = duration
       let outer = live ? max(20, count * 2 / 3) : count
@@ -245,20 +245,20 @@ public final class HermesFireworksView: UIView {
     }
 
     static func score() -> [Shell] {
-      // Choreographed around the VoiceCallModal center avatar (x=210, y=0.36):
-      // zenith Saturn-ring & golden crown directly above avatar + symmetrical left/right wing bursts
-      // + subtle flanking waterfront mine fountains (zero bottom countdown digits).
+      // Lush festival choreography framing the VoiceCallModal center avatar (x=210, y=0.36) with grand radii:
+      // sweeping golden crown & tilted Saturn ring in upper sky + balanced left/right peony & weeping willow bursts
+      // + symmetrical waterfront promenade fountains (zero bottom countdown digits).
       [
-        Shell( 0.35, 210, 0.148, 200,  96, 1.38, .ring,    .champagne, .ice,       11),
-        Shell( 1.95,  88, 0.245, 138,  88, 1.44, .peony,   .rose,      .pearl,     27),
-        Shell( 3.55, 332, 0.240, 282,  90, 1.46, .peony,   .jade,      .ice,       31),
-        Shell( 5.20,  66, 0.785,  66,  92, 0.02, .mine,    .champagne, .amber,     37),
-        Shell( 5.38, 354, 0.785, 354,  92, 0.02, .mine,    .champagne, .rose,      39),
-        Shell( 5.95, 210, 0.155, 218, 102, 1.48, .palm,    .amber,     .champagne, 44),
-        Shell( 7.85,  80, 0.435, 124,  70, 1.40, .crackle, .vermilion, .pearl,     51),
-        Shell( 9.45, 340, 0.430, 296,  72, 1.42, .ring,    .blue,      .ice,       64),
-        Shell(11.35, 118, 0.185, 158,  92, 1.50, .willow,  .champagne, .amber,     73),
-        Shell(13.25, 304, 0.190, 264,  94, 1.48, .crown,   .rose,      .lilac,     82),
+        Shell( 0.35, 210, 0.165, 196, 134, 1.44, .ring,    .champagne, .ice,       11),
+        Shell( 2.10, 114, 0.255, 152, 116, 1.48, .peony,   .rose,      .lilac,     27),
+        Shell( 3.90, 306, 0.245, 268, 118, 1.50, .peony,   .jade,      .pearl,     31),
+        Shell( 5.55,  74, 0.785,  74, 102, 0.02, .mine,    .champagne, .amber,     37),
+        Shell( 5.72, 346, 0.785, 346, 102, 0.02, .mine,    .champagne, .rose,      39),
+        Shell( 6.35, 198, 0.190, 224, 146, 1.62, .willow,  .champagne, .pearl,     44),
+        Shell( 8.65, 312, 0.355, 272, 104, 1.46, .crackle, .rose,      .pearl,     51),
+        Shell(10.55, 118, 0.335, 158, 108, 1.50, .peony,   .blue,      .ice,       64),
+        Shell(12.60, 232, 0.205, 206, 138, 1.56, .crown,   .amber,     .champagne, 73),
+        Shell(14.20, 140, 0.215, 174, 112, 1.52, .palm,    .champagne, .pearl,     82),
       ]
     }
   }
@@ -409,55 +409,54 @@ public final class HermesFireworksView: UIView {
         body.addLine(to: CGPoint(x: 426, y: 0))
         body.closeSubpath()
       } else {
-        // Clean stepped modern waterfront skyline inspired by stringers.io/motion/?m=midnight-fireworks-celebration
+        // Sleek twin-peak metropolitan harbor skyline (Victoria Harbour / Stringers style)
         var x = -6.0
         while x < 422 {
-          var w = rng.between(12, 22) * (index == 1 ? 0.96 : 1.08)
-          var h = rng.between(0.42, 0.94) * (index == 1 ? 42.0 : 17.0)
-          // Twin-peak urban envelope on left & far right, keeping the center avatar horizon & Ferris wheel bay (244..338) open
-          if index == 1 && (34.0...58.0).contains(x) { h = 62; w = 20 }
-          if index == 1 && (118.0...140.0).contains(x) { h = 54; w = 18 }
-          if index == 1 && (362.0...384.0).contains(x) { h = 52; w = 20 }
-          if x > 236 && x < 342 {
-            h = index == 2 ? rng.between(7.5, 11.5) : rng.between(12.0, 19.0)
+          let nx = x / 420.0
+          // Smooth twin-peak urban silhouette envelope: tall on left (0.17) & far right (0.86), open low bay in middle-right (0.58..0.80)
+          let leftPeak = exp(-pow((nx - 0.18) / 0.17, 2.0))
+          let rightPeak = exp(-pow((nx - 0.89) / 0.12, 2.0))
+          let envelope = 0.28 + 0.72 * max(leftPeak, rightPeak * 0.88)
+          var w = rng.between(10, 19) * (index == 1 ? 0.94 : 1.08)
+          var h = rng.between(0.45, 1.0) * (index == 1 ? 66.0 * envelope : 16.0 * (0.55 + 0.45 * envelope))
+          if x > 240 && x < 338 {
+            h = index == 2 ? rng.between(6.5, 10.0) : rng.between(10.0, 16.0)
           }
           body.addRect(CGRect(x: x, y: -h, width: w, height: h))
-          let ledge = w * rng.between(0.20, 0.34)
+          let ledge = w * rng.between(0.22, 0.36)
           side.addRect(CGRect(x: x + w - ledge, y: -h, width: ledge, height: h))
           trim.move(to: CGPoint(x: x, y: -h))
           trim.addLine(to: CGPoint(x: x + w, y: -h))
 
-          // Tapered architectural spires & rooftop crowns on signature mid-ground towers
-          if index == 1 && h >= 52 {
-            let capW = w * 0.56
-            let capH = 4.0
-            body.addRect(CGRect(x: x + (w - capW) * 0.5, y: -h - capH, width: capW, height: capH + 0.5))
-            let sx = x + w * 0.5
-            let spireTop = -h - capH - (h >= 60 ? 14.0 : 10.0)
-            body.addRect(CGRect(x: sx - 0.8, y: spireTop, width: 1.6, height: -h - capH - spireTop))
-            spireXs.append(sx)
-            spireXs.append(spireTop)
-          } else if index == 1 && h >= 36 && rng.next() < 0.35 {
-            let capW = w * 0.54
-            let capH = 3.2
-            body.addRect(CGRect(x: x + (w - capW) * 0.5, y: -h - capH, width: capW, height: capH + 0.5))
-          }
-
-          // Sparse, refined facade lights strictly inside building bounds
-          let cols = max(2, Int((w - 2.4) / spacing))
-          let rows = max(1, Int((h - 4.0) / (spacing + 1.4)))
-          for row in 0..<rows {
-            let band = rng.next() < 0.08
-            let wy = -h + 2.2 + Double(row) * (spacing + 1.4)
-            if wy > -2.5 { break }
-            for col in 0..<cols {
-              if rng.next() > (band ? 0.45 : 0.14) { continue }
-              let wx = x + 1.4 + (Double(col) + 0.25) * (w - 2.8) / Double(cols)
-              let win = CGRect(x: wx, y: wy, width: spacing * 0.34, height: spacing * 0.36)
-              if rng.next() < 0.62 { gold.addRect(win) } else { blue.addRect(win) }
+          // Architectural stepped setbacks & slender spires on tall signature towers
+          if index == 1 && h >= 44 {
+            let tier1W = w * 0.68
+            let tier1H = h * 0.12
+            body.addRect(CGRect(x: x + (w - tier1W) * 0.5, y: -h - tier1H, width: tier1W, height: tier1H + 0.5))
+            if h >= 54 {
+              let sx = x + w * 0.5
+              let spireTop = -h - tier1H - rng.between(9.0, 15.0)
+              body.addRect(CGRect(x: sx - 0.65, y: spireTop, width: 1.3, height: -h - tier1H - spireTop))
+              spireXs.append(sx)
+              spireXs.append(spireTop)
             }
           }
-          x += w + (index == 2 ? rng.between(-1.0, 0.8) : rng.between(0.4, 2.4))
+
+          // Ultra-fine sparse architectural window lights strictly clipped inside silhouettes
+          let cols = max(2, Int((w - 2.2) / (spacing * 0.88)))
+          let rows = max(1, Int((h - 3.6) / (spacing + 1.1)))
+          for row in 0..<rows {
+            let band = rng.next() < 0.11
+            let wy = -h + 2.0 + Double(row) * (spacing + 1.1)
+            if wy > -2.4 { break }
+            for col in 0..<cols {
+              if rng.next() > (band ? 0.42 : 0.12) { continue }
+              let wx = x + 1.2 + (Double(col) + 0.25) * (w - 2.4) / Double(cols)
+              let win = CGRect(x: wx, y: wy, width: spacing * 0.28, height: spacing * 0.32)
+              if rng.next() < 0.68 { gold.addRect(win) } else { blue.addRect(win) }
+            }
+          }
+          x += w + (index == 2 ? rng.between(-0.8, 0.8) : rng.between(0.4, 2.0))
         }
         // Continuous solid waterfront seawall on foreground layer so pier & wheel sit firmly anchored
         if index == 2 {
@@ -478,22 +477,22 @@ public final class HermesFireworksView: UIView {
         c.scaleBy(x: 3, y: 3)
         c.translateBy(x: 0, y: -Self.bounds.minY)
         c.setAlpha(1)
-        c.setFillColor(HermesFireworksView.cgColor([0x2d244e, 0x1b183a, 0x0d0f27][index]))
+        c.setFillColor(HermesFireworksView.cgColor([0x1d1736, 0x111229, 0x080a1a][index]))
         c.addPath(body)
         c.fillPath()
         // Clip shading & windows strictly inside building silhouettes (zero floating artifacts)
         c.saveGState()
         c.addPath(body)
         c.clip()
-        c.setFillColor(HermesFireworksView.cgColor(0x070923, 0.26))
+        c.setFillColor(HermesFireworksView.cgColor(0x040511, 0.34))
         c.addPath(side)
         c.fillPath()
-        let a = [0.0, 0.42, 0.58][index]
+        let a = [0.0, 0.48, 0.62][index]
         if a > 0 {
-          c.setFillColor(HermesFireworksView.cgColor(0xffd292, a))
+          c.setFillColor(HermesFireworksView.cgColor(0xffdfa3, a))
           c.addPath(gold)
           c.fillPath()
-          c.setFillColor(HermesFireworksView.cgColor(0xb8cdff, a * 0.65))
+          c.setFillColor(HermesFireworksView.cgColor(0xcce2ff, a * 0.62))
           c.addPath(blue)
           c.fillPath()
         }
@@ -541,22 +540,22 @@ public final class HermesFireworksView: UIView {
     init() {
       sky = HermesFireworksView.makeGradient(
         [
-          HermesFireworksView.cgColor(0x030411),
-          HermesFireworksView.cgColor(0x07132c),
-          HermesFireworksView.cgColor(0x102140),
-          HermesFireworksView.cgColor(0x1b2949),
-          HermesFireworksView.cgColor(0x2d2948),
+          HermesFireworksView.cgColor(0x030412),
+          HermesFireworksView.cgColor(0x0a0b26),
+          HermesFireworksView.cgColor(0x18133d),
+          HermesFireworksView.cgColor(0x281b49),
+          HermesFireworksView.cgColor(0x422a56),
         ],
-        [0, 0.42, 0.72, 0.90, 1]
+        [0, 0.42, 0.74, 0.91, 1]
       )
       water = HermesFireworksView.makeGradient(
         [
-          HermesFireworksView.cgColor(0x162038),
-          HermesFireworksView.cgColor(0x0a1024),
-          HermesFireworksView.cgColor(0x050713),
-          HermesFireworksView.cgColor(0x020309),
+          HermesFireworksView.cgColor(0x1f1939),
+          HermesFireworksView.cgColor(0x0e0f25),
+          HermesFireworksView.cgColor(0x060715),
+          HermesFireworksView.cgColor(0x03040c),
         ],
-        [0, 0.18, 0.56, 1]
+        [0, 0.18, 0.54, 1]
       )
       var rng = RNG(seed: 872)
       stars = (0..<72).map { i in
@@ -653,9 +652,9 @@ public final class HermesFireworksView: UIView {
       c.setLineWidth(0.65)
       c.strokeEllipse(in: CGRect(x: -innerR, y: -innerR, width: innerR * 2, height: innerR * 2))
 
-      let count = 16
-      c.setStrokeColor(HermesFireworksView.cgColor(0x9888c8, 0.44))
-      c.setLineWidth(0.55)
+      let count = 20
+      c.setStrokeColor(HermesFireworksView.cgColor(0x9888c8, 0.38))
+      c.setLineWidth(0.5)
       for i in 0..<count {
         let a = angle + HermesFireworksView.turn * Double(i) / Double(count)
         let p = Vec(cos(a), sin(a)) * outerR
@@ -668,10 +667,10 @@ public final class HermesFireworksView: UIView {
       for i in 0..<count {
         let a = angle + HermesFireworksView.turn * Double(i) / Double(count)
         let p = Vec(cos(a), sin(a)) * outerR
-        let b = 0.66 + 0.20 * cos(3.0 * a - angle) + exposure * 0.14
-        stamp(c, self[.champagne].halo, p, 4.2, 4.2, b * 0.52)
-        c.setFillColor(HermesFireworksView.cgColor(0xffe0a3))
-        dot(c, p, 1.30, b)
+        let b = 0.68 + 0.22 * cos(3.0 * a - angle) + exposure * 0.14
+        stamp(c, self[.champagne].halo, p, 4.4, 4.4, b * 0.56)
+        c.setFillColor(HermesFireworksView.cgColor(0xffe6b3))
+        dot(c, p, 1.25, b)
       }
       c.setFillColor(HermesFireworksView.cgColor(0xffe6b3))
       dot(c, Vec(0, 0), 2.2, 0.94)

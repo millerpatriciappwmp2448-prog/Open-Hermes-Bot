@@ -608,6 +608,8 @@ export function HiveScreen() {
           status: { type: item.status },
           agentId: 'codex',
           readOnly: false,
+          ...(item.running ? { running: true } : {}),
+          ...(item.doing ? { doing: item.doing } : {}),
         }));
         setCodexCursor(page.nextCursor || null);
         setSessionsByAgent(prev => ({
@@ -802,6 +804,33 @@ export function HiveScreen() {
     }, pollMs);
     return () => clearInterval(timer);
   }, [focused, transport, selectedSession?.id, selectedSession?.agentId, selectedSession?.readOnly, selectedSession?.status?.type, turnStatus, sending, isActiveJobForCurrentSession, loadMessagesFor]);
+
+  // Live refresh sessions & agent running counts whenever the left drawer is opened
+  useEffect(() => {
+    if (!drawerOpen || transport === 'none') return;
+    let cancelled = false;
+    const refreshDrawerLive = async () => {
+      try {
+        const [agentInfo] = await Promise.allSettled([
+          transport === 'bridge' ? loadCodexAgents() : listDirectHiveAgents(),
+          loadAgentSessions(activeAgentId, transport),
+        ]);
+        if (!cancelled && agentInfo.status === 'fulfilled' && Array.isArray(agentInfo.value?.agents) && agentInfo.value.agents.length) {
+          setAgents(agentInfo.value.agents);
+        }
+      } catch {
+        // Non-fatal drawer live refresh.
+      }
+    };
+    void refreshDrawerLive();
+    const timer = setInterval(() => {
+      void refreshDrawerLive();
+    }, 6000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [drawerOpen, transport, activeAgentId, loadCodexAgents, loadAgentSessions]);
 
   async function handleSelectAgent(agentId: string, keepWelcome = false) {
     setActiveAgentId(agentId);
@@ -1520,6 +1549,12 @@ export function HiveScreen() {
     .join(' · ');
 
   const isRunningTurn = turnStatus === 'inProgress' || selectedSession?.status?.type === 'active';
+  const totalRunningCount = useMemo(() => {
+    const fromAgents = agents.reduce((sum, ag) => sum + (Number(ag.runningCount) || 0), 0);
+    const fromCurrent = currentSessions.filter(s => s.running === true || s.status?.type === 'active').length;
+    const fromJob = activeJob ? 1 : 0;
+    return Math.max(fromAgents, fromCurrent, fromJob);
+  }, [agents, currentSessions, activeJob]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -1534,6 +1569,11 @@ export function HiveScreen() {
           style={({ pressed }) => [styles.circleBtn, pressed && styles.pressed]}
         >
           <MenuIcon size={18} color={C.text} />
+          {totalRunningCount > 0 ? (
+            <View testID="hive-menu-running-badge" style={[styles.menuRunningDot, { backgroundColor: statusPalette.online }]}>
+              <Text style={styles.roomBadgeText}>{totalRunningCount > 9 ? '9+' : totalRunningCount}</Text>
+            </View>
+          ) : null}
         </Pressable>
 
         <Pressable
@@ -2229,6 +2269,7 @@ export function HiveScreen() {
           onSelectAgent={id => void handleSelectAgent(id)}
           sessions={currentSessions}
           selectedSessionId={selectedSession?.id || ''}
+          activeJob={activeJob}
           onSelectSession={session => {
             setReturnRoom(null);
             setSelectedSession(session);
@@ -2599,6 +2640,17 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     height: 16,
     borderRadius: 8,
     backgroundColor: C.blue,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  menuRunningDot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 3,

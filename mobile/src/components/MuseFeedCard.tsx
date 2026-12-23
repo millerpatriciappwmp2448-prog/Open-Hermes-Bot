@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { BotAvatar } from './BotAvatar';
-import { SparklesIcon } from './Icons';
+import { ChatBubbleIcon, ExportIcon, HeartIcon, SparklesIcon } from './Icons';
 import { t, useTranslation } from '../i18n';
 import { themedStyles } from '../theme';
 import { fetchMuseFeedMediaUri, type MuseFeedItem } from '../museNative';
@@ -56,7 +56,7 @@ function MuseFeedMediaThumb({
   multi: boolean;
   onPreview?: (uri: string) => void;
 }) {
-  const { styles, C } = useStyles();
+  const { styles, C, INK } = useStyles();
   const isDirect = /^(https?:\/\/|data:image\/)/i.test(rawUrl);
   const [uri, setUri] = useState<string | null>(isDirect ? rawUrl : null);
   const [loading, setLoading] = useState(!isDirect);
@@ -139,7 +139,7 @@ export function MuseFeedCard({
   onPreviewImage?: (uri: string, title: string) => void;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, INK } = useStyles();
 
   const translatable = useMemo(
     () => needsChineseTranslation(`${entry.kicker || ''} ${entry.title || ''} ${entry.summary || ''}`),
@@ -199,50 +199,50 @@ export function MuseFeedCard({
 
   return (
     <View style={styles.card} testID={`muse-feed-card-${entry.id}`}>
-      {/* Header: optional account pill + emoji/topic + relative time */}
-      <View style={styles.headerRow}>
-        <View style={[styles.iconCircle, { backgroundColor: `${accentColor}1a` }]}>
+      {/* Row 1: Editorial top metadata strip (flush left-to-right, no left-column indentation) */}
+      <View style={styles.metaBar}>
+        <View style={styles.metaLeft}>
           {entry.emoji ? (
-            <Text style={styles.emojiText}>{entry.emoji}</Text>
+            <Text style={styles.emojiInline}>{entry.emoji}</Text>
           ) : (
-            <SparklesIcon size={14} color={accentColor} />
+            <SparklesIcon size={13} color={accentColor} />
           )}
-        </View>
-        <View style={styles.headerCopy}>
-          <View style={styles.metaTopRow}>
-            {accountMeta ? (
-              <View style={styles.accBadge}>
-                <BotAvatar
-                  shape={accountMeta.botShape}
-                  color={accountMeta.botColor}
-                  provider="muse"
-                  accountId={accountMeta.accountId}
-                  avatarStyle={accountMeta.botAvatarStyle}
-                  size={13}
-                  animated={false}
-                />
-                <Text style={styles.accBadgeText} numberOfLines={1}>{accountMeta.accountName}</Text>
-              </View>
-            ) : null}
-            {displayKicker || entry.category ? (
+          {accountMeta ? (
+            <View style={styles.accBadge}>
+              <BotAvatar
+                shape={accountMeta.botShape}
+                color={accountMeta.botColor}
+                provider="muse"
+                accountId={accountMeta.accountId}
+                avatarStyle={accountMeta.botAvatarStyle}
+                size={14}
+                animated={false}
+              />
+              <Text style={styles.accBadgeText} numberOfLines={1}>{accountMeta.accountName}</Text>
+            </View>
+          ) : null}
+          {displayKicker || entry.category ? (
+            <View style={[styles.topicTag, { backgroundColor: `${accentColor}16` }]}>
               <Text numberOfLines={1} style={[styles.kickerText, { color: accentColor }]}>
                 {[displayKicker, entry.category].filter(Boolean).join(' · ')}
               </Text>
-            ) : null}
-            {timeText ? (
-              <Text style={styles.timeText} numberOfLines={1}>{timeText}</Text>
-            ) : null}
-          </View>
-          <Text numberOfLines={3} style={styles.title}>{displayTitle}</Text>
+            </View>
+          ) : null}
         </View>
+        {timeText ? (
+          <Text style={styles.timeText} numberOfLines={1}>{timeText}</Text>
+        ) : null}
       </View>
 
-      {/* Body summary */}
+      {/* Row 2: Full-width flush-left headline */}
+      <Text numberOfLines={3} style={styles.title}>{displayTitle}</Text>
+
+      {/* Row 3: Body summary (aligned cleanly with headline) */}
       {displaySummary ? (
-        <Text numberOfLines={6} style={styles.summary}>{displaySummary}</Text>
+        <Text numberOfLines={5} style={styles.summary}>{displaySummary}</Text>
       ) : null}
 
-      {/* X/Twitter-style inline translation toggle for English feed items */}
+      {/* Row 4: X/Twitter-style inline translation toggle for English feed items */}
       {translatable ? (
         <View style={styles.translateRow}>
           <Pressable
@@ -273,7 +273,7 @@ export function MuseFeedCard({
         </View>
       ) : null}
 
-      {/* Images (single hero or horizontal carousel) */}
+      {/* Row 5: Images (single hero or horizontal carousel) */}
       {images.length === 1 ? (
         <MuseFeedMediaThumb
           accountId={accountId}
@@ -299,24 +299,26 @@ export function MuseFeedCard({
         </ScrollView>
       ) : null}
 
-      {/* Interactive footer */}
+      {/* Row 6: Clean hairline-separated action bar */}
       <View style={styles.footerRow}>
         <View style={styles.footerLeft}>
           {onToggleReaction ? (
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={loved ? t('已喜欢') : t('喜欢')}
               onPress={() => {
                 void Haptics.selectionAsync?.().catch(() => undefined);
                 onToggleReaction(loved ? null : 'love');
               }}
               style={({ pressed }) => [
-                styles.tinyBtn,
-                loved && styles.tinyBtnLoved,
+                styles.actionChip,
+                loved && styles.actionChipLoved,
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={[styles.tinyBtnText, loved && styles.tinyBtnTextLoved]}>
-                {loved ? t('已赞') : t('大爱')}
+              <HeartIcon size={13} filled={loved} color={loved ? '#f43f5e' : C.text2} />
+              <Text style={[styles.actionChipText, loved && styles.actionChipTextLoved]}>
+                {loved ? t('已喜欢') : t('喜欢')}
               </Text>
             </Pressable>
           ) : null}
@@ -327,9 +329,10 @@ export function MuseFeedCard({
                 void Haptics.selectionAsync?.().catch(() => undefined);
                 void openSmartUrl(entry.sourceUrl!);
               }}
-              style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
             >
-              <Text style={styles.tinyBtnText}>{t('原文')}</Text>
+              <ExportIcon size={12} color={C.text2} />
+              <Text style={styles.actionChipText}>{t('原文')}</Text>
             </Pressable>
           ) : null}
           {entry.widgetHtml && onOpenWidget ? (
@@ -339,9 +342,9 @@ export function MuseFeedCard({
                 void Haptics.selectionAsync?.().catch(() => undefined);
                 onOpenWidget(entry.widgetHtml!, displayTitle);
               }}
-              style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
             >
-              <Text style={styles.tinyBtnText}>{t('查看图表')}</Text>
+              <Text style={styles.actionChipText}>{t('图表')}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -355,6 +358,7 @@ export function MuseFeedCard({
             }}
             style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
           >
+            <ChatBubbleIcon size={12} color={INK.onPaper} />
             <Text style={styles.primaryPillText}>
               {entry.isIdea ? t('立即开始') : t('讨论')}
             </Text>
@@ -368,35 +372,30 @@ export function MuseFeedCard({
 const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   pressed: { opacity: 0.72 },
   card: {
-    padding: 13,
-    borderRadius: 18,
-    gap: 8,
+    paddingHorizontal: 15,
+    paddingTop: 14,
+    paddingBottom: 12,
+    borderRadius: 20,
+    gap: 9,
     backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
     borderColor: atmosphere ? atmosphere.glassBorder : C.line,
   },
-  headerRow: {
+  metaBar: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  iconCircle: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
     alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 1,
-    flexShrink: 0,
+    justifyContent: 'space-between',
+    gap: 8,
   },
-  emojiText: { fontSize: 14 },
-  headerCopy: { flex: 1, minWidth: 0, gap: 4 },
-  metaTopRow: {
+  metaLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flex: 1,
+    minWidth: 0,
     flexWrap: 'wrap',
   },
+  emojiInline: { fontSize: 13.5 },
   accBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -406,11 +405,23 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     borderRadius: 999,
     backgroundColor: C.field,
   },
-  accBadgeText: { color: C.text2, fontSize: 10.5, fontWeight: '600', maxWidth: 100 },
-  kickerText: { fontSize: 11, fontWeight: '700', flexShrink: 1 },
-  timeText: { color: INK.meta, fontSize: 11, marginLeft: 'auto' },
-  title: { color: C.text, fontSize: 14.5, fontWeight: '700', lineHeight: 20 },
-  summary: { color: C.text2, fontSize: 13, lineHeight: 19.5 },
+  accBadgeText: { color: C.text2, fontSize: 11, fontWeight: '600', maxWidth: 108 },
+  topicTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    maxWidth: 150,
+  },
+  kickerText: { fontSize: 11, fontWeight: '700' },
+  timeText: { color: INK.meta, fontSize: 11.5, flexShrink: 0 },
+  title: {
+    color: C.text,
+    fontSize: 16,
+    fontWeight: '700',
+    lineHeight: 22.5,
+    letterSpacing: -0.2,
+  },
+  summary: { color: C.text2, fontSize: 13.5, lineHeight: 20.5 },
   translateRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -425,7 +436,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   },
   translateText: {
     color: C.blue,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
   },
   translateHint: {
@@ -434,8 +445,8 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   },
   heroImgWrap: {
     width: '100%',
-    height: 184,
-    borderRadius: 13,
+    height: 192,
+    borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: C.field,
     borderWidth: StyleSheet.hairlineWidth,
@@ -443,9 +454,9 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   },
   carouselRow: { gap: 8, paddingVertical: 1 },
   carouselImgWrap: {
-    width: 224,
-    height: 152,
-    borderRadius: 13,
+    width: 236,
+    height: 156,
+    borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: C.field,
     borderWidth: StyleSheet.hairlineWidth,
@@ -467,6 +478,9 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     justifyContent: 'space-between',
     gap: 8,
     marginTop: 2,
+    paddingTop: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: atmosphere ? atmosphere.glassBorder : C.hairline,
   },
   footerLeft: {
     flexDirection: 'row',
@@ -475,25 +489,28 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     flexWrap: 'wrap',
     flex: 1,
   },
-  tinyBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+  actionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    paddingHorizontal: 10,
+    paddingVertical: 5.5,
     borderRadius: 999,
     backgroundColor: C.field,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: C.line,
   },
-  tinyBtnLoved: {
-    backgroundColor: '#ec489920',
-    borderColor: '#ec489960',
+  actionChipLoved: {
+    backgroundColor: '#f43f5e1a',
   },
-  tinyBtnText: { color: C.text2, fontSize: 11.5, fontWeight: '600' },
-  tinyBtnTextLoved: { color: '#ec4899' },
+  actionChipText: { color: C.text2, fontSize: 12, fontWeight: '600' },
+  actionChipTextLoved: { color: '#f43f5e' },
   primaryPillBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 5.5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 999,
     backgroundColor: C.paper,
   },
-  primaryPillText: { color: INK.onPaper, fontSize: 11.5, fontWeight: '700' },
+  primaryPillText: { color: INK.onPaper, fontSize: 12, fontWeight: '700' },
 }), false);

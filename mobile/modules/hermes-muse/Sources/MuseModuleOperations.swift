@@ -2708,14 +2708,17 @@ extension HermesMuseModule {
         let nsError = error as NSError
         // Do not retry explicit auth failures, CVM owner verification failures, or outer caller cancellation.
         if Task.isCancelled || nsError.code == 412 || ((nsError.code == 401 || nsError.code == 403) && !Self.isGatewayHandshakeRejection(error)) { throw error }
-        // Never tear down a healthy active subscription socket on a single unary stream timeout.
+        // Never tear down a healthy active subscription socket on a single unary stream timeout —
+        // EXCEPT when a lightweight health probe (/api/ping) itself times out (strong half-open zombie signal).
         let isStreamTimeout = error.localizedDescription.contains("response timed out")
+        let isPingProbe = path == "/api/ping" || path == "/connection/ping"
         let knownVmId = cachedGatewayTicket(for: accountId)?.vmId ?? cachedKnownVm(for: accountId)?.vmId
         let socketAlive = await gw.isSocketAlive()
-        if isStreamTimeout && socketAlive {
+        let hasOtherWork = await gw.hasInFlightActivity()
+        if isStreamTimeout && socketAlive && !isPingProbe && hasOtherWork {
           throw error
         }
-        if !socketAlive {
+        if !socketAlive || isPingProbe || (isStreamTimeout && !hasOtherWork) {
           clearGatewayTicket(for: accountId)
           await gw.disconnect(reason: "retry")
         }

@@ -62,7 +62,7 @@ import { GroupMemorySheet } from '../components/GroupMemorySheet';
 import { EMPTY_GROUP_SHARED_MEMORY, hasGroupSharedMemoryContent, readGroupSharedMemory, subscribeGroupSharedMemory, type GroupSharedMemory } from '../groupMemory';
 import { deriveGroupMemberReceipts } from '../groupMemberStatus';
 import { mentionedNativeGroupRecipients } from '../nativeGroup';
-import { connectMuseConnectorConsent, connectMuseConnectorDirect, getMuseConnectorConnectInfo, getMuseConnectorDetail, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
+import { connectMuseConnectorConsent, connectMuseConnectorDirect, fetchMuseSpaceHtml, getMuseConnectorConnectInfo, getMuseConnectorDetail, isMuseDocumentPreviewCandidate, isMuseTextPreviewableFile, matchMusePromptsForThread, museNative, parseMuseApiKeyLinkUrl, parseMuseCredentialLinkUrl, presentMuseNativeFilePreview, readMuseWorkspaceFile, selectMuseImageOption, setMuseWidgetState, type MuseApprovalPrompt, type MuseInteractivePrompt } from '../museNative';
 import { unwrapMuseOutboundUrl } from '../museEvents';
 import { fetchMuseDocWithHints, inferDocumentExtBadge } from '../utils/museDocPreview';
 import { nativeQuotaLabel } from '../nativeAgents';
@@ -1719,6 +1719,7 @@ export function ChatScreen({ route, navigation }: Props) {
               <MuseRichCard
                 key={art.id}
                 artifact={art}
+                accountId={nativeBinding?.accountId || nativeHistoryAccountId || ''}
                 onOpenUrl={url => handleOpenMarkdownLink(url)}
                 onSendMessage={text => delivery({ text })}
                 onOpenHtml={(title, html) => setHtmlPreview({ title, html })}
@@ -1728,6 +1729,65 @@ export function ChatScreen({ route, navigation }: Props) {
                   setMuseInitialFile(null);
                   setMuseSheetTab(tab);
                   setMuseSheetOpen(true);
+                }}
+                onOpenSpace={space => {
+                  const spAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+                  if (!spAccountId) {
+                    if (space.url) handleOpenMarkdownLink(space.url);
+                    return;
+                  }
+                  if (!space.slug && !space.hostMuse && !space.path && space.url) {
+                    handleOpenMarkdownLink(space.url);
+                    return;
+                  }
+                  setDocPreview({
+                    title: space.title || t('Muse 空间'),
+                    extBadge: 'HTML',
+                    loading: true,
+                    url: space.url,
+                    path: space.path,
+                  });
+                  void fetchMuseSpaceHtml(spAccountId, {
+                    slug: space.slug,
+                    hostMuse: space.hostMuse,
+                    spaceId: space.spaceId,
+                    indexPath: space.path,
+                  })
+                    .then(res => {
+                      if (res?.html) {
+                        setDocPreview({
+                          title: space.title || t('Muse 空间'),
+                          extBadge: 'HTML',
+                          loading: false,
+                          text: res.html,
+                          url: space.url,
+                          path: space.path,
+                        });
+                      } else if (space.url && /^https?:\/\//i.test(space.url)) {
+                        setDocPreview(null);
+                        handleOpenMarkdownLink(space.url);
+                      } else {
+                        setDocPreview({
+                          title: space.title || t('Muse 空间'),
+                          extBadge: 'HTML',
+                          loading: false,
+                          error: t('暂未能直接加载该空间页面，请在空间中心或浏览器中打开。'),
+                        });
+                      }
+                    })
+                    .catch(err => {
+                      if (space.url && /^https?:\/\//i.test(space.url)) {
+                        setDocPreview(null);
+                        handleOpenMarkdownLink(space.url);
+                      } else {
+                        setDocPreview({
+                          title: space.title || t('Muse 空间'),
+                          extBadge: 'HTML',
+                          loading: false,
+                          error: err instanceof Error ? err.message : t('暂未能直接加载该空间页面，请在空间中心或浏览器中打开。'),
+                        });
+                      }
+                    });
                 }}
                 onOpenFile={(filePath, fileName) => openArtifactItem({
                   id: `file:${filePath}`,
@@ -1949,7 +2009,9 @@ export function ChatScreen({ route, navigation }: Props) {
                 <Text style={styles.chatName} numberOfLines={1}>
                   {thread.name}
                 </Text>
-                {headerBadge ? <PlatformTagPill kind={headerBadge.kind} label={headerBadge.label} /> : null}
+                {headerBadge && !thread.name.toLowerCase().includes(headerBadge.label.toLowerCase()) ? (
+                  <PlatformTagPill kind={headerBadge.kind} label={headerBadge.label} />
+                ) : null}
               </View>
             </Pressable>
           </View>
