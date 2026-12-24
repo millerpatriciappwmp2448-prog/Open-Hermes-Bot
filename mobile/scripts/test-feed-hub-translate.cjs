@@ -408,6 +408,10 @@ async function run() {
     'https://muse.ai/connection-space/muse1host/sp-123',
   );
   assert.match(hubSrc, /<MuseSpaceWebModal/);
+  assert.match(hubSrc, /museAccountKey/);
+  assert.match(hubSrc, /autoLoadedKeyRef/);
+  assert.match(hubSrc, /memorySyncedAccountIds/);
+  assert.match(hubSrc, /muse-spaces-cache\.v2/);
 
   console.log('test-feed-hub-translate: all 5 groups passed');
 }

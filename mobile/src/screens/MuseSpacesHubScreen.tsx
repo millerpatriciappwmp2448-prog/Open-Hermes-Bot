@@ -49,11 +49,12 @@ import {
 } from '../museNative';
 import { listMuseSharedPeerSpaces, type MuseSharedPeerSpace } from '../museConnections';
 
-const SPACES_CACHE_KEY = 'hermes.mobile.muse-spaces-cache.v1';
+const SPACES_CACHE_KEY = 'hermes.mobile.muse-spaces-cache.v2';
 const FEED_CACHE_KEY = 'hermes.mobile.muse-feed-cache.v1';
 const MAX_CACHED_SPACES = 40;
 const MAX_CACHED_FEED = 36;
 let memorySpacesCache: AggregatedSpaceCard[] = [];
+let memorySyncedAccountIds = new Set<string>();
 let memoryFeedCache: AggregatedFeedCard[] = [];
 
 type MuseAccountEntry = {
@@ -301,6 +302,14 @@ export function MuseSpacesHubScreen() {
     return Array.from(byAcc.values());
   }, [bots, threads]);
 
+  const museAccountsRef = useRef<MuseAccountEntry[]>(museAccounts);
+  museAccountsRef.current = museAccounts;
+  const museAccountKey = useMemo(
+    () => museAccounts.map(a => a.accountId).sort().join('|'),
+    [museAccounts],
+  );
+  const autoLoadedKeyRef = useRef('');
+
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
   const [filterKind, setFilterKind] = useState<'all' | 'space' | 'web_artifact' | 'feed'>('all');
   const [loading, setLoading] = useState(false);
@@ -308,7 +317,7 @@ export function MuseSpacesHubScreen() {
   const [remoteItems, setRemoteItems] = useState<AggregatedSpaceCard[]>(() =>
     memorySpacesCache.filter(row => !isHiddenOrInternalSpaceEntry(row.title)),
   );
-  const [syncedAccountIds, setSyncedAccountIds] = useState<string[]>([]);
+  const [syncedAccountIds, setSyncedAccountIds] = useState<string[]>(() => Array.from(memorySyncedAccountIds));
   const [feedItems, setFeedItems] = useState<AggregatedFeedCard[]>(() => memoryFeedCache);
   const [feedLoading, setFeedLoading] = useState(false);
   const [feedLoadedOnce, setFeedLoadedOnce] = useState(false);
@@ -391,7 +400,8 @@ export function MuseSpacesHubScreen() {
   }, [museAccounts, messages]);
 
   const loadAllAccounts = useCallback(async (isRefresh = false) => {
-    if (museAccounts.length === 0) return;
+    const accounts = museAccountsRef.current;
+    if (accounts.length === 0) return;
     const gen = ++loadGenRef.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
@@ -405,7 +415,7 @@ export function MuseSpacesHubScreen() {
     }
 
     const byAccount = new Map<string, AggregatedSpaceCard[]>();
-    const syncedSet = new Set<string>();
+    const syncedSet = new Set<string>(memorySyncedAccountIds);
     const seedItems = memorySpacesCache.length > 0 ? memorySpacesCache.filter(r => !isHiddenOrInternalSpaceEntry(r.title)) : [];
     for (const row of seedItems) {
       const list = byAccount.get(row.accountId) || [];
@@ -417,22 +427,23 @@ export function MuseSpacesHubScreen() {
     const flush = () => {
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       const merged: AggregatedSpaceCard[] = [];
-      for (const acc of museAccounts) {
+      for (const acc of accounts) {
         const rows = byAccount.get(acc.accountId);
         if (rows) merged.push(...rows);
       }
+      memorySyncedAccountIds = new Set(syncedSet);
       setRemoteItems(merged);
       setSyncedAccountIds(Array.from(syncedSet));
     };
 
     // Match MuseGatewayPool's warm cap (2) so 6+ accounts never trigger simultaneous Noise handshakes / OOM spikes
-    const CONCURRENCY = Math.min(2, museAccounts.length);
+    const CONCURRENCY = Math.min(2, accounts.length);
     let nextIndex = 0;
     const worker = async () => {
       while (mountedRef.current && loadGenRef.current === gen) {
         const idx = nextIndex++;
-        if (idx >= museAccounts.length) break;
-        const acc = museAccounts[idx];
+        if (idx >= accounts.length) break;
+        const acc = accounts[idx];
         try {
           const [spacesRes, sharedRes, artifactsRes, tsSpacesDirRes, spacesDirRes] = await Promise.allSettled([
             listMuseSpaces(acc.accountId),
@@ -552,19 +563,22 @@ export function MuseSpacesHubScreen() {
 
     if (!mountedRef.current || loadGenRef.current !== gen) return;
     const finalItems: AggregatedSpaceCard[] = [];
-    for (const acc of museAccounts) {
+    for (const acc of accounts) {
       const rows = byAccount.get(acc.accountId);
       if (rows) finalItems.push(...rows);
     }
+    memorySyncedAccountIds = new Set(syncedSet);
     setRemoteItems(finalItems);
+    setSyncedAccountIds(Array.from(syncedSet));
     void writeSpacesCache(finalItems);
     setErrors(errList);
     setLoading(false);
     setRefreshing(false);
-  }, [museAccounts]);
+  }, []);
 
   const loadAllFeeds = useCallback(async (isRefresh = false) => {
-    if (museAccounts.length === 0) return;
+    const accounts = museAccountsRef.current;
+    if (accounts.length === 0) return;
     const gen = ++feedGenRef.current;
     if (isRefresh) setRefreshing(true);
     else setFeedLoading(true);
@@ -579,10 +593,10 @@ export function MuseSpacesHubScreen() {
     // Prioritize currently selected account first so its feed appears immediately
     const orderedAccounts = selectedAccountId !== 'all'
       ? [
-          ...museAccounts.filter(a => a.accountId === selectedAccountId),
-          ...museAccounts.filter(a => a.accountId !== selectedAccountId),
+          ...accounts.filter(a => a.accountId === selectedAccountId),
+          ...accounts.filter(a => a.accountId !== selectedAccountId),
         ]
-      : museAccounts;
+      : accounts;
 
     const byAccount = new Map<string, AggregatedFeedCard[]>();
     for (const row of memoryFeedCache) {
@@ -595,7 +609,7 @@ export function MuseSpacesHubScreen() {
     const flushFeed = () => {
       if (!mountedRef.current || feedGenRef.current !== gen) return;
       const merged: AggregatedFeedCard[] = [];
-      for (const acc of museAccounts) {
+      for (const acc of accounts) {
         const rows = byAccount.get(acc.accountId);
         if (rows) merged.push(...rows);
       }
@@ -633,7 +647,7 @@ export function MuseSpacesHubScreen() {
 
     if (!mountedRef.current || feedGenRef.current !== gen) return;
     const finalFeed: AggregatedFeedCard[] = [];
-    for (const acc of museAccounts) {
+    for (const acc of accounts) {
       const rows = byAccount.get(acc.accountId);
       if (rows) finalFeed.push(...rows);
     }
@@ -644,11 +658,13 @@ export function MuseSpacesHubScreen() {
     setErrors(errList);
     setFeedLoading(false);
     setRefreshing(false);
-  }, [museAccounts, selectedAccountId]);
+  }, [selectedAccountId]);
 
   useEffect(() => {
+    if (!museAccountKey || autoLoadedKeyRef.current === museAccountKey) return;
+    autoLoadedKeyRef.current = museAccountKey;
     void loadAllAccounts(false);
-  }, [loadAllAccounts]);
+  }, [museAccountKey, loadAllAccounts]);
 
   useEffect(() => {
     if (filterKind === 'feed' && !feedLoadedOnce && !feedLoading) {

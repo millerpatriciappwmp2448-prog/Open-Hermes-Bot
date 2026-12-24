@@ -66,7 +66,7 @@ function run() {
   assert.match(hubSrc, /memorySpacesCache/);
   assert.match(hubSrc, /readSpacesCache\(/);
   assert.match(hubSrc, /writeSpacesCache\(/);
-  assert.match(hubSrc, /CONCURRENCY = Math\.min\(2, museAccounts\.length\)/);
+  assert.match(hubSrc, /CONCURRENCY = Math\.min\(2, (?:museA|a)ccounts\.length\)/);
   assert.match(hubSrc, /mountedRef\.current/);
   assert.match(hubSrc, /if \(!entry\.isDir && !isWebOrSpaceArtifact\(entry\)\) continue;/);
   assert.doesNotMatch(hubSrc, /html_preview/);
