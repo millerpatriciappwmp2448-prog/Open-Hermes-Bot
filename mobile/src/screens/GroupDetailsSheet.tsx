@@ -112,7 +112,11 @@ export function GroupDetailsSheet({
     try {
       const res = await interconnectMuseGroupAccounts(museGroupAccounts, {
         preset: 'trusted',
-        onProgress: label => setInterconnectNote(t('正在互连：{0}', { 0: label })),
+        onProgress: progress => setInterconnectNote(
+          progress.status === 'done'
+            ? t('正在整理互连结果…')
+            : t('正在互连（{0}/{1}）：{2}', { 0: progress.completed, 1: progress.total, 2: progress.currentLabel }),
+        ),
       });
       if (res.errors.length > 0 && res.paired === 0 && res.alreadyPaired === 0 && res.pending === 0) {
         setInterconnectNote('');

@@ -1532,6 +1532,7 @@ export function ChatScreen({ route, navigation }: Props) {
             users={mentionUsers}
             mine={mine}
             mineTextColor={mine ? bubbleTheme.user.textColor : undefined}
+            surfaceTextColor={mine ? undefined : activeSurface.textColor}
             failed={Boolean(failed)}
             baseStyle={ink}
             onPreviewImage={handlePreviewImage}

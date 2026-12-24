@@ -36,7 +36,7 @@ export function BubbleStyleScreen() {
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
         {/* Live stage preview over the active theme backdrop */}
         <View testID="bubble-live-stage" style={styles.liveStage}>
-          <ThemeBackdrop intensity={1.08} />
+          <ThemeBackdrop intensity={1} />
           <View style={styles.liveStageHeader}>
             <View style={styles.liveStageDot} />
             <Text style={styles.liveStageLabel}>{bubbleStyleDisplayName(bubbleStyle)}</Text>

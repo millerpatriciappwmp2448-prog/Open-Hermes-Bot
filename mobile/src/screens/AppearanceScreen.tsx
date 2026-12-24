@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { t, useTranslation } from '../i18n';
-import { Image, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import Svg, { Circle, Defs, Line, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
+import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import Svg, { Circle, Defs, Ellipse, Line, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { Page } from '../components/Page';
 import { CheckIcon, SparklesIcon } from '../components/Icons';
 import { SpringPressable } from '../components/SpringPressable';
@@ -24,6 +24,70 @@ function themeDisplayName(mode: ThemeName): string {
     case 'dark': return t('夜间');
   }
 }
+
+type PreviewGrain = { cx: string; cy: string; r: string; color: string; opacity: number };
+
+function buildStardustPreviewGrains(): PreviewGrain[] {
+  const palette = ['#4d38f2', '#b344b3', '#f75280', '#ff8052', '#ffc275', '#fff2db'];
+  const grains: PreviewGrain[] = [];
+  const tilt = -0.56;
+  const roll = -0.24;
+  const ct = Math.cos(tilt), st = Math.sin(tilt);
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  for (let i = 0; i < 260; i++) {
+    const a = (i * 2.39996323) % (Math.PI * 2);
+    const s1 = ((i * 73) % 251) / 251;
+    const s2 = ((i * 131) % 241) / 241;
+    const tubeA = s2 * Math.PI * 2;
+    const tubeR = 0.045 + 0.14 * s1;
+    const rr = 1.14 + tubeR * Math.cos(tubeA) + 0.02 * Math.sin(a * 3);
+    const x3 = rr * Math.cos(a);
+    const z3 = rr * Math.sin(a);
+    const y3 = tubeR * 0.44 * Math.sin(tubeA);
+    const y1 = y3 * ct - z3 * st;
+    const z1 = y3 * st + z3 * ct;
+    const x2 = x3 * cr - y1 * sr;
+    const y2 = x3 * sr + y1 * cr;
+    const persp = 3.6 / (3.6 - z1);
+    const cx = 80 + x2 * persp * 25.5;
+    const cy = 50 + y2 * persp * 25.5;
+    const depth = Math.max(0, Math.min(1, z1 * 0.42 + 0.5));
+    const colorIdx = Math.min(palette.length - 1, Math.floor(Math.min(1, Math.max(0, 0.35 + x2 * 0.22 - y2 * 0.45 + s1 * 0.3)) * palette.length));
+    grains.push({
+      cx: cx.toFixed(2),
+      cy: cy.toFixed(2),
+      r: (0.45 + depth * 0.95).toFixed(2),
+      color: palette[colorIdx],
+      opacity: Number((0.28 + depth * 0.72).toFixed(2)),
+    });
+  }
+  return grains;
+}
+
+const STARDUST_PREVIEW_GRAINS = buildStardustPreviewGrains();
+
+function buildSkyWheelPreviewTicks(): Array<{ x1: string; y1: string; x2: string; y2: string; opacity: number; w: string }> {
+  const cx = 80, cy = 45, r = 41;
+  const ticks: Array<{ x1: string; y1: string; x2: string; y2: string; opacity: number; w: string }> = [];
+  for (let deg = -108; deg <= 108; deg += 6) {
+    const absDeg = Math.abs(deg);
+    if (absDeg < 22) continue;
+    const rad = ((deg - 90) * Math.PI) / 180;
+    const major = deg % 24 === 0;
+    const len = major ? 5.5 : 2.8;
+    ticks.push({
+      x1: (cx + Math.cos(rad) * r).toFixed(2),
+      y1: (cy + Math.sin(rad) * r).toFixed(2),
+      x2: (cx + Math.cos(rad) * (r + len)).toFixed(2),
+      y2: (cy + Math.sin(rad) * (r + len)).toFixed(2),
+      opacity: major ? 0.52 : 0.26,
+      w: major ? '0.9' : '0.6',
+    });
+  }
+  return ticks;
+}
+
+const SKYWHEEL_PREVIEW_TICKS = buildSkyWheelPreviewTicks();
 
 export function AppearanceScreen() {
   useTranslation();
@@ -268,12 +332,12 @@ function VoiceStyleCard({
     ? t('午夜星城烟花')
     : isSkyWheel
       ? t('午夜星轮')
-      : t('冰岛极光');
+      : t('星尘声环');
   const subtitle = isFireworks
     ? t('60fps 粒子盛典 · 摩天轮港湾')
     : isSkyWheel
-      ? t('60fps 旋转星轨 · 3D 新月山峦')
-      : t('60fps 极地极光 · 雪山倒影');
+      ? t('60fps 星轨环绕 · 立体星象仪')
+      : t('60fps 粒子声环 · 随声聚散');
 
   return (
     <View style={featured ? undefined : styles.regular}>
@@ -372,69 +436,63 @@ function VoiceStyleCard({
           ) : isSkyWheel ? (
             <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
               <Defs>
-                <LinearGradient id={`${prefix}-swbg`} x1="0" y1="0" x2="0" y2="1">
-                  <Stop offset="0%" stopColor="#03061a" />
-                  <Stop offset="48%" stopColor="#0c2748" />
-                  <Stop offset="76%" stopColor="#1a4257" />
-                  <Stop offset="100%" stopColor="#040812" />
-                </LinearGradient>
-                <RadialGradient id={`${prefix}-dusk`} cx="75%" cy="74%" r="40%">
-                  <Stop offset="0%" stopColor="#ff7a33" stopOpacity="0.46" />
-                  <Stop offset="100%" stopColor="#1a4257" stopOpacity="0" />
+                <RadialGradient id={`${prefix}-swbg`} cx="50%" cy="40%" r="68%">
+                  <Stop offset="0%" stopColor="#102244" />
+                  <Stop offset="52%" stopColor="#07142c" />
+                  <Stop offset="100%" stopColor="#02050e" />
+                </RadialGradient>
+                <RadialGradient id={`${prefix}-halo`} cx="50%" cy="50%" r="50%">
+                  <Stop offset="0%" stopColor="#2d5a9e" stopOpacity="0.34" />
+                  <Stop offset="100%" stopColor="#2d5a9e" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
               <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-swbg)`} />
-              <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-dusk)`} />
-              {/* Concentric circular star trails */}
-              <Circle cx="80" cy="44" r="24" fill="none" stroke="#fff4de" strokeWidth="0.8" strokeDasharray="16 20 8 18" opacity="0.72" />
-              <Circle cx="80" cy="44" r="36" fill="none" stroke="#a8cbff" strokeWidth="0.85" strokeDasharray="24 22 14 26" opacity="0.64" />
-              <Circle cx="80" cy="44" r="49" fill="none" stroke="#fff4de" strokeWidth="0.75" strokeDasharray="18 28 22 24" opacity="0.50" />
-              <Circle cx="80" cy="44" r="62" fill="none" stroke="#b9d6ff" strokeWidth="0.65" strokeDasharray="28 32 12 28" opacity="0.36" />
-              {/* Fine celestial dial ring */}
-              <Circle cx="80" cy="44" r="19" fill="none" stroke="#fff4de" strokeWidth="0.6" strokeDasharray="2 3" opacity="0.45" />
-              {/* Curved side rim ticks */}
-              {[28, 36, 44, 52, 60].map((yy, idx) => (
-                <Line
-                  key={`swl-${yy}`}
-                  x1="6"
-                  y1={String(yy)}
-                  x2={idx === 2 ? '15' : '11'}
-                  y2={String(yy)}
-                  stroke="#fff4de"
-                  strokeWidth={idx === 2 ? '1.2' : '0.8'}
-                  opacity={idx === 2 ? '0.75' : '0.42'}
-                />
+              {/* Star trails centered on the avatar pole */}
+              <Circle cx="80" cy="45" r="18" fill="none" stroke="#fff4de" strokeWidth="0.6" strokeDasharray="5 9 3 11 7 12" opacity="0.42" />
+              <Circle cx="80" cy="45" r="24" fill="none" stroke="#b8d4ff" strokeWidth="0.6" strokeDasharray="9 14 4 18 12 16" opacity="0.48" />
+              <Circle cx="80" cy="45" r="30" fill="none" stroke="#fff4de" strokeWidth="0.7" strokeDasharray="14 22 6 19 11 26" opacity="0.52" />
+              <Circle cx="80" cy="45" r="37" fill="none" stroke="#d8e8ff" strokeWidth="0.55" strokeDasharray="19 28 8 24 13 31" opacity="0.34" />
+              <Circle cx="80" cy="45" r="47" fill="none" stroke="#fff4de" strokeWidth="0.5" strokeDasharray="22 38 12 34" opacity="0.24" />
+              {/* Tilted 3D armillary ellipses */}
+              <Ellipse cx={80} cy={45} rx={49} ry={19} transform="rotate(-20 80 45)" fill="none" stroke="#ffe9c2" strokeWidth="0.7" strokeDasharray="185 60" opacity={0.38} />
+              <Ellipse cx={80} cy={45} rx={59} ry={33} transform="rotate(26 80 45)" fill="none" stroke="#9cc8ff" strokeWidth="0.6" strokeDasharray="260 80" opacity={0.28} />
+              {/* Pearl companion star */}
+              <Circle cx="124" cy="31" r="1.6" fill="#fff8eb" />
+              <Circle cx="124" cy="31" r="4" fill="#ffe9c2" opacity="0.18" />
+              {/* Precision ivory arc dial ticks on upper-left & upper-right */}
+              <Circle cx="80" cy="45" r="41" fill="none" stroke="#fff4de" strokeWidth="0.35" strokeDasharray="55 85 55 63" transform="rotate(-170 80 45)" opacity="0.22" />
+              {SKYWHEEL_PREVIEW_TICKS.map((tk, idx) => (
+                <Line key={`tick-${idx}`} x1={tk.x1} y1={tk.y1} x2={tk.x2} y2={tk.y2} stroke="#fff4de" strokeWidth={tk.w} opacity={tk.opacity} />
               ))}
-              {[28, 36, 44, 52, 60].map((yy, idx) => (
-                <Line
-                  key={`swr-${yy}`}
-                  x1={idx === 2 ? '145' : '149'}
-                  y1={String(yy)}
-                  x2="154"
-                  y2={String(yy)}
-                  stroke="#fff4de"
-                  strokeWidth={idx === 2 ? '1.2' : '0.8'}
-                  opacity={idx === 2 ? '0.75' : '0.42'}
-                />
-              ))}
-              {/* 3D crescent moon in upper-right sky */}
-              <Circle cx="126" cy="24" r="7.5" fill="#fff4de" opacity="0.92" />
-              <Circle cx="129.5" cy="22.5" r="6.8" fill="#0b203d" />
-              {/* Layered mountain silhouettes */}
-              <Path d="M 0 82 Q 36 68, 76 77 T 160 72 L 160 112 L 0 112 Z" fill="#13334f" />
-              <Path d="M 0 90 Q 48 76, 98 86 T 160 83 L 160 112 L 0 112 Z" fill="#0a2036" />
-              <Path d="M 0 98 L 28 89 L 58 95 L 92 88 L 128 96 L 160 91 L 160 112 L 0 112 Z" fill="#051120" />
+              {/* Clean avatar core */}
+              <Circle cx="80" cy="45" r="14" fill="url(#${prefix}-halo)" />
+              <Circle cx="80" cy="45" r="11.5" fill="#0d1f3d" stroke="rgba(255,244,222,0.35)" strokeWidth="0.8" />
+              <Circle cx="80" cy="45" r="7.5" fill="#1c3d6e" />
+              <Circle cx="77.5" cy="42.5" r="2.4" fill="#8ec5ff" opacity="0.65" />
             </Svg>
           ) : (
-            <View style={{ width: '100%', height: '100%', position: 'relative' }}>
-              <Image
-                source={require('../../assets/themes/aurora.jpg')}
-                resizeMode="cover"
-                fadeDuration={0}
-                style={{ width: '100%', height: '100%' }}
-              />
-              <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(3, 8, 18, 0.22)' }} />
-            </View>
+            <Svg width="100%" height="100%" viewBox="0 0 160 112" preserveAspectRatio="xMidYMid slice">
+              <Defs>
+                <RadialGradient id={`${prefix}-plum`} cx="50%" cy="45%" r="60%">
+                  <Stop offset="0%" stopColor="#4a183f" stopOpacity="0.95" />
+                  <Stop offset="45%" stopColor="#240d2e" stopOpacity="0.9" />
+                  <Stop offset="100%" stopColor="#090512" stopOpacity="1" />
+                </RadialGradient>
+                <RadialGradient id={`${prefix}-coral`} cx="50%" cy="50%" r="50%">
+                  <Stop offset="0%" stopColor="#ff8a5c" stopOpacity="0.46" />
+                  <Stop offset="60%" stopColor="#e8467c" stopOpacity="0.16" />
+                  <Stop offset="100%" stopColor="#e8467c" stopOpacity="0" />
+                </RadialGradient>
+              </Defs>
+              <Rect x="0" y="0" width="160" height="112" fill={`url(#${prefix}-plum)`} />
+              <Circle cx="80" cy="50" r="48" fill={`url(#${prefix}-coral)`} />
+              {STARDUST_PREVIEW_GRAINS.map((g, idx) => (
+                <Circle key={`sd-${idx}`} cx={g.cx} cy={g.cy} r={g.r} fill={g.color} opacity={g.opacity} />
+              ))}
+              <Circle cx="80" cy="50" r="14.5" fill="#1b0b22" stroke="rgba(255,196,160,0.38)" strokeWidth="0.8" />
+              <Circle cx="80" cy="50" r="10" fill="#35143a" />
+              <Circle cx="76.5" cy="46.5" r="3" fill="#ff9eb5" opacity="0.55" />
+            </Svg>
           )}
         </View>
         <View style={[styles.optionLabel, featured ? styles.featuredCopy : styles.atmosphericLabel]}>

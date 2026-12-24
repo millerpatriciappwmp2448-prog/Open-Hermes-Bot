@@ -21,6 +21,7 @@ import { BackIcon } from '../components/Icons';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
 import { useAppNavigation } from '../nav';
 import * as SecureStore from 'expo-secure-store';
+import * as Clipboard from 'expo-clipboard';
 import type { RootStackParamList } from '../nav';
 
 const KEY = 'hermes.muse.account.v1';
@@ -452,6 +453,22 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
     }
   }, [busy, credentialInput, loginStoreId]);
 
+  const fillCredentialFromClipboard = useCallback(async () => {
+    try {
+      const clip = await Clipboard.getStringAsync();
+      if (clip && clip.trim()) setCredentialInput(clip.trim());
+      else setError(t('剪贴板为空，请先在电脑浏览器复制 hatch_sess 或 Cookie。'));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t('读取剪贴板失败，请手动粘贴。'));
+    }
+  }, []);
+
+  const openCredentialImportWithClipboard = useCallback(() => {
+    setError('');
+    setShowImport(true);
+    void fillCredentialFromClipboard();
+  }, [fillCredentialFromClipboard]);
+
   useEffect(() => {
     if (!focused || !webSessionReady || sessionAuthorized || !loginStoreId) return;
     let active = true;
@@ -679,10 +696,39 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       {loading && loadProgress < 0.99 ? <View style={{ height: 2, backgroundColor: C.line }}><View style={{ height: 2, width: `${Math.max(12, Math.round(loadProgress * 100))}%`, backgroundColor: '#2563eb' }} /></View> : null}
       {onCheckpoint ? <View testID="muse-checkpoint-banner" style={{ paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#f59e0b1a', borderBottomWidth: 1, borderBottomColor: '#f59e0b44' }}><Text style={{ color: '#f59e0b', fontSize: 11.5, fontWeight: '600' }}>{t('正在进行 Meta 安全验证，请在页面内完成验证后等待自动同步。')}</Text></View> : null}
       {Platform.OS !== 'ios' || !MuseAccountWebView ? <View style={{ flex: 1, justifyContent: 'center', padding: 20 }}><Hint>{t('真实 Muse 登录需要 iOS 原生 WebView，请在 iPhone 应用中继续。')}</Hint></View> : <View testID="muse-login-browser" style={{ flex: 1, minHeight: 0, backgroundColor: C.bg }}>{webSessionReady && loginStoreId ? <MuseAccountWebView key={loginStoreId} style={{ flex: 1, width: '100%', height: '100%' }} storeId={loginStoreId} sourceUrl="https://muse.ai/" backSignal={backSignal} forwardSignal={forwardSignal} reloadSignal={reloadSignal} closePopupSignal={closePopupSignal} allowedHosts={['muse.ai', 'meta.ai', 'metaaivm.com', 'meta.com', 'facebook.com', 'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com', 'apple.com', 'icloud.com', 'hcaptcha.com', 'cloudflare.com', 'challenges.cloudflare.com']} onLoadEnd={() => { setLoading(false); setLoadProgress(1); }} onProgress={handleMuseProgress} onNavigation={handleMuseNavigation} onOpenWindow={handleMuseOpenWindow} onBrowserState={(event: { nativeEvent?: { type?: string; email?: string } }) => { const ev = event?.nativeEvent; if (ev?.type === 'login_email' && typeof ev.email === 'string' && ev.email.includes('@')) { capturedLoginEmailRef.current = ev.email.trim(); } }} onError={(event: { nativeEvent?: { message?: string } }) => { setLoading(false); setError(event.nativeEvent?.message || t('Muse 登录页加载失败，请检查网络。')); }} /> : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={C.green} /></View>}</View>}
+      <View style={{ paddingHorizontal: 14, paddingVertical: 8, gap: 6, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
+        <Pressable
+          testID="muse-quick-import-credential-btn"
+          accessibilityRole="button"
+          accessibilityLabel={t('粘贴 hatch_sess / Cookie 快速导入')}
+          accessibilityState={{ expanded: showImport }}
+          disabled={busy}
+          onPress={openCredentialImportWithClipboard}
+          style={({ pressed }) => ({
+            minHeight: 38,
+            paddingHorizontal: 12,
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 10,
+            backgroundColor: showImport ? C.selected : bluePillBg,
+            borderWidth: 1,
+            borderColor: showImport ? C.green : C.line,
+            opacity: busy ? 0.5 : pressed ? 0.72 : 1,
+          })}
+        >
+          <Text style={{ color: bluePillInk, fontSize: 12.5, fontWeight: '600' }}>{t('粘贴 hatch_sess / Cookie 快速导入')}</Text>
+        </Pressable>
+        <Text style={{ color: C.text2, fontSize: 10.5, lineHeight: 14 }}>
+          {t('电脑浏览器已登录不会自动同步到手机；从电脑 Cookie 复制 hatch_sess 粘贴到这里')}
+        </Text>
+      </View>
       {showImport ? <View testID="muse-credential-import" style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.sheet }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>{t('导入 Muse 会话 Cookie')}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel={t('在 Safari 中打开')} onPress={() => void Linking.openURL('https://muse.ai/')}><Text style={{ color: C.green, fontSize: 11 }}>{t('在 Safari 中打开')}</Text></Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Pressable testID="muse-paste-clipboard-btn" accessibilityRole="button" accessibilityLabel={t('从剪贴板粘贴')} onPress={() => void fillCredentialFromClipboard()}><Text style={{ color: C.green, fontSize: 11 }}>{t('从剪贴板粘贴')}</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('在 Safari 中打开')} onPress={() => void Linking.openURL('https://muse.ai/')}><Text style={{ color: C.green, fontSize: 11 }}>{t('在 Safari 中打开')}</Text></Pressable>
+          </View>
         </View>
         <TextInput value={credentialInput} onChangeText={setCredentialInput} multiline placeholder={t('粘贴 Cookie 请求头、JSON 或 Netscape cookies.txt（需含 hatch_sess）')} placeholderTextColor={C.text2} autoCapitalize="none" autoCorrect={false} style={{ minHeight: 54, maxHeight: 92, padding: 10, color: C.text, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 10, fontSize: 11.5 }} />
         <View style={{ flexDirection: 'row', gap: 8 }}>

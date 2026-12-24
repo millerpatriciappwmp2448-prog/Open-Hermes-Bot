@@ -274,6 +274,15 @@ public final class HermesPilotModule: Module {
       Prop("burstNonce") { (view: HermesNebulaOrbExpoView, nonce: Int) in
         view.setBurstNonce(nonce)
       }
+      Prop("hubX") { (view: HermesNebulaOrbExpoView, value: Double) in
+        view.setHubX(value)
+      }
+      Prop("hubY") { (view: HermesNebulaOrbExpoView, value: Double) in
+        view.setHubY(value)
+      }
+      Prop("avatarRadius") { (view: HermesNebulaOrbExpoView, value: Double) in
+        view.setAvatarRadius(value)
+      }
     }
   }
 }

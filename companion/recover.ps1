@@ -27,6 +27,64 @@ try { $lock = [IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'None') }
 catch [IO.IOException] { Write-Output 'Recovery is already running.'; return }
 try {
     & (Join-Path $PSScriptRoot 'windows.ps1') -Action Start -StateDirectory $StateDirectory -Port $Port
+    # Heal stale Codex desktop named pipes after a Codex restart. server.cjs hot-reloads
+    # connection.json every 10s, so no companion restart or supervision toggle is needed.
+    try {
+        $nodeExe = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $healScript = @'
+const fs = require('node:fs');
+const path = require('node:path');
+const { DesktopClient } = require(path.join(process.argv[1], 'desktop.cjs'));
+const stateDir = process.argv[2];
+const connFile = path.join(stateDir, 'connection.json');
+async function probe(pipePath, callerThreadId) {
+  const client = new DesktopClient({ pipePath, callerThreadId, timeoutMs: 2500 });
+  try {
+    await client.tools();
+    await client.list();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    client.close();
+  }
+}
+(async () => {
+  let current = {};
+  try { current = JSON.parse(fs.readFileSync(connFile, 'utf8')); } catch {}
+  const callerThreadId = current.callerThreadId || process.env.CODEX_THREAD_ID;
+  if (!callerThreadId) { console.log('Pipe self-heal skipped: no callerThreadId recorded.'); return; }
+  if (current.pipePath && await probe(current.pipePath, callerThreadId)) {
+    console.log('Codex desktop pipe is healthy.');
+    return;
+  }
+  const candidates = fs.readdirSync('\\\\.\\pipe\\')
+    .filter(name => name.startsWith('codex-app-tools-'))
+    .map(name => {
+      const full = '\\\\.\\pipe\\' + name;
+      let mtime = 0;
+      try { mtime = fs.statSync(full).mtimeMs; } catch {}
+      return { full, mtime };
+    })
+    .sort((a, b) => b.mtime - a.mtime)
+    .slice(0, 16);
+  for (const candidate of candidates) {
+    if (candidate.full === current.pipePath) continue;
+    if (await probe(candidate.full, callerThreadId)) {
+      const tmp = connFile + '.tmp-' + process.pid;
+      fs.writeFileSync(tmp, JSON.stringify({ pipePath: candidate.full, callerThreadId }), { mode: 0o600 });
+      fs.renameSync(tmp, connFile);
+      console.log('Reconnected companion to Codex desktop pipe: ' + candidate.full);
+      return;
+    }
+  }
+  console.log('No reachable Codex desktop pipe found yet; will retry on next recovery check.');
+})().catch(error => { console.log('Pipe self-heal warning: ' + error.message); });
+'@
+        & $nodeExe -e $healScript $PSScriptRoot $StateDirectory
+    } catch {
+        Write-Output ('Pipe self-heal skipped: ' + $_.Exception.Message)
+    }
     $matching = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object {
         $_.ExecutablePath -eq $pythonFile -and
         $_.CommandLine.Contains('"' + $tunnelFile + '"') -and

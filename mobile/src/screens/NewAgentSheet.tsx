@@ -27,6 +27,7 @@ import { useAppNavigation, type RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
 import { hasNativeSession, nativeQuotaLabel, readNativeGroupCandidates, readNativePickerAgents, type NativeBinding } from '../nativeAgents';
 import { departmentAccent, readDepartments, sameDepartmentName } from '../departments';
+import { interconnectMuseGroupAccounts, type MuseGroupInterconnectProgress, type MuseGroupInterconnectSummary, type MuseTrustPreset } from '../museConnections';
 
 /**
  * The create sheet. A bot keeps its own memory, its own session, and the
@@ -65,6 +66,12 @@ export function NewAgentSheet({
   const [departmentOptions, setDepartmentOptions] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [musePreset, setMusePreset] = useState<MuseTrustPreset>('collaborator');
+  const [museInterconnecting, setMuseInterconnecting] = useState(false);
+  const [museProgress, setMuseProgress] = useState<MuseGroupInterconnectProgress | null>(null);
+  const [museSummary, setMuseSummary] = useState<MuseGroupInterconnectSummary | null>(null);
+  const [museInterconnectError, setMuseInterconnectError] = useState('');
+  const museInterconnectingRef = useRef(false);
   const [previewReaction, setPreviewReaction] = useState(0);
   const creating = useRef(false);
   const pendingNativeRoute = useRef<
@@ -141,12 +148,46 @@ export function NewAgentSheet({
       setModel(prefs.defaultModel);
       setSection('');
       setError('');
+      setMuseProgress(null);
+      setMuseSummary(null);
+      setMuseInterconnectError('');
     }
   }, [visible, prefs.defaultModel]);
 
   const selectedHermes = members.filter(id => hermesBots.some(bot => bot.id === id));
   const selectedNative = nativeGroupBots.filter(bot => members.includes(bot.id));
+  const selectedMuseAccounts = (() => {
+    const seen = new Set<string>();
+    const out: Array<{ accountId: string; name: string }> = [];
+    for (const agent of selectedNative) {
+      if (agent.provider !== 'muse' || !agent.accountId || seen.has(agent.accountId)) continue;
+      seen.add(agent.accountId);
+      out.push({ accountId: agent.accountId, name: agent.name || agent.accountName || agent.accountId });
+    }
+    return out;
+  })();
   const ready = tab !== 'native' && name.trim().length > 0 && (tab !== 'group' || selectedHermes.length + selectedNative.length > 1);
+
+  async function runMuseInterconnect() {
+    if (museInterconnectingRef.current || selectedMuseAccounts.length < 2) return;
+    museInterconnectingRef.current = true;
+    setMuseInterconnecting(true);
+    setMuseSummary(null);
+    setMuseInterconnectError('');
+    setMuseProgress({ completed: 0, total: (selectedMuseAccounts.length * (selectedMuseAccounts.length - 1)) / 2, currentLabel: '', status: 'running' });
+    try {
+      const result = await interconnectMuseGroupAccounts(selectedMuseAccounts, {
+        preset: musePreset,
+        onProgress: progress => { if (mounted.current) setMuseProgress(progress); },
+      });
+      if (mounted.current) setMuseSummary(result);
+    } catch (e) {
+      if (mounted.current) setMuseInterconnectError(e instanceof Error ? e.message : t('云端互连失败，请重试。'));
+    } finally {
+      museInterconnectingRef.current = false;
+      if (mounted.current) setMuseInterconnecting(false);
+    }
+  }
 
   async function create() {
     if (!ready || creating.current) return;
@@ -524,6 +565,84 @@ export function NewAgentSheet({
               </View>
             )}
 
+            {tab === 'group' && selectedMuseAccounts.length >= 2 ? (
+              <View style={styles.section} testID="group-create-muse-interconnect-card">
+                <View style={styles.card}>
+                  <View style={styles.museInterconnectBody}>
+                    <Text style={styles.museInterconnectTitle}>{t('Muse 成员云端互联（可选）')}</Text>
+                    <Text style={styles.museInterconnectHint}>
+                      {t('默认群聊由手机本地编排，不依赖云端互连也能用；云端互连用于 Muse 之间共享 Space 与云端直连协作。')}
+                    </Text>
+                    <View style={styles.musePresetRow}>
+                      <Text style={styles.musePresetLabel}>{t('信任等级')}</Text>
+                      {(['collaborator', 'trusted'] as const).map(option => {
+                        const active = musePreset === option;
+                        return (
+                          <Pressable
+                            key={option}
+                            testID={`group-muse-preset-${option}`}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                            disabled={museInterconnecting}
+                            style={[styles.musePresetChip, active && styles.musePresetChipActive]}
+                            onPress={() => setMusePreset(option)}
+                          >
+                            <Text style={[styles.musePresetChipText, active && styles.musePresetChipTextActive]}>
+                              {option === 'collaborator' ? t('协作') : t('信任')}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    <Pressable
+                      testID="group-create-muse-interconnect-btn"
+                      accessibilityRole="button"
+                      accessibilityLabel={t('一键云端互连')}
+                      disabled={museInterconnecting}
+                      style={({ pressed }) => [styles.museInterconnectBtn, museInterconnecting && styles.museInterconnectBtnOff, pressed && !museInterconnecting && { opacity: 0.78 }]}
+                      onPress={() => void runMuseInterconnect()}
+                    >
+                      <Text style={styles.museInterconnectBtnText}>
+                        {museInterconnecting ? t('正在云端互连…') : t('一键云端互连')}
+                      </Text>
+                    </Pressable>
+                    {museInterconnecting ? (
+                      <View style={styles.museProgressBox}>
+                        <Text style={styles.museProgressText}>
+                          {t('已完成 {0}/{1}', { 0: String(museProgress?.completed ?? 0), 1: String(museProgress?.total ?? 0) })}
+                        </Text>
+                        {museProgress?.currentLabel ? (
+                          <Text style={styles.museProgressCurrent}>
+                            {t('当前配对：{0}', { 0: museProgress.currentLabel })}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
+                    {!museInterconnecting && museSummary ? (
+                      <View style={styles.museProgressBox}>
+                        <Text style={styles.museSummaryText}>
+                          {t('成功 {0} 对、已在互联 {1} 对、待确认 SAS {2} 对、失败 {3} 对', {
+                            0: String(museSummary.paired),
+                            1: String(museSummary.alreadyPaired),
+                            2: String(museSummary.pending),
+                            3: String(museSummary.errors.length),
+                          })}
+                        </Text>
+                        {museSummary.pending > 0 ? (
+                          <Text style={styles.museInterconnectHint}>
+                            {t('有 {0} 对待确认安全码，可稍后在「Muse 工作台 → 互联」确认安全码。', { 0: String(museSummary.pending) })}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
+                    {museInterconnectError ? (
+                      <Text style={styles.museInterconnectError}>{museInterconnectError}</Text>
+                    ) : null}
+                  </View>
+                </View>
+              </View>
+            ) : null}
+
             {tab === 'bot' ? <View style={styles.section}>
               <Text style={styles.label}>{t("模型")}</Text>
               <View style={styles.card}>
@@ -659,6 +778,39 @@ const useStyles = themedStyles(({ C, INK }) => ({
   dotActive: { borderWidth: 2.5, borderColor: C.paper, transform: [{ scale: 1.12 }] },
 
   card: { overflow: 'hidden', borderRadius: 13, backgroundColor: C.cardRaised, borderWidth: 1, borderColor: C.line },
+  museInterconnectBody: { padding: 12, gap: 8 },
+  museInterconnectTitle: { color: C.text, fontSize: 13, fontWeight: '600' },
+  museInterconnectHint: { color: INK.quiet, fontSize: 11, lineHeight: 16 },
+  musePresetRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
+  musePresetLabel: { color: INK.quiet, fontSize: 11, marginRight: 4 },
+  musePresetChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  musePresetChipActive: { backgroundColor: C.field2, borderColor: C.strongBorder },
+  musePresetChipText: { color: C.text2, fontSize: 11.5, fontWeight: '500' },
+  musePresetChipTextActive: { color: C.text, fontWeight: '600' },
+  museInterconnectBtn: {
+    minHeight: 38,
+    marginTop: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: C.paper,
+    borderWidth: 1,
+    borderColor: C.paper,
+  },
+  museInterconnectBtnOff: { opacity: 0.55 },
+  museInterconnectBtnText: { color: INK.onPaper, fontSize: 12.5, fontWeight: '600' },
+  museProgressBox: { paddingTop: 4, gap: 3 },
+  museProgressText: { color: C.blue, fontSize: 11.5, fontWeight: '600' },
+  museProgressCurrent: { color: INK.quiet, fontSize: 11 },
+  museSummaryText: { color: C.text, fontSize: 11.5, fontWeight: '500', lineHeight: 16 },
+  museInterconnectError: { color: C.red, fontSize: 11, lineHeight: 15 },
   platformGrid: { flexDirection: 'row', gap: 9 },
   platformCard: {
     flex: 1,

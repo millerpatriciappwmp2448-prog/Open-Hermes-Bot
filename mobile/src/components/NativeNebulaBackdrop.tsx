@@ -9,6 +9,9 @@ type NativeNebulaProps = ViewProps & {
   accentHex?: string;
   visualStyle?: VoiceCallVisualStyle;
   burstNonce?: number;
+  hubX?: number;
+  hubY?: number;
+  avatarRadius?: number;
 };
 
 let NativeNebulaView: React.ComponentType<NativeNebulaProps> | null = null;
@@ -26,9 +29,9 @@ export function isNativeNebulaAvailable(): boolean {
 
 /**
  * Hardware-accelerated native backdrop for iOS 17+ VoiceCallModal:
- * - 'nebula': 60fps Metal GPU fluid nebula shader
+ * - 'nebula': 60fps Metal GPU Stardust Voice Ring particle scene
  * - 'fireworks': 60fps Midnight Starry City Fireworks Particle Gala (CoreGraphics)
- * - 'skywheel': 60fps Midnight Sky Wheel star trails & 3D moon shader (Metal)
+ * - 'skywheel': 60fps Ivory Orrery star trails & armillary rings (Metal)
  * Returns null in non-iOS or headless test environments so SVG fallback renders seamlessly.
  */
 export function NativeNebulaBackdrop({
@@ -38,6 +41,9 @@ export function NativeNebulaBackdrop({
   accentHex = '#6b61f2',
   visualStyle = 'nebula',
   burstNonce = 0,
+  hubX = 0.5,
+  hubY = 0.38,
+  avatarRadius = 0.115,
 }: {
   active?: boolean;
   audioLevel?: number;
@@ -45,8 +51,14 @@ export function NativeNebulaBackdrop({
   accentHex?: string;
   visualStyle?: VoiceCallVisualStyle;
   burstNonce?: number;
+  hubX?: number;
+  hubY?: number;
+  avatarRadius?: number;
 }) {
   if (!NativeNebulaView) return null;
+  const safeX = Number.isFinite(hubX) ? Math.max(0.1, Math.min(0.9, hubX)) : 0.5;
+  const safeY = Number.isFinite(hubY) ? Math.max(0.1, Math.min(0.85, hubY)) : 0.38;
+  const safeR = Number.isFinite(avatarRadius) ? Math.max(0.04, Math.min(0.32, avatarRadius)) : 0.115;
   return (
     <NativeNebulaView
       pointerEvents="none"
@@ -57,6 +69,9 @@ export function NativeNebulaBackdrop({
       accentHex={accentHex}
       visualStyle={visualStyle}
       burstNonce={burstNonce}
+      hubX={safeX}
+      hubY={safeY}
+      avatarRadius={safeR}
     />
   );
 }

@@ -249,7 +249,9 @@ export async function getMusePeersStatus(
       ? root.trust_presets.map((p: any) => p?.id)
       : ['restricted', 'trusted'];
   const invitePresets = Array.from(
-    new Set(invitePresetsRaw.map((p: unknown) => normalizePreset(p))),
+    new Set(invitePresetsRaw.map((p: unknown) => normalizePreset(
+      p && typeof p === 'object' ? (p as { id?: unknown }).id : p,
+    ))),
   ) as MuseTrustPreset[];
   return {
     contractVersion: Number(root.contract_version || 1),
@@ -740,12 +742,12 @@ export async function pairTwoLocalMuseAccounts(
   }
 
   // Pick highest supported preset (default trusted/collaborator/restricted based on daemon catalog)
-  const allowedPresets = statusA?.invitePresets || ['restricted', 'trusted'];
-  const desiredPreset: MuseTrustPreset = opts?.preset && allowedPresets.includes(opts.preset)
-    ? opts.preset
-    : allowedPresets.includes('trusted')
-      ? 'trusted'
-      : allowedPresets[0] || 'restricted';
+  const allowedPresets = statusA?.invitePresets?.length ? statusA.invitePresets : ['restricted', 'trusted'] as MuseTrustPreset[];
+  const presetRank: Record<MuseTrustPreset, number> = { restricted: 0, collaborator: 1, trusted: 2 };
+  const requestedPreset = opts?.preset || 'trusted';
+  const desiredPreset: MuseTrustPreset = [...allowedPresets]
+    .sort((a, b) => presetRank[b] - presetRank[a])
+    .find(candidate => presetRank[candidate] <= presetRank[requestedPreset]) || 'restricted';
 
   let invite: MusePeerInvite;
   try {
@@ -844,20 +846,34 @@ export async function pairTwoLocalMuseAccounts(
   };
 }
 
-export async function interconnectMuseGroupAccounts(
-  accounts: Array<{ accountId: string; name: string }>,
-  opts?: {
-    preset?: MuseTrustPreset;
-    gatewayRequest?: MuseModule['gatewayRequest'];
-    onProgress?: (label: string) => void;
-  },
-): Promise<{
+export type MuseGroupInterconnectProgress = {
+  completed: number;
+  total: number;
+  currentLabel: string;
+  status: 'running' | 'paired' | 'already_paired' | 'pending_sas' | 'failed' | 'done';
+};
+
+export type MuseGroupInterconnectSummary = {
   totalPairs: number;
   paired: number;
   alreadyPaired: number;
   pending: number;
   errors: string[];
-}> {
+  pairedCount: number;
+  alreadyCount: number;
+  pendingSasCount: number;
+  failedCount: number;
+};
+
+export async function interconnectMuseGroupAccounts(
+  accounts: Array<{ accountId: string; name: string }>,
+  opts?: {
+    preset?: MuseTrustPreset;
+    gatewayRequest?: MuseModule['gatewayRequest'];
+    onProgress?: (progress: MuseGroupInterconnectProgress) => void;
+    concurrency?: number;
+  },
+): Promise<MuseGroupInterconnectSummary> {
   const unique: Array<{ accountId: string; name: string }> = [];
   const seen = new Set<string>();
   for (const acc of accounts) {
@@ -866,31 +882,60 @@ export async function interconnectMuseGroupAccounts(
     seen.add(id);
     unique.push({ accountId: id, name: acc.name || id });
   }
-  let totalPairs = 0;
+  const pairs: Array<{ a: { accountId: string; name: string }; b: { accountId: string; name: string }; label: string }> = [];
+  for (let i = 0; i < unique.length; i += 1) {
+    for (let j = i + 1; j < unique.length; j += 1) {
+      pairs.push({ a: unique[i], b: unique[j], label: `${unique[i].name} ↔ ${unique[j].name}` });
+    }
+  }
+  const totalPairs = pairs.length;
   let paired = 0;
   let alreadyPaired = 0;
   let pending = 0;
   const errors: string[] = [];
+  let completed = 0;
+  let cursor = 0;
+  const concurrency = Math.max(1, Math.min(2, Math.floor(opts?.concurrency ?? 2) || 2));
+  const emitProgress = (status: MuseGroupInterconnectProgress['status'], currentLabel: string) => {
+    opts?.onProgress?.({ completed, total: totalPairs, currentLabel, status });
+  };
 
-  for (let i = 0; i < unique.length; i += 1) {
-    for (let j = i + 1; j < unique.length; j += 1) {
-      totalPairs += 1;
-      const a = unique[i];
-      const b = unique[j];
-      opts?.onProgress?.(`${a.name} ↔ ${b.name}`);
+  async function worker() {
+    while (cursor < pairs.length) {
+      const item = pairs[cursor];
+      cursor += 1;
+      const { a, b, label } = item;
+      emitProgress('running', label);
+      let status: MuseGroupInterconnectProgress['status'];
       try {
         const res = await pairTwoLocalMuseAccounts(a.accountId, b.accountId, {
           labelA: b.name,
           preset: opts?.preset || 'trusted',
           gatewayRequest: opts?.gatewayRequest,
         });
-        if (res.status === 'already_paired') alreadyPaired += 1;
-        else if (res.status === 'paired') paired += 1;
-        else pending += 1;
+        if (res.status === 'already_paired') { alreadyPaired += 1; status = 'already_paired'; }
+        else if (res.status === 'paired') { paired += 1; status = 'paired'; }
+        else { pending += 1; status = 'pending_sas'; }
       } catch (err) {
-        errors.push(`${a.name} ↔ ${b.name}: ${err instanceof Error ? err.message : t('互联失败')}`);
+        errors.push(`${label}: ${err instanceof Error ? err.message : t('互联失败')}`);
+        status = 'failed';
       }
+      completed += 1;
+      emitProgress(status, label);
     }
   }
-  return { totalPairs, paired, alreadyPaired, pending, errors };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, pairs.length) }, () => worker()));
+  emitProgress('done', '');
+  return {
+    totalPairs,
+    paired,
+    alreadyPaired,
+    pending,
+    errors,
+    pairedCount: paired,
+    alreadyCount: alreadyPaired,
+    pendingSasCount: pending,
+    failedCount: errors.length,
+  };
 }

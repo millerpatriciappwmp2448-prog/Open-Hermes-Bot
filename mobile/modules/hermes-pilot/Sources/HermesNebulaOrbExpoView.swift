@@ -3,9 +3,9 @@ import HermesCore
 import UIKit
 
 /// ExpoView host supporting three native 60fps VoiceCallModal visual styles:
-/// - "nebula": GPU-accelerated Metal fluid nebula shader (HermesNebulaMetalView)
+/// - "nebula": Stardust Voice Ring GPU-instanced particle scene (HermesNebulaMetalView)
 /// - "fireworks": Authentic Midnight Starry City Fireworks Particle Gala (HermesFireworksView)
-/// - "skywheel": Midnight Sky Wheel concentric star trails & 3D moon Metal shader (HermesSkyWheelMetalView)
+/// - "skywheel": Ivory Orrery centered star trails & armillary rings Metal shader (HermesSkyWheelMetalView)
 public final class HermesNebulaOrbExpoView: ExpoView {
   private let nebulaView = HermesNebulaMetalView(frame: .zero)
   private let fireworksView = HermesFireworksView(frame: .zero)
@@ -13,6 +13,9 @@ public final class HermesNebulaOrbExpoView: ExpoView {
   private var visualStyle: String = "nebula"
   private var activeRendering: Bool = true
   private var lastBurstNonce: Int = 0
+  private var hubX: Double = 0.5
+  private var hubY: Double = 0.38
+  private var avatarRadius: Double = 0.115
 
   public required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -88,5 +91,25 @@ public final class HermesNebulaOrbExpoView: ExpoView {
   public func setAccentHex(_ hex: String) {
     nebulaView.setAccentHex(hex)
     skyWheelView.setAccentHex(hex)
+  }
+
+  private func pushHubLayout() {
+    nebulaView.setHubLayout(x: hubX, y: hubY, radius: avatarRadius)
+    skyWheelView.setHubLayout(x: hubX, y: hubY, radius: avatarRadius)
+  }
+
+  public func setHubX(_ value: Double) {
+    hubX = value
+    pushHubLayout()
+  }
+
+  public func setHubY(_ value: Double) {
+    hubY = value
+    pushHubLayout()
+  }
+
+  public func setAvatarRadius(_ value: Double) {
+    avatarRadius = value
+    pushHubLayout()
   }
 }

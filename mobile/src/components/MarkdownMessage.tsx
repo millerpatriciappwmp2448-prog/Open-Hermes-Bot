@@ -438,6 +438,7 @@ type MarkdownMessageProps = {
   users: Bot[];
   mine?: boolean;
   mineTextColor?: string;
+  surfaceTextColor?: string;
   failed?: boolean;
   baseStyle: object;
   onPreviewImage?: (url: string, alt?: string) => void;
@@ -459,6 +460,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   users,
   mine = false,
   mineTextColor,
+  surfaceTextColor,
   failed = false,
   baseStyle,
   onPreviewImage,
@@ -466,11 +468,13 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   hideLocalMediaMarkdown = false,
 }: MarkdownMessageProps) {
   const { styles, C, scheme } = useStyles();
-  const activeMineInk = mineTextColor || C.bg;
+  const activeMineInk = mineTextColor || surfaceTextColor || C.bg;
+  const effectiveInk = mine ? activeMineInk : (surfaceTextColor || null);
   // If user text is dark, the bubble background is light (e.g. dark-mode classic or light-mode editorial).
-  const userBubbleIsLight = mineTextColor ? isDarkHexColor(mineTextColor) : scheme === 'dark';
+  const userBubbleIsLight = effectiveInk ? isDarkHexColor(effectiveInk) : scheme === 'dark';
   const mineTintBg = userBubbleIsLight ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.18)';
   const mineSubtleBg = userBubbleIsLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.12)';
+  const mineSubtleCodeBg = userBubbleIsLight ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.13)';
   const mineDividerColor = userBubbleIsLight ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.28)';
   const mentionNames = useMemo(
     () => users.map(bot => bot.name).filter(Boolean).sort((a, b) => b.length - a.length),
@@ -507,14 +511,14 @@ export const MarkdownMessage = memo(function MarkdownMessage({
           }
           if (token.kind === 'code') {
             return (
-              <Text key={idx} style={[styles.inlineCode, mine && { backgroundColor: mineTintBg }]}>
+              <Text key={idx} style={[styles.inlineCode, effectiveInk && { backgroundColor: mineSubtleCodeBg }]}>
                 {` ${token.value} `}
               </Text>
             );
           }
           if (token.kind === 'math') {
             return (
-              <Text key={idx} style={[styles.inlineMath, mine && { backgroundColor: mineTintBg }]}>
+              <Text key={idx} style={[styles.inlineMath, effectiveInk && { backgroundColor: mineSubtleCodeBg }]}>
                 {` ${renderLatexToUnicode(token.value)} `}
               </Text>
             );
@@ -523,7 +527,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
             return (
               <Text
                 key={idx}
-                style={[styles.link, mine && [styles.linkMine, { color: activeMineInk }]]}
+                style={[styles.link, effectiveInk && [styles.linkMine, { color: effectiveInk }]]}
                 onPress={() => openUrl(token.url, token.label)}
               >
                 {token.label}
@@ -531,7 +535,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
             );
           }
           return (
-            <Text key={idx} style={[styles.mention, mine && { backgroundColor: mineTintBg }]}>
+            <Text key={idx} style={[styles.mention, effectiveInk && { backgroundColor: mineSubtleCodeBg }]}>
               {token.value}
             </Text>
           );
@@ -558,7 +562,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
           return <CodeBlock key={index} lang={block.lang} content={block.content} />;
         }
         if (block.kind === 'math') {
-          return <MathBlock key={index} tex={block.tex} mine={mine} mineInk={activeMineInk} mineSurfaceLight={userBubbleIsLight} />;
+          return <MathBlock key={index} tex={block.tex} mine={Boolean(effectiveInk)} mineInk={activeMineInk} mineSurfaceLight={userBubbleIsLight} />;
         }
         if (block.kind === 'heading') {
           const headingStyle =
@@ -571,7 +575,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
         }
         if (block.kind === 'blockquote') {
           return (
-            <View key={index} style={[styles.quote, mine && [styles.quoteMine, { borderLeftColor: activeMineInk, backgroundColor: mineSubtleBg }]]}>
+            <View key={index} style={[styles.quote, effectiveInk && [styles.quoteMine, { borderLeftColor: effectiveInk, backgroundColor: mineSubtleBg }]]}>
               {renderInline(block.text, styles.quoteText)}
             </View>
           );
@@ -594,10 +598,10 @@ export const MarkdownMessage = memo(function MarkdownMessage({
               key={index}
               horizontal
               showsHorizontalScrollIndicator={false}
-              style={[styles.tableWrap, mine && { borderColor: mineDividerColor, backgroundColor: mineSubtleBg }]}
+              style={[styles.tableWrap, effectiveInk && { borderColor: mineDividerColor, backgroundColor: mineSubtleBg }]}
             >
               <View>
-                <View style={[styles.tableRow, styles.tableHeadRow]}>
+                <View style={[styles.tableRow, styles.tableHeadRow, effectiveInk && { backgroundColor: mineSubtleBg, borderBottomColor: mineDividerColor }]}>
                   {block.headers.map((header, hIdx) => (
                     <View key={hIdx} style={styles.tableCell}>
                       {renderInline(header, styles.tableHeadText)}
@@ -639,12 +643,12 @@ export const MarkdownMessage = memo(function MarkdownMessage({
               ) : (
                 <Text style={baseStyle}>{block.alt || block.url}</Text>
               )}
-              {block.alt ? <Text style={[styles.imageCaption, mine && styles.imageCaptionMine]}>{block.alt}</Text> : null}
+              {block.alt ? <Text style={[styles.imageCaption, effectiveInk && { color: effectiveInk, opacity: 0.75 }]}>{block.alt}</Text> : null}
             </Pressable>
           );
         }
         if (block.kind === 'hr') {
-          return <View key={index} style={[styles.hr, mine && { backgroundColor: mineDividerColor }]} />;
+          return <View key={index} style={[styles.hr, effectiveInk && { backgroundColor: mineDividerColor }]} />;
         }
         return <View key={index}>{renderInline(block.text)}</View>;
       })}
@@ -654,6 +658,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   prev.text === next.text
   && prev.mine === next.mine
   && prev.mineTextColor === next.mineTextColor
+  && prev.surfaceTextColor === next.surfaceTextColor
   && prev.failed === next.failed
   && prev.baseStyle === next.baseStyle
   && prev.onPreviewImage === next.onPreviewImage

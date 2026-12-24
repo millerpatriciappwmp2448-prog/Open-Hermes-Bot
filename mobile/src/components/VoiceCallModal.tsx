@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useRef, useState, type ComponentRef } fr
 import {
   Animated,
   Easing,
-  Image,
   KeyboardAvoidingView,
   Modal,
   PanResponder,
@@ -190,6 +189,15 @@ export function VoiceCallModal({
   const [fireworksBurstNonce, setFireworksBurstNonce] = useState(0);
   const isFireworksStyle = voiceStyle === 'fireworks';
   const isSkyWheelStyle = voiceStyle === 'skywheel';
+  const isStardustStyle = voiceStyle === 'nebula';
+  const orbCoreSize = keyboardOpen ? 116 : 198;
+  const orbTouchSize = keyboardOpen ? 136 : 254;
+  const orbTouchRef = useRef<ComponentRef<typeof Pressable> | null>(null);
+  const [hubLayout, setHubLayout] = useState<{ x: number; y: number; r: number }>(() => ({
+    x: 0.5,
+    y: keyboardOpen ? 0.27 : 0.38,
+    r: orbCoreSize / (2 * Math.max(1, winHeight)),
+  }));
 
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -1836,18 +1844,30 @@ export function VoiceCallModal({
     (phase === 'listening' || phase === 'speaking' || phase === 'thinking');
 
   const liveDotColor = phase === 'muted' ? '#94a3b8' : phase === 'error' ? '#fcad54' : phase === 'speaking' ? '#4dccff' : phase === 'thinking' ? '#b366c7' : '#34d399';
-  const phaseGlow = phase === 'speaking'
-    ? { primary: '#1a73f2', secondary: '#4dccff', bottom: '#1438b3', opacity: 0.36, ring: 'rgba(77,204,255,0.48)' }
-    : phase === 'listening'
-      ? { primary: '#34d399', secondary: '#1a73f2', bottom: '#0d7a53', opacity: 0.28, ring: 'rgba(52,211,153,0.44)' }
+  const phaseGlow = isStardustStyle
+    ? (phase === 'speaking'
+      ? { primary: '#ff6f91', secondary: '#ffb36b', bottom: '#8f2754', opacity: 0.40, ring: 'rgba(255,158,128,0.50)' }
       : phase === 'thinking'
-        ? { primary: '#704dcc', secondary: '#b366c7', bottom: '#212e7a', opacity: 0.30, ring: 'rgba(179,102,199,0.46)' }
+        ? { primary: '#a855f7', secondary: '#f472b6', bottom: '#4a1d7a', opacity: 0.32, ring: 'rgba(216,140,255,0.46)' }
         : phase === 'error'
-          ? { primary: '#fcad54', secondary: '#e67385', bottom: '#b4422a', opacity: 0.26, ring: 'rgba(252,173,84,0.46)' }
-          : { primary: '#5a6078', secondary: '#272a36', bottom: '#15171e', opacity: 0.20, ring: 'rgba(148,163,184,0.28)' };
+          ? { primary: '#fcad54', secondary: '#e67385', bottom: '#b4422a', opacity: 0.28, ring: 'rgba(252,173,84,0.46)' }
+          : phase === 'muted'
+            ? { primary: '#6b5b78', secondary: '#3d314a', bottom: '#1e1626', opacity: 0.20, ring: 'rgba(148,163,184,0.28)' }
+            : { primary: '#f43f5e', secondary: '#c026d3', bottom: '#5e1b4a', opacity: 0.30, ring: 'rgba(244,114,182,0.44)' })
+    : phase === 'speaking'
+      ? { primary: '#1a73f2', secondary: '#4dccff', bottom: '#1438b3', opacity: 0.36, ring: 'rgba(77,204,255,0.48)' }
+      : phase === 'listening'
+        ? { primary: '#34d399', secondary: '#1a73f2', bottom: '#0d7a53', opacity: 0.28, ring: 'rgba(52,211,153,0.44)' }
+        : phase === 'thinking'
+          ? { primary: '#704dcc', secondary: '#b366c7', bottom: '#212e7a', opacity: 0.30, ring: 'rgba(179,102,199,0.46)' }
+          : phase === 'error'
+            ? { primary: '#fcad54', secondary: '#e67385', bottom: '#b4422a', opacity: 0.26, ring: 'rgba(252,173,84,0.46)' }
+            : { primary: '#5a6078', secondary: '#272a36', bottom: '#15171e', opacity: 0.20, ring: 'rgba(148,163,184,0.28)' };
 
   const isConnectedHint = statusHint === t('通话已接通') || statusHint === t('麦克风已恢复');
-  const activeBarColor = phase === 'speaking' ? '#4dccff' : phase === 'thinking' ? '#b366c7' : '#34d399';
+  const activeBarColor = isStardustStyle
+    ? (phase === 'speaking' ? '#ffb36b' : phase === 'thinking' ? '#d8b4fe' : '#fb7185')
+    : (phase === 'speaking' ? '#4dccff' : phase === 'thinking' ? '#b366c7' : '#34d399');
   const handleOrbPressIn = () => {
     Animated.timing(orbPressAnim, {
       toValue: 0.935,
@@ -1863,9 +1883,32 @@ export function VoiceCallModal({
       useNativeDriver: true,
     }).start();
   };
+  const measureHubLayout = useCallback(() => {
+    const node = orbTouchRef.current as unknown as {
+      measureInWindow?: (cb: (x: number, y: number, width: number, height: number) => void) => void;
+    } | null;
+    if (!node || typeof node.measureInWindow !== 'function') return;
+    node.measureInWindow((x, y, width, height) => {
+      if (winWidth <= 0 || winHeight <= 0 || width <= 0 || height <= 0) return;
+      const nextX = Math.max(0.1, Math.min(0.9, (x + width / 2) / winWidth));
+      const nextY = Math.max(0.1, Math.min(0.85, (y + height / 2) / winHeight));
+      const nextR = (orbCoreSize * 0.54) / winHeight;
+      setHubLayout(prev => (
+        Math.abs(prev.x - nextX) < 0.0015 && Math.abs(prev.y - nextY) < 0.0015 && Math.abs(prev.r - nextR) < 0.0015
+          ? prev
+          : { x: nextX, y: nextY, r: nextR }
+      ));
+    });
+  }, [winWidth, winHeight, orbCoreSize]);
+
+  useEffect(() => {
+    if (!visible || minimized) return undefined;
+    measureHubLayout();
+    const timer = setTimeout(measureHubLayout, 120);
+    return () => clearTimeout(timer);
+  }, [visible, minimized, keyboardOpen, voiceStyle, winWidth, winHeight, measureHubLayout]);
+
   const topSideWidth = voiceMode === 'local' ? 92 : onOpenChat ? 84 : 44;
-  const orbTouchSize = keyboardOpen ? 136 : 254;
-  const orbCoreSize = keyboardOpen ? 116 : 198;
   const orbHaloSvgSize = keyboardOpen ? 182 : 306;
   const avatarRenderSize = isMuse ? (keyboardOpen ? 102 : 176) : (keyboardOpen ? 86 : 138);
   const miniBorderColor = phase === 'error'
@@ -1899,27 +1942,27 @@ export function VoiceCallModal({
           ]}
           testID="voice-call-modal"
         >
-          {/* Velvety 3-lobe SVG aurora backdrop + E16/W2_06 living ambient drift orbs */}
+          {/* Deep plum / sapphire SVG base + native Metal scene + soft fallback ambient glows */}
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
             <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
               <Defs>
                 <LinearGradient id={baseBgId} x1="0%" y1="0%" x2="0%" y2="100%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#030411' : isSkyWheelStyle ? '#03061a' : '#05070e'} stopOpacity="1" />
-                  <Stop offset="52%" stopColor={isFireworksStyle ? '#151034' : isSkyWheelStyle ? '#0c2748' : '#090d1a'} stopOpacity="1" />
-                  <Stop offset="100%" stopColor={isFireworksStyle ? '#050614' : isSkyWheelStyle ? '#05101d' : '#05070e'} stopOpacity="1" />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#030411' : isSkyWheelStyle ? '#020612' : '#0b0512'} stopOpacity="1" />
+                  <Stop offset="52%" stopColor={isFireworksStyle ? '#151034' : isSkyWheelStyle ? '#091c38' : '#1d0b2c'} stopOpacity="1" />
+                  <Stop offset="100%" stopColor={isFireworksStyle ? '#050614' : isSkyWheelStyle ? '#040b18' : '#090412'} stopOpacity="1" />
                 </LinearGradient>
                 <RadialGradient id={topGlowId} cx="50%" cy="32%" r="60%" fx="50%" fy="32%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#ffcf78' : isSkyWheelStyle ? '#8eb8ff' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.32 : isSkyWheelStyle ? 0.36 : 0.92)).toFixed(2)))} />
-                  <Stop offset="48%" stopColor={isFireworksStyle ? '#49e8ce' : isSkyWheelStyle ? '#3b6ca8' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.14 : isSkyWheelStyle ? 0.18 : 0.32)).toFixed(2)))} />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#ffcf78' : isSkyWheelStyle ? '#8eb8ff' : isStardustStyle ? '#ff8f6b' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.32 : isSkyWheelStyle ? 0.36 : isStardustStyle ? 0.72 : 0.92)).toFixed(2)))} />
+                  <Stop offset="48%" stopColor={isFireworksStyle ? '#49e8ce' : isSkyWheelStyle ? '#3b6ca8' : isStardustStyle ? '#b438a8' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.14 : isSkyWheelStyle ? 0.18 : isStardustStyle ? 0.34 : 0.32)).toFixed(2)))} />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id={sideGlowId} cx="78%" cy="22%" r="44%" fx="78%" fy="22%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#b48aff' : isSkyWheelStyle ? '#fff4de' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isSkyWheelStyle ? 0.24 : 0.30)).toFixed(2)))} />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#b48aff' : isSkyWheelStyle ? '#fff4de' : isStardustStyle ? '#ff6f91' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * (isSkyWheelStyle ? 0.24 : isStardustStyle ? 0.22 : 0.30)).toFixed(2)))} />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id={bottomGlowId} cx="50%" cy="96%" r="58%" fx="50%" fy="96%">
-                  <Stop offset="0%" stopColor={isFireworksStyle ? '#3f2856' : isSkyWheelStyle ? '#ff8b4a' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.45 : isSkyWheelStyle ? 0.24 : 0.72)).toFixed(2)))} />
-                  <Stop offset="55%" stopColor={isFireworksStyle ? '#1c1636' : isSkyWheelStyle ? '#1a4257' : phaseGlow.bottom} stopOpacity="0.16" />
+                  <Stop offset="0%" stopColor={isFireworksStyle ? '#3f2856' : isSkyWheelStyle ? '#1c335c' : isStardustStyle ? '#7a244e' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * (isFireworksStyle ? 0.45 : isSkyWheelStyle ? 0.20 : isStardustStyle ? 0.36 : 0.72)).toFixed(2)))} />
+                  <Stop offset="55%" stopColor={isFireworksStyle ? '#1c1636' : isSkyWheelStyle ? '#0d1d38' : isStardustStyle ? '#2a1238' : phaseGlow.bottom} stopOpacity="0.14" />
                   <Stop offset="100%" stopColor="#05070e" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
@@ -1928,24 +1971,7 @@ export function VoiceCallModal({
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${sideGlowId})`} />
               <Rect x="0" y="0" width="100" height="100" fill={`url(#${bottomGlowId})`} />
             </Svg>
-            {/* HD Icelandic Polar Aurora landscape beneath transparent 60fps Metal volumetric aurora ribbons */}
-            {!isFireworksStyle && !isSkyWheelStyle ? (
-              <>
-                <Image
-                  source={require('../../assets/themes/aurora.jpg')}
-                  resizeMode="cover"
-                  fadeDuration={0}
-                  style={StyleSheet.absoluteFill}
-                />
-                <View
-                  style={[
-                    StyleSheet.absoluteFill,
-                    { backgroundColor: 'rgba(3, 8, 18, 0.48)' },
-                  ]}
-                />
-              </>
-            ) : null}
-            {/* Native iOS 17 backdrop: 60fps transparent Metal aurora OR Midnight Fireworks OR Midnight Sky Wheel */}
+            {/* Native iOS 17 Metal/CoreGraphics backdrop: Stardust Voice Ring / Fireworks / Ivory Orrery */}
             <NativeNebulaBackdrop
               active={visible && !minimized}
               audioLevel={
@@ -1957,8 +1983,11 @@ export function VoiceCallModal({
               accentHex={phaseGlow.primary}
               visualStyle={voiceStyle}
               burstNonce={fireworksBurstNonce}
+              hubX={hubLayout.x}
+              hubY={hubLayout.y}
+              avatarRadius={hubLayout.r}
             />
-            {/* Fallback SVG ambient glow ONLY when native Metal shader is unavailable (web/test), so iOS Polar Aurora / SkyWheel Metal scenes stay razor-crisp without muddy SVG blobs */}
+            {/* Fallback SVG ambient glow ONLY when native backdrop is unavailable (web/test) */}
             {!isFireworksStyle && !isNativeNebulaAvailable() ? (
             <>
             <Animated.View
@@ -1980,9 +2009,9 @@ export function VoiceCallModal({
               <Svg width="100%" height="100%" viewBox="0 0 200 200">
                 <Defs>
                   <RadialGradient id={drift1GlowId} cx="50%" cy="50%" r="50%" fx="50%" fy="50%">
-                    <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.58).toFixed(2)))} />
-                    <Stop offset="52%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.16).toFixed(2)))} />
-                    <Stop offset="100%" stopColor={phaseGlow.primary} stopOpacity="0" />
+                    <Stop offset="0%" stopColor={isStardustStyle ? '#ff6f91' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.58).toFixed(2)))} />
+                    <Stop offset="52%" stopColor={isStardustStyle ? '#ff8f6b' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.16).toFixed(2)))} />
+                    <Stop offset="100%" stopColor={isStardustStyle ? '#ff8f6b' : phaseGlow.primary} stopOpacity="0" />
                   </RadialGradient>
                 </Defs>
                 <Rect x="0" y="0" width="200" height="200" fill={`url(#${drift1GlowId})`} />
@@ -2030,9 +2059,9 @@ export function VoiceCallModal({
               <Svg width="100%" height="100%" viewBox="0 0 320 200">
                 <Defs>
                   <RadialGradient id={drift3GlowId} cx="50%" cy="88%" rx="50%" ry="52%" fx="50%" fy="88%">
-                    <Stop offset="0%" stopColor={phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.85).toFixed(2)))} />
-                    <Stop offset="48%" stopColor={phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.25).toFixed(2)))} />
-                    <Stop offset="100%" stopColor={phaseGlow.primary} stopOpacity="0" />
+                    <Stop offset="0%" stopColor={isStardustStyle ? '#c2418f' : isSkyWheelStyle ? '#1d3a66' : phaseGlow.primary} stopOpacity={String(Number((phaseGlow.opacity * 0.85).toFixed(2)))} />
+                    <Stop offset="48%" stopColor={isStardustStyle ? '#ff8f6b' : isSkyWheelStyle ? '#12274d' : phaseGlow.secondary} stopOpacity={String(Number((phaseGlow.opacity * 0.25).toFixed(2)))} />
+                    <Stop offset="100%" stopColor={isStardustStyle ? '#ff8f6b' : isSkyWheelStyle ? '#1d3a66' : phaseGlow.primary} stopOpacity="0" />
                   </RadialGradient>
                 </Defs>
                 <Rect x="0" y="0" width="320" height="200" fill={`url(#${drift3GlowId})`} />
@@ -2152,11 +2181,11 @@ export function VoiceCallModal({
             </View>
           </View>
 
-          {/* Compact frosted-glass 3-scene style switcher (Polar Aurora · Midnight Fireworks · Midnight Sky Wheel) */}
+          {/* Compact frosted-glass 3-scene style switcher (Stardust Voice Ring · Midnight Fireworks · Midnight Sky Wheel) */}
           <View style={styles.sceneBar}>
             <View style={styles.sceneSegWrap}>
               {([
-                { id: 'nebula', label: t('冰岛极光'), accent: '#5eead4' },
+                { id: 'nebula', label: t('星尘声环'), accent: '#ffb36b' },
                 { id: 'fireworks', label: t('午夜星城烟花'), accent: '#ffcf78' },
                 { id: 'skywheel', label: t('午夜星轮'), accent: '#fff4de' },
               ] as const).map(opt => {
@@ -2226,11 +2255,13 @@ export function VoiceCallModal({
           >
             <View style={[styles.heroZone, keyboardOpen && styles.heroZoneCompact]}>
               <Pressable
+                ref={orbTouchRef}
                 accessibilityRole="button"
                 accessibilityLabel={statusLabel}
                 onPress={handleInterruptOrPrimary}
                 onPressIn={handleOrbPressIn}
                 onPressOut={handleOrbPressOut}
+                onLayout={measureHubLayout}
                 style={[styles.orbTouch, { width: orbTouchSize, height: orbTouchSize }]}
               >
                 {!isFireworksStyle && !isSkyWheelStyle ? (
@@ -2972,8 +3003,8 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   scenePillAurora: {
-    backgroundColor: 'rgba(20,56,58,0.68)',
-    borderColor: 'rgba(94,234,212,0.40)',
+    backgroundColor: 'rgba(52,20,48,0.72)',
+    borderColor: 'rgba(255,165,120,0.44)',
   },
   scenePillFireworks: {
     backgroundColor: 'rgba(38,20,68,0.72)',
@@ -2990,7 +3021,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.15,
   },
   scenePillTextAurora: {
-    color: '#99f6e4',
+    color: '#ffd2a8',
   },
   scenePillTextFireworks: {
     color: '#fde68a',
@@ -3110,9 +3141,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 6.5,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: 'rgba(14,11,24,0.46)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: 'rgba(255,255,255,0.11)',
   },
   statusLineConnecting: {
     marginTop: 2,
@@ -3178,15 +3209,17 @@ const styles = StyleSheet.create({
     width: '100%',
     maxHeight: 168,
     borderRadius: 18,
-    backgroundColor: 'transparent',
-    borderWidth: 0,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    backgroundColor: 'rgba(12,9,22,0.44)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
   },
   userCaptionCard: {
     gap: 4,
-    backgroundColor: 'transparent',
-    borderWidth: 0,
+    backgroundColor: 'rgba(12,9,22,0.36)',
+    borderWidth: 1,
+    borderColor: 'rgba(110,231,183,0.10)',
   },
   userCaptionHeader: {
     flexDirection: 'row',
@@ -3232,8 +3265,9 @@ const styles = StyleSheet.create({
   },
   assistantCaptionCard: {
     gap: 6,
-    backgroundColor: 'transparent',
-    borderWidth: 0,
+    backgroundColor: 'rgba(12,9,22,0.44)',
+    borderWidth: 1,
+    borderColor: 'rgba(125,211,252,0.11)',
     alignItems: 'center',
   },
   assistantCaptionContent: {

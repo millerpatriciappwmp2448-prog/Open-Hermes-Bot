@@ -85,7 +85,7 @@ export function ChatBubbleFrame({
         {surface.bgImage ? (
           <Image
             source={surface.bgImage}
-            resizeMode="cover"
+            resizeMode="stretch"
             fadeDuration={0}
             style={StyleSheet.absoluteFill}
           />
@@ -109,7 +109,7 @@ export function ChatBubbleFrame({
             pointerEvents="none"
             style={[
               styles.topSheen,
-              { opacity: surface.sheenOpacity },
+              { opacity: surface.sheenOpacity, backgroundColor: surface.sheenColor ?? 'rgba(255,255,255,0.78)' },
             ]}
           />
         ) : null}
@@ -160,12 +160,11 @@ const styles = StyleSheet.create({
   },
   topSheen: {
     position: 'absolute',
-    top: 0,
-    left: 14,
-    right: 14,
-    height: 1.5,
+    top: 1,
+    left: 18,
+    right: 18,
+    height: 1,
     borderRadius: 1,
-    backgroundColor: 'rgba(255,255,255,0.78)',
   },
   content: {
     position: 'relative',
