@@ -19,6 +19,7 @@ import { Page } from '../components/Page';
 import { BotAvatar } from '../components/BotAvatar';
 import { MuseFeedCard } from '../components/MuseFeedCard';
 import { MuseDocumentViewerModal } from '../components/MuseRichCards';
+import { MuseSpaceWebModal, resolveMuseSpaceWebUrl } from '../components/MuseSpaceWebModal';
 import {
   ChevronIcon,
   CloseIcon,
@@ -324,6 +325,12 @@ export function MuseSpacesHubScreen() {
       feedGenRef.current += 1;
     };
   }, []);
+  const [spaceWeb, setSpaceWeb] = useState<{
+    visible: boolean;
+    title: string;
+    accountId: string;
+    url: string;
+  }>({ visible: false, title: '', accountId: '', url: '' });
   const [viewer, setViewer] = useState<{
     visible: boolean;
     title: string;
@@ -762,6 +769,25 @@ export function MuseSpacesHubScreen() {
 
   async function handleOpenItem(item: AggregatedSpaceCard) {
     void Haptics.selectionAsync?.().catch(() => undefined);
+    // Open real Muse Spaces directly as live authenticated web apps inside MuseAccountWebView
+    // (zero Noise HTML scraping, zero "loading document preview", full CVM/peer-space parity).
+    if (item.kind === 'space' || item.kind === 'shared_space') {
+      const liveUrl = resolveMuseSpaceWebUrl({
+        slug: item.slug,
+        hostMuse: item.hostMuse,
+        spaceId: item.spaceId,
+        url: item.url,
+      });
+      if (liveUrl) {
+        setSpaceWeb({
+          visible: true,
+          title: item.title,
+          accountId: item.accountId,
+          url: liveUrl,
+        });
+        return;
+      }
+    }
     const spaceTarget = (item.slug || item.hostMuse || item.spaceId)
       ? { slug: item.slug, hostMuse: item.hostMuse, spaceId: item.spaceId }
       : undefined;
@@ -1232,6 +1258,14 @@ export function MuseSpacesHubScreen() {
           </>
         )}
       </ScrollView>
+
+      <MuseSpaceWebModal
+        visible={spaceWeb.visible}
+        title={spaceWeb.title}
+        accountId={spaceWeb.accountId}
+        sourceUrl={spaceWeb.url}
+        onClose={() => setSpaceWeb({ visible: false, title: '', accountId: '', url: '' })}
+      />
 
       <MuseDocumentViewerModal
         visible={viewer.visible}

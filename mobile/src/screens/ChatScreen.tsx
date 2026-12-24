@@ -55,6 +55,7 @@ import { isMuseHost } from '../museConnectorHelpers';
 import { openSmartUrl } from '../smartBrowser';
 import { MuseChatMedia } from '../components/MuseChatMedia';
 import { MuseHtmlViewerModal, MuseHtmlWidgetCard, MuseRichCard, MuseDocumentViewerModal } from '../components/MuseRichCards';
+import { MuseSpaceWebModal, resolveMuseSpaceWebUrl } from '../components/MuseSpaceWebModal';
 import { MuseLiveMapModal, type MuseLiveMapTarget } from '../components/MuseMapModal';
 import { CueWorkspaceSheet, type CueWorkspaceTab } from '../components/CueWorkspaceSheet';
 import { MuseWorkspaceSheet, type MusePreviewFileInput, type MuseWorkspaceTab } from '../components/MuseWorkspaceSheet';
@@ -217,6 +218,11 @@ export function ChatScreen({ route, navigation }: Props) {
   const [htmlPreview, setHtmlPreview] = useState<{ title: string; html: string } | null>(null);
   const [liveMapTarget, setLiveMapTarget] = useState<MuseLiveMapTarget | null>(null);
   const [docLoadingTitle, setDocLoadingTitle] = useState<string | null>(null);
+  const [spaceWebPreview, setSpaceWebPreview] = useState<{
+    title: string;
+    accountId: string;
+    url: string;
+  } | null>(null);
   const [docPreview, setDocPreview] = useState<{
     title: string;
     path?: string;
@@ -1734,6 +1740,20 @@ export function ChatScreen({ route, navigation }: Props) {
                 }}
                 onOpenSpace={space => {
                   const spAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+                  const liveUrl = resolveMuseSpaceWebUrl({
+                    slug: space.slug,
+                    hostMuse: space.hostMuse,
+                    spaceId: space.spaceId,
+                    url: space.url,
+                  });
+                  if (spAccountId && liveUrl) {
+                    setSpaceWebPreview({
+                      title: space.title || t('Muse 空间'),
+                      accountId: spAccountId,
+                      url: liveUrl,
+                    });
+                    return;
+                  }
                   if (!spAccountId) {
                     if (space.url) handleOpenMarkdownLink(space.url);
                     return;
@@ -3135,6 +3155,14 @@ export function ChatScreen({ route, navigation }: Props) {
         target={liveMapTarget}
         onAskMuseRoute={prompt => delivery({ text: prompt })}
         onClose={() => setLiveMapTarget(null)}
+      />
+
+      <MuseSpaceWebModal
+        visible={spaceWebPreview !== null}
+        title={spaceWebPreview?.title || t('Muse 空间')}
+        accountId={spaceWebPreview?.accountId || ''}
+        sourceUrl={spaceWebPreview?.url || ''}
+        onClose={() => setSpaceWebPreview(null)}
       />
 
       <MuseDocumentViewerModal

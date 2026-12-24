@@ -527,7 +527,7 @@ export function MuseDocumentViewerModal({
         {loading ? (
           <View style={styles.modalFallback}>
             <ActivityIndicator size="small" color={C.blue} />
-            <Text style={styles.modalFallbackText}>{t('正在加载文档预览…')}</Text>
+            <Text style={styles.modalFallbackText}>{isHtmlDoc ? t('正在加载网页…') : t('正在加载文档预览…')}</Text>
           </View>
         ) : (error || htmlRenderError) && !isHtmlTextPresent && !localUri ? (
           <View style={styles.modalFallback}>

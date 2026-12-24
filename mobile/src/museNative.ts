@@ -1829,18 +1829,20 @@ export async function fetchMuseSpaceHtml(
   for (const p of daemonPaths) {
     try {
       let candidateHtml = '';
+      let triedBinary = false;
       if (typeof effectiveBinary === 'function') {
+        triedBinary = true;
         const binRes = await effectiveBinary(accountId, p, 'GET', null, 'daemon');
         if (binRes && binRes.status >= 200 && binRes.status < 300 && binRes.dataBase64) {
           const decoded = decodeBase64ToUtf8(binRes.dataBase64);
           if (looksLikeHtmlDocument(decoded)) {
             candidateHtml = decoded;
           }
-        } else if (binRes && ![404, 405, 501].includes(binRes.status)) {
+        } else if (binRes && binRes.status !== 501) {
           continue;
         }
       }
-      if (!candidateHtml) {
+      if (!candidateHtml && !triedBinary) {
         const res = await museServiceGatewayRequest(accountId, 'daemon', p, 'GET', null, gatewayRequest);
         if (res.status >= 200 && res.status < 300 && looksLikeHtmlDocument(res.body)) {
           candidateHtml = res.body;

@@ -393,6 +393,22 @@ async function run() {
   assert.doesNotMatch(richSrc, /muse-doc-modal-share/);
   assert.match(hubSrc, /preferNext = isOwned\(item\) && !isOwned\(prev\)/);
 
+  // Live authenticated MuseSpaceWebModal URL resolution for own & peer Spaces
+  const { resolveMuseSpaceWebUrl } = require('../src/components/MuseSpaceWebModal.tsx');
+  assert.equal(
+    resolveMuseSpaceWebUrl({ slug: 'shi-li-kong-jian' }),
+    'https://muse.ai/library/artifacts/shi-li-kong-jian',
+  );
+  assert.equal(
+    resolveMuseSpaceWebUrl({ hostMuse: 'muse1host', spaceId: 'sp-123' }),
+    'https://muse.ai/connection-space/muse1host/sp-123',
+  );
+  assert.equal(
+    resolveMuseSpaceWebUrl({ url: 'https://muse.ai/connection-space/muse1host/sp-123' }),
+    'https://muse.ai/connection-space/muse1host/sp-123',
+  );
+  assert.match(hubSrc, /<MuseSpaceWebModal/);
+
   console.log('test-feed-hub-translate: all 5 groups passed');
 }
 

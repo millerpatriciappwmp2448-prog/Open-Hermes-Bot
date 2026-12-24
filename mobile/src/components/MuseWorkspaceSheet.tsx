@@ -149,6 +149,7 @@ import { MuseFeedCard } from './MuseFeedCard';
 import { MuseGoalsPanel } from './MuseGoalsPanel';
 import { MusePersonaPanel } from './MusePersonaPanel';
 import { MuseDocumentViewerModal } from './MuseRichCards';
+import { MuseSpaceWebModal, resolveMuseSpaceWebUrl } from './MuseSpaceWebModal';
 import {
   getMuseApprovalPolicy,
   hydrateMuseApprovalPolicies,
@@ -402,6 +403,10 @@ export function MuseWorkspaceSheet({
   const [taskDraftPrompt, setTaskDraftPrompt] = useState('');
   const [taskCreating, setTaskCreating] = useState(false);
   const [pingingVm, setPingingVm] = useState(false);
+  const [spaceWebViewer, setSpaceWebViewer] = useState<{
+    title: string;
+    url: string;
+  } | null>(null);
   const [docViewer, setDocViewer] = useState<{
     title: string;
     extBadge?: string;
@@ -1181,6 +1186,11 @@ export function MuseWorkspaceSheet({
     const spaceSlugMatch = /^\/?workspace\/(?:ts-)?spaces\/([^/]+)\/(?:\.space-build\/)?index\.html$/i.exec(filePath);
     if (accountId && (mime === 'application/x-muse-space' || spaceSlugMatch)) {
       const slug = spaceSlugMatch ? spaceSlugMatch[1] : '';
+      const liveUrl = resolveMuseSpaceWebUrl({ slug: slug || undefined, url: item.url });
+      if (liveUrl) {
+        setSpaceWebViewer({ title: item.name, url: liveUrl });
+        return;
+      }
       if (slug) {
         const spaceTarget = { slug };
         setDocViewer({ path: filePath, title: item.name, extBadge: 'HTML', loading: true, url: item.url, spaceTarget });
@@ -1772,7 +1782,17 @@ export function MuseWorkspaceSheet({
       height="90%"
       avoidKeyboard
       fullScreenOverlay={
-        docViewer ? (
+        spaceWebViewer ? (
+          <MuseSpaceWebModal
+            visible
+            inline
+            fullScreenSafeArea
+            title={spaceWebViewer.title}
+            accountId={accountId}
+            sourceUrl={spaceWebViewer.url}
+            onClose={() => setSpaceWebViewer(null)}
+          />
+        ) : docViewer ? (
           <MuseDocumentViewerModal
             visible
             inline
