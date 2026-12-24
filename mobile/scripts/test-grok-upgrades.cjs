@@ -531,7 +531,7 @@ test('1-on-1 Muse/Cue stop cancellation, live tool updates, stream coalescing, a
   assert.match(museScreenSrc, /withSyncTimeout\(listMuseAccountSessions\(accountId\), 35_000/, 'Muse sync timeout must accommodate cold VM wake + Noise handshake');
 
   const composerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Composer.tsx'), 'utf8');
-  assert.match(composerSrc, /t\('给 \{0\} 发消息', \{ '0': thread\.name\.trim\(\) \}\)/, 'Composer placeholder must personalize to the active bot/group name');
+  assert.match(composerSrc, /t\('给 \{0\} 发消息', \{ '0': (?:thread\.name\.trim\(\)|shortPlaceholderName) \}\)/, 'Composer placeholder must personalize to the active bot/group name');
   assert.match(composerSrc, /nativeAttachmentUnsupported[\s\S]*?attachCardDisabled/, 'Composer attachment sheet must clearly indicate unsupported native attachments');
 
   const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');

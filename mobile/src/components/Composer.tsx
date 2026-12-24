@@ -543,11 +543,7 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
               placeholder={inputPlaceholder}
               placeholderTextColor={INK.meta}
               accessibilityLabel={inputPlaceholder}
-              style={[
-                styles.input,
-                !draft && { maxHeight: INPUT_MIN },
-                Platform.OS === 'web' && { height: webHeight },
-              ]}
+              style={[styles.input, Platform.OS === 'web' && { height: webHeight }]}
               multiline
               scrollEnabled
               onContentSizeChange={Platform.OS === 'web' ? (event) => {
