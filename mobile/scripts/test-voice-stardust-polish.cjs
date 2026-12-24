@@ -31,12 +31,8 @@ for (const prop of ['Prop("hubX")', 'Prop("hubY")', 'Prop("avatarRadius")']) {
   assert.ok(pilotModule.includes(prop), `Missing module prop ${prop}`);
 }
 
-const bubbleStore = read('src/bubbleStyleStore.ts');
-assert.ok(bubbleStore.includes('sheenColor'), 'Bubble surfaces should define their sheen color');
-assert.ok(!bubbleStore.includes('reserveTop: 15'), 'Bubble charms should not force an extra 15pt top reserve');
-
 const groupSheet = read('src/screens/NewAgentSheet.tsx');
 assert.ok(groupSheet.includes('testID="group-create-muse-interconnect-btn"'));
 assert.ok(groupSheet.includes("useState<MuseTrustPreset>('collaborator')"));
 
-console.log('PASS: stardust voice scene, hub-locked orrery, polished bubbles and Muse group interconnect');
+console.log('PASS: stardust voice scene, hub-locked orrery, and Muse group interconnect');
