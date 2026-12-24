@@ -404,6 +404,10 @@ async function run() {
     'https://muse.ai/connection-space/muse1host/sp-123',
   );
   assert.equal(
+    resolveMuseSpaceWebUrl({ hostMuse: 'muse1host', slug: 'yang-mao-qing-bao-ju' }),
+    'https://muse.ai/connection-space/muse1host/yang-mao-qing-bao-ju',
+  );
+  assert.equal(
     resolveMuseSpaceWebUrl({ url: 'https://muse.ai/connection-space/muse1host/sp-123' }),
     'https://muse.ai/connection-space/muse1host/sp-123',
   );

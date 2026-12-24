@@ -24,6 +24,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   var browserMode = false
   var browserTaskId = ""
   var focusViewport = true
+  var spaceMode = false
   private var loadedStoreId = ""
   private var requestedSourceUrl = ""
   private var webView: WKWebView?
@@ -165,7 +166,25 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
           name: "museBrowserBridge"
         )
         browserScriptRegistered = true
-        if !browserMode && !voiceMode {
+        if spaceMode {
+          let spaceFullscreenScript = """
+          (function(){
+            function ensureStyle(){
+              if (document.getElementById('__hermes_muse_space_fs')) return;
+              var st = document.createElement('style');
+              st.id = '__hermes_muse_space_fs';
+              st.textContent = 'iframe[data-hatch-space-frame="cvm"],iframe[data-testid="connection-space-iframe"]{position:fixed!important;inset:0!important;width:100vw!important;height:100dvh!important;max-width:none!important;max-height:none!important;z-index:2147483640!important;border:0!important;border-radius:0!important;margin:0!important;}';
+              (document.head || document.documentElement).appendChild(st);
+            }
+            ensureStyle();
+            var mo = new MutationObserver(function(){ ensureStyle(); });
+            if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true });
+          })();
+          """
+          configuration.userContentController.addUserScript(
+            WKUserScript(source: spaceFullscreenScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+          )
+        } else if !browserMode && !voiceMode {
           let emailCaptureSource = """
           (function(){
             var lastReported = '';

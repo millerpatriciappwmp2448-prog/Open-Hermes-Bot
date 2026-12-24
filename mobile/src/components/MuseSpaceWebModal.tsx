@@ -45,6 +45,7 @@ type SpaceWebViewProps = {
   forwardSignal: number;
   reloadSignal: number;
   closePopupSignal: number;
+  spaceMode?: boolean;
 };
 
 let NativeAccountWebView: ComponentType<SpaceWebViewProps> | null = null;
@@ -87,8 +88,8 @@ export function resolveMuseSpaceWebUrl(opts: {
   if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
     return rawUrl;
   }
-  if (hostMuse && spaceId) {
-    return `https://muse.ai/connection-space/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}`;
+  if (hostMuse && (spaceId || slug)) {
+    return `https://muse.ai/connection-space/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId || slug)}`;
   }
   if (slug) {
     return `https://muse.ai/library/artifacts/${encodeURIComponent(slug)}`;
@@ -285,6 +286,7 @@ export function MuseSpaceWebModal({
             forwardSignal={0}
             reloadSignal={reloadSignal}
             closePopupSignal={0}
+            spaceMode
             onLoadEnd={() => {
               setLoading(false);
               setProgress(1);

@@ -121,6 +121,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       cwd: input.cwd || '',
       doing: '正在电脑端执行…',
       liveText: '',
+      progressLog: [],
       reply: '',
       sessionId: input.threadId && input.threadId !== '__new__' ? input.threadId : '',
       conversationId: '',
@@ -134,8 +135,22 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       {
         ...input,
         onProgress: ({ lastLine, preview, sessionId }) => {
-          if (lastLine && !String(lastLine).trim().startsWith('{')) job.doing = String(lastLine).slice(0, 120);
-          if (preview && !String(preview).trim().startsWith('{')) job.liveText = String(preview).slice(-4000);
+          const cleanLine = lastLine && !String(lastLine).trim().startsWith('{') ? String(lastLine).trim().slice(0, 140) : '';
+          if (cleanLine) {
+            job.doing = cleanLine.slice(0, 120);
+            if (job.progressLog[job.progressLog.length - 1] !== cleanLine) {
+              job.progressLog.push(cleanLine);
+              if (job.progressLog.length > 18) job.progressLog.shift();
+            }
+          }
+          const cleanPreview = preview && !String(preview).trim().startsWith('{') ? String(preview).trim() : '';
+          if (cleanPreview) {
+            job.liveText = cleanPreview.slice(-4000);
+          } else if (job.progressLog.length > 0 && !job.liveText) {
+            job.liveText = job.progressLog.map(line => `• ${line}`).join('\n').slice(-4000);
+          } else if (cleanLine && job.liveText.startsWith('• ')) {
+            job.liveText = job.progressLog.map(line => `• ${line}`).join('\n').slice(-4000);
+          }
           if (sessionId && sessionId !== job.sessionId) {
             job.sessionId = sessionId;
             job.conversationId = sessionId;

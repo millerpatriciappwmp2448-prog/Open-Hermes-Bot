@@ -283,6 +283,7 @@ public final class HermesMuseModule: Module {
       Prop("browserMode") { (view, value: Bool) in view.browserMode = value }
       Prop("browserTaskId") { (view, value: String) in view.browserTaskId = value }
       Prop("focusViewport") { (view, value: Bool) in view.focusViewport = value }
+      Prop("spaceMode") { (view, value: Bool) in view.spaceMode = value }
       OnViewDidUpdateProps { view in view.update() }
     }
 

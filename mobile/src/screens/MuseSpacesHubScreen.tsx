@@ -511,7 +511,7 @@ export function MuseSpacesHubScreen() {
           if (sharedRes.status === 'fulfilled' && Array.isArray(sharedRes.value)) {
             for (const sp of sharedRes.value as MuseSharedPeerSpace[]) {
               accItems.push({
-                key: `shared:${acc.accountId}:${sp.hostMuse}:${sp.slug}`,
+                key: `shared:${acc.accountId}:${sp.hostMuse}:${sp.spaceId || sp.slug}`,
                 kind: 'shared_space',
                 title: sp.spaceName || sp.slug,
                 subtitle: sp.memberCount
@@ -524,6 +524,7 @@ export function MuseSpacesHubScreen() {
                 botShape: acc.shape,
                 botAvatarStyle: acc.avatarStyle,
                 slug: sp.slug,
+                spaceId: sp.spaceId,
                 hostMuse: sp.hostMuse,
                 modifiedAtMs: sp.sharedAtMs,
               });

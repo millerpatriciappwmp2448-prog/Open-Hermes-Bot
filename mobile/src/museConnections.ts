@@ -108,6 +108,7 @@ export type MusePeerActivity = {
 export type MuseSharedPeerSpace = {
   hostMuse: string;
   slug: string;
+  spaceId?: string;
   spaceName: string;
   memberCount?: number;
   sharedAtMs?: number;
@@ -414,14 +415,18 @@ export async function listMuseSharedPeerSpaces(
   const rows = Array.isArray(root.items) ? root.items : Array.isArray(root.spaces) ? root.spaces : [];
   return rows
     .filter((row: any) => row && typeof row === 'object')
-    .map((row: any): MuseSharedPeerSpace => ({
-      hostMuse: String(row.host_muse || row.hostMuse || '').trim(),
-      slug: String(row.slug || row.space_id || '').trim(),
-      spaceName: String(row.space_name || row.spaceName || row.title || row.slug || t('共享空间')).trim(),
-      ...(typeof row.member_count === 'number' ? { memberCount: row.member_count } : {}),
-      ...(typeof row.shared_at_ms === 'number' ? { sharedAtMs: row.shared_at_ms } : {}),
-    }))
-    .filter(s => Boolean(s.slug));
+    .map((row: any): MuseSharedPeerSpace => {
+      const spaceId = String(row.space_id || row.spaceId || '').trim() || undefined;
+      return {
+        hostMuse: String(row.host_muse || row.hostMuse || '').trim(),
+        slug: String(row.slug || spaceId || '').trim(),
+        ...(spaceId ? { spaceId } : {}),
+        spaceName: String(row.space_name || row.spaceName || row.title || row.slug || t('共享空间')).trim(),
+        ...(typeof row.member_count === 'number' ? { memberCount: row.member_count } : {}),
+        ...(typeof row.shared_at_ms === 'number' ? { sharedAtMs: row.shared_at_ms } : {}),
+      };
+    })
+    .filter(s => Boolean(s.slug || s.spaceId));
 }
 
 export async function fetchMusePeersSnapshot(
