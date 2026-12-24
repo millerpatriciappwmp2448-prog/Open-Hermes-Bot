@@ -2920,5 +2920,11 @@ export const english: Readonly<Record<string, string>> = {
   "讨论": "Discuss",
   "立即开始": "Start",
   "请立即开始处理这条动态建议：「{0}」": "Start working on this feed suggestion: \"{0}\"",
-  "查看图表": "View Chart"
+  "查看图表": "View Chart",
+  "未能加载该空间网页内容（内容为空）。": "Unable to load this Space page (empty content).",
+  "网页渲染失败，请重试或改用浏览器打开。": "Web page failed to render. Retry or open in browser.",
+  "网页加载异常（HTTP {0}）。": "Web page failed to load (HTTP {0}).",
+  "网页进程已重启，请返回后重新打开。": "Web view process restarted. Please go back and reopen.",
+  "未能加载该空间页面，请下拉刷新重试或前往对话查看。": "Unable to load this Space page. Pull to refresh or open in chat.",
+  "实时输出": "Live Output"
 };

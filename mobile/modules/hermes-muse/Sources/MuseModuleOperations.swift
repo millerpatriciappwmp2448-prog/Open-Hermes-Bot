@@ -2747,7 +2747,15 @@ extension HermesMuseModule {
     if b[0] == 0x47, b[1] == 0x49, b[2] == 0x46 {
       return "image/gif"
     }
-    return "image/webp"
+    if let prefix = String(data: data.prefix(256), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+      if prefix.hasPrefix("<svg") || (prefix.hasPrefix("<?xml") && prefix.contains("<svg")) {
+        return "image/svg+xml"
+      }
+      if prefix.hasPrefix("<!doctype html") || prefix.hasPrefix("<html") || prefix.hasPrefix("<head") || prefix.hasPrefix("<body") {
+        return "text/html; charset=utf-8"
+      }
+    }
+    return "application/octet-stream"
   }
 
   func openBrowserVncStream(

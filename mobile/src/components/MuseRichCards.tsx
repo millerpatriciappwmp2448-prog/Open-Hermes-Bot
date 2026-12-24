@@ -1,16 +1,17 @@
-import { memo, useEffect, useMemo, useState, type ComponentType } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
-import { fetchMuseFeedMediaUri, readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnapshotResult } from '../museNative';
+import { fetchMuseSpaceMediaUri, fetchMuseSpaceSubresource, isRenderableMuseImageUrl, readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnapshotResult } from '../museNative';
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
 import { BackIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, GridIcon, MonitorIcon, PhoneIcon, ShieldIcon, SparklesIcon } from './Icons';
 import { MarkdownMessage } from './MarkdownMessage';
+import { openSmartUrl } from '../smartBrowser';
 import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
 import { VoiceCallSummaryCard, type VoiceCallTranscriptTurn } from './VoiceCallSummaryCard';
 
@@ -32,14 +33,86 @@ function extractHtmlHeadline(rawHtml: string): string {
 function injectResponsiveHtml(
   rawHtml: string,
   dark: boolean,
-  opts: { enableResizeBridge?: boolean; inlineTapFallback?: boolean } = {},
+  opts: { enableResizeBridge?: boolean; inlineTapFallback?: boolean; enableSpaceTunnel?: boolean } = {},
 ): string {
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
   const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" />';
+  const spaceTunnelScript = opts.enableSpaceTunnel ? `
+    (function(){
+      var pending={};
+      var seq=1;
+      window.__hermesSpaceResolve=function(id,res){
+        var p=pending[id];
+        if(!p)return;
+        delete pending[id];
+        try{
+          var status=(res&&typeof res.status==='number')?res.status:200;
+          var mime=(res&&res.mimeType)||'application/octet-stream';
+          var headers=new Headers({'content-type':mime});
+          var body;
+          if(res&&typeof res.text==='string'){
+            body=res.text;
+          }else if(res&&res.dataBase64){
+            var bin=atob(res.dataBase64);
+            var arr=new Uint8Array(bin.length);
+            for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+            body=arr;
+          }else{
+            body='';
+          }
+          p.resolve(new Response(body,{status:status,headers:headers}));
+        }catch(err){p.reject(err);}
+      };
+      var origFetch=window.fetch?window.fetch.bind(window):null;
+      function toRelativeSubpath(u){
+        try{
+          var s=String(u||'').trim();
+          if(!s||/^data:|^blob:/i.test(s))return null;
+          if(/^https?:\\/\\//i.test(s)){
+            var parsed=new URL(s);
+            if(parsed.origin==='https://muse.ai'){
+              var m=/^\\/spaces\\/cvm\\/[^/]+\\/(.*)$/.exec(parsed.pathname);
+              if(m)return m[1]+(parsed.search||'');
+              var mp=/^\\/peer-spaces\\/[^/]+\\/[^/]+\\/(.*)$/.exec(parsed.pathname);
+              if(mp)return mp[1]+(parsed.search||'');
+            }
+            return null;
+          }
+          if(s.indexOf('/')===0)return s.replace(/^\\/+/,'');
+          return s.replace(/^\\.\\//,'');
+        }catch(_){return null;}
+      }
+      if(origFetch){
+        window.fetch=function(input,init){
+          try{
+            var rawUrl=typeof input==='string'?input:(input&&input.url)||'';
+            var sub=toRelativeSubpath(rawUrl);
+            if(sub && window.ReactNativeWebView && window.ReactNativeWebView.postMessage){
+              var method=(init&&init.method)||(input&&input.method)||'GET';
+              var bodyStr=null;
+              if(init&&init.body!=null){
+                bodyStr=typeof init.body==='string'?init.body:(init.body instanceof URLSearchParams?init.body.toString():JSON.stringify(init.body));
+              }
+              var reqId='sf-'+(seq++);
+              return new Promise(function(resolve,reject){
+                pending[reqId]={resolve:resolve,reject:reject};
+                post({event:'space_fetch',reqId:reqId,method:String(method).toUpperCase(),subpath:sub,body:bodyStr});
+                setTimeout(function(){
+                  if(pending[reqId]){delete pending[reqId];reject(new Error('Space request timed out'));}
+                },20000);
+              });
+            }
+          }catch(_){}
+          return origFetch(input,init);
+        };
+      }
+    })();` : '';
   const bridgeScript = `<script>(function(){
     function post(obj){try{if(window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){window.ReactNativeWebView.postMessage(JSON.stringify(obj));}}catch(_){}}
     function sendH(){try{var h=Math.ceil(Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0));if(h>0)post({event:'resize',height:h});}catch(_){}}
+    window.addEventListener('error',function(ev){try{post({event:'js_error',message:(ev&&ev.message)||'Script error'});}catch(_){}});
+    window.addEventListener('unhandledrejection',function(ev){try{var r=ev&&ev.reason;post({event:'js_error',message:(r&&r.message)||String(r||'Unhandled rejection')});}catch(_){}});
     window.open=function(u){if(u&&typeof u==='string'){post({event:'open_url',url:u});}return null;};
     window.addEventListener('message',function(e){try{var d=e&&e.data;if(!d||typeof d!=='object')return;if(d.type==='html-preview-resize'&&typeof d.height==='number'){post({event:'resize',height:d.height});}else if(d.type==='html-preview-open'||d.type==='open_fullscreen'){post({event:'open_fullscreen'});}else if((d.type==='send_message'||d.type==='hatch-send-message')&&typeof d.text==='string'){post({event:'send_message',text:d.text});}else if((d.type==='open_url'||d.type==='hatch-open-url')&&typeof d.url==='string'){post({event:'open_url',url:d.url});}}catch(_){}});
     document.addEventListener('click',function(ev){
@@ -59,6 +132,7 @@ function injectResponsiveHtml(
         ${opts.inlineTapFallback ? "if(!el){post({event:'tap_card'});}" : ''}
       }catch(_){}
     },false);
+    ${spaceTunnelScript}
     ${opts.enableResizeBridge ? "if(typeof ResizeObserver==='function'&&document.documentElement){try{new ResizeObserver(sendH).observe(document.documentElement);}catch(_){}}window.addEventListener('load',sendH);setTimeout(sendH,80);setTimeout(sendH,350);" : ''}
   })();</script>`;
   const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}html,body{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}body{margin:0;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video,iframe,svg{max-width:100%;height:auto;}</style>`;
@@ -162,6 +236,9 @@ export function MuseDocumentViewerModal({
   text,
   localUri,
   error,
+  accountId,
+  spaceTarget,
+  onOpenExternal,
   onOpenQuickLook,
   onSummarize,
   onClose,
@@ -175,13 +252,18 @@ export function MuseDocumentViewerModal({
   text?: string;
   localUri?: string;
   error?: string;
+  accountId?: string;
+  spaceTarget?: { slug?: string; hostMuse?: string; spaceId?: string };
+  onOpenExternal?: () => void;
   onOpenQuickLook?: () => void;
   onSummarize?: () => void;
   onClose: () => void;
 }) {
   useTranslation();
-  const { styles, C, INK } = useStyles();
+  const { styles, C, INK, scheme } = useStyles();
+  const dark = scheme === 'dark';
   const insets = useSafeAreaInsets();
+  const htmlWebViewRef = useRef<any>(null);
   const [copied, setCopied] = useState(false);
   const [pptxSlides, setPptxSlides] = useState<MusePptxSlide[]>([]);
   const [slidesLoading, setSlidesLoading] = useState(false);
@@ -190,6 +272,7 @@ export function MuseDocumentViewerModal({
   const [pptxJsFailed, setPptxJsFailed] = useState(false);
   const [viewMode, setViewMode] = useState<'visual' | 'slides'>('visual');
   const [webViewFailed, setWebViewFailed] = useState(false);
+  const [htmlRenderError, setHtmlRenderError] = useState<string | null>(null);
 
   const NativeWebView = getWebViewComponent();
   const isPptDoc = Boolean(
@@ -217,6 +300,7 @@ export function MuseDocumentViewerModal({
 
   useEffect(() => {
     setWebViewFailed(false);
+    setHtmlRenderError(null);
     setViewMode('visual');
     setPptxSlides([]);
     setPptxBase64(null);
@@ -308,6 +392,17 @@ export function MuseDocumentViewerModal({
       void Share?.share?.({ title: title || undefined, message: copyPayload })?.catch?.(() => undefined);
     }
   };
+
+  const isHtmlTextPresent = Boolean(isHtmlDoc && typeof text === 'string' && text.trim().length > 0);
+  const preparedHtmlDoc = useMemo(() => {
+    if (!isHtmlTextPresent || typeof text !== 'string') return '';
+    if (/^\s*<svg[\s>]/i.test(text)) {
+      return `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1" /></head><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:${dark ? '#0b101b' : '#ffffff'};">${text}</body></html>`;
+    }
+    return injectResponsiveHtml(text, dark, {
+      enableSpaceTunnel: Boolean(accountId && (spaceTarget?.slug || spaceTarget?.hostMuse)),
+    });
+  }, [accountId, dark, isHtmlTextPresent, spaceTarget?.hostMuse, spaceTarget?.slug, text]);
 
   const showModeTabs = Boolean(localUri && isPptDoc && pptxSlides.length > 0 && isWebViewRenderable && !webViewFailed);
   const showSlidesBody = Boolean(
@@ -411,9 +506,19 @@ export function MuseDocumentViewerModal({
             <ActivityIndicator size="small" color={C.blue} />
             <Text style={styles.modalFallbackText}>{t('正在加载文档预览…')}</Text>
           </View>
-        ) : error && typeof text !== 'string' && !localUri ? (
+        ) : (error || htmlRenderError) && !isHtmlTextPresent && !localUri ? (
           <View style={styles.modalFallback}>
-            <Text style={styles.modalFallbackText}>{error}</Text>
+            <Text style={styles.modalFallbackText}>{error || htmlRenderError}</Text>
+            {onOpenExternal ? (
+              <Pressable
+                testID="muse-doc-modal-external"
+                accessibilityRole="button"
+                onPress={onOpenExternal}
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryBtnText}>{t('在浏览器中打开')}</Text>
+              </Pressable>
+            ) : null}
             {onOpenQuickLook ? (
               <Pressable
                 testID="muse-doc-modal-quicklook"
@@ -425,14 +530,92 @@ export function MuseDocumentViewerModal({
               </Pressable>
             ) : null}
           </View>
-        ) : isHtmlDoc && typeof text === 'string' && NativeWebView ? (
+        ) : isHtmlDoc && typeof text === 'string' && text.trim().length === 0 ? (
+          <View style={styles.modalFallback}>
+            <Text style={styles.modalFallbackText}>{error || t('未能加载该空间网页内容（内容为空）。')}</Text>
+            {onOpenExternal ? (
+              <Pressable
+                testID="muse-doc-modal-external"
+                accessibilityRole="button"
+                onPress={onOpenExternal}
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryBtnText}>{t('在浏览器中打开')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : isHtmlTextPresent && htmlRenderError ? (
+          <View style={styles.modalFallback}>
+            <Text style={styles.modalFallbackText}>{htmlRenderError}</Text>
+            {onOpenExternal ? (
+              <Pressable
+                testID="muse-doc-modal-external"
+                accessibilityRole="button"
+                onPress={onOpenExternal}
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryBtnText}>{t('在浏览器中打开')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : isHtmlTextPresent && NativeWebView ? (
           <NativeWebView
-            source={{ html: /^\s*<svg[\s>]/i.test(text) ? `<!DOCTYPE html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;">${text}</body></html>` : text }}
+            ref={htmlWebViewRef}
+            source={{ html: preparedHtmlDoc, baseUrl: 'https://muse.ai' }}
             originWhitelist={['*']}
             javaScriptEnabled
             domStorageEnabled
-            scalesPageToFit
-            style={styles.modalWebView}
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction={false}
+            mixedContentMode="compatibility"
+            startInLoadingState
+            scalesPageToFit={false}
+            automaticallyAdjustContentInsets={false}
+            onError={(ev: { nativeEvent?: { description?: string } }) => {
+              setHtmlRenderError(ev?.nativeEvent?.description || t('网页渲染失败，请重试或改用浏览器打开。'));
+            }}
+            onHttpError={(ev: { nativeEvent?: { statusCode?: number } }) => {
+              const code = ev?.nativeEvent?.statusCode || 0;
+              if (code >= 400) {
+                setHtmlRenderError(t('网页加载异常（HTTP {0}）。', { '0': String(code) }));
+              }
+            }}
+            onContentProcessDidTerminate={() => {
+              setHtmlRenderError(t('网页进程已重启，请返回后重新打开。'));
+            }}
+            onMessage={(ev: { nativeEvent?: { data?: string } }) => {
+              try {
+                const parsed = ev?.nativeEvent?.data ? JSON.parse(ev.nativeEvent.data) : null;
+                if (parsed?.event === 'space_fetch' && parsed.reqId && parsed.subpath && accountId && spaceTarget) {
+                  const reqId = String(parsed.reqId);
+                  void fetchMuseSpaceSubresource(
+                    accountId,
+                    spaceTarget,
+                    String(parsed.subpath),
+                    String(parsed.method || 'GET'),
+                    typeof parsed.body === 'string' ? parsed.body : null,
+                  )
+                    .then(res => {
+                      const payload = JSON.stringify(res);
+                      htmlWebViewRef.current?.injectJavaScript?.(
+                        `window.__hermesSpaceResolve&&window.__hermesSpaceResolve(${JSON.stringify(reqId)},${payload});true;`,
+                      );
+                    })
+                    .catch(() => {
+                      htmlWebViewRef.current?.injectJavaScript?.(
+                        `window.__hermesSpaceResolve&&window.__hermesSpaceResolve(${JSON.stringify(reqId)},{status:502,mimeType:'text/plain',text:''});true;`,
+                      );
+                    });
+                } else if (parsed?.event === 'open_url' && typeof parsed.url === 'string') {
+                  if (/^(?:https?|mailto|tel):/i.test(parsed.url)) {
+                    void openSmartUrl(parsed.url, { preferInAppSafari: true });
+                  } else if (onOpenExternal) {
+                    onOpenExternal();
+                  }
+                }
+              } catch { /* ignore */ }
+            }}
+            style={[styles.modalWebView, { backgroundColor: dark ? '#0b101b' : '#ffffff' }]}
           />
         ) : isImageDoc && localUri ? (
           <View style={styles.docImageStage}>
@@ -541,6 +724,16 @@ export function MuseDocumentViewerModal({
 
         <View style={styles.docModalFooter}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.docModalFooterRow}>
+            {onOpenExternal ? (
+              <Pressable
+                testID="muse-doc-modal-external-footer"
+                accessibilityRole="button"
+                onPress={onOpenExternal}
+                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.footerChipText}>{t('在浏览器中打开')}</Text>
+              </Pressable>
+            ) : null}
             {onOpenQuickLook ? (
               <Pressable
                 testID="muse-doc-modal-quicklook-footer"
@@ -803,12 +996,17 @@ export type MuseSpaceCardOpenTarget = {
 
 function isDirectRenderableImgUri(raw?: string): boolean {
   const s = String(raw || '').trim();
-  return /^(https?:\/\/|data:image\/)/i.test(s);
+  return /^(https?:\/\/|data:image\/)/i.test(s) && !/\.metaaivm\.com\//i.test(s) && !/\/api\/session\/fileserver-read/i.test(s);
 }
 
 function isRelativeDaemonImgPath(raw?: string): boolean {
   const s = String(raw || '').trim();
-  return Boolean(s) && !/^icon:/i.test(s) && /^\/(?!\/)[^\s]+$/.test(s);
+  if (!s || /^icon:/i.test(s)) return false;
+  return isRenderableMuseImageUrl(s) && !isDirectRenderableImgUri(s);
+}
+
+function isMuseGlyphMaskIcon(raw?: string): boolean {
+  return /^\/api\/spaces\/icons\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.png(\?|$)/i.test(String(raw || '').trim());
 }
 
 export const MuseRichCard = memo(function MuseRichCard({
@@ -852,6 +1050,7 @@ export const MuseRichCard = memo(function MuseRichCard({
     || cardType === 'shared_space'
     || cardType === 'shared_game'
   );
+  const rawSpaceSlug = isSpaceCard ? String(data.slug || '').trim() : '';
   const rawSpacePreview = isSpaceCard
     ? String(data.previewImageUrl || artifact.imageUrl || data.imageUrl || '').trim()
     : '';
@@ -867,27 +1066,36 @@ export const MuseRichCard = memo(function MuseRichCard({
 
   useEffect(() => {
     setSpaceCoverFailed(false);
-    if (!rawSpacePreview) { setSpaceCoverUri(null); return; }
+    if (!isSpaceCard) { setSpaceCoverUri(null); return; }
     if (isDirectRenderableImgUri(rawSpacePreview)) { setSpaceCoverUri(rawSpacePreview); return; }
-    if (!accountId || !isRelativeDaemonImgPath(rawSpacePreview)) { setSpaceCoverUri(null); return; }
+    if (!accountId || (!rawSpacePreview && !rawSpaceSlug)) { setSpaceCoverUri(null); return; }
     let alive = true;
-    void fetchMuseFeedMediaUri(accountId, rawSpacePreview)
+    void fetchMuseSpaceMediaUri(accountId, {
+      rawUrl: isRelativeDaemonImgPath(rawSpacePreview) ? rawSpacePreview : undefined,
+      slug: rawSpaceSlug || undefined,
+      kind: 'cover',
+    })
       .then(resolved => { if (alive) setSpaceCoverUri(resolved); })
       .catch(() => { if (alive) setSpaceCoverUri(null); });
     return () => { alive = false; };
-  }, [accountId, rawSpacePreview]);
+  }, [accountId, isSpaceCard, rawSpacePreview, rawSpaceSlug]);
 
   useEffect(() => {
     setSpaceIconFailed(false);
-    if (!rawSpaceIcon || rawSpaceIcon === rawSpacePreview) { setSpaceIconUri(null); return; }
-    if (isDirectRenderableImgUri(rawSpaceIcon)) { setSpaceIconUri(rawSpaceIcon); return; }
-    if (!accountId || !isRelativeDaemonImgPath(rawSpaceIcon)) { setSpaceIconUri(null); return; }
+    if (!isSpaceCard) { setSpaceIconUri(null); return; }
+    const effectiveIcon = rawSpaceIcon && rawSpaceIcon !== rawSpacePreview ? rawSpaceIcon : '';
+    if (effectiveIcon && isDirectRenderableImgUri(effectiveIcon)) { setSpaceIconUri(effectiveIcon); return; }
+    if (!accountId || (!effectiveIcon && !rawSpaceSlug)) { setSpaceIconUri(null); return; }
     let alive = true;
-    void fetchMuseFeedMediaUri(accountId, rawSpaceIcon)
+    void fetchMuseSpaceMediaUri(accountId, {
+      rawUrl: isRelativeDaemonImgPath(effectiveIcon) ? effectiveIcon : undefined,
+      slug: rawSpaceSlug || undefined,
+      kind: 'icon',
+    })
       .then(resolved => { if (alive) setSpaceIconUri(resolved); })
       .catch(() => { if (alive) setSpaceIconUri(null); });
     return () => { alive = false; };
-  }, [accountId, rawSpaceIcon, rawSpacePreview]);
+  }, [accountId, isSpaceCard, rawSpaceIcon, rawSpacePreview, rawSpaceSlug]);
   const mapDestName = String(data.destinationName || data.destination || artifact.name || '').trim();
   const mapLat = typeof data.latitude === 'number' ? data.latitude : undefined;
   const mapLng = typeof data.longitude === 'number' ? data.longitude : undefined;
@@ -1058,7 +1266,7 @@ export const MuseRichCard = memo(function MuseRichCard({
               {spaceIconUri && !spaceIconFailed && NativeImage ? (
                 <NativeImage
                   source={{ uri: spaceIconUri }}
-                  style={styles.spaceBubbleIconImg}
+                  style={[styles.spaceBubbleIconImg, isMuseGlyphMaskIcon(rawSpaceIcon) ? { tintColor: C.text } : null]}
                   resizeMode="contain"
                   onError={() => setSpaceIconFailed(true)}
                 />

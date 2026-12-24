@@ -33,8 +33,8 @@ import { useAppNavigation } from '../nav';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import {
-  fetchMuseFeedMediaUri,
   fetchMuseSpaceHtml,
+  fetchMuseSpaceMediaUri,
   isMuseHtmlWebApp,
   listMuseFeed,
   listMuseSpaces,
@@ -132,38 +132,42 @@ function formatSpaceRelativeTime(ms?: number): string {
 function SpaceCardThumb({
   accountId,
   rawUrl,
+  slug,
   mode = 'cover',
 }: {
   accountId: string;
   rawUrl?: string;
+  slug?: string;
   mode?: 'cover' | 'icon';
 }) {
-  const { styles } = useStyles();
+  const { styles, C } = useStyles();
   const clean = String(rawUrl || '').trim();
-  const isDirect = /^(https?:\/\/|data:image\/)/i.test(clean);
+  const isGlyph = mode === 'icon' && /^\/api\/spaces\/icons\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.png(\?|$)/i.test(clean);
+  const isDirect = /^(https?:\/\/|data:image\/)/i.test(clean)
+    && !/\.metaaivm\.com\//i.test(clean)
+    && !/\/api\/session\/fileserver-read/i.test(clean);
   const [uri, setUri] = useState<string | null>(isDirect ? clean : null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-    if (!clean || /^icon:/i.test(clean)) { setUri(null); return; }
     if (isDirect) { setUri(clean); return; }
-    if (!accountId || !/^\/(?!\/)[^\s]+$/.test(clean)) {
+    if (!accountId || (!clean && !slug)) {
       setUri(null);
       return;
     }
     let alive = true;
-    void fetchMuseFeedMediaUri(accountId, clean)
+    void fetchMuseSpaceMediaUri(accountId, { rawUrl: clean || undefined, slug, kind: mode })
       .then(res => { if (alive) setUri(res); })
       .catch(() => { if (alive) setUri(null); });
     return () => { alive = false; };
-  }, [accountId, clean, isDirect]);
+  }, [accountId, clean, isDirect, mode, slug]);
 
   if (!uri || failed) return null;
   return (
     <Image
       source={{ uri }}
-      style={mode === 'icon' ? styles.spaceGlyphImg : styles.spaceThumbImg}
+      style={[mode === 'icon' ? styles.spaceGlyphImg : styles.spaceThumbImg, isGlyph ? { tintColor: C.text } : null]}
       resizeMode={mode === 'icon' ? 'contain' : 'cover'}
       onError={() => setFailed(true)}
     />
@@ -299,6 +303,9 @@ export function MuseSpacesHubScreen() {
     text?: string;
     extBadge?: string;
     error?: string;
+    url?: string;
+    accountId?: string;
+    spaceTarget?: { slug?: string; hostMuse?: string; spaceId?: string };
   }>({ visible: false, title: '', loading: false });
 
   // Only include explicit Muse space cards from chat (never transient web links / html previews)
@@ -390,10 +397,11 @@ export function MuseSpacesHubScreen() {
         if (idx >= museAccounts.length) break;
         const acc = museAccounts[idx];
         try {
-          const [spacesRes, sharedRes, artifactsRes, spacesDirRes] = await Promise.allSettled([
+          const [spacesRes, sharedRes, artifactsRes, tsSpacesDirRes, spacesDirRes] = await Promise.allSettled([
             listMuseSpaces(acc.accountId),
             listMuseSharedPeerSpaces(acc.accountId),
             listMuseWebArtifacts(acc.accountId),
+            listMuseWorkspaceFiles(acc.accountId, 'workspace/ts-spaces'),
             listMuseWorkspaceFiles(acc.accountId, 'workspace/spaces'),
           ]);
 
@@ -426,8 +434,9 @@ export function MuseSpacesHubScreen() {
             }
           }
 
-          if (spacesDirRes.status === 'fulfilled' && Array.isArray(spacesDirRes.value)) {
-            for (const entry of spacesDirRes.value) {
+          for (const dirRes of [tsSpacesDirRes, spacesDirRes]) {
+            if (dirRes.status !== 'fulfilled' || !Array.isArray(dirRes.value)) continue;
+            for (const entry of dirRes.value) {
               if (!entry.isDir && !isWebOrSpaceArtifact(entry)) continue;
               const slugGuess = entry.name.replace(/\.[^.]+$/, '');
               accItems.push({
@@ -655,28 +664,91 @@ export function MuseSpacesHubScreen() {
 
   async function handleOpenItem(item: AggregatedSpaceCard) {
     void Haptics.selectionAsync?.().catch(() => undefined);
-    if (item.htmlContent) {
+    const spaceTarget = (item.slug || item.hostMuse || item.spaceId)
+      ? { slug: item.slug, hostMuse: item.hostMuse, spaceId: item.spaceId }
+      : undefined;
+    if (item.htmlContent && item.htmlContent.trim().length > 0) {
       setViewer({
         visible: true,
         title: item.title,
         loading: false,
         text: item.htmlContent,
         extBadge: 'HTML',
+        url: item.url,
+        accountId: item.accountId,
+        spaceTarget,
+      });
+      return;
+    }
+    if (item.slug || item.hostMuse) {
+      // Load official Muse space bundle via `/spaces/cvm/{slug}/` -> `/spaces/{slug}/export.html` -> `workspace/spaces/{slug}/index.html`
+      setViewer({
+        visible: true,
+        title: item.title,
+        loading: true,
+        extBadge: 'HTML',
+        url: item.url,
+        accountId: item.accountId,
+        spaceTarget,
+      });
+      try {
+        const res = await fetchMuseSpaceHtml(item.accountId, {
+          slug: item.slug,
+          hostMuse: item.hostMuse,
+          spaceId: item.spaceId,
+          indexPath: item.path,
+        });
+        if (res?.html && res.html.trim().length > 0) {
+          setViewer({
+            visible: true,
+            title: item.title,
+            loading: false,
+            text: res.html,
+            extBadge: 'HTML',
+            url: item.url,
+            accountId: item.accountId,
+            spaceTarget,
+          });
+          return;
+        }
+      } catch {
+        // Fall back to published URL or explicit error inside viewer below.
+      }
+      if (item.url && /^https?:\/\//i.test(item.url)) {
+        setViewer({ visible: false, title: '', loading: false });
+        void openSmartUrl(item.url, { preferInAppSafari: true });
+        return;
+      }
+      setViewer({
+        visible: true,
+        title: item.title,
+        loading: false,
+        extBadge: 'HTML',
+        error: t('未能加载该空间页面，请下拉刷新重试或前往对话查看。'),
+        url: item.url,
+        accountId: item.accountId,
+        spaceTarget,
       });
       return;
     }
     if (item.path && /\.(html?|htm|svg|md|markdown|txt|json)$/i.test(item.path)) {
       const ext = (item.path.split('.').pop() || 'HTML').toUpperCase();
-      setViewer({ visible: true, title: item.title, loading: true, extBadge: ext });
+      setViewer({ visible: true, title: item.title, loading: true, extBadge: ext, url: item.url });
       try {
         const res = await readMuseWorkspaceFile(item.accountId, item.path);
-        setViewer({
-          visible: true,
-          title: item.title,
-          loading: false,
-          text: res.text || '',
-          extBadge: ext,
-        });
+        const body = res.text || '';
+        if (body.trim().length > 0) {
+          setViewer({
+            visible: true,
+            title: item.title,
+            loading: false,
+            text: body,
+            extBadge: ext,
+            url: item.url,
+          });
+          return;
+        }
+        throw new Error(t('未能加载该空间网页内容（内容为空）。'));
       } catch (err) {
         if (item.url && /^https?:\/\//i.test(item.url)) {
           setViewer({ visible: false, title: '', loading: false });
@@ -689,39 +761,10 @@ export function MuseSpacesHubScreen() {
           loading: false,
           extBadge: ext,
           error: err instanceof Error ? err.message : t('无法打开该空间网页。'),
+          url: item.url,
         });
       }
       return;
-    }
-    if (item.slug || item.hostMuse) {
-      // Load official Muse space bundle via `/spaces/{slug}/export.html` -> `/spaces/cvm/{slug}/` -> `workspace/spaces/{slug}/index.html`
-      setViewer({ visible: true, title: item.title, loading: true, extBadge: 'HTML' });
-      try {
-        const res = await fetchMuseSpaceHtml(item.accountId, {
-          slug: item.slug,
-          hostMuse: item.hostMuse,
-          spaceId: item.spaceId,
-          indexPath: item.path,
-        });
-        if (res?.html) {
-          setViewer({
-            visible: true,
-            title: item.title,
-            loading: false,
-            text: res.html,
-            extBadge: 'HTML',
-          });
-          return;
-        }
-      } catch {
-        // Fall back to published URL or error hint below.
-      }
-      if (item.url && /^https?:\/\//i.test(item.url)) {
-        setViewer({ visible: false, title: '', loading: false });
-        void openSmartUrl(item.url, { preferInAppSafari: true });
-        return;
-      }
-      setViewer({ visible: false, title: '', loading: false });
     }
     if (item.url && /^https?:\/\//i.test(item.url)) {
       void openSmartUrl(item.url, { preferInAppSafari: true });
@@ -763,8 +806,8 @@ export function MuseSpacesHubScreen() {
               <GridIcon size={26} color="#2563eb" />
             )}
           </View>
-          {previewRaw ? (
-            <SpaceCardThumb accountId={item.accountId} rawUrl={previewRaw} mode="cover" />
+          {(previewRaw || item.slug) ? (
+            <SpaceCardThumb accountId={item.accountId} rawUrl={previewRaw} slug={item.slug} mode="cover" />
           ) : null}
           <View style={styles.visualAccountPill}>
             <BotAvatar
@@ -781,8 +824,8 @@ export function MuseSpacesHubScreen() {
         </View>
         <View style={styles.visualSpaceFooter}>
           <View style={[styles.visualGlyphBox, !glyphRaw && { backgroundColor: isShared ? '#8b5cf618' : '#2563eb16' }]}>
-            {glyphRaw ? (
-              <SpaceCardThumb accountId={item.accountId} rawUrl={glyphRaw} mode="icon" />
+            {(glyphRaw || item.slug) ? (
+              <SpaceCardThumb accountId={item.accountId} rawUrl={glyphRaw} slug={item.slug} mode="icon" />
             ) : isShared ? (
               <SparklesIcon size={15} color="#8b5cf6" />
             ) : (
@@ -1078,6 +1121,13 @@ export function MuseSpacesHubScreen() {
         loading={viewer.loading}
         text={viewer.text}
         error={viewer.error}
+        accountId={viewer.accountId}
+        spaceTarget={viewer.spaceTarget}
+        onOpenExternal={viewer.url && /^https?:\/\//i.test(viewer.url) ? () => {
+          const targetUrl = viewer.url!;
+          setViewer({ visible: false, title: '', loading: false });
+          void openSmartUrl(targetUrl, { preferInAppSafari: true });
+        } : undefined}
         onClose={() => setViewer({ visible: false, title: '', loading: false })}
       />
 

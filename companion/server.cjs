@@ -134,8 +134,8 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       {
         ...input,
         onProgress: ({ lastLine, preview, sessionId }) => {
-          if (lastLine) job.doing = lastLine.slice(0, 80);
-          if (preview) job.liveText = preview.slice(-400);
+          if (lastLine && !String(lastLine).trim().startsWith('{')) job.doing = String(lastLine).slice(0, 120);
+          if (preview && !String(preview).trim().startsWith('{')) job.liveText = String(preview).slice(-4000);
           if (sessionId && sessionId !== job.sessionId) {
             job.sessionId = sessionId;
             job.conversationId = sessionId;

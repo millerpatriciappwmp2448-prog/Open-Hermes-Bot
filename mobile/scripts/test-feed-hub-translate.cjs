@@ -165,13 +165,19 @@ async function run() {
   assert.match(wsSrc, /adjustsFontSizeToFit/);
   assert.match(wsSrc, /<MuseFeedCard/);
 
-  // 5. Official Muse Spaces v2 protocol (/spaces/v2, /api/hatch/saved-spaces, /spaces/{slug}/export.html) & chat space cards
-  const { listMuseSpaces, fetchMuseSpaceHtml, isRenderableMuseImageUrl } = require('../src/museNative.ts');
+  // 5. Official Muse Spaces v2 protocol (/spaces/v2, /spaces/cvm/{slug}/, /spaces/{slug}/export.html) & chat space cards
+  const { listMuseSpaces, fetchMuseSpaceHtml, isRenderableMuseImageUrl, normalizeMuseMediaPathForNoise } = require('../src/museNative.ts');
   const { museEventArtifacts } = require('../src/museEvents.ts');
 
   assert.equal(isRenderableMuseImageUrl('icon:coopicon?glyph=star&mask=circle'), false);
   assert.equal(isRenderableMuseImageUrl('https://abc.s.metaaiusercontent.com/icon.jpg'), true);
   assert.equal(isRenderableMuseImageUrl('/api/spaces/icons/badge.png'), true);
+  assert.equal(isRenderableMuseImageUrl('sandbox:///workspace/spaces/demo/thumb.webp'), true);
+  assert.equal(isRenderableMuseImageUrl('workspace/spaces/demo/icon.png'), true);
+  assert.equal(normalizeMuseMediaPathForNoise('sandbox:///workspace/spaces/demo/thumb.webp'), '/fs/raw/workspace/spaces/demo/thumb.webp');
+  assert.equal(normalizeMuseMediaPathForNoise('/workspace/spaces/demo/icon.png'), '/fs/raw/workspace/spaces/demo/icon.png');
+  assert.equal(normalizeMuseMediaPathForNoise('/api/spaces/icons/calc.png'), '/api/spaces/icons/calc.png');
+  assert.equal(normalizeMuseMediaPathForNoise('/spaces/cvm/demo/thumb.webp'), '/spaces/cvm/demo/thumb.webp');
 
   const gwCalls = [];
   const spaces = await listMuseSpaces(
@@ -219,6 +225,45 @@ async function run() {
   assert.equal(spaces[1].slug, 'friend-tracker');
   assert.equal(spaces[1].isShared, true);
 
+  // Live clean ts-spaces build takes priority over CVM-wrapped HTML (data-hatch-cvm-bundle)
+  const { isCvmWrappedSpaceHtml, fetchMuseSpaceMediaUri } = require('../src/museNative.ts');
+  assert.equal(isCvmWrappedSpaceHtml('<script data-hatch-cvm-bundle>boot()</script>'), true);
+  assert.equal(isCvmWrappedSpaceHtml('<!doctype html><html><body><h1>Counter</h1></body></html>'), false);
+
+  const binOrder = [];
+  const cvmHtmlRes = await fetchMuseSpaceHtml(
+    'acc-1',
+    { slug: 'shi-li-kong-jian' },
+    async () => ({ status: 404, body: '' }),
+    async (_acc, p) => {
+      binOrder.push(p);
+      if (p === '/fs/raw/workspace/ts-spaces/shi-li-kong-jian/.space-build/index.html') {
+        const html = '<!doctype html><html><body><h1>你好 示例空間</h1></body></html>';
+        return { status: 200, dataBase64: Buffer.from(html, 'utf8').toString('base64'), mimeType: 'text/html; charset=utf-8' };
+      }
+      return { status: 404, dataBase64: '', mimeType: 'application/octet-stream' };
+    },
+  );
+  assert.deepEqual(binOrder, ['/fs/raw/workspace/ts-spaces/shi-li-kong-jian/.space-build/index.html']);
+  assert.ok(cvmHtmlRes && cvmHtmlRes.html.includes('你好 示例空間'));
+
+  // Skips CVM-wrapped /spaces/cvm/ response if clean standalone export.html or ts-spaces/index.html exists
+  const wrappedFallbackRes = await fetchMuseSpaceHtml(
+    'acc-1',
+    { slug: 'daily-board' },
+    async (_acc, p) => {
+      if (p === '/spaces/daily-board/export.html') {
+        return { status: 200, body: '<!doctype html><html><body><script data-hatch-cvm-bundle>1</script></body></html>' };
+      }
+      if (p === '/spaces/cvm/daily-board/') {
+        return { status: 200, body: '<!doctype html><html><body><script data-hatch-cvm-bundle>2</script></body></html>' };
+      }
+      return { status: 404, body: '' };
+    },
+  );
+  assert.ok(wrappedFallbackRes && wrappedFallbackRes.html.includes('data-hatch-cvm-bundle'));
+
+  // Falls back to export.html when ts-spaces files are unavailable
   const htmlRes = await fetchMuseSpaceHtml('acc-1', { slug: 'daily-board' }, async (_acc, p) => {
     if (p === '/spaces/daily-board/export.html') {
       return { status: 200, body: '<!doctype html><html><body><h1>Daily Board</h1></body></html>' };
@@ -226,6 +271,47 @@ async function run() {
     return { status: 404, body: '' };
   });
   assert.ok(htmlRes && htmlRes.html.includes('Daily Board'));
+
+  // fetchMuseSpaceMediaUri falls back to live VM ts-spaces/icon.webp and space-versions/v1/preview.png
+  const fallbackIconCalls = [];
+  const iconFallback = await fetchMuseSpaceMediaUri(
+    'acc-1',
+    { slug: 'shi-li-kong-jian', kind: 'icon' },
+    async (_acc, p) => {
+      fallbackIconCalls.push(p);
+      if (p === '/fs/raw/workspace/ts-spaces/shi-li-kong-jian/icon.webp') {
+        return { status: 200, dataBase64: 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', mimeType: 'image/webp' };
+      }
+      return { status: 404, dataBase64: '', mimeType: 'application/octet-stream' };
+    },
+  );
+  assert.deepEqual(fallbackIconCalls, ['/fs/raw/workspace/ts-spaces/shi-li-kong-jian/icon.webp']);
+  assert.ok(iconFallback && iconFallback.startsWith('data:image/webp;base64,'));
+
+  const fallbackCoverCalls = [];
+  const coverFallback = await fetchMuseSpaceMediaUri(
+    'acc-1',
+    { slug: 'shi-li-kong-jian', kind: 'cover' },
+    async (_acc, p) => {
+      fallbackCoverCalls.push(p);
+      if (p === '/fs/raw/workspace/space-versions/shi-li-kong-jian/v1/preview.png') {
+        return { status: 200, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', mimeType: 'image/png' };
+      }
+      return { status: 404, dataBase64: '', mimeType: 'application/octet-stream' };
+    },
+  );
+  assert.deepEqual(fallbackCoverCalls, ['/fs/raw/workspace/space-versions/shi-li-kong-jian/v1/preview.png']);
+  assert.ok(coverFallback && coverFallback.startsWith('data:image/png;base64,'));
+
+  // fetchMuseFeedMediaUri resolves sandbox:// local paths via /fs/raw/... and sniffs PNG MIME
+  const mediaCalls = [];
+  const { fetchMuseFeedMediaUri } = require('../src/museNative.ts');
+  const pngUri = await fetchMuseFeedMediaUri('acc-1', 'sandbox:///workspace/spaces/demo/icon.png', async (_acc, p) => {
+    mediaCalls.push(p);
+    return { status: 200, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', mimeType: 'application/octet-stream' };
+  });
+  assert.deepEqual(mediaCalls, ['/fs/raw/workspace/spaces/demo/icon.png']);
+  assert.ok(pngUri && pngUri.startsWith('data:image/png;base64,'));
 
   const spArts = museEventArtifacts({
     event_name: 'delta.presentation',
@@ -254,6 +340,9 @@ async function run() {
   const richSrc = fs.readFileSync(path.join(root, 'src/components/MuseRichCards.tsx'), 'utf8');
   assert.match(richSrc, /muse-space-open-\$\{artifact\.id\}/);
   assert.match(richSrc, /muse-space-build-\$\{artifact\.id\}/);
+  assert.match(richSrc, /isHtmlTextPresent/);
+  assert.match(richSrc, /enableSpaceTunnel/);
+  assert.match(richSrc, /isMuseGlyphMaskIcon/);
 
   console.log('test-feed-hub-translate: all 5 groups passed');
 }

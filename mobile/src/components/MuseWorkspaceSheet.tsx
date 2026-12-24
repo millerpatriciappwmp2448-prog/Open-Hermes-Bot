@@ -405,9 +405,13 @@ export function MuseWorkspaceSheet({
   const [docViewer, setDocViewer] = useState<{
     title: string;
     extBadge?: string;
+    loading?: boolean;
+    error?: string;
     localUri?: string;
     text?: string;
     path?: string;
+    url?: string;
+    spaceTarget?: { slug?: string; hostMuse?: string; spaceId?: string };
   } | null>(null);
 
   const [activeVoiceId, setActiveVoiceId] = useState('');
@@ -1174,25 +1178,36 @@ export function MuseWorkspaceSheet({
     const isVideo = /\.(mp4|mov|m4v|webm|avi|mkv)(\?|#|$)/i.test(item.name || sourceCandidate)
       || mime.toLowerCase().startsWith('video/');
 
-    const spaceSlugMatch = /^\/?workspace\/spaces\/([^/]+)\/index\.html$/i.exec(filePath);
+    const spaceSlugMatch = /^\/?workspace\/(?:ts-)?spaces\/([^/]+)\/(?:\.space-build\/)?index\.html$/i.exec(filePath);
     if (accountId && (mime === 'application/x-muse-space' || spaceSlugMatch)) {
       const slug = spaceSlugMatch ? spaceSlugMatch[1] : '';
       if (slug) {
-        setDocViewer({ path: filePath, title: item.name, extBadge: 'HTML', text: '' });
+        const spaceTarget = { slug };
+        setDocViewer({ path: filePath, title: item.name, extBadge: 'HTML', loading: true, url: item.url, spaceTarget });
         try {
           const spHtml = await fetchMuseSpaceHtml(accountId, { slug, indexPath: filePath });
-          if (spHtml?.html) {
-            setDocViewer({ path: filePath, title: item.name, extBadge: 'HTML', text: spHtml.html });
+          if (spHtml?.html && spHtml.html.trim().length > 0) {
+            setDocViewer({ path: filePath, title: item.name, extBadge: 'HTML', loading: false, text: spHtml.html, url: item.url, spaceTarget });
             return;
           }
         } catch {
-          // Fall through to URL or workspace file preview.
+          // Fall through to URL or explicit error below.
         }
-        setDocViewer(null);
         if (item.url && /^https?:\/\//i.test(item.url)) {
+          setDocViewer(null);
           void openSmartUrl(item.url, { preferInAppSafari: true });
           return;
         }
+        setDocViewer({
+          path: filePath,
+          title: item.name,
+          extBadge: 'HTML',
+          loading: false,
+          error: t('未能加载该空间网页内容（内容为空）。'),
+          url: item.url,
+          spaceTarget,
+        });
+        return;
       }
     }
 
@@ -1764,8 +1779,18 @@ export function MuseWorkspaceSheet({
             fullScreenSafeArea
             title={docViewer.title}
             extBadge={docViewer.extBadge}
+            loading={docViewer.loading}
+            error={docViewer.error}
             localUri={docViewer.localUri}
             text={docViewer.text}
+            accountId={accountId}
+            spaceTarget={docViewer.spaceTarget}
+            onOpenExternal={docViewer.url && /^https?:\/\//i.test(docViewer.url) ? () => {
+              const targetUrl = docViewer.url!;
+              setDocViewer(null);
+              setReader(null);
+              void openSmartUrl(targetUrl, { preferInAppSafari: true });
+            } : undefined}
             onOpenQuickLook={docViewer.localUri ? () => {
               void presentMuseNativeFilePreview(docViewer.localUri!, docViewer.title);
             } : undefined}

@@ -1398,7 +1398,16 @@ function parseMuseRichCardPresentation(
       data.index_path || data.entry_path || data.path || proposal.index_path || spaceObj.index_path || '',
     ).trim() || undefined;
     const isRenderable = (u: string) =>
-      Boolean(u) && !/^icon:/i.test(u) && (/^(https?:\/\/|data:image\/)/i.test(u) || /^\/(?!\/)[^\s]+$/.test(u));
+      Boolean(u)
+      && !/^icon:/i.test(u)
+      && !u.includes('..')
+      && (
+        /^(https?:\/\/|data:image\/)/i.test(u)
+        || /^sandbox:\/\//i.test(u)
+        || /^\/(?!\/)[^\s]+$/.test(u)
+        || /^(?:workspace|spaces)\/[^\s]+$/i.test(u)
+        || /^[^\s]+\.(?:png|jpe?g|webp|gif|svg|avif)(\?[^\s]*)?$/i.test(u)
+      );
     const previewImgUrl = [
       previewImg.preview_card_url,
       previewImg.thumbnail_url,

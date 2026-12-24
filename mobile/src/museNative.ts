@@ -1561,11 +1561,73 @@ export async function listMuseWebArtifacts(
   return Array.from(merged.values()).sort((a, b) => (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0));
 }
 
+function encodeFsRawPath(rawPath: string): string | null {
+  const clean = String(rawPath || '').trim().split(/[?#]/, 1)[0].replace(/^\/+/, '');
+  if (!clean || clean.split('/').some(seg => !seg || seg === '.' || seg === '..')) return null;
+  const encoded = clean.split('/').map(seg => encodeURIComponent(seg)).join('/');
+  return encoded ? `/fs/raw/${encoded}` : null;
+}
+
+export function normalizeMuseMediaPathForNoise(rawUrl: string): string | null {
+  let working = String(rawUrl || '').trim();
+  if (!working || /^icon:/i.test(working)) return null;
+  if (/^sandbox:\/\//i.test(working)) {
+    working = working.slice('sandbox://'.length);
+    if (!working.startsWith('/')) working = `/${working}`;
+  }
+  if (/^https?:\/\//i.test(working)) {
+    try {
+      const u = new URL(working);
+      const host = u.hostname.toLowerCase();
+      if (host === 'muse.ai' || host.endsWith('.muse.ai') || host.endsWith('.metaaivm.com')) {
+        if (u.pathname.startsWith('/api/session/fileserver-read')) {
+          const qp = u.searchParams.get('path') || '';
+          return encodeFsRawPath(qp);
+        }
+        if (/^\/(?:fs\/raw|media\/raw|api\/|artifacts\/|spaces\/cvm\/|peer-spaces\/|feed\/)/i.test(u.pathname)) {
+          return `${u.pathname}${u.search || ''}`;
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  if (working.startsWith('/api/session/fileserver-read')) {
+    try {
+      const u = new URL(`https://muse.ai${working}`);
+      const qp = u.searchParams.get('path') || '';
+      return encodeFsRawPath(qp);
+    } catch {
+      return null;
+    }
+  }
+  if (working.includes('..')) return null;
+  if (/^\/(?:fs\/raw|fs\/thumbnail|media\/raw|api\/|artifacts\/|spaces\/cvm\/|peer-spaces\/|feed\/)/i.test(working)) {
+    return working;
+  }
+  if (/^\/?(?:workspace|home|Users)\//i.test(working) || /^\/\./.test(working)) {
+    return encodeFsRawPath(working);
+  }
+  if (working.startsWith('/') && !working.startsWith('//')) {
+    const fsCandidate = encodeFsRawPath(working);
+    return fsCandidate || working;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(working)) return null;
+  return encodeFsRawPath(working);
+}
+
 export function isRenderableMuseImageUrl(raw: unknown): raw is string {
   const s = String(raw || '').trim();
   if (!s) return false;
   if (/^icon:/i.test(s)) return false;
-  return /^(https?:\/\/|data:image\/)/i.test(s) || /^\/(?!\/)[^\s]+$/.test(s);
+  if (s.includes('..')) return false;
+  if (/^(https?:\/\/|data:image\/)/i.test(s)) return true;
+  if (/^sandbox:\/\//i.test(s)) return s.length > 'sandbox://'.length;
+  if (/^\/(?!\/)[^\s]+$/.test(s)) return true;
+  if (/^[^\s]+\.(?:png|jpe?g|webp|gif|svg|avif)(\?[^\s]*)?$/i.test(s)) return true;
+  if (/^(?:workspace|spaces)\/[^\s]+$/i.test(s)) return true;
+  return false;
 }
 
 export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
@@ -1644,45 +1706,96 @@ export async function listMuseSpaces(
   return Array.from(merged.values()).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
 }
 
+function sniffImageMimeFromBase64(b64: string, fallbackMime?: string): string {
+  const head = String(b64 || '').slice(0, 32);
+  if (head.startsWith('iVBOR')) return 'image/png';
+  if (head.startsWith('/9j/')) return 'image/jpeg';
+  if (head.startsWith('UklGR')) return 'image/webp';
+  if (head.startsWith('R0lGOD')) return 'image/gif';
+  if (head.startsWith('PHN2Z') || head.startsWith('PD94b')) return 'image/svg+xml';
+  if (fallbackMime && /^image\//i.test(fallbackMime)) return fallbackMime;
+  return 'image/png';
+}
+
 function looksLikeHtmlDocument(text: string): boolean {
   const s = String(text || '').trim();
   if (s.length < 24) return false;
   return /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<div[\s>]|<script[\s>]|<style[\s>]/i.test(s);
 }
 
+export function isCvmWrappedSpaceHtml(html: string): boolean {
+  const s = String(html || '');
+  return /data-hatch-cvm-bundle|cvm-bootstrap:install-bundle|cvm-inner:document-ready|cvm-bridge:init-port/i.test(s);
+}
+
 /**
- * Fetch renderable HTML for a Muse Space using official daemon routes:
- * - Own spaces: `GET /spaces/{slug}/export.html` (standalone bundle) -> `GET /spaces/cvm/{slug}/` -> `workspace/spaces/{slug}/index.html`
- * - Peer shared spaces: `GET /peer-spaces/{host_muse}/{slug}/` -> `GET /peer-spaces/by-id/{host_muse}/{space_id}/export.html`
+ * Fetch renderable HTML for a Muse Space:
+ * - Own spaces: prefer CLEAN standalone HTML first (no `/api/hatch/cvm-frame` CSP nonce/MessageChannel wrapper!):
+ *   1. `/fs/raw/workspace/ts-spaces/{slug}/.space-build/index.html`
+ *   2. `/fs/raw/workspace/ts-spaces/{slug}/index.html`
+ *   3. `workspace/ts-spaces/{slug}/index.html` (via `readMuseWorkspaceFile`)
+ *   4. `/spaces/{slug}/export.html`
+ *   5. `workspace/spaces/{slug}/index.html`
+ *   6. `/spaces/cvm/{slug}/` (fallback; only returned last if wrapped with `data-hatch-cvm-bundle`)
+ * - Peer shared spaces: `GET /peer-spaces/by-id/{host_muse}/{space_id}/export.html` -> `GET /peer-spaces/{host_muse}/{slug}/`
  */
 export async function fetchMuseSpaceHtml(
   accountId: string,
   opts: { slug?: string; hostMuse?: string; spaceId?: string; indexPath?: string },
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+  binaryFn?: MuseModule['gatewayBinaryBase64'],
 ): Promise<{ html: string; source: string } | null> {
   if (!accountId) return null;
   const slug = String(opts.slug || '').trim();
   const hostMuse = String(opts.hostMuse || '').trim();
   const spaceId = String(opts.spaceId || '').trim();
   const indexPath = String(opts.indexPath || '').trim();
+  const encSlug = slug ? encodeURIComponent(slug) : '';
 
   const daemonPaths: string[] = [];
-  if (hostMuse && slug) {
-    daemonPaths.push(`/peer-spaces/${encodeURIComponent(hostMuse)}/${encodeURIComponent(slug)}/`);
-  }
   if (hostMuse && spaceId) {
     daemonPaths.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/export.html`);
   }
-  if (slug) {
-    daemonPaths.push(`/spaces/${encodeURIComponent(slug)}/export.html`);
-    daemonPaths.push(`/spaces/cvm/${encodeURIComponent(slug)}/`);
+  if (hostMuse && slug) {
+    daemonPaths.push(`/peer-spaces/${encodeURIComponent(hostMuse)}/${encSlug}/`);
   }
+  if (!hostMuse && slug) {
+    daemonPaths.push(`/fs/raw/workspace/ts-spaces/${encSlug}/.space-build/index.html`);
+    daemonPaths.push(`/fs/raw/workspace/ts-spaces/${encSlug}/index.html`);
+    daemonPaths.push(`/spaces/${encSlug}/export.html`);
+    daemonPaths.push(`/spaces/cvm/${encSlug}/`);
+  }
+
+  const effectiveBinary = binaryFn ?? (gatewayRequest === museNative.gatewayRequest ? museNative.gatewayBinaryBase64 : undefined);
+  let cvmFallback: { html: string; source: string } | null = null;
 
   for (const p of daemonPaths) {
     try {
-      const res = await museServiceGatewayRequest(accountId, 'daemon', p, 'GET', null, gatewayRequest);
-      if (res.status >= 200 && res.status < 300 && looksLikeHtmlDocument(res.body)) {
-        return { html: res.body, source: p };
+      let candidateHtml = '';
+      if (typeof effectiveBinary === 'function') {
+        const binRes = await effectiveBinary(accountId, p, 'GET', null, 'daemon');
+        if (binRes && binRes.status >= 200 && binRes.status < 300 && binRes.dataBase64) {
+          const decoded = decodeBase64ToUtf8(binRes.dataBase64);
+          if (looksLikeHtmlDocument(decoded)) {
+            candidateHtml = decoded;
+          }
+        } else if (binRes && ![404, 405, 501].includes(binRes.status)) {
+          continue;
+        }
+      }
+      if (!candidateHtml) {
+        const res = await museServiceGatewayRequest(accountId, 'daemon', p, 'GET', null, gatewayRequest);
+        if (res.status >= 200 && res.status < 300 && looksLikeHtmlDocument(res.body)) {
+          candidateHtml = res.body;
+        }
+      }
+      if (candidateHtml) {
+        if (!isCvmWrappedSpaceHtml(candidateHtml)) {
+          return { html: candidateHtml, source: p };
+        }
+        if (!cvmFallback) {
+          cvmFallback = { html: candidateHtml, source: p };
+        }
       }
     } catch {
       // Try next space render endpoint.
@@ -1691,19 +1804,139 @@ export async function fetchMuseSpaceHtml(
 
   const fileCandidates = [
     ...(indexPath && /\.html?$/i.test(indexPath) ? [indexPath] : []),
-    ...(slug ? [`workspace/spaces/${slug}/index.html`] : []),
+    ...(slug ? [
+      `workspace/ts-spaces/${slug}/.space-build/index.html`,
+      `workspace/ts-spaces/${slug}/index.html`,
+      `workspace/spaces/${slug}/index.html`,
+    ] : []),
   ];
   for (const fp of fileCandidates) {
     try {
       const file = await readMuseWorkspaceFile(accountId, fp, gatewayRequest);
       if (file.text && looksLikeHtmlDocument(file.text)) {
-        return { html: file.text, source: fp };
+        if (!isCvmWrappedSpaceHtml(file.text)) {
+          return { html: file.text, source: fp };
+        }
+        if (!cvmFallback) {
+          cvmFallback = { html: file.text, source: fp };
+        }
       }
     } catch {
       // Ignore missing index.html file.
     }
   }
+  return cvmFallback;
+}
+
+/**
+ * Resolve the best renderable image URI for a Muse Space card (cover preview or icon),
+ * trying the explicit URL first and falling back to the live VM `ts-spaces` / `space-versions` paths.
+ */
+export async function fetchMuseSpaceMediaUri(
+  accountId: string,
+  opts: { rawUrl?: string; slug?: string; kind: 'cover' | 'icon' },
+  binaryFn: MuseModule['gatewayBinaryBase64'] = museNative.gatewayBinaryBase64,
+): Promise<string | null> {
+  if (!accountId) return null;
+  const slug = String(opts.slug || '').trim();
+  const encSlug = slug && !slug.includes('..') ? encodeURIComponent(slug) : '';
+  const candidates: string[] = [];
+  if (opts.rawUrl && isRenderableMuseImageUrl(opts.rawUrl)) {
+    candidates.push(opts.rawUrl.trim());
+  }
+  if (encSlug) {
+    if (opts.kind === 'icon') {
+      candidates.push(
+        `/fs/raw/workspace/ts-spaces/${encSlug}/icon.webp`,
+        `/fs/raw/workspace/ts-spaces/${encSlug}/icon.png`,
+        `/fs/raw/workspace/ts-spaces/${encSlug}/assets/icon.webp`,
+      );
+    } else {
+      candidates.push(
+        `/fs/raw/workspace/space-versions/${encSlug}/v1/preview.png`,
+        `/fs/raw/workspace/ts-spaces/${encSlug}/preview.png`,
+        `/fs/raw/workspace/ts-spaces/${encSlug}/preview.webp`,
+      );
+    }
+  }
+  const seen = new Set<string>();
+  for (const cand of candidates) {
+    if (!cand || seen.has(cand)) continue;
+    seen.add(cand);
+    const resolved = await fetchMuseFeedMediaUri(accountId, cand, binaryFn);
+    if (resolved) return resolved;
+  }
   return null;
+}
+
+/**
+ * Proxy a sub-request from a running Muse CVM Space WebView over Noise daemon transport
+ * (`spaces.cvm.get` / `spaces.cvm.post` or `peerSpaces.asset` / `peerSpaces.post`).
+ */
+export async function fetchMuseSpaceSubresource(
+  accountId: string,
+  target: { slug?: string; hostMuse?: string; spaceId?: string },
+  subpath: string,
+  method = 'GET',
+  body?: string | null,
+): Promise<{ status: number; dataBase64: string; mimeType: string; text?: string }> {
+  const cleanSub = String(subpath || '').replace(/^\/+/, '');
+  if (!accountId || !cleanSub || cleanSub.includes('..')) {
+    return { status: 400, dataBase64: '', mimeType: 'text/plain', text: '' };
+  }
+  const upper = String(method || 'GET').toUpperCase();
+  const slug = String(target.slug || '').trim();
+  const hostMuse = String(target.hostMuse || '').trim();
+  const spaceId = String(target.spaceId || '').trim();
+  const candidates: string[] = [];
+  if (hostMuse && upper !== 'GET' && spaceId) {
+    candidates.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/${cleanSub}`);
+  } else if (hostMuse && slug) {
+    candidates.push(`/peer-spaces/${encodeURIComponent(hostMuse)}/${encodeURIComponent(slug)}/${cleanSub}`);
+  } else if (slug) {
+    const encSlug = encodeURIComponent(slug);
+    const encSub = cleanSub.split('/').map(s => encodeURIComponent(s)).join('/');
+    if (upper === 'GET') {
+      candidates.push(
+        `/fs/raw/workspace/ts-spaces/${encSlug}/.space-build/${encSub}`,
+        `/fs/raw/workspace/ts-spaces/${encSlug}/${encSub}`,
+      );
+    }
+    candidates.push(`/spaces/cvm/${encSlug}/${cleanSub}`);
+  } else {
+    return { status: 404, dataBase64: '', mimeType: 'text/plain', text: '' };
+  }
+  let lastRes: { status: number; dataBase64: string; mimeType: string; text?: string } = { status: 404, dataBase64: '', mimeType: 'text/plain', text: '' };
+  for (const reqPath of candidates) {
+    if (typeof museNative.gatewayBinaryBase64 === 'function') {
+      const res = await museNative.gatewayBinaryBase64(accountId, reqPath, upper, body ?? null, 'daemon');
+      if (res && res.status >= 200 && res.status < 300) {
+        const mime = res.mimeType || 'application/octet-stream';
+        const isText = /^(text\/|application\/(?:json|javascript|xml))/i.test(mime) || /\.(?:js|mjs|css|json|html?|txt|svg|xml)(\?|$)/i.test(cleanSub);
+        return {
+          status: res.status,
+          dataBase64: res.dataBase64 || '',
+          mimeType: mime,
+          ...(isText && res.dataBase64 ? { text: decodeBase64ToUtf8(res.dataBase64) } : {}),
+        };
+      }
+      if (res && res.status > 0 && res.status !== 501) {
+        lastRes = { status: res.status, dataBase64: '', mimeType: res.mimeType || 'text/plain', text: '' };
+        if (![400, 404, 405].includes(res.status)) return lastRes;
+        continue;
+      }
+    }
+    const txtRes = await museServiceGatewayRequest(accountId, 'daemon', reqPath, upper, body ?? null);
+    lastRes = {
+      status: txtRes.status,
+      dataBase64: '',
+      mimeType: cleanSub.endsWith('.json') ? 'application/json' : 'text/plain; charset=utf-8',
+      text: txtRes.body || '',
+    };
+    if (txtRes.status >= 200 && txtRes.status < 300) return lastRes;
+    if (![400, 404, 405].includes(txtRes.status)) return lastRes;
+  }
+  return lastRes;
 }
 
 export async function listMuseArtifacts(
@@ -2384,14 +2617,23 @@ export function normalizeMuseFeedMediaPaths(rawUrl: string): string[] {
   if (/^\/feed\/social-source-icon\//i.test(clean)) {
     return [`/api${clean}`, clean];
   }
+  if (/^\/api\/spaces\/icons\//i.test(clean) || /^\/spaces\/cvm\//i.test(clean) || /^\/peer-spaces\//i.test(clean)) {
+    return [clean];
+  }
+  const normalized = normalizeMuseMediaPathForNoise(clean);
+  if (normalized) {
+    const fallbackRaw = clean.startsWith('/') && !clean.startsWith('//') && clean !== normalized ? [clean] : [];
+    return [normalized, ...fallbackRaw];
+  }
   return [clean];
 }
 
 /**
- * Resolve a Muse Feed media URL into a renderable React Native Image URI:
- * - Direct https/http/data URIs pass through immediately.
- * - Relative daemon media paths (`/feed/units/{id}/media/{handle}`) are fetched
- *   via Noise `gatewayBinaryBase64` with LRU caching & concurrency cap (max 3).
+ * Resolve a Muse Feed or Space media URL into a renderable React Native Image URI:
+ * - Direct https/http/data URIs pass through immediately (except VM file paths).
+ * - `sandbox://`, VM-local paths (`/workspace/...`), `/api/spaces/icons/...`, `/spaces/cvm/...`,
+ *   `/peer-spaces/...`, and `/feed/units/{id}/media/{handle}` are fetched via Noise `gatewayBinaryBase64`
+ *   with LRU caching & concurrency cap (max 3).
  */
 export async function fetchMuseFeedMediaUri(
   accountId: string,
@@ -2399,8 +2641,12 @@ export async function fetchMuseFeedMediaUri(
   binaryFn: MuseModule['gatewayBinaryBase64'] = museNative.gatewayBinaryBase64,
 ): Promise<string | null> {
   const clean = String(rawUrl || '').trim();
-  if (!clean) return null;
-  if (/^(https?:\/\/|data:image\/)/i.test(clean)) return clean;
+  if (!clean || /^icon:/i.test(clean)) return null;
+  if (/^data:image\//i.test(clean)) return clean;
+  if (/^https?:\/\//i.test(clean)) {
+    const vmNoisePath = normalizeMuseMediaPathForNoise(clean);
+    if (!vmNoisePath) return clean;
+  }
   if (!accountId || typeof binaryFn !== 'function') return null;
 
   const cacheKey = `${accountId}::${clean}`;
@@ -2418,7 +2664,8 @@ export async function fetchMuseFeedMediaUri(
         try {
           const res = await binaryFn(accountId, reqPath, 'GET', null, 'daemon');
           if (res && res.status >= 200 && res.status < 300 && res.dataBase64) {
-            const uri = `data:${res.mimeType || 'image/jpeg'};base64,${res.dataBase64}`;
+            const mime = sniffImageMimeFromBase64(res.dataBase64, res.mimeType);
+            const uri = `data:${mime};base64,${res.dataBase64}`;
             if (feedMediaUriCache.size >= FEED_MEDIA_CACHE_MAX) {
               const firstKey = feedMediaUriCache.keys().next().value;
               if (firstKey) feedMediaUriCache.delete(firstKey);

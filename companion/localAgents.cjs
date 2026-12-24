@@ -958,7 +958,7 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
         const line = rawLine.trim();
         if (!line) continue;
         if (!line.startsWith('{')) {
-          livePreview = (livePreview ? `${livePreview}\n${line}` : line).slice(-500);
+          livePreview = (livePreview ? `${livePreview}\n${line}` : line).slice(-3500);
           reportProgress({ source: 'stdout', lastLine: line.slice(0, 140), preview: livePreview }, setStatusLine);
           continue;
         }
@@ -977,7 +977,7 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
           const content = ev.message.content;
           const text = extractTextFromClaudeContent(content);
           if (text) {
-            livePreview = text.slice(-500);
+            livePreview = text.slice(-3500);
             reportProgress({
               source: 'stdout',
               lastLine: text.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
@@ -990,7 +990,7 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
             }
           }
         } else if (ev.type === 'result' && typeof ev.result === 'string' && ev.result.trim()) {
-          livePreview = ev.result.trim().slice(-500);
+          livePreview = ev.result.trim().slice(-3500);
           reportProgress({
             source: 'stdout',
             lastLine: livePreview.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
@@ -1428,41 +1428,43 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
       }
       const lines = tail.split('\n').reverse();
       let lastLine = '';
+      let preview = '';
       for (const raw of lines) {
         const trimmed = raw.trim();
         if (!trimmed.startsWith('{')) continue;
         try {
           const obj = JSON.parse(trimmed);
           const p = obj.payload || {};
-          if (obj.type === 'response_item' && p.type === 'reasoning' && Array.isArray(p.summary)) {
-            const text = p.summary.map(s => s?.text || '').join(' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
-            if (text) { lastLine = `正在思考：${text.slice(0, 72)}`; break; }
+          if (obj.type === 'response_item' && p.type === 'message' && p.role === 'assistant') {
+            const rawTxt = extractCodexContentText(p.content).trim();
+            if (rawTxt && !preview) preview = rawTxt.slice(-3500);
+            const flat = rawTxt.replace(/\s+/g, ' ').trim();
+            if (flat && !lastLine) { lastLine = `回复中：${flat.slice(0, 72)}`; }
           }
-          if (obj.type === 'event_msg' && p.type === 'item_completed' && p.item) {
+          if (!lastLine && obj.type === 'response_item' && p.type === 'reasoning' && Array.isArray(p.summary)) {
+            const text = p.summary.map(s => s?.text || '').join(' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+            if (text) { lastLine = `正在思考：${text.slice(0, 72)}`; }
+          }
+          if (!lastLine && obj.type === 'event_msg' && p.type === 'item_completed' && p.item) {
             if (p.item.type === 'Reasoning' && Array.isArray(p.item.summary_text)) {
               const text = p.item.summary_text.join(' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
-              if (text) { lastLine = `正在思考：${text.slice(0, 72)}`; break; }
+              if (text) { lastLine = `正在思考：${text.slice(0, 72)}`; }
             }
             if (p.item.type === 'CommandExecution') {
               const cmd = String(p.item.command || p.item.cmd || '').replace(/\s+/g, ' ').trim();
               lastLine = cmd ? `已执行命令：${cmd.slice(0, 64)}` : '正在执行终端命令…';
-              break;
             }
           }
-          if (obj.type === 'response_item' && (p.type === 'custom_tool_call' || p.type === 'function_call')) {
+          if (!lastLine && obj.type === 'response_item' && (p.type === 'custom_tool_call' || p.type === 'function_call')) {
             const toolName = String(p.name || 'tool').trim();
             lastLine = `正在调用工具：${toolName}`;
-            break;
           }
-          if (obj.type === 'response_item' && p.type === 'message' && p.role === 'assistant') {
-            const txt = extractCodexContentText(p.content).replace(/\s+/g, ' ').trim();
-            if (txt) { lastLine = `回复中：${txt.slice(0, 72)}`; break; }
-          }
+          if (lastLine && preview) break;
         } catch {
           // Ignore partial trailing JSON line.
         }
       }
-      return { sessionId: discoveredId, lastLine };
+      return { sessionId: discoveredId, lastLine, preview };
     } catch {
       return null;
     }
@@ -1482,10 +1484,10 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
           const snap = readCodexRolloutProgress(liveSessionId, beforeMap);
           if (!snap) return;
           if (snap.sessionId && !liveSessionId) liveSessionId = snap.sessionId;
-          if (snap.lastLine && snap.lastLine !== lastEmittedLine) {
-            lastEmittedLine = snap.lastLine;
+          if ((snap.lastLine && snap.lastLine !== lastEmittedLine) || snap.preview) {
+            if (snap.lastLine) lastEmittedLine = snap.lastLine;
             try {
-              onProgress({ lastLine: snap.lastLine, preview: snap.lastLine, sessionId: liveSessionId });
+              onProgress({ lastLine: snap.lastLine, preview: snap.preview || '', sessionId: liveSessionId });
             } catch {}
           } else if (snap.sessionId) {
             try {
@@ -2444,7 +2446,7 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
       const su = ev.step_update;
       if (typeof su.text_delta === 'string' && su.text_delta) {
         streamDeltaAcc += su.text_delta;
-        livePreview = (livePreview + su.text_delta).slice(-500);
+        livePreview = (livePreview + su.text_delta).slice(-3500);
         emitProgress({
           source: 'stdout',
           lastLine: livePreview.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || 'Antigravity 正在回复…',
@@ -2474,7 +2476,7 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
       if (typeof r.status === 'string') streamStatus = r.status;
       if (typeof r.response === 'string' && r.response.trim()) {
         streamResponse = r.response.trim();
-        livePreview = streamResponse.slice(-500);
+        livePreview = streamResponse.slice(-3500);
         emitProgress({
           source: 'stdout',
           lastLine: livePreview.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '已完成回复',

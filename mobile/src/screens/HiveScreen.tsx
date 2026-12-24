@@ -289,6 +289,7 @@ export function HiveScreen() {
     agentId: string;
     sessionId: string;
     doing: string;
+    liveText?: string;
   } | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
@@ -796,8 +797,10 @@ export function HiveScreen() {
   // Effect 2: Quiet background polling cadence without overwriting in-flight optimistic sends
   useEffect(() => {
     if (!focused || transport === 'none' || !selectedSession?.id || selectedSession.id === '__new__') return;
-    if (selectedSession.readOnly || (selectedSession.agentId && selectedSession.agentId !== 'codex')) return;
-    const pollMs = turnStatus === 'inProgress' || selectedSession.status?.type === 'active' || sending || isActiveJobForCurrentSession ? 5000 : 25000;
+    if (selectedSession.readOnly) return;
+    const isActiveRun = turnStatus === 'inProgress' || selectedSession.status?.type === 'active' || sending || isActiveJobForCurrentSession;
+    if (selectedSession.agentId && selectedSession.agentId !== 'codex' && !isActiveRun) return;
+    const pollMs = isActiveRun ? 3500 : 25000;
     const timer = setInterval(() => {
       if (modalActiveRef.current || sendLockRef.current) return;
       void loadMessagesFor(selectedSession, transport, true);
@@ -979,6 +982,7 @@ export function HiveScreen() {
       targetAgentId,
       targetSession,
       initialDoing,
+      initialLiveText,
       initialSessionId,
       titleSeed,
     }: {
@@ -987,13 +991,16 @@ export function HiveScreen() {
       targetAgentId: string;
       targetSession: CodexChat;
       initialDoing?: string;
+      initialLiveText?: string;
       initialSessionId?: string;
       titleSeed: string;
     }) => {
       const watchToken = ++activeJobTokenRef.current;
       let trackedSessionId = initialSessionId || targetSession.id;
       const startDoing = initialDoing || t('已送达电脑，正在执行…');
-      setActiveJob({ jobId, agentId: targetAgentId, sessionId: trackedSessionId, doing: startDoing });
+      const cleanInitialLive = initialLiveText && !initialLiveText.trim().startsWith('{') ? initialLiveText : '';
+      let prevLiveLen = cleanInitialLive.length;
+      setActiveJob({ jobId, agentId: targetAgentId, sessionId: trackedSessionId, doing: startDoing, liveText: cleanInitialLive });
       setLiveJobDoing(startDoing);
 
       const isViewingTracked = () => {
@@ -1008,7 +1015,7 @@ export function HiveScreen() {
         let transientErrors = 0;
         try {
           while (Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 2500));
+            await new Promise(resolve => setTimeout(resolve, 1500));
             if (activeJobTokenRef.current !== watchToken) return;
             try {
               const polled = mode === 'bridge'
@@ -1018,6 +1025,9 @@ export function HiveScreen() {
               if (activeJobTokenRef.current !== watchToken) return;
 
               const nextDoing = polled.doing || startDoing;
+              const rawPolledLive = typeof polled.liveText === 'string' && !polled.liveText.trim().startsWith('{')
+                ? polled.liveText
+                : '';
               if (polled.sessionId && polled.sessionId !== trackedSessionId) {
                 const prevTracked = trackedSessionId;
                 trackedSessionId = polled.sessionId;
@@ -1032,10 +1042,21 @@ export function HiveScreen() {
               }
               setActiveJob(prev =>
                 prev && prev.jobId === jobId
-                  ? { ...prev, sessionId: trackedSessionId, doing: nextDoing }
+                  ? {
+                      ...prev,
+                      sessionId: trackedSessionId,
+                      doing: nextDoing,
+                      liveText: rawPolledLive || prev.liveText || '',
+                    }
                   : prev,
               );
-              if (isViewingTracked()) setLiveJobDoing(nextDoing);
+              if (isViewingTracked()) {
+                setLiveJobDoing(nextDoing);
+                if (rawPolledLive && rawPolledLive.length > prevLiveLen) {
+                  prevLiveLen = rawPolledLive.length;
+                  if (userNearBottomRef.current) scheduleScrollToBottom(true);
+                }
+              }
 
               if (polled.status === 'done') {
                 setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
@@ -1122,6 +1143,7 @@ export function HiveScreen() {
             targetAgentId: 'codex',
             targetSession,
             initialDoing: res.doing,
+            initialLiveText: res.liveText,
             initialSessionId: res.sessionId,
             titleSeed,
           });
@@ -1194,6 +1216,7 @@ export function HiveScreen() {
             targetAgentId: agentId,
             targetSession: activeSess,
             initialDoing: res.doing,
+            initialLiveText: res.liveText,
             initialSessionId: res.sessionId,
             titleSeed,
           });
@@ -2004,6 +2027,20 @@ export function HiveScreen() {
                       </Text>
                     </Pressable>
                   ) : null}
+                </View>
+              ) : null}
+
+              {isActiveJobForCurrentSession && activeJob?.liveText?.trim() ? (
+                <View style={styles.liveStreamBubble} testID="hive-live-stream-bubble">
+                  <View style={styles.liveStreamHeader}>
+                    <View style={[styles.liveStreamDot, { backgroundColor: C.blue }]} />
+                    <Text style={styles.liveStreamLabel}>{t('实时输出')}</Text>
+                  </View>
+                  <MarkdownMessage
+                    text={cleanCodexDisplayText(activeJob.liveText)}
+                    users={bots}
+                    baseStyle={styles.assistantText}
+                  />
                 </View>
               ) : null}
 
@@ -3076,6 +3113,30 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     color: C.text2,
     fontSize: 12,
     lineHeight: 17,
+  },
+  liveStreamBubble: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 16,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.line,
+    gap: 8,
+  },
+  liveStreamHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  liveStreamDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  liveStreamLabel: {
+    color: C.text2,
+    fontSize: 11.5,
+    fontWeight: '600',
   },
   runningBanner: {
     flexDirection: 'row',

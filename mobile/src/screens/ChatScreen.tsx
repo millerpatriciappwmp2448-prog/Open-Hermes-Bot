@@ -226,6 +226,8 @@ export function ChatScreen({ route, navigation }: Props) {
     text?: string;
     localUri?: string;
     error?: string;
+    accountId?: string;
+    spaceTarget?: { slug?: string; hostMuse?: string; spaceId?: string };
   } | null>(null);
   const knownMessageIdsRef = useRef<Set<string> | null>(null);
   const prevTypingRef = useRef(false);
@@ -1740,12 +1742,17 @@ export function ChatScreen({ route, navigation }: Props) {
                     handleOpenMarkdownLink(space.url);
                     return;
                   }
+                  const spaceTarget = (space.slug || space.hostMuse || space.spaceId)
+                    ? { slug: space.slug, hostMuse: space.hostMuse, spaceId: space.spaceId }
+                    : undefined;
                   setDocPreview({
                     title: space.title || t('Muse 空间'),
                     extBadge: 'HTML',
                     loading: true,
                     url: space.url,
                     path: space.path,
+                    accountId: spAccountId,
+                    spaceTarget,
                   });
                   void fetchMuseSpaceHtml(spAccountId, {
                     slug: space.slug,
@@ -1754,7 +1761,7 @@ export function ChatScreen({ route, navigation }: Props) {
                     indexPath: space.path,
                   })
                     .then(res => {
-                      if (res?.html) {
+                      if (res?.html && res.html.trim().length > 0) {
                         setDocPreview({
                           title: space.title || t('Muse 空间'),
                           extBadge: 'HTML',
@@ -1762,6 +1769,8 @@ export function ChatScreen({ route, navigation }: Props) {
                           text: res.html,
                           url: space.url,
                           path: space.path,
+                          accountId: spAccountId,
+                          spaceTarget,
                         });
                       } else if (space.url && /^https?:\/\//i.test(space.url)) {
                         setDocPreview(null);
@@ -1772,6 +1781,8 @@ export function ChatScreen({ route, navigation }: Props) {
                           extBadge: 'HTML',
                           loading: false,
                           error: t('暂未能直接加载该空间页面，请在空间中心或浏览器中打开。'),
+                          accountId: spAccountId,
+                          spaceTarget,
                         });
                       }
                     })
@@ -1785,6 +1796,8 @@ export function ChatScreen({ route, navigation }: Props) {
                           extBadge: 'HTML',
                           loading: false,
                           error: err instanceof Error ? err.message : t('暂未能直接加载该空间页面，请在空间中心或浏览器中打开。'),
+                          accountId: spAccountId,
+                          spaceTarget,
                         });
                       }
                     });
@@ -3131,6 +3144,13 @@ export function ChatScreen({ route, navigation }: Props) {
         text={docPreview?.text}
         localUri={docPreview?.localUri}
         error={docPreview?.error}
+        accountId={docPreview?.accountId}
+        spaceTarget={docPreview?.spaceTarget}
+        onOpenExternal={docPreview?.url && /^https?:\/\//i.test(docPreview.url) ? () => {
+          const targetUrl = docPreview.url!;
+          setDocPreview(null);
+          handleOpenMarkdownLink(targetUrl);
+        } : undefined}
         onOpenQuickLook={docPreview ? () => {
           const target = docPreview.localUri || docPreview.path || docPreview.url || '';
           const docAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
