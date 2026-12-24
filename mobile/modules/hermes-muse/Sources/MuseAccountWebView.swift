@@ -175,6 +175,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                 var st = document.createElement('style');
                 st.id = '__hermes_muse_space_fs';
                 st.textContent =
+                  'nav,aside,[role="navigation"],[data-testid="hatch-space-stage-header"],[data-testid*="sidebar"],[data-testid*="bottom-nav"],[data-testid*="mobile-nav"]{display:none!important;visibility:hidden!important;}' +
                   '.__hermes_space_fs_iframe{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100dvh!important;max-width:none!important;max-height:none!important;z-index:2147483640!important;border:0!important;border-radius:0!important;margin:0!important;background:#0b101b!important;}' +
                   '.__hermes_space_fs_ancestor{transform:none!important;filter:none!important;backdrop-filter:none!important;contain:none!important;perspective:none!important;overflow:visible!important;z-index:auto!important;}' +
                   'html.__hermes_space_fs_active,html.__hermes_space_fs_active body{overflow:hidden!important;margin:0!important;padding:0!important;}';
@@ -192,14 +193,15 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                 p = p.parentElement;
               }
             }
-            ensureStyle();
+            if (document.readyState !== 'loading') ensureStyle();
+            document.addEventListener('DOMContentLoaded', ensureStyle);
             var mo = new MutationObserver(function(){ ensureStyle(); });
             if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data-hatch-space-frame', 'data-testid'] });
-            setInterval(ensureStyle, 600);
+            setInterval(ensureStyle, 500);
           })();
           """
           configuration.userContentController.addUserScript(
-            WKUserScript(source: spaceFullscreenScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            WKUserScript(source: spaceFullscreenScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
           )
         } else if !browserMode && !voiceMode {
           let emailCaptureSource = """

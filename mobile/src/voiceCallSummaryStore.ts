@@ -348,6 +348,47 @@ export function hasMatchingVoiceCallSummary(
   return false;
 }
 
+function normalizeTurnCompareText(raw: string): string {
+  return String(raw || '')
+    .replace(/\s+/g, '')
+    .replace(/[，。！？、,.!?;；:："'“”‘’()（）]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Checks whether a regular chat message (user or assistant) is already recorded verbatim
+ * inside a stored VoiceCallSummaryCard for the same call window, so we don't show both
+ * the collapsible VoiceCallSummaryCard AND duplicate raw chat bubbles.
+ */
+export function isMessageCoveredByVoiceCallSummary(
+  summaries: StoredVoiceCallSummary[],
+  message: { from: string; text: string; createdAt?: number },
+): boolean {
+  if (!summaries.length) return false;
+  const role: 'user' | 'assistant' = message.from === 'user' ? 'user' : 'assistant';
+  const normMsg = normalizeTurnCompareText(message.text);
+  if (normMsg.length < 2) return false;
+  const msgMs = normalizeEpochMs(message.createdAt);
+  for (const summary of summaries) {
+    if (!summary.turns || summary.turns.length === 0) continue;
+    if (msgMs !== undefined) {
+      const start = summary.startedAt ?? (summary.endedAt - Math.max(60_000, (summary.durationSec ?? 0) * 1000));
+      if (msgMs < start - 90_000 || msgMs > summary.endedAt + 180_000) continue;
+    }
+    for (const turn of summary.turns) {
+      if (turn.role !== role) continue;
+      const normTurn = normalizeTurnCompareText(turn.text);
+      if (!normTurn) continue;
+      if (normTurn === normMsg) return true;
+      if (normMsg.length >= 6 && normTurn.length >= 6 && (normTurn.includes(normMsg) || normMsg.includes(normTurn))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function resetVoiceCallSummariesForTests(): void {
   summariesByThread = {};
   hydrated = false;

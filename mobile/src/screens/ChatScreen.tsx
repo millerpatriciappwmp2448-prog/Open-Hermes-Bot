@@ -45,6 +45,7 @@ import {
   addVoiceCallSummary,
   hasMatchingVoiceCallSummary,
   interleaveMessagesAndCallSummaries,
+  isMessageCoveredByVoiceCallSummary,
   useVoiceCallSummaries,
 } from '../voiceCallSummaryStore';
 import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard, MuseYoloAuditCapsule } from '../components/MuseInlineCards';
@@ -1157,8 +1158,13 @@ export function ChatScreen({ route, navigation }: Props) {
     const visibleArtifacts = (message.artifacts || []).filter(art => !isSuppressedCallStatusArtifact(art));
     const hasAnyArtifacts = visibleArtifacts.length > 0;
     const hadSuppressedCallArtifacts = (message.artifacts?.length ?? 0) > visibleArtifacts.length;
+    const coveredByCallSummary = !hasAnyArtifacts
+      && message.kind !== 'attachment'
+      && message.kind !== 'voice'
+      && !(!mine && message.failed)
+      && isMessageCoveredByVoiceCallSummary(callSummaries, message);
     if (
-      (rawCallMarker || (hadSuppressedCallArtifacts && !message.text.trim()))
+      (rawCallMarker || coveredByCallSummary || (hadSuppressedCallArtifacts && !message.text.trim()))
       && !hasAnyArtifacts
       && message.kind !== 'attachment'
       && message.kind !== 'voice'
@@ -2838,6 +2844,38 @@ export function ChatScreen({ route, navigation }: Props) {
             </Pressable>
           </View>
         ) : null}
+        {isMuseBot && !keyboardVisible && !activeMusePrompt ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.museQuickBarRow}
+            style={styles.museQuickBarWrap}
+            testID="muse-composer-quick-bar"
+          >
+            {([
+              { id: 'feed', label: t('动态') },
+              { id: 'ideas', label: t('点子') },
+              { id: 'goals', label: t('目标') },
+              { id: 'artifacts', label: t('产物') },
+              { id: 'files', label: t('文件') },
+            ] as const).map(item => (
+              <Pressable
+                key={item.id}
+                testID={`muse-quick-pill-${item.id}`}
+                accessibilityRole="button"
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  setMuseInitialFile(null);
+                  setMuseSheetTab(item.id);
+                  setMuseSheetOpen(true);
+                }}
+                style={({ pressed }) => [styles.museQuickPill, pressed && { opacity: 0.72 }]}
+              >
+                <Text style={styles.museQuickPillText}>{item.label}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        ) : null}
         <Composer
           thread={thread}
           bots={bots}
@@ -3876,6 +3914,28 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     color: '#ffffff',
     fontSize: 12,
     fontWeight: '700',
+  },
+  museQuickBarWrap: {
+    flexGrow: 0,
+    marginBottom: 6,
+  },
+  museQuickBarRow: {
+    paddingHorizontal: 14,
+    gap: 8,
+    alignItems: 'center',
+  },
+  museQuickPill: {
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+  },
+  museQuickPillText: {
+    color: C.text2,
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   musePromptCloseBtn: {
     padding: 4,

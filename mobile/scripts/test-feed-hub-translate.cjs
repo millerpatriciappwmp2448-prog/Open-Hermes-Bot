@@ -391,7 +391,7 @@ async function run() {
   assert.match(richSrc, /!isHtmlDoc && \(onOpenQuickLook \|\| onSummarize\)/);
   assert.doesNotMatch(richSrc, /muse-doc-modal-copy/);
   assert.doesNotMatch(richSrc, /muse-doc-modal-share/);
-  assert.match(hubSrc, /preferNext = isOwned\(item\) && !isOwned\(prev\)/);
+  assert.match(hubSrc, /const sameAccount = winner\.accountId === other\.accountId;/);
 
   // Live authenticated MuseSpaceWebModal URL resolution for own & peer Spaces
   const { resolveMuseSpaceWebUrl } = require('../src/components/MuseSpaceWebModal.tsx');

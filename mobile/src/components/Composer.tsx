@@ -339,8 +339,14 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
   const isMuseDirect = Boolean(isMuse || activeBot?.nativeBinding?.provider === 'muse');
   const isCueDirect = Boolean(isCue || activeBot?.nativeBinding?.provider === 'cue');
   const usePhoneIcon = isMuseDirect || isCueDirect;
-  const inputPlaceholder = thread.name?.trim()
-    ? t('给 {0} 发消息', { '0': thread.name.trim() })
+  const shortPlaceholderName = (() => {
+    const raw = thread.name?.trim() || '';
+    if (!raw) return '';
+    const stripped = raw.replace(/\s*\([^)]{1,24}\)\s*$/, '').trim() || raw;
+    return stripped.length > 8 ? `${stripped.slice(0, 7)}…` : stripped;
+  })();
+  const inputPlaceholder = shortPlaceholderName
+    ? t('给 {0} 发消息', { '0': shortPlaceholderName })
     : t('给 Hermes 发消息');
 
   function queuePicker(kind: 'photo' | 'file' | 'camera') {
@@ -537,7 +543,11 @@ export function Composer({ thread, bots, onSend, bottomInset, replyTarget, onCle
               placeholder={inputPlaceholder}
               placeholderTextColor={INK.meta}
               accessibilityLabel={inputPlaceholder}
-              style={[styles.input, Platform.OS === 'web' && { height: webHeight }]}
+              style={[
+                styles.input,
+                !draft && { maxHeight: INPUT_MIN },
+                Platform.OS === 'web' && { height: webHeight },
+              ]}
               multiline
               scrollEnabled
               onContentSizeChange={Platform.OS === 'web' ? (event) => {

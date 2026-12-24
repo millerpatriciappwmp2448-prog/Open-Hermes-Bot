@@ -777,18 +777,25 @@ export function MuseSpacesHubScreen() {
         for (const k of cKeys) keyToSlot.set(k, slot);
       } else {
         const prev = byCanonical.get(existingSlot)!;
-        // Prefer the owner copy over a shared duplicate; fill missing preview/icon/url from the other copy.
-        const preferNext = isOwned(item) && !isOwned(prev);
+        // Prefer the owner copy over a shared duplicate; among shared copies prefer the one with hostMuse+spaceId.
+        // NEVER copy hostMuse/spaceId/url from a different account onto winner, or the WebView will open
+        // account B's peer-space URL with account A's cookies ("This Space is not shared with you").
+        const prevScore = (isOwned(prev) ? 4 : 0) + (prev.hostMuse && prev.spaceId ? 2 : 0) + (prev.url ? 1 : 0);
+        const nextScore = (isOwned(item) ? 4 : 0) + (item.hostMuse && item.spaceId ? 2 : 0) + (item.url ? 1 : 0);
+        const preferNext = nextScore > prevScore;
         const winner = preferNext ? item : prev;
         const other = preferNext ? prev : item;
+        const sameAccount = winner.accountId === other.accountId;
         byCanonical.set(existingSlot, {
           ...winner,
           previewImageUrl: winner.previewImageUrl || other.previewImageUrl,
           imageUrl: winner.imageUrl || other.imageUrl,
           iconUrl: winner.iconUrl || other.iconUrl,
-          url: winner.url || other.url,
-          spaceId: winner.spaceId || other.spaceId,
-          hostMuse: winner.hostMuse || other.hostMuse,
+          ...(sameAccount ? {
+            url: winner.url || other.url,
+            spaceId: winner.spaceId || other.spaceId,
+            hostMuse: winner.hostMuse || other.hostMuse,
+          } : {}),
           modifiedAtMs: Math.max(winner.modifiedAtMs || 0, other.modifiedAtMs || 0) || undefined,
         });
         for (const k of cKeys) keyToSlot.set(k, existingSlot);
