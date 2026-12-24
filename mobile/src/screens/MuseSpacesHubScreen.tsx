@@ -700,8 +700,21 @@ export function MuseSpacesHubScreen() {
     for (const item of remoteItems) {
       if (isHiddenOrInternalSpaceEntry(item.title)) continue;
       const dedupKey = `${item.accountId}:${item.slug || item.path || item.url || item.title}`.toLowerCase();
-      if (!map.has(dedupKey)) {
+      const prev = map.get(dedupKey);
+      if (!prev) {
         map.set(dedupKey, item);
+      } else {
+        map.set(dedupKey, {
+          ...prev,
+          kind: prev.kind === 'shared_space' || item.kind === 'shared_space' ? 'shared_space' : prev.kind,
+          hostMuse: prev.hostMuse || item.hostMuse,
+          spaceId: prev.spaceId || item.spaceId,
+          url: prev.url || item.url,
+          previewImageUrl: prev.previewImageUrl || item.previewImageUrl,
+          imageUrl: prev.imageUrl || item.imageUrl,
+          iconUrl: prev.iconUrl || item.iconUrl,
+          modifiedAtMs: Math.max(prev.modifiedAtMs || 0, item.modifiedAtMs || 0) || undefined,
+        });
       }
     }
     for (const item of localChatItems) {

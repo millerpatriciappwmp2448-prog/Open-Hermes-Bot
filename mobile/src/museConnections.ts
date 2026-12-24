@@ -416,7 +416,7 @@ export async function listMuseSharedPeerSpaces(
   return rows
     .filter((row: any) => row && typeof row === 'object')
     .map((row: any): MuseSharedPeerSpace => {
-      const spaceId = String(row.space_id || row.spaceId || '').trim() || undefined;
+      const spaceId = String(row.space_id || row.spaceId || row.id || '').trim() || undefined;
       return {
         hostMuse: String(row.host_muse || row.hostMuse || '').trim(),
         slug: String(row.slug || spaceId || '').trim(),
