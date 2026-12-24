@@ -326,6 +326,26 @@ async function run() {
   assert.match(hubSrc, /syncedAccountIds/);
   assert.match(hubSrc, /width:\s*'100%',\s*\r?\n\s*height:\s*'100%'/);
 
+  // Chat cards resolve Space icon/preview via spacesMetaIndex fallback + enable mobile responsive adaptation
+  const { registerMuseSpacesMeta } = require('../src/museNative.ts');
+  registerMuseSpacesMeta('acc-meta-test', [
+    { id: 'sp-yangmao', name: '羊毛情报局', slug: 'yang-mao-qing-bao-ju', iconUrl: '/api/spaces/icons/coupon.png', isShared: true },
+  ]);
+  const metaIconCalls = [];
+  const metaResolved = await fetchMuseSpaceMediaUri(
+    'acc-meta-test',
+    { title: '羊毛情报局', kind: 'icon' },
+    async (_acc, p) => {
+      metaIconCalls.push(p);
+      if (p === '/api/spaces/icons/coupon.png') {
+        return { status: 200, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', mimeType: 'image/png' };
+      }
+      return { status: 404, dataBase64: '', mimeType: 'application/octet-stream' };
+    },
+  );
+  assert.equal(metaIconCalls[0], '/api/spaces/icons/coupon.png');
+  assert.ok(metaResolved && metaResolved.startsWith('data:image/png;base64,'));
+
   // fetchMuseFeedMediaUri resolves sandbox:// local paths via /fs/raw/... and sniffs PNG MIME
   const mediaCalls = [];
   const { fetchMuseFeedMediaUri } = require('../src/museNative.ts');
@@ -366,6 +386,8 @@ async function run() {
   assert.match(richSrc, /isHtmlTextPresent/);
   assert.match(richSrc, /enableSpaceTunnel/);
   assert.match(richSrc, /isMuseGlyphMaskIcon/);
+  assert.match(richSrc, /enableMobileAdapt/);
+  assert.match(richSrc, /ensureMuseSpacesMeta/);
 
   console.log('test-feed-hub-translate: all 5 groups passed');
 }

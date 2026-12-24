@@ -5,7 +5,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
-import { fetchMuseSpaceMediaUri, fetchMuseSpaceSubresource, isRenderableMuseImageUrl, readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnapshotResult } from '../museNative';
+import { ensureMuseSpacesMeta, fetchMuseSpaceMediaUri, fetchMuseSpaceSubresource, isRenderableMuseImageUrl, readMuseChatDocumentBase64, renderMuseChatMapSnapshot, type MuseMapSnapshotResult } from '../museNative';
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
@@ -33,11 +33,13 @@ function extractHtmlHeadline(rawHtml: string): string {
 function injectResponsiveHtml(
   rawHtml: string,
   dark: boolean,
-  opts: { enableResizeBridge?: boolean; inlineTapFallback?: boolean; enableSpaceTunnel?: boolean } = {},
+  opts: { enableResizeBridge?: boolean; inlineTapFallback?: boolean; enableSpaceTunnel?: boolean; enableMobileAdapt?: boolean } = {},
 ): string {
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
-  const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" />';
+  const viewportMeta = opts.enableMobileAdapt
+    ? '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=3,viewport-fit=cover,user-scalable=yes" />'
+    : '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2,user-scalable=yes" />';
   const spaceTunnelScript = opts.enableSpaceTunnel ? `
     (function(){
       var pending={};
@@ -135,14 +137,20 @@ function injectResponsiveHtml(
     ${spaceTunnelScript}
     ${opts.enableResizeBridge ? "if(typeof ResizeObserver==='function'&&document.documentElement){try{new ResizeObserver(sendH).observe(document.documentElement);}catch(_){}}window.addEventListener('load',sendH);setTimeout(sendH,80);setTimeout(sendH,350);" : ''}
   })();</script>`;
-  const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}html,body{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}body{margin:0;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video,iframe,svg{max-width:100%;height:auto;}</style>`;
+  const mobileAdaptCss = opts.enableMobileAdapt
+    ? `@media (max-width:520px){html,body{max-width:100vw!important;overflow-x:hidden!important;-webkit-text-size-adjust:100%;}body{padding-bottom:max(20px,env(safe-area-inset-bottom));}table,pre,code{max-width:100%;overflow-x:auto;}img,video,iframe,svg,canvas{max-width:100%;height:auto;}}`
+    : '';
+  const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}html,body{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}*,*::before,*::after{box-sizing:border-box;}body{margin:0;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video,iframe,svg{max-width:100%;height:auto;}${mobileAdaptCss}</style>`;
   if (/<!doctype|<html/i.test(rawHtml)) {
-    const withHead = /<head[^>]*>/i.test(rawHtml)
-      ? rawHtml.replace(
+    const normalizedHtml = opts.enableMobileAdapt
+      ? rawHtml.replace(/<meta[^>]+name=["']viewport["'][^>]*>/gi, '')
+      : rawHtml;
+    const withHead = /<head[^>]*>/i.test(normalizedHtml)
+      ? normalizedHtml.replace(
           /<head([^>]*)>/i,
-          `<head$1>${/name=["']viewport["']/i.test(rawHtml) ? '' : viewportMeta}${baseReset}`,
+          `<head$1>${/name=["']viewport["']/i.test(normalizedHtml) ? '' : viewportMeta}${baseReset}`,
         )
-      : `${viewportMeta}${baseReset}${rawHtml}`;
+      : `${viewportMeta}${baseReset}${normalizedHtml}`;
     return `${withHead}${bridgeScript}`;
   }
   return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}<style>html,body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;word-break:break-word;box-sizing:border-box;max-width:100%;}img,video,iframe,svg{max-width:100%;height:auto;}table{max-width:100%;overflow-x:auto;display:block;border-collapse:collapse;}pre{overflow-x:auto;padding:10px;border-radius:8px;}</style></head><body>${rawHtml}${bridgeScript}</body></html>`;
@@ -401,6 +409,7 @@ export function MuseDocumentViewerModal({
     }
     return injectResponsiveHtml(text, dark, {
       enableSpaceTunnel: Boolean(accountId && (spaceTarget?.slug || spaceTarget?.hostMuse)),
+      enableMobileAdapt: true,
     });
   }, [accountId, dark, isHtmlTextPresent, spaceTarget?.hostMuse, spaceTarget?.slug, text]);
 
@@ -1051,6 +1060,10 @@ export const MuseRichCard = memo(function MuseRichCard({
     || cardType === 'shared_game'
   );
   const rawSpaceSlug = isSpaceCard ? String(data.slug || '').trim() : '';
+  const rawSpaceId = isSpaceCard ? String(data.spaceId || '').trim() : '';
+  const rawSpaceHostMuse = isSpaceCard ? String(data.hostMuse || '').trim() : '';
+  const rawSpaceUrl = isSpaceCard ? String(artifact.url || '').trim() : '';
+  const rawSpaceTitle = isSpaceCard ? String(artifact.name || '').trim() : '';
   const rawSpacePreview = isSpaceCard
     ? String(data.previewImageUrl || artifact.imageUrl || data.imageUrl || '').trim()
     : '';
@@ -1068,34 +1081,72 @@ export const MuseRichCard = memo(function MuseRichCard({
     setSpaceCoverFailed(false);
     if (!isSpaceCard) { setSpaceCoverUri(null); return; }
     if (isDirectRenderableImgUri(rawSpacePreview)) { setSpaceCoverUri(rawSpacePreview); return; }
-    if (!accountId || (!rawSpacePreview && !rawSpaceSlug)) { setSpaceCoverUri(null); return; }
+    if (!accountId) { setSpaceCoverUri(null); return; }
     let alive = true;
-    void fetchMuseSpaceMediaUri(accountId, {
-      rawUrl: isRelativeDaemonImgPath(rawSpacePreview) ? rawSpacePreview : undefined,
-      slug: rawSpaceSlug || undefined,
-      kind: 'cover',
-    })
-      .then(resolved => { if (alive) setSpaceCoverUri(resolved); })
-      .catch(() => { if (alive) setSpaceCoverUri(null); });
+    const resolve = async () => {
+      let uri = await fetchMuseSpaceMediaUri(accountId, {
+        rawUrl: isRelativeDaemonImgPath(rawSpacePreview) ? rawSpacePreview : undefined,
+        slug: rawSpaceSlug || undefined,
+        hostMuse: rawSpaceHostMuse || undefined,
+        spaceId: rawSpaceId || undefined,
+        title: rawSpaceTitle || undefined,
+        url: rawSpaceUrl || undefined,
+        kind: 'cover',
+      });
+      if (!uri && alive) {
+        await ensureMuseSpacesMeta(accountId);
+        if (!alive) return;
+        uri = await fetchMuseSpaceMediaUri(accountId, {
+          rawUrl: isRelativeDaemonImgPath(rawSpacePreview) ? rawSpacePreview : undefined,
+          slug: rawSpaceSlug || undefined,
+          hostMuse: rawSpaceHostMuse || undefined,
+          spaceId: rawSpaceId || undefined,
+          title: rawSpaceTitle || undefined,
+          url: rawSpaceUrl || undefined,
+          kind: 'cover',
+        });
+      }
+      if (alive && uri) setSpaceCoverUri(uri);
+    };
+    void resolve().catch(() => undefined);
     return () => { alive = false; };
-  }, [accountId, isSpaceCard, rawSpacePreview, rawSpaceSlug]);
+  }, [accountId, isSpaceCard, rawSpaceHostMuse, rawSpaceId, rawSpacePreview, rawSpaceSlug, rawSpaceTitle, rawSpaceUrl]);
 
   useEffect(() => {
     setSpaceIconFailed(false);
     if (!isSpaceCard) { setSpaceIconUri(null); return; }
     const effectiveIcon = rawSpaceIcon && rawSpaceIcon !== rawSpacePreview ? rawSpaceIcon : '';
     if (effectiveIcon && isDirectRenderableImgUri(effectiveIcon)) { setSpaceIconUri(effectiveIcon); return; }
-    if (!accountId || (!effectiveIcon && !rawSpaceSlug)) { setSpaceIconUri(null); return; }
+    if (!accountId) { setSpaceIconUri(null); return; }
     let alive = true;
-    void fetchMuseSpaceMediaUri(accountId, {
-      rawUrl: isRelativeDaemonImgPath(effectiveIcon) ? effectiveIcon : undefined,
-      slug: rawSpaceSlug || undefined,
-      kind: 'icon',
-    })
-      .then(resolved => { if (alive) setSpaceIconUri(resolved); })
-      .catch(() => { if (alive) setSpaceIconUri(null); });
+    const resolve = async () => {
+      let uri = await fetchMuseSpaceMediaUri(accountId, {
+        rawUrl: isRelativeDaemonImgPath(effectiveIcon) ? effectiveIcon : undefined,
+        slug: rawSpaceSlug || undefined,
+        hostMuse: rawSpaceHostMuse || undefined,
+        spaceId: rawSpaceId || undefined,
+        title: rawSpaceTitle || undefined,
+        url: rawSpaceUrl || undefined,
+        kind: 'icon',
+      });
+      if (!uri && alive) {
+        await ensureMuseSpacesMeta(accountId);
+        if (!alive) return;
+        uri = await fetchMuseSpaceMediaUri(accountId, {
+          rawUrl: isRelativeDaemonImgPath(effectiveIcon) ? effectiveIcon : undefined,
+          slug: rawSpaceSlug || undefined,
+          hostMuse: rawSpaceHostMuse || undefined,
+          spaceId: rawSpaceId || undefined,
+          title: rawSpaceTitle || undefined,
+          url: rawSpaceUrl || undefined,
+          kind: 'icon',
+        });
+      }
+      if (alive && uri) setSpaceIconUri(uri);
+    };
+    void resolve().catch(() => undefined);
     return () => { alive = false; };
-  }, [accountId, isSpaceCard, rawSpaceIcon, rawSpacePreview, rawSpaceSlug]);
+  }, [accountId, isSpaceCard, rawSpaceHostMuse, rawSpaceIcon, rawSpaceId, rawSpacePreview, rawSpaceSlug, rawSpaceTitle, rawSpaceUrl]);
   const mapDestName = String(data.destinationName || data.destination || artifact.name || '').trim();
   const mapLat = typeof data.latitude === 'number' ? data.latitude : undefined;
   const mapLng = typeof data.longitude === 'number' ? data.longitude : undefined;

@@ -1680,6 +1680,47 @@ export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
   });
 }
 
+const spacesMetaIndex = new Map<string, MuseSpaceSummary[]>();
+const spacesMetaFetchInFlight = new Map<string, Promise<MuseSpaceSummary[]>>();
+
+export function registerMuseSpacesMeta(accountId: string, spaces: MuseSpaceSummary[]) {
+  if (!accountId || !Array.isArray(spaces)) return;
+  spacesMetaIndex.set(accountId, spaces);
+}
+
+export function lookupMuseSpaceMeta(
+  accountId: string,
+  opts: { slug?: string; spaceId?: string; title?: string },
+): MuseSpaceSummary | null {
+  const rows = spacesMetaIndex.get(accountId);
+  if (!rows || rows.length === 0) return null;
+  const slug = String(opts.slug || '').trim().toLowerCase();
+  const spaceId = String(opts.spaceId || '').trim().toLowerCase();
+  const title = String(opts.title || '').trim().toLowerCase();
+  return (
+    (slug ? rows.find(r => (r.slug || '').toLowerCase() === slug) : undefined)
+    || (spaceId ? rows.find(r => (r.spaceId || '').toLowerCase() === spaceId || (r.id || '').toLowerCase() === spaceId) : undefined)
+    || (title ? rows.find(r => (r.name || '').trim().toLowerCase() === title) : undefined)
+    || null
+  );
+}
+
+export async function ensureMuseSpacesMeta(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseSpaceSummary[]> {
+  if (!accountId) return [];
+  const cached = spacesMetaIndex.get(accountId);
+  if (cached) return cached;
+  const pending = spacesMetaFetchInFlight.get(accountId);
+  if (pending) return pending;
+  const task = listMuseSpaces(accountId, gatewayRequest)
+    .catch(() => [] as MuseSpaceSummary[])
+    .finally(() => { spacesMetaFetchInFlight.delete(accountId); });
+  spacesMetaFetchInFlight.set(accountId, task);
+  return task;
+}
+
 export async function listMuseSpaces(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
@@ -1703,7 +1744,9 @@ export async function listMuseSpaces(
     const key = (sp.slug || sp.spaceId || sp.id || sp.name).toLowerCase();
     if (!merged.has(key)) merged.set(key, sp);
   }
-  return Array.from(merged.values()).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+  const result = Array.from(merged.values()).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+  registerMuseSpacesMeta(accountId, result);
+  return result;
 }
 
 function sniffImageMimeFromBase64(b64: string, fallbackMime?: string): string {
@@ -1848,15 +1891,49 @@ export async function fetchMuseSpaceHtml(
  */
 export async function fetchMuseSpaceMediaUri(
   accountId: string,
-  opts: { rawUrl?: string; slug?: string; kind: 'cover' | 'icon' },
+  opts: { rawUrl?: string; slug?: string; hostMuse?: string; spaceId?: string; title?: string; url?: string; kind: 'cover' | 'icon' },
   binaryFn: MuseModule['gatewayBinaryBase64'] = museNative.gatewayBinaryBase64,
 ): Promise<string | null> {
   if (!accountId) return null;
-  const slug = String(opts.slug || '').trim();
+  const conn = parseConnectionSpaceUrl(opts.url);
+  const meta = lookupMuseSpaceMeta(accountId, {
+    slug: opts.slug,
+    spaceId: opts.spaceId || conn.spaceId,
+    title: opts.title,
+  });
+  const slug = String(opts.slug || meta?.slug || '').trim();
+  const hostMuse = String(opts.hostMuse || conn.hostMuse || '').trim();
+  const spaceId = String(opts.spaceId || conn.spaceId || meta?.spaceId || '').trim();
   const encSlug = slug && !slug.includes('..') ? encodeURIComponent(slug) : '';
+  const encHost = hostMuse && !hostMuse.includes('..') ? encodeURIComponent(hostMuse) : '';
+  const encSpaceId = spaceId && !spaceId.includes('..') ? encodeURIComponent(spaceId) : '';
   const candidates: string[] = [];
   if (opts.rawUrl && isRenderableMuseImageUrl(opts.rawUrl)) {
     candidates.push(opts.rawUrl.trim());
+  }
+  if (meta) {
+    const metaUrl = opts.kind === 'icon'
+      ? (meta.iconUrl || meta.imageUrl)
+      : (meta.previewImageUrl || meta.imageUrl);
+    if (metaUrl && isRenderableMuseImageUrl(metaUrl)) {
+      candidates.push(metaUrl.trim());
+    }
+  }
+  if (encHost && encSpaceId) {
+    if (opts.kind === 'icon') {
+      candidates.push(
+        `/peer-spaces/by-id/${encHost}/${encSpaceId}/icon.webp`,
+        `/peer-spaces/by-id/${encHost}/${encSpaceId}/_bundle/icon.webp`,
+        `/peer-spaces/by-id/${encHost}/${encSpaceId}/_bundle/assets/icon.webp`,
+        `/peer-spaces/by-id/${encHost}/${encSpaceId}/icon.png`,
+      );
+    } else {
+      candidates.push(
+        `/peer-spaces/by-id/${encHost}/${encSpaceId}/preview.png`,
+        `/peer-spaces/by-id/${encHost}/${encSpaceId}/_bundle/preview.png`,
+        `/peer-spaces/by-id/${encHost}/${encSpaceId}/thumbnail.webp`,
+      );
+    }
   }
   if (encSlug) {
     if (opts.kind === 'icon') {

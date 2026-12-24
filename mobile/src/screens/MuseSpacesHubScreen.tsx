@@ -133,11 +133,19 @@ function SpaceCardThumb({
   accountId,
   rawUrl,
   slug,
+  hostMuse,
+  spaceId,
+  title,
+  url,
   mode = 'cover',
 }: {
   accountId: string;
   rawUrl?: string;
   slug?: string;
+  hostMuse?: string;
+  spaceId?: string;
+  title?: string;
+  url?: string;
   mode?: 'cover' | 'icon';
 }) {
   const { styles, C } = useStyles();
@@ -152,16 +160,24 @@ function SpaceCardThumb({
   useEffect(() => {
     setFailed(false);
     if (isDirect) { setUri(clean); return; }
-    if (!accountId || (!clean && !slug)) {
+    if (!accountId || (!clean && !slug && !hostMuse && !spaceId && !title)) {
       setUri(null);
       return;
     }
     let alive = true;
-    void fetchMuseSpaceMediaUri(accountId, { rawUrl: clean || undefined, slug, kind: mode })
+    void fetchMuseSpaceMediaUri(accountId, {
+      rawUrl: clean || undefined,
+      slug,
+      hostMuse,
+      spaceId,
+      title,
+      url,
+      kind: mode,
+    })
       .then(res => { if (alive) setUri(res); })
       .catch(() => { if (alive) setUri(null); });
     return () => { alive = false; };
-  }, [accountId, clean, isDirect, mode, slug]);
+  }, [accountId, clean, hostMuse, isDirect, mode, slug, spaceId, title, url]);
 
   if (!uri || failed) return null;
   return (
@@ -839,8 +855,17 @@ export function MuseSpacesHubScreen() {
               <GridIcon size={26} color="#2563eb" />
             )}
           </View>
-          {(previewRaw || item.slug) ? (
-            <SpaceCardThumb accountId={item.accountId} rawUrl={previewRaw} slug={item.slug} mode="cover" />
+          {(previewRaw || item.slug || item.hostMuse || item.spaceId) ? (
+            <SpaceCardThumb
+              accountId={item.accountId}
+              rawUrl={previewRaw}
+              slug={item.slug}
+              hostMuse={item.hostMuse}
+              spaceId={item.spaceId}
+              title={item.title}
+              url={item.url}
+              mode="cover"
+            />
           ) : null}
           <View style={styles.visualAccountPill}>
             <BotAvatar
@@ -857,8 +882,17 @@ export function MuseSpacesHubScreen() {
         </View>
         <View style={styles.visualSpaceFooter}>
           <View style={[styles.visualGlyphBox, !glyphRaw && { backgroundColor: isShared ? '#8b5cf618' : '#2563eb16' }]}>
-            {(glyphRaw || item.slug) ? (
-              <SpaceCardThumb accountId={item.accountId} rawUrl={glyphRaw} slug={item.slug} mode="icon" />
+            {(glyphRaw || item.slug || item.hostMuse || item.spaceId) ? (
+              <SpaceCardThumb
+                accountId={item.accountId}
+                rawUrl={glyphRaw}
+                slug={item.slug}
+                hostMuse={item.hostMuse}
+                spaceId={item.spaceId}
+                title={item.title}
+                url={item.url}
+                mode="icon"
+              />
             ) : isShared ? (
               <SparklesIcon size={15} color="#8b5cf6" />
             ) : (
