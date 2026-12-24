@@ -2609,6 +2609,19 @@ extension HermesMuseModule {
     }
   }
 
+  private func recoverAccountConnectionState(for accountId: String) async {
+    clearGatewayTicket(for: accountId)
+    clearKnownVm(for: accountId)
+    if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)),
+       UUID(uuidString: storeId) != nil {
+      let liveCookies = await cookies(storeId: storeId)
+      if liveCookies.contains(where: { $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        try? save(accountId, liveCookies, staged: false)
+        invalidateCookieCache(storeId: storeId, accountId: accountId)
+      }
+    }
+  }
+
   func gatewayRaw(accountId: String, path: String, method: String, body: String?, timeoutSeconds: UInt64 = 20, maxBodyBytes: Int = 4 * 1024 * 1024, service: String? = nil) async throws -> (status: Int, data: Data) {
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
@@ -2639,7 +2652,7 @@ extension HermesMuseModule {
           }
         )
         if attempt == 0 && (result.status == 401 || result.status == 403) {
-          clearGatewayTicket(for: accountId)
+          await recoverAccountConnectionState(for: accountId)
           await gw.disconnect(reason: "unauthorized")
           continue
         }
@@ -2698,7 +2711,7 @@ extension HermesMuseModule {
           }
         )
         if attempt == 0 && (result.status == 401 || result.status == 403) {
-          clearGatewayTicket(for: accountId)
+          await recoverAccountConnectionState(for: accountId)
           await gw.disconnect(reason: "unauthorized")
           continue
         }
@@ -2719,7 +2732,7 @@ extension HermesMuseModule {
           throw error
         }
         if !socketAlive || isPingProbe || (isStreamTimeout && !hasOtherWork) {
-          clearGatewayTicket(for: accountId)
+          await recoverAccountConnectionState(for: accountId)
           await gw.disconnect(reason: "retry")
         }
         if attempt == 0 {
