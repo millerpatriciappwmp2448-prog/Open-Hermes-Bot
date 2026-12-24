@@ -2926,5 +2926,6 @@ export const english: Readonly<Record<string, string>> = {
   "网页加载异常（HTTP {0}）。": "Web page failed to load (HTTP {0}).",
   "网页进程已重启，请返回后重新打开。": "Web view process restarted. Please go back and reopen.",
   "未能加载该空间页面，请下拉刷新重试或前往对话查看。": "Unable to load this Space page. Pull to refresh or open in chat.",
-  "实时输出": "Live Output"
+  "实时输出": "Live Output",
+  "无法打开此共享空间：对方的 Muse 可能已离线，请稍后重试。": "Couldn't open this shared Space: the owner's Muse may be offline. Try again in a moment."
 };

@@ -1739,21 +1739,35 @@ export function isCvmWrappedSpaceHtml(html: string): boolean {
  *   6. `/spaces/cvm/{slug}/` (fallback; only returned last if wrapped with `data-hatch-cvm-bundle`)
  * - Peer shared spaces: `GET /peer-spaces/by-id/{host_muse}/{space_id}/export.html` -> `GET /peer-spaces/{host_muse}/{slug}/`
  */
+function parseConnectionSpaceUrl(rawUrl?: string): { hostMuse?: string; spaceId?: string } {
+  const s = String(rawUrl || '').trim();
+  if (!s) return {};
+  const m = /(?:^|\/)connection-space\/([^/?#]+)\/([^/?#]+)/i.exec(s);
+  if (!m) return {};
+  try {
+    return { hostMuse: decodeURIComponent(m[1]), spaceId: decodeURIComponent(m[2]) };
+  } catch {
+    return { hostMuse: m[1], spaceId: m[2] };
+  }
+}
+
 export async function fetchMuseSpaceHtml(
   accountId: string,
-  opts: { slug?: string; hostMuse?: string; spaceId?: string; indexPath?: string },
+  opts: { slug?: string; hostMuse?: string; spaceId?: string; indexPath?: string; url?: string },
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
   binaryFn?: MuseModule['gatewayBinaryBase64'],
 ): Promise<{ html: string; source: string } | null> {
   if (!accountId) return null;
+  const conn = parseConnectionSpaceUrl(opts.url);
   const slug = String(opts.slug || '').trim();
-  const hostMuse = String(opts.hostMuse || '').trim();
-  const spaceId = String(opts.spaceId || '').trim();
+  const hostMuse = String(opts.hostMuse || conn.hostMuse || '').trim();
+  const spaceId = String(opts.spaceId || conn.spaceId || '').trim();
   const indexPath = String(opts.indexPath || '').trim();
   const encSlug = slug ? encodeURIComponent(slug) : '';
 
   const daemonPaths: string[] = [];
   if (hostMuse && spaceId) {
+    daemonPaths.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/_bundle`);
     daemonPaths.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/export.html`);
   }
   if (hostMuse && slug) {
@@ -1890,6 +1904,9 @@ export async function fetchMuseSpaceSubresource(
   const spaceId = String(target.spaceId || '').trim();
   const candidates: string[] = [];
   if (hostMuse && upper !== 'GET' && spaceId) {
+    candidates.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/${cleanSub}`);
+  } else if (hostMuse && upper === 'GET' && spaceId) {
+    candidates.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/_bundle/${cleanSub}`);
     candidates.push(`/peer-spaces/by-id/${encodeURIComponent(hostMuse)}/${encodeURIComponent(spaceId)}/${cleanSub}`);
   } else if (hostMuse && slug) {
     candidates.push(`/peer-spaces/${encodeURIComponent(hostMuse)}/${encodeURIComponent(slug)}/${cleanSub}`);

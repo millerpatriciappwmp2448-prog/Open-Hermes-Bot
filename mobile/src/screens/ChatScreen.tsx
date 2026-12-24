@@ -1759,6 +1759,7 @@ export function ChatScreen({ route, navigation }: Props) {
                     hostMuse: space.hostMuse,
                     spaceId: space.spaceId,
                     indexPath: space.path,
+                    url: space.url,
                   })
                     .then(res => {
                       if (res?.html && res.html.trim().length > 0) {

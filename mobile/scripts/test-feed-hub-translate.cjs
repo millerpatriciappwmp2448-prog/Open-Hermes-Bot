@@ -303,6 +303,29 @@ async function run() {
   assert.deepEqual(fallbackCoverCalls, ['/fs/raw/workspace/space-versions/shi-li-kong-jian/v1/preview.png']);
   assert.ok(coverFallback && coverFallback.startsWith('data:image/png;base64,'));
 
+  // Peer connection-space URLs extract hostMuse/spaceId and try `_bundle` first
+  const peerOrder = [];
+  const peerRes = await fetchMuseSpaceHtml(
+    'acc-1',
+    { url: 'https://muse.ai/connection-space/muse1host/sp-uuid-123' },
+    async () => ({ status: 404, body: '' }),
+    async (_acc, p) => {
+      peerOrder.push(p);
+      if (p === '/peer-spaces/by-id/muse1host/sp-uuid-123/_bundle') {
+        const html = '<!doctype html><html><body><h1>羊毛情报局</h1></body></html>';
+        return { status: 200, dataBase64: Buffer.from(html, 'utf8').toString('base64'), mimeType: 'text/html' };
+      }
+      return { status: 404, dataBase64: '', mimeType: 'application/octet-stream' };
+    },
+  );
+  assert.deepEqual(peerOrder, ['/peer-spaces/by-id/muse1host/sp-uuid-123/_bundle']);
+  assert.ok(peerRes && peerRes.html.includes('羊毛情报局'));
+
+  // Hub filters out hidden/internal dirs (.proposals) and stops resurrecting deleted chat cards after live sync
+  assert.match(hubSrc, /function isHiddenOrInternalSpaceEntry/);
+  assert.match(hubSrc, /syncedAccountIds/);
+  assert.match(hubSrc, /width:\s*'100%',\s*\r?\n\s*height:\s*'100%'/);
+
   // fetchMuseFeedMediaUri resolves sandbox:// local paths via /fs/raw/... and sniffs PNG MIME
   const mediaCalls = [];
   const { fetchMuseFeedMediaUri } = require('../src/museNative.ts');

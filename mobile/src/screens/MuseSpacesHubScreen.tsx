@@ -190,6 +190,13 @@ function compactFeedForCache(item: AggregatedFeedCard): AggregatedFeedCard {
   };
 }
 
+function isHiddenOrInternalSpaceEntry(name: string): boolean {
+  const clean = String(name || '').trim().toLowerCase();
+  if (!clean) return true;
+  if (clean.startsWith('.')) return true;
+  return clean === 'audits' || clean === 'node_modules' || clean === 'dist' || clean === 'build' || clean === 'tmp';
+}
+
 async function readSpacesCache(): Promise<AggregatedSpaceCard[]> {
   if (memorySpacesCache.length > 0) return memorySpacesCache;
   if (Platform.OS === 'web') return [];
@@ -198,7 +205,9 @@ async function readSpacesCache(): Promise<AggregatedSpaceCard[]> {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const clean = parsed.filter((row: any) => row && typeof row === 'object' && row.key && row.accountId && row.title) as AggregatedSpaceCard[];
+    const clean = parsed.filter((row: any) =>
+      row && typeof row === 'object' && row.key && row.accountId && row.title && !isHiddenOrInternalSpaceEntry(row.title)
+    ) as AggregatedSpaceCard[];
     memorySpacesCache = clean;
     return clean;
   } catch {
@@ -279,7 +288,10 @@ export function MuseSpacesHubScreen() {
   const [filterKind, setFilterKind] = useState<'all' | 'space' | 'web_artifact' | 'feed'>('all');
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [remoteItems, setRemoteItems] = useState<AggregatedSpaceCard[]>(() => memorySpacesCache);
+  const [remoteItems, setRemoteItems] = useState<AggregatedSpaceCard[]>(() =>
+    memorySpacesCache.filter(row => !isHiddenOrInternalSpaceEntry(row.title)),
+  );
+  const [syncedAccountIds, setSyncedAccountIds] = useState<string[]>([]);
   const [feedItems, setFeedItems] = useState<AggregatedFeedCard[]>(() => memoryFeedCache);
   const [feedLoading, setFeedLoading] = useState(false);
   const [feedLoadedOnce, setFeedLoadedOnce] = useState(false);
@@ -370,7 +382,8 @@ export function MuseSpacesHubScreen() {
     }
 
     const byAccount = new Map<string, AggregatedSpaceCard[]>();
-    const seedItems = memorySpacesCache.length > 0 ? memorySpacesCache : [];
+    const syncedSet = new Set<string>();
+    const seedItems = memorySpacesCache.length > 0 ? memorySpacesCache.filter(r => !isHiddenOrInternalSpaceEntry(r.title)) : [];
     for (const row of seedItems) {
       const list = byAccount.get(row.accountId) || [];
       list.push(row);
@@ -386,6 +399,7 @@ export function MuseSpacesHubScreen() {
         if (rows) merged.push(...rows);
       }
       setRemoteItems(merged);
+      setSyncedAccountIds(Array.from(syncedSet));
     };
 
     // Match MuseGatewayPool's warm cap (2) so 6+ accounts never trigger simultaneous Noise handshakes / OOM spikes
@@ -408,6 +422,7 @@ export function MuseSpacesHubScreen() {
           const accItems: AggregatedSpaceCard[] = [];
 
           if (spacesRes.status === 'fulfilled' && Array.isArray(spacesRes.value)) {
+            syncedSet.add(acc.accountId);
             for (const sp of spacesRes.value as MuseSpaceSummary[]) {
               accItems.push({
                 key: `sp:${acc.accountId}:${sp.slug || sp.id || sp.name}`,
@@ -437,8 +452,10 @@ export function MuseSpacesHubScreen() {
           for (const dirRes of [tsSpacesDirRes, spacesDirRes]) {
             if (dirRes.status !== 'fulfilled' || !Array.isArray(dirRes.value)) continue;
             for (const entry of dirRes.value) {
+              if (isHiddenOrInternalSpaceEntry(entry.name)) continue;
               if (!entry.isDir && !isWebOrSpaceArtifact(entry)) continue;
               const slugGuess = entry.name.replace(/\.[^.]+$/, '');
+              if (isHiddenOrInternalSpaceEntry(slugGuess)) continue;
               accItems.push({
                 key: `spdir:${acc.accountId}:${entry.path}`,
                 kind: entry.isDir ? 'space' : 'web_artifact',
@@ -638,20 +655,33 @@ export function MuseSpacesHubScreen() {
   }, [feedItems, selectedAccountId]);
 
   const allItems = useMemo(() => {
+    const syncedSet = new Set(syncedAccountIds);
     const map = new Map<string, AggregatedSpaceCard>();
-    for (const item of [...remoteItems, ...localChatItems]) {
+    for (const item of remoteItems) {
+      if (isHiddenOrInternalSpaceEntry(item.title)) continue;
       const dedupKey = `${item.accountId}:${item.slug || item.path || item.url || item.title}`.toLowerCase();
       if (!map.has(dedupKey)) {
         map.set(dedupKey, item);
-      } else {
-        const prev = map.get(dedupKey)!;
+      }
+    }
+    for (const item of localChatItems) {
+      if (isHiddenOrInternalSpaceEntry(item.title)) continue;
+      const dedupKey = `${item.accountId}:${item.slug || item.path || item.url || item.title}`.toLowerCase();
+      const prev = map.get(dedupKey);
+      if (prev) {
         if (!prev.htmlContent && item.htmlContent) {
           map.set(dedupKey, { ...prev, htmlContent: item.htmlContent });
         }
+        continue;
       }
+      // Once an account's live `spaces.list` has synced, never resurrect deleted own-space chat cards.
+      if (syncedSet.has(item.accountId) && item.kind !== 'shared_space') {
+        continue;
+      }
+      map.set(dedupKey, item);
     }
     return Array.from(map.values()).sort((a, b) => (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0));
-  }, [remoteItems, localChatItems]);
+  }, [remoteItems, localChatItems, syncedAccountIds]);
 
   const filteredItems = useMemo(() => {
     return allItems.filter(item => {
@@ -697,6 +727,7 @@ export function MuseSpacesHubScreen() {
           hostMuse: item.hostMuse,
           spaceId: item.spaceId,
           indexPath: item.path,
+          url: item.url,
         });
         if (res?.html && res.html.trim().length > 0) {
           setViewer({
@@ -724,7 +755,9 @@ export function MuseSpacesHubScreen() {
         title: item.title,
         loading: false,
         extBadge: 'HTML',
-        error: t('未能加载该空间页面，请下拉刷新重试或前往对话查看。'),
+        error: item.kind === 'shared_space'
+          ? t('无法打开此共享空间：对方的 Muse 可能已离线，请稍后重试。')
+          : t('未能加载该空间页面，请下拉刷新重试或前往对话查看。'),
         url: item.url,
         accountId: item.accountId,
         spaceTarget,
@@ -1245,6 +1278,8 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     right: 0,
     bottom: 0,
     left: 0,
+    width: '100%',
+    height: '100%',
     zIndex: 2,
   },
   spaceGlyphImg: {
