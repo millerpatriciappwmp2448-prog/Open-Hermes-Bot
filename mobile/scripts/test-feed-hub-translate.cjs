@@ -388,6 +388,10 @@ async function run() {
   assert.match(richSrc, /isMuseGlyphMaskIcon/);
   assert.match(richSrc, /enableMobileAdapt/);
   assert.match(richSrc, /ensureMuseSpacesMeta/);
+  assert.match(richSrc, /!isHtmlDoc && \(onOpenQuickLook \|\| onSummarize\)/);
+  assert.doesNotMatch(richSrc, /muse-doc-modal-copy/);
+  assert.doesNotMatch(richSrc, /muse-doc-modal-share/);
+  assert.match(hubSrc, /preferNext = isOwned\(item\) && !isOwned\(prev\)/);
 
   console.log('test-feed-hub-translate: all 5 groups passed');
 }

@@ -700,12 +700,64 @@ export function MuseSpacesHubScreen() {
   }, [remoteItems, localChatItems, syncedAccountIds]);
 
   const filteredItems = useMemo(() => {
-    return allItems.filter(item => {
+    const scoped = allItems.filter(item => {
       if (selectedAccountId !== 'all' && item.accountId !== selectedAccountId) return false;
       if (filterKind === 'space' && item.kind === 'web_artifact') return false;
       if (filterKind === 'web_artifact' && item.kind !== 'web_artifact') return false;
       return true;
     });
+    if (selectedAccountId !== 'all') return scoped;
+    // Across all accounts, collapse a Space shared between multiple owned Muse accounts
+    // into a single card — always preferring the owner copy (`kind !== 'shared_space'`).
+    const byCanonical = new Map<string, AggregatedSpaceCard>();
+    const canonicalKeysFor = (item: AggregatedSpaceCard): string[] => {
+      const keys: string[] = [];
+      if (item.spaceId) keys.push(`id:${item.spaceId.toLowerCase()}`);
+      if (item.hostMuse && item.slug) keys.push(`peer:${item.hostMuse.toLowerCase()}:${item.slug.toLowerCase()}`);
+      if (item.slug && item.kind !== 'web_artifact') keys.push(`slug:${item.slug.toLowerCase()}`);
+      if (item.kind !== 'web_artifact' && item.title) {
+        const normTitle = item.title.trim().toLowerCase();
+        if (normTitle.length >= 2) keys.push(`title:${normTitle}`);
+      }
+      return keys;
+    };
+    const keyToSlot = new Map<string, string>();
+    const isOwned = (item: AggregatedSpaceCard) => item.kind !== 'shared_space';
+    for (const item of scoped) {
+      if (item.kind === 'web_artifact') {
+        byCanonical.set(item.key, item);
+        continue;
+      }
+      const cKeys = canonicalKeysFor(item);
+      let existingSlot: string | undefined;
+      for (const k of cKeys) {
+        const found = keyToSlot.get(k);
+        if (found) { existingSlot = found; break; }
+      }
+      if (!existingSlot) {
+        const slot = cKeys[0] || item.key;
+        byCanonical.set(slot, item);
+        for (const k of cKeys) keyToSlot.set(k, slot);
+      } else {
+        const prev = byCanonical.get(existingSlot)!;
+        // Prefer the owner copy over a shared duplicate; fill missing preview/icon/url from the other copy.
+        const preferNext = isOwned(item) && !isOwned(prev);
+        const winner = preferNext ? item : prev;
+        const other = preferNext ? prev : item;
+        byCanonical.set(existingSlot, {
+          ...winner,
+          previewImageUrl: winner.previewImageUrl || other.previewImageUrl,
+          imageUrl: winner.imageUrl || other.imageUrl,
+          iconUrl: winner.iconUrl || other.iconUrl,
+          url: winner.url || other.url,
+          spaceId: winner.spaceId || other.spaceId,
+          hostMuse: winner.hostMuse || other.hostMuse,
+          modifiedAtMs: Math.max(winner.modifiedAtMs || 0, other.modifiedAtMs || 0) || undefined,
+        });
+        for (const k of cKeys) keyToSlot.set(k, existingSlot);
+      }
+    }
+    return Array.from(byCanonical.values()).sort((a, b) => (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0));
   }, [allItems, selectedAccountId, filterKind]);
 
   async function handleOpenItem(item: AggregatedSpaceCard) {

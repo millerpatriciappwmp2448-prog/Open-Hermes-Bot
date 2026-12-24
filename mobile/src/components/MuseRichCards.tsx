@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
-import { ActivityIndicator, Image, Modal, Pressable, ScrollView, Share, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -138,9 +138,9 @@ function injectResponsiveHtml(
     ${opts.enableResizeBridge ? "if(typeof ResizeObserver==='function'&&document.documentElement){try{new ResizeObserver(sendH).observe(document.documentElement);}catch(_){}}window.addEventListener('load',sendH);setTimeout(sendH,80);setTimeout(sendH,350);" : ''}
   })();</script>`;
   const mobileAdaptCss = opts.enableMobileAdapt
-    ? `@media (max-width:520px){html,body{max-width:100vw!important;overflow-x:hidden!important;-webkit-text-size-adjust:100%;}body{padding-bottom:max(20px,env(safe-area-inset-bottom));}table,pre,code{max-width:100%;overflow-x:auto;}img,video,iframe,svg,canvas{max-width:100%;height:auto;}}`
+    ? `@media (max-width:520px){html{-webkit-text-size-adjust:100%;}body{overflow-x:hidden;padding-bottom:env(safe-area-inset-bottom);}table,pre{max-width:100%;overflow-x:auto;}img,video{max-width:100%;height:auto;}svg,canvas{max-width:100%;}}`
     : '';
-  const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}html,body{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}*,*::before,*::after{box-sizing:border-box;}body{margin:0;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video,iframe,svg{max-width:100%;height:auto;}${mobileAdaptCss}</style>`;
+  const baseReset = `<style>:root{color-scheme:${dark ? 'dark' : 'light'};}*,*::before,*::after{box-sizing:border-box;}html,body{margin:0;overflow-wrap:anywhere;}body{background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}img,video{max-width:100%;height:auto;}svg,canvas{max-width:100%;}${mobileAdaptCss}</style>`;
   if (/<!doctype|<html/i.test(rawHtml)) {
     const normalizedHtml = opts.enableMobileAdapt
       ? rawHtml.replace(/<meta[^>]+name=["']viewport["'][^>]*>/gi, '')
@@ -428,27 +428,41 @@ export function MuseDocumentViewerModal({
           styles.modalRoot,
           inline ? styles.inlineOverlayRoot : null,
           showSafeInsets
-            ? { paddingTop: Math.max(12, insets.top + 6), paddingBottom: Math.max(8, insets.bottom) }
+            ? {
+                paddingTop: Math.max(8, insets.top + 4),
+                paddingBottom: isHtmlDoc ? 0 : Math.max(6, insets.bottom),
+              }
             : null,
         ]}
       >
-        <View style={styles.modalHeader}>
+        <View style={[styles.modalHeader, isHtmlDoc && styles.modalHeaderCompact]}>
           <Pressable
             testID="muse-doc-modal-back"
             accessibilityRole="button"
             accessibilityLabel={t('返回')}
             onPress={onClose}
             hitSlop={8}
-            style={({ pressed }) => [styles.modalBackBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.modalIconBtn, pressed && styles.pressed]}
           >
-            <BackIcon size={15} color={C.text} />
-            <Text style={styles.modalBackText}>{t('返回')}</Text>
+            <BackIcon size={16} color={C.text} />
           </Pressable>
-          <Text numberOfLines={1} style={styles.modalTitle}>{title || t('文档预览')}</Text>
-          {extBadge ? (
+          <Text numberOfLines={1} style={styles.modalTitleCenter}>{title || t('文档预览')}</Text>
+          {!isHtmlDoc && extBadge ? (
             <View style={styles.docModalBadge}>
               <Text style={styles.docModalBadgeText}>{extBadge}</Text>
             </View>
+          ) : null}
+          {isHtmlDoc && onOpenExternal ? (
+            <Pressable
+              testID="muse-doc-modal-external-header"
+              accessibilityRole="button"
+              accessibilityLabel={t('在浏览器中打开')}
+              onPress={onOpenExternal}
+              hitSlop={8}
+              style={({ pressed }) => [styles.modalIconBtn, pressed && styles.pressed]}
+            >
+              <ExportIcon size={15} color={C.text} />
+            </Pressable>
           ) : null}
           <Pressable
             testID="muse-doc-modal-close"
@@ -456,9 +470,9 @@ export function MuseDocumentViewerModal({
             accessibilityLabel={t('关闭')}
             onPress={onClose}
             hitSlop={8}
-            style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.modalIconBtn, pressed && styles.pressed]}
           >
-            <CloseIcon size={16} color={C.text} />
+            <CloseIcon size={15} color={C.text} />
           </Pressable>
         </View>
 
@@ -731,60 +745,32 @@ export function MuseDocumentViewerModal({
           </View>
         )}
 
-        <View style={styles.docModalFooter}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.docModalFooterRow}>
-            {onOpenExternal ? (
-              <Pressable
-                testID="muse-doc-modal-external-footer"
-                accessibilityRole="button"
-                onPress={onOpenExternal}
-                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.footerChipText}>{t('在浏览器中打开')}</Text>
-              </Pressable>
-            ) : null}
-            {onOpenQuickLook ? (
-              <Pressable
-                testID="muse-doc-modal-quicklook-footer"
-                accessibilityRole="button"
-                onPress={onOpenQuickLook}
-                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.footerChipText}>{t('系统快速预览')}</Text>
-              </Pressable>
-            ) : null}
-            {copyPayload ? (
-              <Pressable
-                testID="muse-doc-modal-copy"
-                accessibilityRole="button"
-                onPress={handleCopy}
-                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.footerChipText}>{copied ? t('已复制') : t('复制内容')}</Text>
-              </Pressable>
-            ) : null}
-            {(localUri || copyPayload) ? (
-              <Pressable
-                testID="muse-doc-modal-share"
-                accessibilityRole="button"
-                onPress={handleShare}
-                style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.footerChipText}>{t('系统分享')}</Text>
-              </Pressable>
-            ) : null}
-            {onSummarize ? (
-              <Pressable
-                testID="muse-doc-modal-summarize"
-                accessibilityRole="button"
-                onPress={onSummarize}
-                style={({ pressed }) => [styles.footerPrimaryBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.footerPrimaryText}>{t('总结要点')}</Text>
-              </Pressable>
-            ) : null}
-          </ScrollView>
-        </View>
+        {!isHtmlDoc && (onOpenQuickLook || onSummarize) ? (
+          <View style={styles.docModalFooter}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.docModalFooterRow}>
+              {onOpenQuickLook ? (
+                <Pressable
+                  testID="muse-doc-modal-quicklook-footer"
+                  accessibilityRole="button"
+                  onPress={onOpenQuickLook}
+                  style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.footerChipText}>{t('系统快速预览')}</Text>
+                </Pressable>
+              ) : null}
+              {onSummarize ? (
+                <Pressable
+                  testID="muse-doc-modal-summarize"
+                  accessibilityRole="button"
+                  onPress={onSummarize}
+                  style={({ pressed }) => [styles.footerPrimaryBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.footerPrimaryText}>{t('总结要点')}</Text>
+                </Pressable>
+              ) : null}
+            </ScrollView>
+          </View>
+        ) : null}
       </View>
   );
 
@@ -2123,6 +2109,26 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     borderBottomWidth: 1,
     borderBottomColor: C.line,
     gap: 10,
+  },
+  modalHeaderCompact: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modalIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalTitleCenter: {
+    flex: 1,
+    color: C.text,
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
   },
   modalBackBtn: {
     flexDirection: 'row',
