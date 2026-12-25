@@ -30,7 +30,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BotAvatar, GroupAvatar } from '../components/BotAvatar';
 import { resolveGroupAvatarMembers, resolveLiveNativeMemberBot, resolveNativeBindingAvatar } from '../utils/groupAvatar';
 import { PlatformIconTile, PlatformTagPill } from '../components/PlatformIcons';
-import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, SearchIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
+import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, FolderIcon, GridIcon, LightbulbIcon, MicIcon, MonitorIcon, MoreIcon, PhotoIcon, PinIcon, SearchIcon, ShieldIcon, SparklesIcon } from '../components/Icons';
 import { Composer, type Outgoing, type ReplyTarget } from '../components/Composer';
 import { ChatBubbleFrame } from '../components/ChatBubbleFrame';
 import { MarkdownMessage } from '../components/MarkdownMessage';
@@ -223,6 +223,9 @@ export function ChatScreen({ route, navigation }: Props) {
     title: string;
     accountId: string;
     url: string;
+    slug?: string;
+    hostMuse?: string;
+    isShared?: boolean;
   } | null>(null);
   const [docPreview, setDocPreview] = useState<{
     title: string;
@@ -1758,6 +1761,9 @@ export function ChatScreen({ route, navigation }: Props) {
                       title: space.title || t('Muse 空间'),
                       accountId: spAccountId,
                       url: liveUrl,
+                      slug: space.slug,
+                      hostMuse: space.hostMuse,
+                      isShared: Boolean(space.hostMuse || /\/connection-space\//i.test(liveUrl)),
                     });
                     return;
                   }
@@ -2853,27 +2859,42 @@ export function ChatScreen({ route, navigation }: Props) {
             testID="muse-composer-quick-bar"
           >
             {([
-              { id: 'feed', label: t('动态') },
-              { id: 'ideas', label: t('点子') },
-              { id: 'goals', label: t('目标') },
-              { id: 'artifacts', label: t('产物') },
-              { id: 'files', label: t('文件') },
-            ] as const).map(item => (
-              <Pressable
-                key={item.id}
-                testID={`muse-quick-pill-${item.id}`}
-                accessibilityRole="button"
-                onPress={() => {
-                  void Haptics.selectionAsync?.().catch(() => undefined);
-                  setMuseInitialFile(null);
-                  setMuseSheetTab(item.id);
-                  setMuseSheetOpen(true);
-                }}
-                style={({ pressed }) => [styles.museQuickPill, pressed && { opacity: 0.72 }]}
-              >
-                <Text style={styles.museQuickPillText}>{item.label}</Text>
-              </Pressable>
-            ))}
+              { id: 'library', label: t('资源库'), Icon: GridIcon, accent: '#0ea5e9', section: 'spaces' as const },
+              { id: 'feed', label: t('动态'), Icon: SparklesIcon, accent: '#7c3aed', section: 'feed' as const },
+              { id: 'ideas', label: t('点子'), Icon: LightbulbIcon, accent: '#d97706', section: 'ideas' as const },
+              { id: 'goals', label: t('目标'), Icon: PinIcon, accent: '#16a34a', section: 'goals' as const },
+              { id: 'files', label: t('文件'), Icon: FolderIcon, accent: '#2563eb', section: 'files' as const },
+            ] as const).map(item => {
+              const IconComp = item.Icon;
+              return (
+                <Pressable
+                  key={item.id}
+                  testID={`muse-quick-pill-${item.id}`}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    const accId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+                    if (accId) {
+                      navigation.navigate('MuseLibrary', {
+                        accountId: accId,
+                        botId: bot?.id,
+                        threadId,
+                        botName: bot?.name || thread.name,
+                        initialSection: item.section,
+                      });
+                    } else {
+                      setMuseInitialFile(null);
+                      setMuseSheetTab(item.id === 'library' ? 'artifacts' : item.id);
+                      setMuseSheetOpen(true);
+                    }
+                  }}
+                  style={({ pressed }) => [styles.museQuickPill, pressed && { opacity: 0.72 }]}
+                >
+                  <IconComp size={13} color={item.accent} />
+                  <Text style={styles.museQuickPillText}>{item.label}</Text>
+                </Pressable>
+              );
+            })}
           </ScrollView>
         ) : null}
         <Composer
@@ -3201,6 +3222,9 @@ export function ChatScreen({ route, navigation }: Props) {
         title={spaceWebPreview?.title || t('Muse 空间')}
         accountId={spaceWebPreview?.accountId || ''}
         sourceUrl={spaceWebPreview?.url || ''}
+        slug={spaceWebPreview?.slug}
+        hostMuse={spaceWebPreview?.hostMuse}
+        isShared={spaceWebPreview?.isShared}
         onClose={() => setSpaceWebPreview(null)}
       />
 
@@ -3925,7 +3949,10 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     alignItems: 'center',
   },
   museQuickPill: {
-    paddingHorizontal: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
     backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,

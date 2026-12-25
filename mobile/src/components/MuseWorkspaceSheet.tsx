@@ -406,6 +406,7 @@ export function MuseWorkspaceSheet({
   const [spaceWebViewer, setSpaceWebViewer] = useState<{
     title: string;
     url: string;
+    slug?: string;
   } | null>(null);
   const [docViewer, setDocViewer] = useState<{
     title: string;
@@ -1188,7 +1189,7 @@ export function MuseWorkspaceSheet({
       const slug = spaceSlugMatch ? spaceSlugMatch[1] : '';
       const liveUrl = resolveMuseSpaceWebUrl({ slug: slug || undefined, url: item.url });
       if (liveUrl) {
-        setSpaceWebViewer({ title: item.name, url: liveUrl });
+        setSpaceWebViewer({ title: item.name, url: liveUrl, slug: slug || undefined });
         return;
       }
       if (slug) {
@@ -1790,6 +1791,7 @@ export function MuseWorkspaceSheet({
             title={spaceWebViewer.title}
             accountId={accountId}
             sourceUrl={spaceWebViewer.url}
+            slug={spaceWebViewer.slug}
             onClose={() => setSpaceWebViewer(null)}
           />
         ) : docViewer ? (

@@ -66,6 +66,13 @@ export type RootStackParamList = {
   BubbleStyle: undefined;
   HomeTopBar: undefined;
   MuseSpacesHub: undefined;
+  MuseLibrary: {
+    accountId: string;
+    botId?: string;
+    threadId: string;
+    botName?: string;
+    initialSection?: 'spaces' | 'documents' | 'images' | 'video' | 'podcasts' | 'files' | 'feed' | 'ideas' | 'goals';
+  };
   Departments: undefined;
   Tools: { botId?: string } | undefined;
   Automations: undefined;

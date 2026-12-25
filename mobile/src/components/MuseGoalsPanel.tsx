@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { t, useTranslation } from '../i18n';
 import {
@@ -7,9 +7,12 @@ import {
   decideMuseGoalSuggestion,
   deleteMuseGoal,
   getMuseGoalDetail,
+  listMuseGoalActions,
   listMuseGoals,
+  reorderMuseGoal,
   updateMuseGoal,
   type MuseGoal,
+  type MuseGoalAction,
   type MuseGoalDetail,
   type MuseGoalMomentumStatus,
   type MuseGoalStatus,
@@ -18,6 +21,16 @@ import { themedStyles } from '../theme';
 import { CheckIcon, ClockIcon, LightbulbIcon, PlusIcon, RefreshIcon, TrashIcon } from './Icons';
 
 type GoalFilter = 'all' | 'active' | 'completed' | 'paused';
+
+const GOAL_CATEGORY_PRESETS: Array<{ id: string; emoji: string; label: string; prompt: string }> = [
+  { id: 'health', emoji: '🏃', label: '健康', prompt: '请帮我制定一个关于健康与运动习惯的长期目标，并拆解每周执行计划。' },
+  { id: 'relationships', emoji: '🤝', label: '人际关系', prompt: '请帮我制定一个改善人际关系与重要联系维护的长期目标。' },
+  { id: 'finance', emoji: '💰', label: '金融', prompt: '请帮我制定一个个人财务与储蓄投资管理的长期目标。' },
+  { id: 'career', emoji: '💼', label: '职业', prompt: '请帮我制定一个职业成长与核心技能提升的长期目标。' },
+  { id: 'hobbies', emoji: '🎨', label: '兴趣', prompt: '请帮我制定一个坚持个人兴趣爱好的长期目标。' },
+  { id: 'productivity', emoji: '⚡', label: '效率提升', prompt: '请帮我制定一个提升日常专注与工作效率的长期目标。' },
+  { id: 'other', emoji: '✨', label: '其他', prompt: '请帮我规划一个新的长期目标，并协助我拆解为可执行的里程碑。' },
+];
 
 function statusBadge(status: MuseGoalStatus): { label: string; color: string; bg: string } {
   switch (status) {
@@ -64,9 +77,16 @@ export function MuseGoalsPanel({
   const [unsupported, setUnsupported] = useState(false);
   const [draftPrompt, setDraftPrompt] = useState('');
   const [creating, setCreating] = useState(false);
+  const [showSubtitles, setShowSubtitles] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailById, setDetailById] = useState<Record<string, MuseGoalDetail>>({});
+  const [actionsById, setActionsById] = useState<Record<string, MuseGoalAction[]>>({});
   const [detailLoadingId, setDetailLoadingId] = useState('');
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [editTitleDraft, setEditTitleDraft] = useState('');
+  const [editDescDraft, setEditDescDraft] = useState('');
+  const [addingSubGoalFor, setAddingSubGoalFor] = useState<string | null>(null);
+  const [subGoalDraft, setSubGoalDraft] = useState('');
 
   const load = useCallback(async () => {
     if (!accountId) return;
@@ -103,15 +123,85 @@ export function MuseGoalsPanel({
     if (!detailById[goalId]) {
       setDetailLoadingId(goalId);
       try {
-        const detail = await getMuseGoalDetail(accountId, goalId);
+        const [detail, acts] = await Promise.all([
+          getMuseGoalDetail(accountId, goalId).catch(() => null),
+          listMuseGoalActions(accountId, goalId, 15).catch(() => [] as MuseGoalAction[]),
+        ]);
         if (detail) {
           setDetailById(curr => ({ ...curr, [goalId]: detail }));
+        }
+        if (acts.length > 0) {
+          setActionsById(curr => ({ ...curr, [goalId]: acts }));
         }
       } catch {
         // Detail enrichment is optional; keep card summary usable.
       } finally {
         setDetailLoadingId(curr => (curr === goalId ? '' : curr));
       }
+    }
+  };
+
+  const handleSaveEditGoal = async (goal: MuseGoal) => {
+    const nextTitle = editTitleDraft.trim();
+    if (!nextTitle || busyId) return;
+    setBusyId(goal.id);
+    setError('');
+    try {
+      const updated = await updateMuseGoal(accountId, goal.id, {
+        title: nextTitle,
+        description: editDescDraft.trim() || undefined,
+      });
+      setGoals(curr => curr.map(item => (
+        item.id === goal.id
+          ? (updated?.goal || { ...item, title: nextTitle, description: editDescDraft.trim() || item.description })
+          : item
+      )));
+      if (updated) setDetailById(curr => ({ ...curr, [goal.id]: updated }));
+      setEditingGoalId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('更新目标失败。'));
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleToggleSubGoal = async (parentId: string, sub: MuseGoal) => {
+    if (busyId) return;
+    const nextStatus: MuseGoalStatus = sub.status === 'completed' ? 'active' : 'completed';
+    setBusyId(sub.id);
+    try {
+      await updateMuseGoal(accountId, sub.id, { status: nextStatus });
+      setGoals(curr => curr.map(g => (
+        g.id === parentId
+          ? { ...g, subGoals: g.subGoals.map(s => (s.id === sub.id ? { ...s, status: nextStatus } : s)) }
+          : g
+      )));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('更新子目标失败。'));
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleCreateSubGoal = async (parentGoal: MuseGoal) => {
+    const clean = subGoalDraft.trim();
+    if (!clean || busyId) return;
+    setBusyId(parentGoal.id);
+    setError('');
+    try {
+      const created = await createMuseGoalFromPrompt(accountId, clean);
+      if (created?.goal) {
+        await reorderMuseGoal(accountId, created.goal.id, { parentGoalId: parentGoal.id }).catch(() => false);
+      }
+      setSubGoalDraft('');
+      setAddingSubGoalFor(null);
+      await load();
+    } catch {
+      setAddingSubGoalFor(null);
+      setSubGoalDraft('');
+      onSendPrompt(t('请为目标「{0}」添加子目标：{1}', { '0': parentGoal.title, '1': clean }));
+    } finally {
+      setBusyId('');
     }
   };
 
@@ -214,14 +304,25 @@ export function MuseGoalsPanel({
     <View testID="muse-goals-panel" style={styles.root}>
       <View style={styles.headerRow}>
         <Text style={styles.sectionTitle}>{t('Muse 长期目标')}</Text>
-        <Pressable
-          testID="muse-goals-refresh-btn"
-          onPress={() => void load()}
-          disabled={loading}
-          style={({ pressed }) => [styles.refreshBtn, pressed && styles.pressed]}
-        >
-          {loading ? <ActivityIndicator size="small" color={C.text} /> : <RefreshIcon size={13} color={C.text} />}
-        </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Pressable
+            testID="muse-goals-subtitle-toggle"
+            onPress={() => setShowSubtitles(v => !v)}
+            style={({ pressed }) => [styles.subtitleToggleBtn, showSubtitles && styles.subtitleToggleBtnOn, pressed && styles.pressed]}
+          >
+            <Text style={[styles.subtitleToggleText, showSubtitles && styles.subtitleToggleTextOn]}>
+              {t('摘要')}
+            </Text>
+          </Pressable>
+          <Pressable
+            testID="muse-goals-refresh-btn"
+            onPress={() => void load()}
+            disabled={loading}
+            style={({ pressed }) => [styles.refreshBtn, pressed && styles.pressed]}
+          >
+            {loading ? <ActivityIndicator size="small" color={C.text} /> : <RefreshIcon size={13} color={C.text} />}
+          </Pressable>
+        </View>
       </View>
 
       {!unsupported ? (
@@ -273,6 +374,27 @@ export function MuseGoalsPanel({
               );
             })}
           </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.categoryRow}
+          >
+            {GOAL_CATEGORY_PRESETS.map(cat => (
+              <Pressable
+                key={cat.id}
+                testID={`muse-goal-cat-${cat.id}`}
+                onPress={() => {
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  onSendPrompt(t(cat.prompt));
+                }}
+                style={({ pressed }) => [styles.categoryPill, pressed && styles.pressed]}
+              >
+                <Text style={styles.categoryEmoji}>{cat.emoji}</Text>
+                <Text style={styles.categoryText}>{t(cat.label)}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
         </>
       ) : null}
 
@@ -329,7 +451,7 @@ export function MuseGoalsPanel({
                       </View>
                     ) : null}
                   </View>
-                  {(goal.summary || goal.description || goal.momentum) ? (
+                  {showSubtitles && (goal.summary || goal.description || goal.momentum) ? (
                     <Text numberOfLines={isExpanded ? undefined : 2} style={styles.goalSummary}>
                       {goal.summary || goal.description || goal.momentum}
                     </Text>
@@ -339,12 +461,83 @@ export function MuseGoalsPanel({
 
               {goal.subGoals.length > 0 ? (
                 <View style={styles.subGoalList}>
-                  {goal.subGoals.slice(0, 4).map(sub => (
-                    <View key={sub.id} style={styles.subGoalRow}>
+                  {goal.subGoals.slice(0, isExpanded ? 12 : 4).map(sub => (
+                    <Pressable
+                      key={sub.id}
+                      onPress={() => void handleToggleSubGoal(goal.id, sub)}
+                      style={({ pressed }) => [styles.subGoalRow, pressed && styles.pressed]}
+                    >
                       <CheckIcon size={11} color={sub.status === 'completed' ? '#10b981' : INK.meta} />
-                      <Text numberOfLines={1} style={styles.subGoalText}>{sub.title}</Text>
-                    </View>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.subGoalText,
+                          sub.status === 'completed' && { textDecorationLine: 'line-through', opacity: 0.6 },
+                        ]}
+                      >
+                        {sub.title}
+                      </Text>
+                    </Pressable>
                   ))}
+                </View>
+              ) : null}
+
+              {editingGoalId === goal.id ? (
+                <View style={styles.inlineEditBox}>
+                  <TextInput
+                    testID={`muse-goal-edit-title-${goal.id}`}
+                    value={editTitleDraft}
+                    onChangeText={setEditTitleDraft}
+                    placeholder={t('目标标题')}
+                    placeholderTextColor={INK.meta}
+                    style={styles.inlineEditInput}
+                  />
+                  <TextInput
+                    value={editDescDraft}
+                    onChangeText={setEditDescDraft}
+                    placeholder={t('补充说明（可选）')}
+                    placeholderTextColor={INK.meta}
+                    style={styles.inlineEditInput}
+                    multiline
+                  />
+                  <View style={styles.sugActions}>
+                    <Pressable onPress={() => setEditingGoalId(null)} style={styles.sugDismissBtn}>
+                      <Text style={styles.sugDismissText}>{t('取消')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={!editTitleDraft.trim() || busy}
+                      onPress={() => void handleSaveEditGoal(goal)}
+                      style={[styles.sugAcceptBtn, (!editTitleDraft.trim() || busy) && { opacity: 0.45 }]}
+                    >
+                      <Text style={styles.sugAcceptText}>{t('保存')}</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
+
+              {addingSubGoalFor === goal.id ? (
+                <View style={styles.inlineEditBox}>
+                  <TextInput
+                    value={subGoalDraft}
+                    onChangeText={setSubGoalDraft}
+                    placeholder={t('输入子目标内容…')}
+                    placeholderTextColor={INK.meta}
+                    style={styles.inlineEditInput}
+                    returnKeyType="done"
+                    onSubmitEditing={() => void handleCreateSubGoal(goal)}
+                  />
+                  <View style={styles.sugActions}>
+                    <Pressable onPress={() => { setAddingSubGoalFor(null); setSubGoalDraft(''); }} style={styles.sugDismissBtn}>
+                      <Text style={styles.sugDismissText}>{t('取消')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={!subGoalDraft.trim() || busy}
+                      onPress={() => void handleCreateSubGoal(goal)}
+                      style={[styles.sugAcceptBtn, (!subGoalDraft.trim() || busy) && { opacity: 0.45 }]}
+                    >
+                      <Text style={styles.sugAcceptText}>{t('添加')}</Text>
+                    </Pressable>
+                  </View>
                 </View>
               ) : null}
 
@@ -371,6 +564,30 @@ export function MuseGoalsPanel({
                   </Pressable>
                 ) : null}
                 <Pressable
+                  testID={`muse-goal-rename-${goal.id}`}
+                  disabled={busy}
+                  onPress={() => {
+                    setAddingSubGoalFor(null);
+                    setEditingGoalId(goal.id);
+                    setEditTitleDraft(goal.title);
+                    setEditDescDraft(goal.description || goal.summary || '');
+                  }}
+                  style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
+                >
+                  <Text style={styles.actionChipText}>{t('编辑')}</Text>
+                </Pressable>
+                <Pressable
+                  disabled={busy}
+                  onPress={() => {
+                    setEditingGoalId(null);
+                    setAddingSubGoalFor(addingSubGoalFor === goal.id ? null : goal.id);
+                    setSubGoalDraft('');
+                  }}
+                  style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
+                >
+                  <Text style={styles.actionChipText}>{t('+ 子目标')}</Text>
+                </Pressable>
+                <Pressable
                   onPress={() => onSendPrompt(t('请帮我跟进目标「{0}」的最新进展', { '0': goal.title }))}
                   style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
                 >
@@ -395,9 +612,19 @@ export function MuseGoalsPanel({
                       {detail?.updates?.length ? (
                         <View style={styles.detailSection}>
                           <Text style={styles.detailHeading}>{t('近期进展')}</Text>
-                          {detail.updates.slice(0, 3).map(upd => (
+                          {detail.updates.slice(0, 5).map(upd => (
                             <Text key={upd.id} style={styles.detailLine}>
                               • {upd.title || upd.summary || upd.description}
+                            </Text>
+                          ))}
+                        </View>
+                      ) : null}
+                      {actionsById[goal.id]?.length ? (
+                        <View style={styles.detailSection}>
+                          <Text style={styles.detailHeading}>{t('目标活动时间线')}</Text>
+                          {actionsById[goal.id].slice(0, 6).map(act => (
+                            <Text key={act.id} style={styles.detailLine}>
+                              • {act.title}{act.summary && act.summary !== act.title ? `：${act.summary}` : ''}
                             </Text>
                           ))}
                         </View>
@@ -493,6 +720,50 @@ const useStyles = themedStyles(({ C, INK }) => ({
   filterPillActive: { backgroundColor: '#2563eb18', borderColor: '#2563eb' },
   filterText: { color: INK.quiet, fontSize: 11.5, fontWeight: '600' },
   filterTextActive: { color: '#2563eb', fontWeight: '700' },
+  subtitleToggleBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  subtitleToggleBtnOn: {
+    backgroundColor: '#2563eb14',
+    borderColor: '#2563eb44',
+  },
+  subtitleToggleText: { color: INK.quiet, fontSize: 11, fontWeight: '600' },
+  subtitleToggleTextOn: { color: '#2563eb', fontWeight: '700' },
+  categoryRow: { flexDirection: 'row', gap: 6, paddingVertical: 2 },
+  categoryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  categoryEmoji: { fontSize: 12 },
+  categoryText: { color: C.text2, fontSize: 11.5, fontWeight: '600' },
+  inlineEditBox: {
+    gap: 6,
+    padding: 8,
+    borderRadius: 11,
+    backgroundColor: C.field,
+  },
+  inlineEditInput: {
+    color: C.text,
+    fontSize: 12.5,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 9,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',

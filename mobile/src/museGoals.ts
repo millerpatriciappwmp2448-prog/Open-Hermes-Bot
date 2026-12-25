@@ -45,6 +45,16 @@ export type MuseGoalSuggestion = {
   tags?: string[];
 };
 
+export type MuseGoalAction = {
+  id: string;
+  goalId: string;
+  title: string;
+  summary?: string;
+  kind?: string;
+  status?: string;
+  createdAt?: string;
+};
+
 export type MuseGoalDetail = {
   goal: MuseGoal;
   updates: MuseGoalUpdate[];
@@ -271,4 +281,66 @@ export async function decideMuseGoalSuggestion(
     JSON.stringify({ goal_id: cleanGoal, suggestion_id: cleanSug, decision }),
   );
   assertGatewayOk(res.status, res.body, '处理目标建议失败');
+}
+
+export async function listMuseGoalActions(
+  accountId: string,
+  goalId: string,
+  limit = 20,
+  gatewayReq: MuseGatewayRequester = museNative.gatewayRequest,
+): Promise<MuseGoalAction[]> {
+  const cleanGoal = String(goalId || '').trim();
+  if (!accountId || !cleanGoal) return [];
+  const res = await gatewayReq(
+    accountId,
+    `/activity/goals/${encodeURIComponent(cleanGoal)}/actions?limit=${Math.max(1, Math.min(50, limit))}`,
+    'GET',
+    null,
+  );
+  if (res.status < 200 || res.status >= 300) return [];
+  const parsed = res.body ? museJson(res.body) : {};
+  const list = Array.isArray(parsed.actions)
+    ? parsed.actions
+    : Array.isArray(parsed.items)
+      ? parsed.items
+      : Array.isArray(parsed.result?.actions)
+        ? parsed.result.actions
+        : Array.isArray(parsed)
+          ? parsed
+          : [];
+  return list
+    .filter((row: any) => row && typeof row === 'object')
+    .map((row: any, idx: number) => ({
+      id: String(row.id || row.action_id || row.activity_id || `act-${idx}`).trim(),
+      goalId: cleanGoal,
+      title: String(row.title || row.summary || row.action || row.name || '目标进展').trim(),
+      ...(typeof (row.summary || row.description) === 'string' && String(row.summary || row.description).trim()
+        ? { summary: String(row.summary || row.description).trim() }
+        : {}),
+      ...(typeof row.kind === 'string' && row.kind.trim() ? { kind: row.kind.trim() } : {}),
+      ...(typeof row.status === 'string' && row.status.trim() ? { status: row.status.trim() } : {}),
+      ...(typeof (row.created_at || row.timestamp) === 'string'
+        ? { createdAt: String(row.created_at || row.timestamp).trim() }
+        : {}),
+    }));
+}
+
+export async function reorderMuseGoal(
+  accountId: string,
+  goalId: string,
+  opts: { parentGoalId?: string | null; sortOrder?: number },
+  gatewayReq: MuseGatewayRequester = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanGoal = String(goalId || '').trim();
+  if (!accountId || !cleanGoal) return false;
+  const payload: Record<string, any> = { id: cleanGoal };
+  if ('parentGoalId' in opts) payload.parent_goal_id = opts.parentGoalId;
+  if (typeof opts.sortOrder === 'number') payload.sort_order = opts.sortOrder;
+  const res = await gatewayReq(
+    accountId,
+    `/goals/${encodeURIComponent(cleanGoal)}/order`,
+    'PATCH',
+    JSON.stringify(payload),
+  );
+  return res.status >= 200 && res.status < 300;
 }

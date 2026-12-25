@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -11,7 +11,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { requireNativeViewManager } from 'expo-modules-core';
 import * as Haptics from 'expo-haptics';
 import { t, useTranslation } from '../i18n';
-import { museNative } from '../museNative';
+import {
+  fetchMuseSpaceSubresource,
+  fetchMuseStaticSpaceFast,
+  getCachedMuseStaticSpaceHtml,
+  lookupMuseSpaceMeta,
+  museNative,
+} from '../museNative';
 import { openSmartUrl } from '../smartBrowser';
 import { themedStyles } from '../theme';
 import { BackIcon, CloseIcon, ExportIcon, RefreshIcon } from './Icons';
@@ -32,6 +38,17 @@ type SpaceWebProgressEvent = {
   };
 };
 
+type SpaceBrowserStateEvent = {
+  nativeEvent?: {
+    type?: string;
+    hasFrame?: boolean;
+    loaded?: boolean;
+    innerFrame?: boolean;
+    warmHit?: boolean;
+    reapplied?: boolean;
+  };
+};
+
 type SpaceWebViewProps = {
   style?: Record<string, unknown>;
   storeId: string;
@@ -39,6 +56,7 @@ type SpaceWebViewProps = {
   allowedHosts: string[];
   onNavigation?: (event: SpaceWebNavEvent) => void;
   onProgress?: (event: SpaceWebProgressEvent) => void;
+  onBrowserState?: (event: SpaceBrowserStateEvent) => void;
   onError?: (event: { nativeEvent?: { message?: string } }) => void;
   onLoadEnd?: () => void;
   backSignal: number;
@@ -57,6 +75,17 @@ if (Platform.OS === 'ios') {
   }
 }
 
+function getStaticWebViewComponent(): ComponentType<any> | null {
+  try {
+    const mod = require('react-native-webview');
+    return (mod?.WebView || mod?.default || null) as ComponentType<any> | null;
+  } catch {
+    return null;
+  }
+}
+
+const preparedStoreIdCache = new Map<string, string>();
+
 function parseConnSpace(rawUrl?: string): { hostMuse?: string; spaceId?: string } {
   const s = String(rawUrl || '').trim();
   if (!s) return {};
@@ -66,6 +95,18 @@ function parseConnSpace(rawUrl?: string): { hostMuse?: string; spaceId?: string 
     return { hostMuse: decodeURIComponent(m[1]), spaceId: decodeURIComponent(m[2]) };
   } catch {
     return { hostMuse: m[1], spaceId: m[2] };
+  }
+}
+
+export function extractOwnedSpaceSlug(rawUrl?: string): string | undefined {
+  const s = String(rawUrl || '').trim();
+  if (!s) return undefined;
+  const m = /(?:^|\/)library\/artifacts\/([^/?#]+)/i.exec(s);
+  if (!m) return undefined;
+  try {
+    return decodeURIComponent(m[1]).trim() || undefined;
+  } catch {
+    return m[1].trim() || undefined;
   }
 }
 
@@ -97,6 +138,90 @@ export function resolveMuseSpaceWebUrl(opts: {
   return null;
 }
 
+function buildStaticSpaceDocument(rawHtml: string, dark: boolean, enableSpaceTunnel: boolean): string {
+  const bg = dark ? '#0b101b' : '#ffffff';
+  const fg = dark ? '#f3f4f6' : '#111827';
+  const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=3,viewport-fit=cover,user-scalable=yes" />';
+  const mobileCss = `<style id="__hermes_static_space_css">:root{color-scheme:${dark ? 'dark' : 'light'};}*,*::before,*::after{box-sizing:border-box;}html{min-height:100%;-webkit-text-size-adjust:100%;}body{margin:0;min-height:100%;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;background:${bg};color:${fg};padding-bottom:max(20px,env(safe-area-inset-bottom));}img,video,svg,canvas{max-width:100%;}img,video{height:auto;}table,pre{max-width:100%;overflow-x:auto;}</style>`;
+  const tunnel = enableSpaceTunnel ? `
+    var pending={},seq=1;
+    window.__hermesSpaceResolve=function(id,res){
+      var p=pending[id];if(!p)return;delete pending[id];
+      try{
+        var st=(res&&typeof res.status==='number')?res.status:200;
+        var mime=(res&&res.mimeType)||'application/octet-stream';
+        var h=new Headers({'content-type':mime});
+        var body='';
+        if(res&&typeof res.text==='string'){body=res.text;}
+        else if(res&&res.dataBase64){var bin=atob(res.dataBase64),arr=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);body=arr;}
+        p.resolve(new Response(body,{status:st,headers:h}));
+      }catch(e){p.reject(e);}
+    };
+    var origFetch=window.fetch?window.fetch.bind(window):null;
+    function toSub(u){
+      try{
+        var s=String(u||'').trim();
+        if(!s||/^data:|^blob:/i.test(s))return null;
+        if(/^https?:\\/\\//i.test(s)){
+          var parsed=new URL(s);
+          if(parsed.origin==='https://muse.ai'){
+            var m=/^\\/spaces\\/cvm\\/[^/]+\\/(.*)$/.exec(parsed.pathname);
+            if(m)return m[1]+(parsed.search||'');
+          }
+          return null;
+        }
+        return s.replace(/^\\.?\\//,'');
+      }catch(_){return null;}
+    }
+    if(origFetch){
+      window.fetch=function(input,init){
+        try{
+          var rawUrl=typeof input==='string'?input:(input&&input.url)||'';
+          var sub=toSub(rawUrl);
+          if(sub&&window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){
+            var method=(init&&init.method)||(input&&input.method)||'GET';
+            var bodyStr=null;
+            if(init&&init.body!=null){
+              bodyStr=typeof init.body==='string'?init.body:(init.body instanceof URLSearchParams?init.body.toString():JSON.stringify(init.body));
+            }
+            var reqId='sf-'+(seq++);
+            return new Promise(function(resolve,reject){
+              pending[reqId]={resolve:resolve,reject:reject};
+              post({event:'space_fetch',reqId:reqId,method:String(method).toUpperCase(),subpath:sub,body:bodyStr});
+              setTimeout(function(){if(pending[reqId]){delete pending[reqId];reject(new Error('Space request timed out'));}},20000);
+            });
+          }
+        }catch(_){}
+        return origFetch(input,init);
+      };
+    }` : '';
+  const bridgeScript = `<script>(function(){
+    function post(obj){try{if(window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){window.ReactNativeWebView.postMessage(JSON.stringify(obj));}}catch(_){}}
+    window.open=function(u){if(u&&typeof u==='string'){post({event:'open_url',url:u});}return null;};
+    document.addEventListener('click',function(ev){
+      try{
+        var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;
+        if(!a)return;
+        var href=(a.getAttribute('href')||'').trim();
+        if(href&&!/^#/.test(href)&&!/^javascript:/i.test(href)){
+          ev.preventDefault();
+          post({event:'open_url',url:href});
+        }
+      }catch(_){}
+    },false);
+    ${tunnel}
+  })();</script>`;
+
+  if (/<!doctype|<html/i.test(rawHtml)) {
+    const cleaned = rawHtml.replace(/<meta[^>]+name=["']viewport["'][^>]*>/gi, '');
+    if (/<head[^>]*>/i.test(cleaned)) {
+      return `${cleaned.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}${mobileCss}`)}${bridgeScript}`;
+    }
+    return `${viewportMeta}${mobileCss}${cleaned}${bridgeScript}`;
+  }
+  return `<!doctype html><html><head><meta charset="utf-8" />${viewportMeta}${mobileCss}</head><body>${rawHtml}${bridgeScript}</body></html>`;
+}
+
 export function MuseSpaceWebModal({
   visible,
   inline,
@@ -104,6 +229,11 @@ export function MuseSpaceWebModal({
   title,
   accountId,
   sourceUrl,
+  slug,
+  hostMuse,
+  isShared,
+  runtime,
+  hasServerActions,
   onClose,
 }: {
   visible: boolean;
@@ -112,52 +242,185 @@ export function MuseSpaceWebModal({
   title: string;
   accountId: string;
   sourceUrl: string;
+  slug?: string;
+  hostMuse?: string;
+  isShared?: boolean;
+  runtime?: string;
+  hasServerActions?: boolean;
   onClose: () => void;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, scheme } = useStyles();
+  const dark = scheme === 'dark';
   const insets = useSafeAreaInsets();
-  const [storeId, setStoreId] = useState('');
-  const [storeReady, setStoreReady] = useState(false);
+  const staticWebViewRef = useRef<any>(null);
+  const StaticWebView = useMemo(() => getStaticWebViewComponent(), []);
+
+  const effectiveSlug = useMemo(
+    () => (slug && slug.trim()) || extractOwnedSpaceSlug(sourceUrl),
+    [slug, sourceUrl],
+  );
+  const metaHint = useMemo(
+    () => (accountId && (effectiveSlug || title)
+      ? lookupMuseSpaceMeta(accountId, { slug: effectiveSlug, title })
+      : null),
+    [accountId, effectiveSlug, title],
+  );
+  const resolvedRuntime = runtime ?? metaHint?.runtime;
+  const resolvedHasServerActions = hasServerActions ?? metaHint?.hasServerActions;
+  const isPeerSpace = Boolean(hostMuse || isShared || /\/connection-space\//i.test(sourceUrl));
+  const canTryStaticFastPath = Boolean(
+    StaticWebView
+    && accountId
+    && effectiveSlug
+    && !isPeerSpace
+    && resolvedHasServerActions !== true
+    && (!resolvedRuntime || resolvedRuntime.toLowerCase() === 'static'),
+  );
+
+  const [renderMode, setRenderMode] = useState<'probing' | 'static' | 'live'>('live');
+  const [staticHtml, setStaticHtml] = useState('');
+  const [storeId, setStoreId] = useState(() => (accountId ? preparedStoreIdCache.get(accountId) || '' : ''));
+  const [storeReady, setStoreReady] = useState(() => Boolean(accountId && preparedStoreIdCache.has(accountId)));
   const [progress, setProgress] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [liveContentReady, setLiveContentReady] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [canGoBack, setCanGoBack] = useState(false);
   const [currentUrl, setCurrentUrl] = useState(sourceUrl);
   const [backSignal, setBackSignal] = useState(0);
   const [reloadSignal, setReloadSignal] = useState(0);
 
+  const fallbackToLive = useCallback(() => {
+    setStaticHtml('');
+    setRenderMode('live');
+    setLiveContentReady(false);
+    setLoading(true);
+    setProgress(0.18);
+  }, []);
+
   useEffect(() => {
+    if (!visible) return;
     setCurrentUrl(sourceUrl);
     setErrorMsg('');
-    setLoading(true);
-    setProgress(0.12);
     setCanGoBack(false);
-  }, [sourceUrl, visible]);
+    setLiveContentReady(false);
+
+    if (canTryStaticFastPath && effectiveSlug) {
+      const cached = getCachedMuseStaticSpaceHtml(accountId, effectiveSlug);
+      if (cached?.html) {
+        setStaticHtml(cached.html);
+        setRenderMode('static');
+        setLoading(false);
+        setProgress(1);
+        return;
+      }
+      let active = true;
+      setStaticHtml('');
+      setRenderMode('probing');
+      setLoading(true);
+      setProgress(0.22);
+      void fetchMuseStaticSpaceFast(accountId, effectiveSlug, { timeoutMs: 2600 })
+        .then(res => {
+          if (!active) return;
+          if (res?.html) {
+            setStaticHtml(res.html);
+            setRenderMode('static');
+            setLoading(false);
+            setProgress(1);
+          } else {
+            setRenderMode('live');
+            setLoading(true);
+            setProgress(0.2);
+          }
+        })
+        .catch(() => {
+          if (!active) return;
+          setRenderMode('live');
+          setLoading(true);
+          setProgress(0.2);
+        });
+      return () => { active = false; };
+    }
+
+    setStaticHtml('');
+    setRenderMode('live');
+    setLoading(true);
+    setProgress(0.15);
+  }, [accountId, canTryStaticFastPath, effectiveSlug, sourceUrl, visible]);
+
+  // Safety timeout so live loading veil can never linger or cover interactive content.
+  useEffect(() => {
+    if (!visible || renderMode !== 'live' || liveContentReady) return;
+    const timer = setTimeout(() => {
+      setLiveContentReady(true);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [liveContentReady, renderMode, sourceUrl, visible]);
 
   useEffect(() => {
     if (!visible) return;
     let active = true;
-    setStoreReady(false);
-    setStoreId('');
     if (!accountId || Platform.OS !== 'ios') {
+      setStoreId('');
       setStoreReady(true);
       return () => { active = false; };
+    }
+    const cachedStoreId = preparedStoreIdCache.get(accountId);
+    if (cachedStoreId) {
+      setStoreId(cachedStoreId);
+      setStoreReady(true);
+    } else {
+      setStoreReady(false);
+      setStoreId('');
     }
     void museNative
       .prepareAccountStore(accountId)
       .then(id => {
         if (!active) return;
+        if (id) preparedStoreIdCache.set(accountId, id);
         setStoreId(id);
         setStoreReady(true);
       })
       .catch(err => {
         if (!active) return;
-        setErrorMsg(err instanceof Error ? err.message : t('无法加载空间网页，请重试或用浏览器打开。'));
-        setStoreReady(true);
+        if (!cachedStoreId) {
+          setErrorMsg(err instanceof Error ? err.message : t('无法加载空间网页，请重试或用浏览器打开。'));
+          setStoreReady(true);
+        }
       });
     return () => { active = false; };
   }, [accountId, visible]);
+
+  const preparedStaticDoc = useMemo(
+    () => (staticHtml ? buildStaticSpaceDocument(staticHtml, dark, Boolean(accountId && effectiveSlug)) : ''),
+    [accountId, dark, effectiveSlug, staticHtml],
+  );
+
+  const handleReload = useCallback(() => {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    setErrorMsg('');
+    if (renderMode === 'static' && accountId && effectiveSlug) {
+      setLoading(true);
+      setProgress(0.25);
+      void fetchMuseStaticSpaceFast(accountId, effectiveSlug, { forceRefresh: true, timeoutMs: 3200 })
+        .then(res => {
+          if (res?.html) {
+            setStaticHtml(res.html);
+            setLoading(false);
+            setProgress(1);
+          } else {
+            fallbackToLive();
+          }
+        })
+        .catch(() => fallbackToLive());
+      return;
+    }
+    setLiveContentReady(false);
+    setLoading(true);
+    setProgress(0.15);
+    setReloadSignal(n => n + 1);
+  }, [accountId, effectiveSlug, fallbackToLive, renderMode]);
 
   if (!visible) return null;
 
@@ -180,7 +443,7 @@ export function MuseSpaceWebModal({
           accessibilityLabel={canGoBack ? t('后退') : t('关闭')}
           onPress={() => {
             void Haptics.selectionAsync?.().catch(() => undefined);
-            if (canGoBack) setBackSignal(n => n + 1);
+            if (renderMode === 'live' && canGoBack) setBackSignal(n => n + 1);
             else onClose();
           }}
           hitSlop={8}
@@ -193,13 +456,7 @@ export function MuseSpaceWebModal({
           testID="muse-space-web-reload"
           accessibilityRole="button"
           accessibilityLabel={t('刷新')}
-          onPress={() => {
-            void Haptics.selectionAsync?.().catch(() => undefined);
-            setErrorMsg('');
-            setLoading(true);
-            setProgress(0.12);
-            setReloadSignal(n => n + 1);
-          }}
+          onPress={handleReload}
           hitSlop={8}
           style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
         >
@@ -237,7 +494,80 @@ export function MuseSpaceWebModal({
       ) : null}
 
       <View style={styles.webStage}>
-        {!NativeAccountWebView ? (
+        {renderMode === 'probing' ? (
+          <View style={styles.fallback}>
+            <ActivityIndicator size="small" color={C.blue} />
+            <Text style={styles.fallbackText}>{t('正在秒开空间…')}</Text>
+          </View>
+        ) : renderMode === 'static' && StaticWebView && preparedStaticDoc ? (
+          <StaticWebView
+            ref={staticWebViewRef}
+            testID="muse-space-static-webview"
+            source={{ html: preparedStaticDoc, baseUrl: 'https://muse.ai' }}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            scrollEnabled
+            bounces
+            showsVerticalScrollIndicator
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction={false}
+            automaticallyAdjustContentInsets={false}
+            contentInsetAdjustmentBehavior="never"
+            scalesPageToFit={false}
+            onLoadEnd={() => {
+              setLoading(false);
+              setProgress(1);
+            }}
+            onError={() => fallbackToLive()}
+            onHttpError={(ev: { nativeEvent?: { statusCode?: number } }) => {
+              if ((ev?.nativeEvent?.statusCode || 0) >= 400) fallbackToLive();
+            }}
+            onContentProcessDidTerminate={() => fallbackToLive()}
+            onShouldStartLoadWithRequest={(req: { url?: string }) => {
+              const nextUrl = String(req?.url || '').trim();
+              if (!nextUrl || nextUrl.startsWith('about:') || nextUrl.startsWith('data:') || nextUrl.startsWith('blob:') || /^https:\/\/muse\.ai\/?$/i.test(nextUrl)) {
+                return true;
+              }
+              if (/^(?:https?|mailto|tel):/i.test(nextUrl)) {
+                void openSmartUrl(nextUrl, { preferInAppSafari: true });
+                return false;
+              }
+              return true;
+            }}
+            onMessage={(ev: { nativeEvent?: { data?: string } }) => {
+              try {
+                const parsed = ev?.nativeEvent?.data ? JSON.parse(ev.nativeEvent.data) : null;
+                if (parsed?.event === 'space_fetch' && parsed.reqId && parsed.subpath && accountId && effectiveSlug) {
+                  const reqId = String(parsed.reqId);
+                  void fetchMuseSpaceSubresource(
+                    accountId,
+                    { slug: effectiveSlug },
+                    String(parsed.subpath),
+                    String(parsed.method || 'GET'),
+                    typeof parsed.body === 'string' ? parsed.body : null,
+                  )
+                    .then(res => {
+                      const payload = JSON.stringify(res);
+                      staticWebViewRef.current?.injectJavaScript?.(
+                        `window.__hermesSpaceResolve&&window.__hermesSpaceResolve(${JSON.stringify(reqId)},${payload});true;`,
+                      );
+                    })
+                    .catch(() => {
+                      staticWebViewRef.current?.injectJavaScript?.(
+                        `window.__hermesSpaceResolve&&window.__hermesSpaceResolve(${JSON.stringify(reqId)},{status:502,mimeType:'text/plain',text:''});true;`,
+                      );
+                    });
+                } else if (parsed?.event === 'open_url' && typeof parsed.url === 'string') {
+                  if (/^(?:https?|mailto|tel):/i.test(parsed.url)) {
+                    void openSmartUrl(parsed.url, { preferInAppSafari: true });
+                  }
+                }
+              } catch { /* ignore */ }
+            }}
+            style={[styles.staticWebView, { backgroundColor: dark ? '#0b101b' : '#ffffff' }]}
+          />
+        ) : !NativeAccountWebView ? (
           <View style={styles.fallback}>
             <Text style={styles.fallbackText}>{t('请在浏览器中打开此空间网页。')}</Text>
             <Pressable
@@ -257,12 +587,7 @@ export function MuseSpaceWebModal({
             <Text style={styles.fallbackText}>{errorMsg}</Text>
             <View style={styles.fallbackRow}>
               <Pressable
-                onPress={() => {
-                  setErrorMsg('');
-                  setLoading(true);
-                  setProgress(0.12);
-                  setReloadSignal(n => n + 1);
-                }}
+                onPress={handleReload}
                 style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
               >
                 <Text style={styles.secondaryBtnText}>{t('重试')}</Text>
@@ -276,36 +601,56 @@ export function MuseSpaceWebModal({
             </View>
           </View>
         ) : (
-          <NativeAccountWebView
-            key={`${storeId}:${sourceUrl}`}
-            style={{ flex: 1, width: '100%', height: '100%' }}
-            storeId={storeId}
-            sourceUrl={sourceUrl}
-            allowedHosts={[]}
-            backSignal={backSignal}
-            forwardSignal={0}
-            reloadSignal={reloadSignal}
-            closePopupSignal={0}
-            spaceMode
-            onLoadEnd={() => {
-              setLoading(false);
-              setProgress(1);
-            }}
-            onProgress={ev => {
-              const p = typeof ev?.nativeEvent?.progress === 'number' ? ev.nativeEvent.progress : 0;
-              const isLoading = ev?.nativeEvent?.loading !== false;
-              setProgress(p);
-              setLoading(isLoading && p < 0.99);
-            }}
-            onNavigation={ev => {
-              if (ev?.nativeEvent?.url) setCurrentUrl(ev.nativeEvent.url);
-              if (typeof ev?.nativeEvent?.canGoBack === 'boolean') setCanGoBack(ev.nativeEvent.canGoBack);
-            }}
-            onError={ev => {
-              setLoading(false);
-              setErrorMsg(ev?.nativeEvent?.message || t('无法加载空间网页，请重试或用浏览器打开。'));
-            }}
-          />
+          <View style={styles.liveWrap}>
+            <NativeAccountWebView
+              key={storeId}
+              style={{ flex: 1, width: '100%', height: '100%' }}
+              storeId={storeId}
+              sourceUrl={sourceUrl}
+              allowedHosts={[]}
+              backSignal={backSignal}
+              forwardSignal={0}
+              reloadSignal={reloadSignal}
+              closePopupSignal={0}
+              spaceMode
+              onLoadEnd={() => {
+                setLoading(false);
+                setProgress(1);
+              }}
+              onProgress={ev => {
+                const p = typeof ev?.nativeEvent?.progress === 'number' ? ev.nativeEvent.progress : 0;
+                const isLoading = ev?.nativeEvent?.loading !== false;
+                setProgress(p);
+                setLoading(isLoading && p < 0.99);
+              }}
+              onBrowserState={ev => {
+                const type = ev?.nativeEvent?.type;
+                if (type === 'space_content_ready' || ev?.nativeEvent?.warmHit) {
+                  setLiveContentReady(true);
+                  setLoading(false);
+                  setProgress(1);
+                } else if (type === 'space_frame_ready' && ev?.nativeEvent?.loaded) {
+                  setLiveContentReady(true);
+                }
+              }}
+              onNavigation={ev => {
+                if (ev?.nativeEvent?.url) setCurrentUrl(ev.nativeEvent.url);
+                if (typeof ev?.nativeEvent?.canGoBack === 'boolean') setCanGoBack(ev.nativeEvent.canGoBack);
+              }}
+              onError={ev => {
+                setLoading(false);
+                setLiveContentReady(true);
+                if (accountId) preparedStoreIdCache.delete(accountId);
+                setErrorMsg(ev?.nativeEvent?.message || t('无法加载空间网页，请重试或用浏览器打开。'));
+              }}
+            />
+            {!liveContentReady ? (
+              <View pointerEvents="none" style={styles.loadingVeil}>
+                <ActivityIndicator size="small" color={C.blue} />
+                <Text style={styles.fallbackText}>{t('正在加载空间内容…')}</Text>
+              </View>
+            ) : null}
+          </View>
         )}
       </View>
     </View>
@@ -371,6 +716,25 @@ const useStyles = themedStyles(({ C, INK }) => ({
   webStage: {
     flex: 1,
     backgroundColor: C.bg,
+  },
+  staticWebView: {
+    flex: 1,
+  },
+  liveWrap: {
+    flex: 1,
+    position: 'relative',
+  },
+  loadingVeil: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: C.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    zIndex: 4,
   },
   fallback: {
     flex: 1,

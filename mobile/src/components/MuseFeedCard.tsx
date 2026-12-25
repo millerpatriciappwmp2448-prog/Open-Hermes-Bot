@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -9,8 +9,8 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { BotAvatar } from './BotAvatar';
-import { ChatBubbleIcon, ExportIcon, HeartIcon, SparklesIcon } from './Icons';
+import { getCachedMuseLiveAvatarAsset } from './MuseLiveAvatar';
+import { ChatBubbleIcon, ExportIcon, HeartIcon, SparklesIcon, TrashIcon } from './Icons';
 import { t, useTranslation } from '../i18n';
 import { themedStyles } from '../theme';
 import { fetchMuseFeedMediaUri, type MuseFeedItem } from '../museNative';
@@ -45,7 +45,7 @@ function formatRelativeFeedTime(ms?: number): string {
   }
 }
 
-function MuseFeedMediaThumb({
+const MuseFeedMediaThumb = memo(function MuseFeedMediaThumb({
   accountId,
   rawUrl,
   multi,
@@ -117,9 +117,9 @@ function MuseFeedMediaThumb({
       ) : null}
     </Pressable>
   );
-}
+});
 
-export function MuseFeedCard({
+export const MuseFeedCard = memo(function MuseFeedCard({
   entry,
   accountId,
   accountMeta,
@@ -128,6 +128,7 @@ export function MuseFeedCard({
   onOpenWidget,
   onDiscuss,
   onPreviewImage,
+  onDelete,
 }: {
   entry: MuseFeedItem;
   accountId: string;
@@ -137,9 +138,12 @@ export function MuseFeedCard({
   onOpenWidget?: (html: string, title: string) => void;
   onDiscuss?: (entry: MuseFeedItem, displayTitle: string) => void;
   onPreviewImage?: (uri: string, title: string) => void;
+  onDelete?: () => void;
 }) {
   useTranslation();
   const { styles, C, INK } = useStyles();
+  const [showWhy, setShowWhy] = useState(false);
+  const cachedAvatarUri = accountMeta ? getCachedMuseLiveAvatarAsset(accountMeta.accountId)?.posterUri : undefined;
 
   const translatable = useMemo(
     () => needsChineseTranslation(`${entry.kicker || ''} ${entry.title || ''} ${entry.summary || ''}`),
@@ -209,15 +213,11 @@ export function MuseFeedCard({
           )}
           {accountMeta ? (
             <View style={styles.accBadge}>
-              <BotAvatar
-                shape={accountMeta.botShape}
-                color={accountMeta.botColor}
-                provider="muse"
-                accountId={accountMeta.accountId}
-                avatarStyle={accountMeta.botAvatarStyle}
-                size={14}
-                animated={false}
-              />
+              {cachedAvatarUri ? (
+                <Image source={{ uri: cachedAvatarUri }} style={styles.miniAvatarImg} resizeMode="cover" />
+              ) : (
+                <View style={[styles.miniAvatarDot, { backgroundColor: accountMeta.botColor || '#2563eb' }]} />
+              )}
               <Text style={styles.accBadgeText} numberOfLines={1}>{accountMeta.accountName}</Text>
             </View>
           ) : null}
@@ -347,6 +347,28 @@ export function MuseFeedCard({
               <Text style={styles.actionChipText}>{t('图表')}</Text>
             </Pressable>
           ) : null}
+          {entry.whyCreated ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setShowWhy(v => !v)}
+              style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
+            >
+              <Text style={styles.actionChipText}>{t('为何推荐')}</Text>
+            </Pressable>
+          ) : null}
+          {onDelete ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('删除')}
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                onDelete();
+              }}
+              style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
+            >
+              <TrashIcon size={12} color={C.text2} />
+            </Pressable>
+          ) : null}
         </View>
 
         {onDiscuss ? (
@@ -365,9 +387,16 @@ export function MuseFeedCard({
           </Pressable>
         ) : null}
       </View>
+
+      {showWhy && entry.whyCreated ? (
+        <View style={styles.whyBox}>
+          <Text style={styles.whyLabel}>{t('我为何创建此内容')}</Text>
+          <Text style={styles.whyText}>{entry.whyCreated}</Text>
+        </View>
+      ) : null}
     </View>
   );
-}
+});
 
 const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   pressed: { opacity: 0.72 },
@@ -406,6 +435,17 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     backgroundColor: C.field,
   },
   accBadgeText: { color: C.text2, fontSize: 11, fontWeight: '600', maxWidth: 108 },
+  miniAvatarImg: { width: 14, height: 14, borderRadius: 7 },
+  miniAvatarDot: { width: 10, height: 10, borderRadius: 5 },
+  whyBox: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 11,
+    backgroundColor: C.field,
+    gap: 3,
+  },
+  whyLabel: { color: INK.quiet, fontSize: 11, fontWeight: '700' },
+  whyText: { color: C.text2, fontSize: 12, lineHeight: 17 },
   topicTag: {
     paddingHorizontal: 7,
     paddingVertical: 2,

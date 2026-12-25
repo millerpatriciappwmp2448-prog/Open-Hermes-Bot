@@ -1135,6 +1135,7 @@ export type MuseFeedItem = {
   sourceUrl?: string;
   reaction?: 'like' | 'love' | 'dislike' | null;
   isIdea?: boolean;
+  whyCreated?: string;
   widgetHtml?: string;
   imageUrls?: string[];
   createdAtMs?: number;
@@ -1154,6 +1155,8 @@ export type MuseSpaceSummary = {
   iconUrl?: string;
   constructionStatus?: string;
   isShared?: boolean;
+  runtime?: string;
+  hasServerActions?: boolean;
   shortcode?: string;
   updatedAtMs?: number;
 };
@@ -1166,12 +1169,24 @@ export type MuseIdentityInfo = {
   hasCustomAvatar?: boolean;
 };
 
+export type MuseIdeaPackItem = {
+  id: string;
+  title: string;
+  kind?: string;
+  status?: string;
+  description?: string;
+};
+
 export type MuseIdeaCard = {
   id: string;
   title: string;
   prompt: string;
   summary?: string;
   category?: string;
+  section?: string;
+  iconUrl?: string;
+  howItWorks?: string;
+  packItems?: MuseIdeaPackItem[];
 };
 
 export type MusePermissionItem = {
@@ -1283,11 +1298,15 @@ export type MuseSharedAgentSummary = {
 
 export type MusePodcastEpisode = {
   id: string;
+  slug?: string;
   title: string;
   summary?: string;
   durationSec?: number;
   publishedAtMs?: number;
   feedName?: string;
+  audioUrl?: string;
+  audioPath?: string;
+  coverUrl?: string;
 };
 
 export type MuseOverviewSnapshot = {
@@ -1659,6 +1678,10 @@ export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
     const constructionStatus = String(row.construction_status || row.build_status || row.status || '').trim() || undefined;
     const shortcode = String(row.shortcode || '').trim() || undefined;
     const isShared = Boolean(row.is_shared || row.is_saved_foreign_share);
+    const runtime = typeof row.runtime === 'string' && row.runtime.trim() ? row.runtime.trim() : undefined;
+    const hasServerActions = typeof row.has_server_actions === 'boolean'
+      ? row.has_server_actions
+      : (typeof row.hasServerActions === 'boolean' ? row.hasServerActions : undefined);
     const updatedAtMs = museEpochMs(row.updated_at_ms ?? row.accessed_at_ms ?? row.updated_at ?? row.created_at_ms) || undefined;
     return [{
       id: String(row.id || spaceId || slug || idx),
@@ -1674,6 +1697,8 @@ export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
       ...(iconUrl ? { iconUrl } : {}),
       ...(constructionStatus ? { constructionStatus } : {}),
       ...(isShared ? { isShared } : {}),
+      ...(runtime ? { runtime } : {}),
+      ...(typeof hasServerActions === 'boolean' ? { hasServerActions } : {}),
       ...(shortcode ? { shortcode } : {}),
       ...(updatedAtMs ? { updatedAtMs } : {}),
     }];
@@ -1769,6 +1794,151 @@ function looksLikeHtmlDocument(text: string): boolean {
 export function isCvmWrappedSpaceHtml(html: string): boolean {
   const s = String(html || '');
   return /data-hatch-cvm-bundle|cvm-bootstrap:install-bundle|cvm-inner:document-ready|cvm-bridge:init-port/i.test(s);
+}
+
+export function isSelfContainedStaticSpaceHtml(html: string): boolean {
+  const s = String(html || '').trim();
+  if (!looksLikeHtmlDocument(s)) return false;
+  if (isCvmWrappedSpaceHtml(s)) return false;
+  if (/\/_next\/static\/|\/api\/hatch\/cvm-frame|__next_f/i.test(s)) return false;
+  const isExternalOrData = (u: string) => /^(?:https?:\/\/|\/\/|data:|blob:)/i.test(u.trim());
+  const scriptSrcRe = /<script\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+  let m: RegExpExecArray | null;
+  while ((m = scriptSrcRe.exec(s)) !== null) {
+    const src = (m[1] || m[2] || m[3] || '').trim();
+    if (src && !isExternalOrData(src)) return false;
+  }
+  const linkTagRe = /<link\b[^>]*>/gi;
+  while ((m = linkTagRe.exec(s)) !== null) {
+    const tag = m[0];
+    if (!/\brel\s*=\s*(?:"[^"]*(?:stylesheet|modulepreload)[^"]*"|'[^']*(?:stylesheet|modulepreload)[^']*')/i.test(tag)) {
+      continue;
+    }
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag);
+    const href = (hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '').trim();
+    if (href && !isExternalOrData(href)) return false;
+  }
+  return true;
+}
+
+const STATIC_SPACE_CACHE_MAX = 16;
+const STATIC_SPACE_CACHE_TTL_MS = 10 * 60 * 1000;
+const staticSpaceHtmlCache = new Map<string, { html: string; source: string; cachedAt: number }>();
+
+function staticSpaceCacheKey(accountId: string, slug: string): string {
+  return `${accountId.trim()}::${slug.trim().toLowerCase()}`;
+}
+
+export function getCachedMuseStaticSpaceHtml(accountId: string, slug: string): { html: string; source: string } | null {
+  if (!accountId || !slug) return null;
+  const key = staticSpaceCacheKey(accountId, slug);
+  const entry = staticSpaceHtmlCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > STATIC_SPACE_CACHE_TTL_MS) {
+    staticSpaceHtmlCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  staticSpaceHtmlCache.delete(key);
+  staticSpaceHtmlCache.set(key, entry);
+  return { html: entry.html, source: entry.source };
+}
+
+export function clearCachedMuseStaticSpaceHtml(accountId: string, slug?: string): void {
+  if (!accountId) return;
+  if (slug) {
+    staticSpaceHtmlCache.delete(staticSpaceCacheKey(accountId, slug));
+    return;
+  }
+  const prefix = `${accountId.trim()}::`;
+  for (const key of Array.from(staticSpaceHtmlCache.keys())) {
+    if (key.startsWith(prefix)) staticSpaceHtmlCache.delete(key);
+  }
+}
+
+function storeStaticSpaceHtmlCache(accountId: string, slug: string, html: string, source: string) {
+  const key = staticSpaceCacheKey(accountId, slug);
+  staticSpaceHtmlCache.delete(key);
+  staticSpaceHtmlCache.set(key, { html, source, cachedAt: Date.now() });
+  while (staticSpaceHtmlCache.size > STATIC_SPACE_CACHE_MAX) {
+    const oldest = staticSpaceHtmlCache.keys().next().value;
+    if (!oldest) break;
+    staticSpaceHtmlCache.delete(oldest);
+  }
+}
+
+export async function fetchMuseStaticSpaceFast(
+  accountId: string,
+  slug: string,
+  opts: {
+    forceRefresh?: boolean;
+    timeoutMs?: number;
+    gatewayRequest?: MuseModule['gatewayRequest'];
+    binaryFn?: MuseModule['gatewayBinaryBase64'];
+  } = {},
+): Promise<{ html: string; source: string; cached: boolean } | null> {
+  const cleanAccount = String(accountId || '').trim();
+  const cleanSlug = String(slug || '').trim();
+  if (!cleanAccount || !cleanSlug) return null;
+  if (!opts.forceRefresh) {
+    const hit = getCachedMuseStaticSpaceHtml(cleanAccount, cleanSlug);
+    if (hit) return { ...hit, cached: true };
+  }
+
+  const gatewayRequest = opts.gatewayRequest ?? museNative.gatewayRequest;
+  const effectiveBinary = opts.binaryFn
+    ?? (gatewayRequest === museNative.gatewayRequest ? museNative.gatewayBinaryBase64 : undefined);
+  const encSlug = encodeURIComponent(cleanSlug);
+  const fastPaths = [
+    `/fs/raw/workspace/ts-spaces/${encSlug}/.space-build/index.html`,
+    `/fs/raw/workspace/ts-spaces/${encSlug}/index.html`,
+  ];
+  const timeoutMs = Math.max(800, Math.min(8000, opts.timeoutMs ?? 2800));
+
+  const work = (async (): Promise<{ html: string; source: string; cached: boolean } | null> => {
+    for (const p of fastPaths) {
+      try {
+        let candidateHtml = '';
+        let triedBinary = false;
+        if (typeof effectiveBinary === 'function') {
+          triedBinary = true;
+          const binRes = await effectiveBinary(cleanAccount, p, 'GET', null, 'daemon');
+          if (binRes && binRes.status >= 200 && binRes.status < 300 && binRes.dataBase64) {
+            candidateHtml = decodeBase64ToUtf8(binRes.dataBase64);
+          } else if (binRes && binRes.status !== 501) {
+            continue;
+          }
+        }
+        if (!candidateHtml && !triedBinary) {
+          const res = await museServiceGatewayRequest(cleanAccount, 'daemon', p, 'GET', null, gatewayRequest);
+          if (res.status >= 200 && res.status < 300) {
+            candidateHtml = res.body;
+          }
+        }
+        if (candidateHtml && isSelfContainedStaticSpaceHtml(candidateHtml)) {
+          storeStaticSpaceHtmlCache(cleanAccount, cleanSlug, candidateHtml, p);
+          return { html: candidateHtml, source: p, cached: false };
+        }
+        // If the build output exists on disk but is CVM-wrapped or multi-file bundled, stop probing immediately.
+        if (candidateHtml && looksLikeHtmlDocument(candidateHtml)) {
+          return null;
+        }
+      } catch {
+        // Fall back to live WebView cleanly.
+      }
+    }
+    return null;
+  })();
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<null>(resolve => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  try {
+    return await Promise.race([work, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -1953,10 +2123,11 @@ export async function fetchMuseSpaceMediaUri(
     }
   }
   const seen = new Set<string>();
+  const preferThumbnail = opts.kind === 'cover';
   for (const cand of candidates) {
     if (!cand || seen.has(cand)) continue;
     seen.add(cand);
-    const resolved = await fetchMuseFeedMediaUri(accountId, cand, binaryFn);
+    const resolved = await fetchMuseFeedMediaUri(accountId, cand, binaryFn, { preferThumbnail });
     if (resolved) return resolved;
   }
   return null;
@@ -2233,21 +2404,82 @@ export function parseMuseIdentity(raw: unknown): MuseIdentityInfo | null {
   return { name, emoji, tagline, accentColor, hasCustomAvatar };
 }
 
+function parseMuseIdeaPackItems(raw: unknown): MuseIdeaPackItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items = raw
+    .filter((x: any) => x && typeof x === 'object')
+    .map((x: any, i: number) => ({
+      id: String(x.id || x.item_id || x.itemId || `item-${i}`).trim(),
+      title: String(x.title || x.name || x.label || '').trim(),
+      ...(typeof (x.kind || x.type) === 'string' && String(x.kind || x.type).trim()
+        ? { kind: String(x.kind || x.type).trim() }
+        : {}),
+      ...(typeof x.status === 'string' && x.status.trim() ? { status: x.status.trim() } : {}),
+      ...(typeof (x.description || x.summary) === 'string' && String(x.description || x.summary).trim()
+        ? { description: String(x.description || x.summary).trim() }
+        : {}),
+    }))
+    .filter(item => item.title.length > 0);
+  return items.length > 0 ? items : undefined;
+}
+
+function mapMuseIdeaRow(row: Record<string, any>, idx: number, fallbackSection?: string): MuseIdeaCard | null {
+  const title = String(row.title || row.headline || row.label || row.name || '').trim();
+  const prompt = String(row.prompt || row.instruction || row.starter_prompt || row.text || title).trim();
+  if (!title && !prompt) return null;
+  const summary = String(row.summary || row.subtitle || row.description || '').trim() || undefined;
+  const category = String(row.category_label || row.category || row.tag || row.kind || '').trim() || undefined;
+  const section = String(row.section || row.section_title || fallbackSection || '').trim() || undefined;
+  const rawMedia = String(row.icon_url || row.iconUrl || row.image_url || row.imageUrl || '').trim();
+  const mediaHandle = String(row.media_handle || row.icon_handle || row.iconHandle || '').trim();
+  const iconUrl = (rawMedia && isRenderableMuseImageUrl(rawMedia))
+    ? rawMedia
+    : (mediaHandle ? `/api/idea-cards/media/${encodeURIComponent(mediaHandle)}` : undefined);
+  const howItWorks = String(row.how_it_works || row.howItWorks || row.explanation || '').trim() || undefined;
+  const packItems = parseMuseIdeaPackItems(row.pack_items || row.packItems || row.items || row.included_items);
+  return {
+    id: String(row.id || row.card_id || row.idea_card_id || row.idea_id || idx),
+    title: title || prompt,
+    prompt: prompt || title,
+    ...(summary ? { summary } : {}),
+    ...(category ? { category } : {}),
+    ...(section ? { section } : {}),
+    ...(iconUrl ? { iconUrl } : {}),
+    ...(howItWorks ? { howItWorks } : {}),
+    ...(packItems ? { packItems } : {}),
+  };
+}
+
 /** Parse Muse idea cards response into interactive starter cards. */
 export function parseMuseIdeas(raw: unknown): MuseIdeaCard[] {
+  const rootObj = unwrapMuseObject(raw);
+  if (rootObj && (Array.isArray(rootObj.sections) || Array.isArray(rootObj.featured))) {
+    const out: MuseIdeaCard[] = [];
+    const seen = new Set<string>();
+    const push = (row: unknown, idx: number, sec?: string) => {
+      if (!row || typeof row !== 'object') return;
+      const mapped = mapMuseIdeaRow(row as Record<string, any>, idx, sec);
+      if (!mapped || seen.has(mapped.id)) return;
+      seen.add(mapped.id);
+      out.push(mapped);
+    };
+    if (Array.isArray(rootObj.featured)) {
+      rootObj.featured.forEach((r: unknown, i: number) => push(r, i, '精选点子'));
+    }
+    if (Array.isArray(rootObj.sections)) {
+      for (const sec of rootObj.sections) {
+        if (!sec || typeof sec !== 'object') continue;
+        const secObj = sec as Record<string, any>;
+        const secTitle = String(secObj.title || secObj.label || secObj.name || '').trim() || undefined;
+        const list = Array.isArray(secObj.cards) ? secObj.cards : Array.isArray(secObj.items) ? secObj.items : Array.isArray(secObj.ideas) ? secObj.ideas : [];
+        list.forEach((r: unknown, i: number) => push(r, out.length + i, secTitle));
+      }
+    }
+    if (out.length > 0) return out;
+  }
   return unwrapMuseCollection(raw, ['cards', 'ideas', 'idea_cards', 'items', 'results']).flatMap((row, idx) => {
-    const title = String(row.title || row.headline || row.label || row.name || '').trim();
-    const prompt = String(row.prompt || row.instruction || row.starter_prompt || row.text || title).trim();
-    if (!title && !prompt) return [];
-    const summary = String(row.summary || row.subtitle || row.description || '').trim() || undefined;
-    const category = String(row.category || row.tag || row.kind || '').trim() || undefined;
-    return [{
-      id: String(row.id || row.card_id || row.idea_id || idx),
-      title: title || prompt,
-      prompt: prompt || title,
-      ...(summary ? { summary } : {}),
-      ...(category ? { category } : {}),
-    }];
+    const mapped = mapMuseIdeaRow(row, idx);
+    return mapped ? [mapped] : [];
   });
 }
 
@@ -2358,6 +2590,9 @@ function mapMuseFeedUnit(row: Record<string, any>, idx: number, editionFallbackM
   const reaction: MuseFeedItem['reaction'] =
     reactionRaw === 'like' || reactionRaw === 'love' || reactionRaw === 'dislike' ? reactionRaw : null;
   const isIdea = row.origin === 'idea' || Boolean(row.idea_action?.idea_id);
+  const whyCreated = String(
+    row.why_created || row.whyCreated || row.explanation || row.rationale || row.reason || '',
+  ).trim() || undefined;
   const kicker = typeof row.kicker === 'string' && row.kicker.trim() ? row.kicker.trim() : undefined;
   const category = typeof row.category === 'string' && row.category.trim() ? row.category.trim() : undefined;
   const emoji = typeof row.emoji === 'string' && row.emoji.trim() ? row.emoji.trim() : undefined;
@@ -2372,6 +2607,7 @@ function mapMuseFeedUnit(row: Record<string, any>, idx: number, editionFallbackM
     ...(sourceUrl ? { sourceUrl } : {}),
     ...(reaction !== null ? { reaction } : {}),
     ...(isIdea ? { isIdea } : {}),
+    ...(whyCreated ? { whyCreated } : {}),
     ...(widgetHtml ? { widgetHtml } : {}),
     ...(imageUrls.length > 0 ? { imageUrls } : {}),
     ...(createdAtMs ? { createdAtMs } : {}),
@@ -2613,17 +2849,25 @@ export function parseMusePodcasts(raw: unknown): MusePodcastEpisode[] {
   return unwrapMuseCollection(raw, ['episodes', 'feeds', 'podcasts', 'items', 'results']).flatMap((row, idx) => {
     const title = String(row.title || row.name || '').trim();
     if (!title) return [];
+    const slug = String(row.slug || row.episode_slug || '').trim() || undefined;
     const summary = String(row.summary || row.description || row.subtitle || '').trim() || undefined;
     const durationVal = Number(row.duration_sec ?? row.durationSec ?? row.duration);
     const publishedAtMs = museEpochMs(row.published_at_ms ?? row.published_at ?? row.created_at) || undefined;
     const feedName = String(row.feed_title || row.feed_name || row.show_title || '').trim() || undefined;
+    const audioUrl = String(row.audio_url || row.audioUrl || row.enclosure_url || row.media_url || '').trim() || undefined;
+    const audioPath = String(row.audio_path || row.audioPath || row.file_path || row.path || '').trim() || undefined;
+    const coverUrl = String(row.cover_url || row.coverUrl || row.artwork_url || row.image_url || '').trim() || undefined;
     return [{
-      id: String(row.id || row.episode_id || row.feed_id || idx),
+      id: String(row.id || row.episode_id || slug || row.feed_id || idx),
+      ...(slug ? { slug } : {}),
       title,
       ...(summary ? { summary } : {}),
       ...(Number.isFinite(durationVal) && durationVal > 0 ? { durationSec: durationVal } : {}),
       ...(publishedAtMs ? { publishedAtMs } : {}),
       ...(feedName ? { feedName } : {}),
+      ...(audioUrl ? { audioUrl } : {}),
+      ...(audioPath ? { audioPath } : {}),
+      ...(coverUrl ? { coverUrl } : {}),
     }];
   });
 }
@@ -2665,6 +2909,7 @@ export async function listMuseIdeas(
     accountId,
     [
       { path: '/api/idea-cards', method: 'GET', body: null },
+      { path: '/api/idea-cards?colorIcons=true&pageSize=30', method: 'GET', body: null },
       { path: '/api/idea-cards/list', method: 'GET', body: null },
       { path: '/api/idea-cards/list', method: 'POST', body: '{}' },
       { path: '/idea-cards/list', method: 'GET', body: null },
@@ -2676,11 +2921,123 @@ export async function listMuseIdeas(
   return raw ? parseMuseIdeas(raw) : [];
 }
 
-const FEED_MEDIA_CACHE_MAX = 48;
+export async function getMuseIdeaDetail(
+  accountId: string,
+  ideaCardId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseIdeaCard | null> {
+  const cleanId = String(ideaCardId || '').trim();
+  if (!accountId || !cleanId) return null;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/api/idea-cards/${encodeURIComponent(cleanId)}?colorIcons=true`,
+    'GET',
+    null,
+    gatewayRequest,
+  );
+  if (res.status < 200 || res.status >= 300) return null;
+  const obj = unwrapMuseObject(res.body);
+  if (!obj) return null;
+  const row = (obj.card && typeof obj.card === 'object' ? obj.card : obj.idea && typeof obj.idea === 'object' ? obj.idea : obj) as Record<string, any>;
+  return mapMuseIdeaRow({ ...row, id: row.id || cleanId }, 0);
+}
+
+export async function executeMuseIdeaCard(
+  accountId: string,
+  ideaCardId: string,
+  opts: { mode?: 'full' | 'selectedItems'; itemIds?: string[]; sessionId?: string } = {},
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<{ ok: boolean; sessionId?: string; status: number }> {
+  const cleanId = String(ideaCardId || '').trim();
+  if (!accountId || !cleanId) return { ok: false, status: 400 };
+  const payload: Record<string, any> = {
+    ideaCardId: cleanId,
+    mode: opts.mode === 'selectedItems' && opts.itemIds?.length ? 'selectedItems' : 'full',
+  };
+  if (payload.mode === 'selectedItems' && opts.itemIds?.length) {
+    payload.itemIds = opts.itemIds;
+  }
+  if (opts.sessionId && opts.sessionId !== 'muse:auto') {
+    payload.session_id = opts.sessionId;
+  }
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/api/idea-cards/${encodeURIComponent(cleanId)}/execute`,
+    'POST',
+    JSON.stringify(payload),
+    gatewayRequest,
+  );
+  const parsed = res.body ? museJson(res.body) : {};
+  const sessionId = String(parsed.session_id || parsed.sessionId || parsed.result?.session_id || '').trim() || undefined;
+  return { ok: res.status >= 200 && res.status < 300, status: res.status, ...(sessionId ? { sessionId } : {}) };
+}
+
+export async function sendMuseIdeaFeedback(
+  accountId: string,
+  ideaId: string,
+  feedback: 'feedback_up' | 'feedback_down',
+  reason?: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanId = String(ideaId || '').trim();
+  if (!accountId || !cleanId) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/api/ideas/${encodeURIComponent(cleanId)}/feedback`,
+    'POST',
+    JSON.stringify({
+      id: cleanId,
+      feedback,
+      ...(reason ? { reason } : {}),
+      metadata: { surface: 'ideas', source: 'mobile' },
+    }),
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function resetMuseIdeas(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  if (!accountId) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    '/api/ideas/reset',
+    'POST',
+    '{}',
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+const FEED_MEDIA_CACHE_MAX = 64;
+const FEED_MEDIA_MISSING_TTL_MS = 60 * 1000;
 const feedMediaUriCache = new Map<string, string>();
+const feedMediaMissingCache = new Map<string, number>();
 const feedMediaInFlight = new Map<string, Promise<string | null>>();
 let activeFeedMediaFetches = 0;
 const feedMediaWaitQueue: Array<() => void> = [];
+
+function hashMediaCacheName(raw: string, ext: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `media_${(h >>> 0).toString(36)}.${ext}`;
+}
+
+function extForImageMime(mime: string): string {
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+  if (mime.includes('gif')) return 'gif';
+  return 'png';
+}
 
 function acquireFeedMediaSlot(): Promise<void> {
   if (activeFeedMediaFetches < 3) {
@@ -2735,6 +3092,7 @@ export async function fetchMuseFeedMediaUri(
   accountId: string,
   rawUrl: string,
   binaryFn: MuseModule['gatewayBinaryBase64'] = museNative.gatewayBinaryBase64,
+  opts?: { preferThumbnail?: boolean },
 ): Promise<string | null> {
   const clean = String(rawUrl || '').trim();
   if (!clean || /^icon:/i.test(clean)) return null;
@@ -2745,35 +3103,70 @@ export async function fetchMuseFeedMediaUri(
   }
   if (!accountId || typeof binaryFn !== 'function') return null;
 
-  const cacheKey = `${accountId}::${clean}`;
+  const isDefaultNative = Platform.OS === 'ios' && binaryFn === museNative.gatewayBinaryBase64;
+  const cacheKey = `${accountId}::${opts?.preferThumbnail ? 'thumb::' : ''}${clean}`;
   const cached = feedMediaUriCache.get(cacheKey);
   if (cached) return cached;
+  const missingAt = feedMediaMissingCache.get(cacheKey);
+  if (missingAt && Date.now() - missingAt < FEED_MEDIA_MISSING_TTL_MS) return null;
 
   const pending = feedMediaInFlight.get(cacheKey);
   if (pending) return pending;
+
+  const rememberUri = (uri: string) => {
+    feedMediaMissingCache.delete(cacheKey);
+    if (feedMediaUriCache.size >= FEED_MEDIA_CACHE_MAX) {
+      const firstKey = feedMediaUriCache.keys().next().value;
+      if (firstKey) feedMediaUriCache.delete(firstKey);
+    }
+    feedMediaUriCache.set(cacheKey, uri);
+    return uri;
+  };
 
   const task = (async (): Promise<string | null> => {
     await acquireFeedMediaSlot();
     try {
       const paths = normalizeMuseFeedMediaPaths(clean);
+      // Fast disk-cached small thumbnail on iOS for large VM raw images (prevents base64 bridge jank)
+      if (isDefaultNative && opts?.preferThumbnail && typeof museNative.fetchChatThumbnail === 'function') {
+        const fsRawPath = paths.find(p => p.startsWith('/fs/raw/'));
+        if (fsRawPath) {
+          try {
+            const thumbFileUri = await museNative.fetchChatThumbnail(accountId, fsRawPath);
+            if (thumbFileUri) return rememberUri(thumbFileUri);
+          } catch {
+            // Fall through to full fetch below.
+          }
+        }
+      }
       for (const reqPath of paths) {
         try {
           const res = await binaryFn(accountId, reqPath, 'GET', null, 'daemon');
           if (res && res.status >= 200 && res.status < 300 && res.dataBase64) {
             const mime = sniffImageMimeFromBase64(res.dataBase64, res.mimeType);
-            const uri = `data:${mime};base64,${res.dataBase64}`;
-            if (feedMediaUriCache.size >= FEED_MEDIA_CACHE_MAX) {
-              const firstKey = feedMediaUriCache.keys().next().value;
-              if (firstKey) feedMediaUriCache.delete(firstKey);
+            // Offload larger images to native disk cache file:// URI on iOS to keep JS heap & scrolling smooth
+            if (isDefaultNative && res.dataBase64.length > 16000 && typeof museNative.cacheChatDocument === 'function') {
+              try {
+                const cachedDoc = await museNative.cacheChatDocument(
+                  accountId,
+                  hashMediaCacheName(cacheKey, extForImageMime(mime)),
+                  res.dataBase64,
+                  null,
+                );
+                if (cachedDoc?.localUri) return rememberUri(cachedDoc.localUri);
+              } catch {
+                // Fall back to inline data URI.
+              }
             }
-            feedMediaUriCache.set(cacheKey, uri);
-            return uri;
+            const uri = `data:${mime};base64,${res.dataBase64}`;
+            return rememberUri(uri);
           }
           if (res && ![400, 404, 405, 501].includes(res.status)) break;
         } catch {
           // Try next path candidate.
         }
       }
+      feedMediaMissingCache.set(cacheKey, Date.now());
       return null;
     } finally {
       releaseFeedMediaSlot();
@@ -2873,6 +3266,156 @@ export async function regenerateMuseFeed(
     '/api/feed/regenerate',
     'POST',
     '{}',
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function deleteMuseFeedUnit(
+  accountId: string,
+  unitId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  if (!accountId || !unitId) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/api/feed/units/${encodeURIComponent(unitId)}`,
+    'DELETE',
+    null,
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function getMuseFeedPrompt(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<string> {
+  if (!accountId) return '';
+  const res = await museServiceGatewayRequest(accountId, 'daemon', '/api/feed/prompt', 'GET', null, gatewayRequest);
+  if (res.status < 200 || res.status >= 300) return '';
+  const obj = unwrapMuseObject(res.body);
+  if (!obj) return '';
+  return String(obj.prompt || obj.instructions || obj.text || obj.custom_prompt || '').trim();
+}
+
+export async function updateMuseFeedPrompt(
+  accountId: string,
+  prompt: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  if (!accountId) return false;
+  const clean = String(prompt || '').trim();
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    '/api/feed/prompt',
+    'PATCH',
+    JSON.stringify({ prompt: clean, instructions: clean }),
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function deleteMusePodcastEpisode(
+  accountId: string,
+  slug: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanSlug = String(slug || '').trim();
+  if (!accountId || !cleanSlug) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/api/podcasts/episodes/${encodeURIComponent(cleanSlug)}`,
+    'DELETE',
+    null,
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function listMuseLibraryMedia(
+  accountId: string,
+  kind: 'all' | 'images' | 'video' = 'all',
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MuseWorkspaceFile[]> {
+  if (!accountId) return [];
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    '/fs/library',
+    'POST',
+    JSON.stringify({ preset: 'media', limit: 60, offset: 0 }),
+    gatewayRequest,
+  );
+  const rows = (res.status >= 200 && res.status < 300)
+    ? parseMuseWorkspaceEntries(res.body, 'workspace/media', 'artifact')
+    : [];
+  const VIDEO_RE = /\.(mp4|mov|m4v|webm|avi|mkv)(\?|$)/i;
+  const IMG_RE = /\.(png|jpe?g|webp|gif|heic|heif|bmp|svg)(\?|$)/i;
+  return rows.filter(item => {
+    if (item.isDir) return false;
+    const target = item.name || item.path || '';
+    const isVid = VIDEO_RE.test(target) || (item.mimeType || '').toLowerCase().startsWith('video/');
+    const isImg = item.kind === 'image' || IMG_RE.test(target) || (item.mimeType || '').toLowerCase().startsWith('image/');
+    if (kind === 'video') return isVid;
+    if (kind === 'images') return isImg && !isVid;
+    return isImg || isVid;
+  });
+}
+
+export async function pinMuseArtifact(
+  accountId: string,
+  artifactRef: string,
+  pinned: boolean,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  if (!accountId || !artifactRef) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    '/api/artifacts/pin',
+    'POST',
+    JSON.stringify({ artifact_ref: artifactRef, pinned }),
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function removeMuseArtifact(
+  accountId: string,
+  artifactRefOrPath: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  if (!accountId || !artifactRefOrPath) return false;
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    '/artifacts/remove',
+    'POST',
+    JSON.stringify({ path: artifactRefOrPath, artifact_ref: artifactRefOrPath }),
+    gatewayRequest,
+  );
+  return res.status >= 200 && res.status < 300;
+}
+
+export async function deleteMuseSpace(
+  accountId: string,
+  slug: string,
+  isSavedForeign = false,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<boolean> {
+  const cleanSlug = String(slug || '').trim();
+  if (!accountId || !cleanSlug) return false;
+  const query = isSavedForeign ? '?source=saved_space' : '?source=space';
+  const res = await museServiceGatewayRequest(
+    accountId,
+    'daemon',
+    `/spaces/v2/${encodeURIComponent(cleanSlug)}${query}`,
+    'DELETE',
+    null,
     gatewayRequest,
   );
   return res.status >= 200 && res.status < 300;
@@ -5831,12 +6374,12 @@ export async function renameMuseSpace(
   const cleanName = name.trim();
   const cleanSpace = spaceId.trim();
   if (!cleanSpace || !cleanName) throw new Error(t('请输入空间名称。'));
-  const body = JSON.stringify({ id: cleanSpace, space_id: cleanSpace, name: cleanName, title: cleanName });
+  const body = JSON.stringify({ slug: cleanSpace, id: cleanSpace, space_id: cleanSpace, name: cleanName, title: cleanName });
   const res = await museRequestWithFallback(
     accountId,
     [
+      { service: 'daemon', path: '/spaces/rename', method: 'POST', body },
       { path: '/api/spaces/rename', method: 'POST', body },
-      { path: '/spaces/rename', method: 'POST', body },
     ],
     gatewayRequest,
   );

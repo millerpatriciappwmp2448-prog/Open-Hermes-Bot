@@ -394,7 +394,7 @@ async function run() {
   assert.match(hubSrc, /const sameAccount = winner\.accountId === other\.accountId;/);
 
   // Live authenticated MuseSpaceWebModal URL resolution for own & peer Spaces
-  const { resolveMuseSpaceWebUrl } = require('../src/components/MuseSpaceWebModal.tsx');
+  const { resolveMuseSpaceWebUrl, extractOwnedSpaceSlug } = require('../src/components/MuseSpaceWebModal.tsx');
   assert.equal(
     resolveMuseSpaceWebUrl({ slug: 'shi-li-kong-jian' }),
     'https://muse.ai/library/artifacts/shi-li-kong-jian',
@@ -411,13 +411,229 @@ async function run() {
     resolveMuseSpaceWebUrl({ url: 'https://muse.ai/connection-space/muse1host/sp-123' }),
     'https://muse.ai/connection-space/muse1host/sp-123',
   );
+  assert.equal(extractOwnedSpaceSlug('https://muse.ai/library/artifacts/ce-shi-kong-jian'), 'ce-shi-kong-jian');
+  assert.equal(extractOwnedSpaceSlug('https://muse.ai/connection-space/muse1host/sp-123'), undefined);
   assert.match(hubSrc, /<MuseSpaceWebModal/);
   assert.match(hubSrc, /museAccountKey/);
   assert.match(hubSrc, /autoLoadedKeyRef/);
   assert.match(hubSrc, /memorySyncedAccountIds/);
   assert.match(hubSrc, /muse-spaces-cache\.v2/);
+  assert.match(hubSrc, /Two-phase progressive fetch/);
 
-  console.log('test-feed-hub-translate: all 5 groups passed');
+  // 6. Static Space fast-path + LRU cache + runtime/hasServerActions + iOS 17 vertical scroll & warm pool
+  const {
+    parseMuseSpaceSummaries,
+    isSelfContainedStaticSpaceHtml,
+    fetchMuseStaticSpaceFast,
+    getCachedMuseStaticSpaceHtml,
+    clearCachedMuseStaticSpaceHtml,
+  } = require('../src/museNative.ts');
+
+  const metaParsed = parseMuseSpaceSummaries({
+    spaces: [
+      { slug: 'fast-calc', name: '计算器', runtime: 'static', has_server_actions: false },
+      { slug: 'server-app', name: '动态应用', runtime: 'node', has_server_actions: true },
+    ],
+  });
+  assert.equal(metaParsed[0].runtime, 'static');
+  assert.equal(metaParsed[0].hasServerActions, false);
+  assert.equal(metaParsed[1].runtime, 'node');
+  assert.equal(metaParsed[1].hasServerActions, true);
+
+  assert.equal(
+    isSelfContainedStaticSpaceHtml('<!doctype html><html><head><style>body{color:#fff}</style></head><body><h1>Hello</h1><script>console.log(1)</script></body></html>'),
+    true,
+  );
+  assert.equal(
+    isSelfContainedStaticSpaceHtml('<!doctype html><html><head><link rel="stylesheet" href="https://cdn.example.com/a.css"></head><body><h1>CDN</h1></body></html>'),
+    true,
+  );
+  assert.equal(
+    isSelfContainedStaticSpaceHtml('<!doctype html><html><head><script type="module" src="./assets/index-123.js"></script></head><body><div id="root"></div></body></html>'),
+    false,
+  );
+  assert.equal(
+    isSelfContainedStaticSpaceHtml('<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"></head><body><div>Bundle</div></body></html>'),
+    false,
+  );
+  assert.equal(
+    isSelfContainedStaticSpaceHtml('<!doctype html><html><body><script data-hatch-cvm-bundle>boot()</script></body></html>'),
+    false,
+  );
+
+  let fastBinCalls = 0;
+  clearCachedMuseStaticSpaceHtml('acc-fast', 'fast-calc');
+  const fastFirst = await fetchMuseStaticSpaceFast('acc-fast', 'fast-calc', {
+    binaryFn: async (_acc, p) => {
+      fastBinCalls += 1;
+      if (p === '/fs/raw/workspace/ts-spaces/fast-calc/.space-build/index.html') {
+        const html = '<!doctype html><html><body><h1>Fast Space</h1></body></html>';
+        return { status: 200, dataBase64: Buffer.from(html, 'utf8').toString('base64'), mimeType: 'text/html' };
+      }
+      return { status: 404, dataBase64: '', mimeType: 'application/octet-stream' };
+    },
+  });
+  assert.ok(fastFirst && fastFirst.cached === false && fastFirst.html.includes('Fast Space'));
+  assert.equal(fastBinCalls, 1);
+  assert.ok(getCachedMuseStaticSpaceHtml('acc-fast', 'fast-calc'));
+
+  // Repeat call hits LRU cache with 0 network calls
+  const fastSecond = await fetchMuseStaticSpaceFast('acc-fast', 'fast-calc', {
+    binaryFn: async () => { throw new Error('Should not hit network on warm static cache'); },
+  });
+  assert.ok(fastSecond && fastSecond.cached === true && fastSecond.html.includes('Fast Space'));
+
+  // Multi-file Vite build early-exits in 1 call so live WebView takes over immediately
+  let viteCalls = 0;
+  const viteRes = await fetchMuseStaticSpaceFast('acc-fast', 'vite-bundle', {
+    binaryFn: async () => {
+      viteCalls += 1;
+      const html = '<!doctype html><html><head><script type="module" src="./assets/index.js"></script></head><body><div id="root"></div></body></html>';
+      return { status: 200, dataBase64: Buffer.from(html, 'utf8').toString('base64'), mimeType: 'text/html' };
+    },
+  });
+  assert.equal(viteRes, null);
+  assert.equal(viteCalls, 1);
+
+  const webViewSwift = fs.readFileSync(path.join(root, 'modules/hermes-muse/Sources/MuseAccountWebView.swift'), 'utf8');
+  assert.match(webViewSwift, /private final class MuseSpaceWebPool/);
+  assert.match(webViewSwift, /didReceiveMemoryWarningNotification/);
+  assert.match(webViewSwift, /next\.scrollView\.isScrollEnabled = true/);
+  assert.match(webViewSwift, /next\.scrollView\.canCancelContentTouches = true/);
+  assert.doesNotMatch(webViewSwift, /scrollView\.isScrollEnabled = !spaceMode/);
+  assert.doesNotMatch(webViewSwift, /scrollView\.canCancelContentTouches = !spaceMode/);
+  assert.match(webViewSwift, /spaceSubframeScrollScript/);
+  assert.match(webViewSwift, /WKUserScript\(source: spaceSubframeScrollScript, injectionTime: \.atDocumentEnd, forMainFrameOnly: false\)/);
+  assert.match(webViewSwift, /overflow-y:auto!important;-webkit-overflow-scrolling:touch!important/);
+  assert.doesNotMatch(webViewSwift, /\btry!/);
+
+  const spaceModalSrc = fs.readFileSync(path.join(root, 'src/components/MuseSpaceWebModal.tsx'), 'utf8');
+  assert.match(spaceModalSrc, /fetchMuseStaticSpaceFast/);
+  assert.match(spaceModalSrc, /getCachedMuseStaticSpaceHtml/);
+  assert.match(spaceModalSrc, /preparedStoreIdCache/);
+  assert.match(spaceModalSrc, /key=\{storeId\}/);
+  assert.match(spaceModalSrc, /onBrowserState=/);
+
+  // 7. Full-screen MuseLibraryScreen (Library/Ideas/Goals/Feed parity) & virtualized MuseSpacesHubScreen
+  const {
+    parseMuseIdeas,
+    executeMuseIdeaCard,
+    sendMuseIdeaFeedback,
+    resetMuseIdeas,
+    listMuseLibraryMedia,
+    pinMuseArtifact,
+    removeMuseArtifact,
+    deleteMuseSpace,
+    deleteMusePodcastEpisode,
+    deleteMuseFeedUnit,
+    getMuseFeedPrompt,
+    updateMuseFeedPrompt,
+  } = require('../src/museNative.ts');
+  const { listMuseGoalActions, reorderMuseGoal } = require('../src/museGoals.ts');
+
+  const parsedIdeas = parseMuseIdeas({
+    sections: [
+      {
+        title: '效率提升',
+        cards: [
+          {
+            id: 'idea-1',
+            title: '每日 AI 简报自动化',
+            summary: '自动汇总科技动态并生成播客',
+            media_handle: 'h-abc',
+            how_it_works: '每天 8 点抓取并整理',
+            pack_items: [{ id: 'p1', title: '每日简报任务', kind: 'Automation' }],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(parsedIdeas.length, 1);
+  assert.equal(parsedIdeas[0].section, '效率提升');
+  assert.equal(parsedIdeas[0].iconUrl, '/api/idea-cards/media/h-abc');
+  assert.equal(parsedIdeas[0].packItems?.length, 1);
+
+  const rpcLog = [];
+  const mockRpc = async (_acc, p, m, b) => {
+    rpcLog.push(`${m} ${p}`);
+    if (p === '/api/idea-cards/idea-1/execute') return { status: 200, body: JSON.stringify({ session_id: 's-new' }) };
+    if (p === '/api/ideas/idea-1/feedback') {
+      assert.match(String(b), /feedback_down/);
+      return { status: 200, body: '{}' };
+    }
+    if (p === '/api/ideas/reset') return { status: 200, body: '{}' };
+    if (p === '/fs/library') {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          entries: [
+            { name: 'hero.png', path: 'workspace/media/hero.png', kind: 'image' },
+            { name: 'clip.mp4', path: 'workspace/media/clip.mp4', kind: 'file' },
+          ],
+        }),
+      };
+    }
+    if (p === '/api/artifacts/pin') return { status: 200, body: '{}' };
+    if (p === '/artifacts/remove') return { status: 200, body: '{}' };
+    if (p.startsWith('/spaces/v2/demo-slug')) return { status: 200, body: '{}' };
+    if (p === '/api/podcasts/episodes/ep-1') return { status: 200, body: '{}' };
+    if (p === '/api/feed/units/u-99') return { status: 200, body: '{}' };
+    if (p === '/api/feed/prompt' && m === 'GET') return { status: 200, body: JSON.stringify({ prompt: 'Focus on iOS & AI' }) };
+    if (p === '/api/feed/prompt' && m === 'PATCH') return { status: 200, body: '{}' };
+    if (p.startsWith('/activity/goals/g-1/actions')) return { status: 200, body: JSON.stringify({ actions: [{ id: 'a1', title: '完成本周打卡' }] }) };
+    if (p === '/goals/g-2/order') return { status: 200, body: '{}' };
+    return { status: 404, body: '{}' };
+  };
+
+  const execRes = await executeMuseIdeaCard('acc-1', 'idea-1', { mode: 'full' }, mockRpc);
+  assert.equal(execRes.ok, true);
+  assert.equal(execRes.sessionId, 's-new');
+  assert.equal(await sendMuseIdeaFeedback('acc-1', 'idea-1', 'feedback_down', undefined, mockRpc), true);
+  assert.equal(await resetMuseIdeas('acc-1', mockRpc), true);
+  const imgsOnly = await listMuseLibraryMedia('acc-1', 'images', mockRpc);
+  const vidsOnly = await listMuseLibraryMedia('acc-1', 'video', mockRpc);
+  assert.equal(imgsOnly.length, 1);
+  assert.equal(imgsOnly[0].name, 'hero.png');
+  assert.equal(vidsOnly.length, 1);
+  assert.equal(vidsOnly[0].name, 'clip.mp4');
+  assert.equal(await pinMuseArtifact('acc-1', 'workspace/a.md', true, mockRpc), true);
+  assert.equal(await removeMuseArtifact('acc-1', 'workspace/a.md', mockRpc), true);
+  assert.equal(await deleteMuseSpace('acc-1', 'demo-slug', false, mockRpc), true);
+  assert.equal(await deleteMusePodcastEpisode('acc-1', 'ep-1', mockRpc), true);
+  assert.equal(await deleteMuseFeedUnit('acc-1', 'u-99', mockRpc), true);
+  assert.equal(await getMuseFeedPrompt('acc-1', mockRpc), 'Focus on iOS & AI');
+  assert.equal(await updateMuseFeedPrompt('acc-1', 'Updated prompt', mockRpc), true);
+  const goalActs = await listMuseGoalActions('acc-1', 'g-1', 10, mockRpc);
+  assert.equal(goalActs.length, 1);
+  assert.equal(goalActs[0].title, '完成本周打卡');
+  assert.equal(await reorderMuseGoal('acc-1', 'g-2', { parentGoalId: 'g-1' }, mockRpc), true);
+
+  // Non-floating full-screen MuseLibraryScreen route + ChatScreen composer quick bar wiring
+  const navSrc = fs.readFileSync(path.join(root, 'src/nav.ts'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(root, 'App.tsx'), 'utf8');
+  const chatSrc = fs.readFileSync(path.join(root, 'src/screens/ChatScreen.tsx'), 'utf8');
+  const libSrc = fs.readFileSync(path.join(root, 'src/screens/MuseLibraryScreen.tsx'), 'utf8');
+  const goalsPanelSrc = fs.readFileSync(path.join(root, 'src/components/MuseGoalsPanel.tsx'), 'utf8');
+  assert.match(navSrc, /MuseLibrary:\s*\{/);
+  assert.match(appSrc, /<Stack\.Screen name="MuseLibrary" component=\{MuseLibraryScreen\}/);
+  assert.match(chatSrc, /id: 'library', label: t\('资源库'\)/);
+  assert.match(chatSrc, /navigation\.navigate\('MuseLibrary'/);
+  assert.match(libSrc, /<Page\b/);
+  assert.match(libSrc, /muse-lib-tab-/);
+  assert.match(libSrc, /executeMuseIdeaCard/);
+  assert.match(libSrc, /updateMuseFeedPrompt/);
+  assert.match(libSrc, /listMuseLibraryMedia/);
+  assert.match(goalsPanelSrc, /GOAL_CATEGORY_PRESETS/);
+  assert.match(goalsPanelSrc, /listMuseGoalActions/);
+  assert.match(goalsPanelSrc, /muse-goal-rename-/);
+
+  // Virtualized FlatList + memoized cards in MuseSpacesHubScreen for smooth 60fps scrolling
+  assert.match(hubSrc, /<FlatList\b/);
+  assert.match(hubSrc, /removeClippedSubviews/);
+  assert.match(hubSrc, /const VisualSpaceCard = memo\(/);
+  assert.match(hubSrc, /const MiniAccountAvatar = memo\(/);
+
+  console.log('test-feed-hub-translate: all 7 groups passed');
 }
 
 run().catch(err => {
