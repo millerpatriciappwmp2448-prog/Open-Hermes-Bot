@@ -82,7 +82,7 @@ assert.match(cue, /private func persistResponseCookies\(_ response: HTTPURLRespo
 assert.match(muse, /guard let saved = await accountCookieHeader\(accountId: accountId, host: "muse\.ai", path: requestPath, staged: staged\), !saved\.isEmpty/);
 assert.match(muse, /let configuration = URLSessionConfiguration\.ephemeral[\s\S]*?HermesNetworkTransport\.configureEphemeral\(configuration\)[\s\S]*?let session = URLSession\(configuration: configuration\)[\s\S]*?session\.webSocketTask\(with: request\)/);
 assert.doesNotMatch(muse + core, /URLSession\.shared\.webSocketTask\(with: request\)/);
-assert.match(muse, /func persistResponseCookies\(_ response: HTTPURLResponse, accountId: String, staged: Bool = false\) async[\s\S]*?await cookieMutationGate\.acquire\(\)[\s\S]*?if !staged, let storeId[\s\S]*?await setCookie\(cookie, storeId: storeId\)[\s\S]*?save\(accountId, data: data, staged: staged\)/);
+assert.match(muse, /func persistResponseCookies\(_ response: HTTPURLResponse, accountId: String, staged: Bool = false\) async[\s\S]*?(?:await cookieMutationGate\.acquire\(\)|await cookieMutationGate\.withLock\s*\{)[\s\S]*?if !staged, let storeId[\s\S]*?await setCookie\(cookie, storeId: storeId\)[\s\S]*?save\(accountId, data: data, staged: staged\)/);
 assert.match(muse, /if let response = response as\? HTTPURLResponse \{ await persistResponseCookies\(response, accountId: accountId, staged: staged\) \}/, 'Muse staged login checks must update only staged credentials');
 assert.match(muse, /AsyncFunction\("signOut"\)[\s\S]*?delete\(accountId\)[\s\S]*?clearCurrentCookies\(storeId: storeId\)/, 'Muse sign-out clears that account partition while preserving Bot bindings');
 assert.match(muse, /func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?let values = await cookies\(storeId: storeId\)[\s\S]*?try\? self\.save\(accountId, values, staged: false\)/);
@@ -240,8 +240,8 @@ for (const method of ['captureAccount', 'activateAccount', 'clearLoginSession', 
   assert.notEqual(start, -1, `Muse ${method} must exist`);
   const next = muse.indexOf('\n    AsyncFunction(', start + 1);
   const body = muse.slice(start, next === -1 ? muse.length : next);
-  assert.match(body, /cookieMutationGate\.acquire\(\)/, `Muse ${method} must serialize shared WebView cookie changes`);
-  assert.match(body, /cookieMutationGate\.release\(\)/, `Muse ${method} must release the cookie gate`);
+  assert.match(body, /cookieMutationGate\.(?:acquire\(\)|withLock\s*\{)/, `Muse ${method} must serialize shared WebView cookie changes`);
+  assert.match(body, /cookieMutationGate\.(?:release\(\)|withLock\s*\{)/, `Muse ${method} must release the cookie gate`);
 }
 assert.match(cueScreen, /const accountOperationInFlight = useRef\(false\)/);
 assert.match(cueScreen, /if \(accountOperationInFlight\.current\) return;/);
