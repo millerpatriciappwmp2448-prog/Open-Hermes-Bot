@@ -8,10 +8,12 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import { openSmartUrl } from '../smartBrowser';
 import { setDraftText } from '../drafts';
@@ -394,6 +396,10 @@ async function writeSpacesCache(items: AggregatedSpaceCard[]): Promise<void> {
   memorySpacesCache = compact;
   if (Platform.OS === 'web') return;
   try {
+    if (compact.length === 0) {
+      await SecureStore.deleteItemAsync?.(SPACES_CACHE_KEY);
+      return;
+    }
     const json = JSON.stringify(compact);
     if (json.length <= 24000) {
       await SecureStore.setItemAsync?.(SPACES_CACHE_KEY, json);
@@ -401,6 +407,32 @@ async function writeSpacesCache(items: AggregatedSpaceCard[]): Promise<void> {
   } catch {
     // Ignore cache write errors; live fetch still works.
   }
+}
+
+export function invalidateMuseSpacesHubCache(opts?: {
+  accountId?: string;
+  slug?: string;
+  remove?: boolean;
+  nextTitle?: string;
+}): void {
+  if (opts?.accountId && opts?.slug) {
+    const targetSlug = opts.slug.trim().toLowerCase();
+    if (opts.remove) {
+      memorySpacesCache = memorySpacesCache.filter(
+        row => !(row.accountId === opts.accountId && (row.slug || '').trim().toLowerCase() === targetSlug),
+      );
+    } else if (opts.nextTitle) {
+      memorySpacesCache = memorySpacesCache.map(row =>
+        row.accountId === opts.accountId && (row.slug || '').trim().toLowerCase() === targetSlug
+          ? { ...row, title: opts.nextTitle! }
+          : row,
+      );
+    }
+  } else {
+    memorySpacesCache = [];
+    memorySyncedAccountIds.clear();
+  }
+  void writeSpacesCache(memorySpacesCache);
 }
 
 async function readFeedCache(): Promise<AggregatedFeedCard[]> {
@@ -436,6 +468,7 @@ async function writeFeedCache(items: AggregatedFeedCard[]): Promise<void> {
 export function MuseSpacesHubScreen() {
   useTranslation();
   const { styles, C, INK } = useStyles();
+  const insets = useSafeAreaInsets();
   const navigation = useAppNavigation();
   const { bots, threads, messages } = useStore();
 
@@ -1426,16 +1459,28 @@ export function MuseSpacesHubScreen() {
       >
         <View style={styles.lightboxBackdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setPreviewImage(null)} />
-          <View style={styles.lightboxHeader}>
+          <View style={[styles.lightboxHeader, { top: Math.max(16, insets.top + 8) }]}>
             <Text style={styles.lightboxTitle} numberOfLines={1}>{previewImage?.title || ''}</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('关闭')}
-              onPress={() => setPreviewImage(null)}
-              style={({ pressed }) => [styles.lightboxClose, pressed && styles.pressed]}
-            >
-              <CloseIcon size={14} color="#ffffff" />
-            </Pressable>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {previewImage?.uri ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('分享')}
+                  onPress={() => void Share.share({ url: previewImage.uri, title: previewImage.title }).catch(() => undefined)}
+                  style={({ pressed }) => [styles.lightboxBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.lightboxBtnText}>{t('分享')}</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+                onPress={() => setPreviewImage(null)}
+                style={({ pressed }) => [styles.lightboxClose, pressed && styles.pressed]}
+              >
+                <CloseIcon size={14} color="#ffffff" />
+              </Pressable>
+            </View>
           </View>
           {previewImage?.uri ? (
             <Image
@@ -1698,6 +1743,13 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     zIndex: 2,
   },
   lightboxTitle: { flex: 1, color: '#f8fafc', fontSize: 14, fontWeight: '600' },
+  lightboxBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  lightboxBtnText: { color: '#f8fafc', fontSize: 12.5, fontWeight: '600' },
   lightboxClose: {
     width: 34,
     height: 34,

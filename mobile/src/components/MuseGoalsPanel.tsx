@@ -293,6 +293,12 @@ export function MuseGoalsPanel({
   };
 
   const visibleGoals = goals.filter(g => filter === 'all' || g.status === filter);
+  const filterCounts: Record<GoalFilter, number> = {
+    active: goals.filter(g => g.status === 'active').length,
+    completed: goals.filter(g => g.status === 'completed').length,
+    paused: goals.filter(g => g.status === 'paused').length,
+    all: goals.length,
+  };
   const filters: Array<{ id: GoalFilter; label: string }> = [
     { id: 'active', label: t('进行中') },
     { id: 'completed', label: t('已完成') },
@@ -369,7 +375,9 @@ export function MuseGoalsPanel({
                   onPress={() => setFilter(item.id)}
                   style={[styles.filterPill, active && styles.filterPillActive]}
                 >
-                  <Text style={[styles.filterText, active && styles.filterTextActive]}>{item.label}</Text>
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                    {goals.length > 0 ? `${item.label} ${filterCounts[item.id]}` : item.label}
+                  </Text>
                 </Pressable>
               );
             })}
@@ -440,7 +448,7 @@ export function MuseGoalsPanel({
               <Pressable onPress={() => void handleToggleExpand(goal.id)} style={styles.goalTop}>
                 <Text style={styles.goalEmoji}>{goal.emoji || '🎯'}</Text>
                 <View style={styles.goalBody}>
-                  <Text style={styles.goalTitle}>{goal.title}</Text>
+                  <Text selectable style={styles.goalTitle}>{goal.title}</Text>
                   <View style={styles.badgeRow}>
                     <View style={[styles.badgePill, { backgroundColor: st.bg }]}>
                       <Text style={[styles.badgeText, { color: st.color }]}>{st.label}</Text>
@@ -452,7 +460,7 @@ export function MuseGoalsPanel({
                     ) : null}
                   </View>
                   {showSubtitles && (goal.summary || goal.description || goal.momentum) ? (
-                    <Text numberOfLines={isExpanded ? undefined : 2} style={styles.goalSummary}>
+                    <Text selectable numberOfLines={isExpanded ? undefined : 2} style={styles.goalSummary}>
                       {goal.summary || goal.description || goal.momentum}
                     </Text>
                   ) : null}
@@ -613,7 +621,7 @@ export function MuseGoalsPanel({
                         <View style={styles.detailSection}>
                           <Text style={styles.detailHeading}>{t('近期进展')}</Text>
                           {detail.updates.slice(0, 5).map(upd => (
-                            <Text key={upd.id} style={styles.detailLine}>
+                            <Text key={upd.id} selectable style={styles.detailLine}>
                               • {upd.title || upd.summary || upd.description}
                             </Text>
                           ))}
@@ -623,7 +631,7 @@ export function MuseGoalsPanel({
                         <View style={styles.detailSection}>
                           <Text style={styles.detailHeading}>{t('目标活动时间线')}</Text>
                           {actionsById[goal.id].slice(0, 6).map(act => (
-                            <Text key={act.id} style={styles.detailLine}>
+                            <Text key={act.id} selectable style={styles.detailLine}>
                               • {act.title}{act.summary && act.summary !== act.title ? `：${act.summary}` : ''}
                             </Text>
                           ))}

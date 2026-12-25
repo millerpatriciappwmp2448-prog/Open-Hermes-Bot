@@ -393,9 +393,13 @@ export function SettingsScreen() {
                             ? t('落日琥珀')
                             : appearance === 'aurora'
                               ? t('极光松影')
-                              : appearance === 'light'
-                                ? t('白天')
-                                : t('夜间')
+                              : appearance === 'celadon'
+                                ? t('青瓷朝露')
+                                : appearance === 'lavender'
+                                  ? t('紫藤云雾')
+                                  : appearance === 'light'
+                                    ? t('白天')
+                                    : t('夜间')
             }
             onPress={() => navigation.navigate('Appearance')}
           />

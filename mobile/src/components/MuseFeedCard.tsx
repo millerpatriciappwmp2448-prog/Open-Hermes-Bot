@@ -49,15 +49,20 @@ const MuseFeedMediaThumb = memo(function MuseFeedMediaThumb({
   accountId,
   rawUrl,
   multi,
+  badgeText,
   onPreview,
 }: {
   accountId: string;
   rawUrl: string;
   multi: boolean;
+  badgeText?: string;
   onPreview?: (uri: string) => void;
 }) {
   const { styles, C, INK } = useStyles();
-  const isDirect = /^(https?:\/\/|data:image\/)/i.test(rawUrl);
+  const isDirect = /^(https?:\/\/|data:image\/)/i.test(rawUrl)
+    && !/\.metaaivm\.com\//i.test(rawUrl)
+    && !/^https?:\/\/[^/]*muse\.ai\/(?:api\/|feed\/|spaces\/|peer-spaces\/|fs\/|media\/|podcasts\/|idea-cards\/)/i.test(rawUrl)
+    && !/\/api\/session\/fileserver-read/i.test(rawUrl);
   const [uri, setUri] = useState<string | null>(isDirect ? rawUrl : null);
   const [loading, setLoading] = useState(!isDirect);
   const [failed, setFailed] = useState(false);
@@ -72,7 +77,7 @@ const MuseFeedMediaThumb = memo(function MuseFeedMediaThumb({
     let alive = true;
     setLoading(true);
     setFailed(false);
-    void fetchMuseFeedMediaUri(accountId, rawUrl)
+    void fetchMuseFeedMediaUri(accountId, rawUrl, undefined, { preferThumbnail: multi })
       .then(resolved => {
         if (!alive) return;
         if (resolved) setUri(resolved);
@@ -85,7 +90,7 @@ const MuseFeedMediaThumb = memo(function MuseFeedMediaThumb({
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [accountId, rawUrl, isDirect]);
+  }, [accountId, rawUrl, isDirect, multi]);
 
   if (failed) return null;
 
@@ -115,6 +120,11 @@ const MuseFeedMediaThumb = memo(function MuseFeedMediaThumb({
           style={styles.imgFill}
         />
       ) : null}
+      {badgeText && uri ? (
+        <View style={styles.imgCountBadge}>
+          <Text style={styles.imgCountBadgeText}>{badgeText}</Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 });
@@ -143,6 +153,7 @@ export const MuseFeedCard = memo(function MuseFeedCard({
   useTranslation();
   const { styles, C, INK } = useStyles();
   const [showWhy, setShowWhy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const cachedAvatarUri = accountMeta ? getCachedMuseLiveAvatarAsset(accountMeta.accountId)?.posterUri : undefined;
 
   const translatable = useMemo(
@@ -163,6 +174,7 @@ export const MuseFeedCard = memo(function MuseFeedCard({
     setShowTranslated(false);
     setTranslating(false);
     setTranslateError(false);
+    setExpanded(false);
   }, [entry.id, initialCached]);
 
   const handleToggleTranslate = async () => {
@@ -197,6 +209,7 @@ export const MuseFeedCard = memo(function MuseFeedCard({
   const displayTitle = showTranslated && translated?.title ? translated.title : entry.title;
   const displaySummary = showTranslated && translated?.summary ? translated.summary : entry.summary;
   const displayKicker = showTranslated && translated?.kicker ? translated.kicker : entry.kicker;
+  const isLongSummary = Boolean(displaySummary && (displaySummary.length > 140 || displaySummary.split('\n').length > 4));
   const loved = entry.reaction === 'love' || entry.reaction === 'like';
   const images = Array.isArray(entry.imageUrls) ? entry.imageUrls.filter(Boolean) : [];
   const timeText = formatRelativeFeedTime(entry.createdAtMs);
@@ -235,41 +248,56 @@ export const MuseFeedCard = memo(function MuseFeedCard({
       </View>
 
       {/* Row 2: Full-width flush-left headline */}
-      <Text numberOfLines={3} style={styles.title}>{displayTitle}</Text>
+      <Text selectable numberOfLines={3} style={styles.title}>{displayTitle}</Text>
 
       {/* Row 3: Body summary (aligned cleanly with headline) */}
       {displaySummary ? (
-        <Text numberOfLines={5} style={styles.summary}>{displaySummary}</Text>
+        <Text selectable numberOfLines={expanded ? undefined : 5} style={styles.summary}>{displaySummary}</Text>
       ) : null}
 
-      {/* Row 4: X/Twitter-style inline translation toggle for English feed items */}
-      {translatable ? (
+      {/* Row 4: Expand long text + X/Twitter-style inline translation toggle */}
+      {isLongSummary || translatable ? (
         <View style={styles.translateRow}>
-          <Pressable
-            testID={`muse-feed-translate-${entry.id}`}
-            accessibilityRole="button"
-            disabled={translating}
-            onPress={() => void handleToggleTranslate()}
-            style={({ pressed }) => [styles.translateBtn, pressed && styles.pressed]}
-          >
-            {translating ? (
-              <>
-                <ActivityIndicator size="small" color={C.blue} />
-                <Text style={styles.translateText}>{t('正在翻译…')}</Text>
-              </>
-            ) : translateError ? (
-              <Text style={[styles.translateText, { color: C.warning }]}>{t('翻译失败，轻点重试')}</Text>
-            ) : showTranslated ? (
-              <Text style={styles.translateText}>
-                <Text style={styles.translateHint}>{t('已翻译为中文')} · </Text>
-                {t('查看原文')}
-              </Text>
-            ) : (
-              <Text style={styles.translateText}>
-                {translated ? t('查看中文译文') : t('翻译动态')}
-              </Text>
-            )}
-          </Pressable>
+          {isLongSummary ? (
+            <Pressable
+              testID={`muse-feed-expand-${entry.id}`}
+              accessibilityRole="button"
+              onPress={() => {
+                void Haptics.selectionAsync?.().catch(() => undefined);
+                setExpanded(v => !v);
+              }}
+              style={({ pressed }) => [styles.translateBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.translateText}>{expanded ? t('收起') : t('展开全文')}</Text>
+            </Pressable>
+          ) : null}
+          {translatable ? (
+            <Pressable
+              testID={`muse-feed-translate-${entry.id}`}
+              accessibilityRole="button"
+              disabled={translating}
+              onPress={() => void handleToggleTranslate()}
+              style={({ pressed }) => [styles.translateBtn, pressed && styles.pressed]}
+            >
+              {translating ? (
+                <>
+                  <ActivityIndicator size="small" color={C.blue} />
+                  <Text style={styles.translateText}>{t('正在翻译…')}</Text>
+                </>
+              ) : translateError ? (
+                <Text style={[styles.translateText, { color: C.warning }]}>{t('翻译失败，轻点重试')}</Text>
+              ) : showTranslated ? (
+                <Text style={styles.translateText}>
+                  <Text style={styles.translateHint}>{t('已翻译为中文')} · </Text>
+                  {t('查看原文')}
+                </Text>
+              ) : (
+                <Text style={styles.translateText}>
+                  {translated ? t('查看中文译文') : t('翻译动态')}
+                </Text>
+              )}
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -293,6 +321,7 @@ export const MuseFeedCard = memo(function MuseFeedCard({
               accountId={accountId}
               rawUrl={rawUrl}
               multi
+              badgeText={`${idx + 1}/${images.length}`}
               onPreview={onPreviewImage ? uri => onPreviewImage(uri, displayTitle) : undefined}
             />
           ))}
@@ -465,6 +494,8 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   translateRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
     marginTop: -2,
   },
   translateBtn: {
@@ -511,6 +542,21 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   imgFill: {
     width: '100%',
     height: '100%',
+  },
+  imgCountBadge: {
+    position: 'absolute',
+    right: 7,
+    bottom: 7,
+    paddingHorizontal: 6.5,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+  },
+  imgCountBadgeText: {
+    color: '#ffffff',
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   footerRow: {
     flexDirection: 'row',

@@ -32,8 +32,10 @@ import {
   deleteMuseSchedule,
   deleteMuseWorkspaceEntry,
   disconnectMuseConnector,
+  executeMuseIdeaCard,
   fetchMuseActiveVoice,
   fetchMuseChatDocumentFile,
+  fetchMuseFeedMediaUri,
   fetchMuseSpaceHtml,
   fetchMuseUnreadCount,
   fetchMuseVoicePipelineProfiles,
@@ -74,10 +76,12 @@ import {
   renameMuseSpace,
   renameMuseWorkspaceEntry,
   resetMuseConnectorPermissions,
+  resetMuseIdeas,
   resumeMuseSchedule,
   revokeMusePermission,
   runMuseSchedule,
   searchMuseWorkspace,
+  sendMuseIdeaFeedback,
   setMuseActiveVoice,
   setMuseVoicePipelineProfile,
   submitMuseApiKeyAuth,
@@ -251,6 +255,41 @@ async function copyTextSafely(value: string): Promise<boolean> {
   return false;
 }
 
+function MuseWsIdeaIcon({ accountId, rawUrl, size = 44 }: { accountId: string; rawUrl?: string; size?: number }) {
+  const clean = String(rawUrl || '').trim();
+  const [uri, setUri] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setFailed(false);
+    if (!accountId || !clean) {
+      setUri(null);
+      return;
+    }
+    void fetchMuseFeedMediaUri(accountId, clean, undefined, { preferThumbnail: false })
+      .then(res => { if (alive) setUri(res); })
+      .catch(() => { if (alive) setUri(null); });
+    return () => { alive = false; };
+  }, [accountId, clean]);
+
+  if (uri && !failed) {
+    return (
+      <Image
+        source={{ uri }}
+        style={{ width: size, height: size }}
+        resizeMode="contain"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.28), backgroundColor: `${TAB_ACCENTS.ideas}16`, alignItems: 'center', justifyContent: 'center' }}>
+      <LightbulbIcon size={Math.round(size * 0.44)} color={TAB_ACCENTS.ideas} />
+    </View>
+  );
+}
+
 export function MuseWorkspaceSheet({
   visible,
   onClose,
@@ -328,6 +367,7 @@ export function MuseWorkspaceSheet({
   const [ideas, setIdeas] = useState<MuseIdeaCard[]>([]);
   const [ideasLoading, setIdeasLoading] = useState(false);
   const [ideasError, setIdeasError] = useState('');
+  const [ideaBusyId, setIdeaBusyId] = useState('');
 
   const [feedItems, setFeedItems] = useState<MuseFeedItem[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
@@ -669,7 +709,7 @@ export function MuseWorkspaceSheet({
     setIdeasLoading(true);
     setIdeasError('');
     try {
-      const rows = await listMuseIdeas(accountId);
+      const rows = await listMuseIdeas(accountId, undefined, { colorIcons: true });
       if (scopeRef.current === token) setIdeas(rows);
     } catch (err) {
       if (scopeRef.current === token) {
@@ -2800,6 +2840,19 @@ export function MuseWorkspaceSheet({
                       <View style={styles.countPill}><Text style={styles.countPillText}>{ideas.length}</Text></View>
                     ) : null}
                   </View>
+                  <Pressable
+                    testID="muse-ws-ideas-reset-btn"
+                    accessibilityRole="button"
+                    disabled={ideasLoading}
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      setIdeasLoading(true);
+                      void resetMuseIdeas(accountId).catch(() => false).finally(() => { void loadIdeas(); });
+                    }}
+                    style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPillText}>{t('换一批')}</Text>
+                  </Pressable>
                 </View>
                 {ideasLoading ? (
                   <View style={styles.emptyCard}>
@@ -2825,33 +2878,74 @@ export function MuseWorkspaceSheet({
                     </Pressable>
                   </View>
                 ) : (
-                  ideas.map(idea => (
-                    <View key={idea.id} style={styles.taskCard}>
-                      <View style={styles.cardHeaderRow}>
-                        <View style={[styles.cardAccentIcon, { backgroundColor: `${TAB_ACCENTS.ideas}18` }]}>
-                          <LightbulbIcon size={14} color={TAB_ACCENTS.ideas} />
+                  ideas.map(idea => {
+                    const isBusy = ideaBusyId === idea.id;
+                    return (
+                      <View key={idea.id} style={styles.taskCard}>
+                        <View style={styles.cardHeaderRow}>
+                          <MuseWsIdeaIcon accountId={accountId} rawUrl={idea.iconUrl} />
+                          <Text numberOfLines={2} style={[styles.itemTitle, { flex: 1 }]}>{idea.title}</Text>
+                          {idea.category ? (
+                            <View style={[styles.kindBadge, { backgroundColor: `${TAB_ACCENTS.ideas}16` }]}>
+                              <Text style={[styles.kindBadgeText, { color: TAB_ACCENTS.ideas }]}>{idea.category}</Text>
+                            </View>
+                          ) : null}
                         </View>
-                        <Text numberOfLines={1} style={[styles.itemTitle, { flex: 1 }]}>{idea.title}</Text>
-                        {idea.category ? (
-                          <View style={[styles.kindBadge, { backgroundColor: `${TAB_ACCENTS.ideas}16` }]}>
-                            <Text style={[styles.kindBadgeText, { color: TAB_ACCENTS.ideas }]}>{idea.category}</Text>
-                          </View>
-                        ) : null}
+                        {idea.summary ? <Text numberOfLines={3} style={styles.taskPrompt}>{idea.summary}</Text> : null}
+                        <View style={styles.taskBtns}>
+                          <Pressable
+                            disabled={isBusy}
+                            onPress={() => {
+                              void Haptics.selectionAsync?.().catch(() => undefined);
+                              setIdeaBusyId(idea.id);
+                              void executeMuseIdeaCard(accountId, idea.id, { mode: 'full', sessionId })
+                                .then(res => {
+                                  if (res.ok) {
+                                    onClose();
+                                  } else {
+                                    onClose();
+                                    onSendPrompt(idea.prompt || idea.title);
+                                  }
+                                })
+                                .catch(() => {
+                                  onClose();
+                                  onSendPrompt(idea.prompt || idea.title);
+                                })
+                                .finally(() => setIdeaBusyId(''));
+                            }}
+                            style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
+                          >
+                            {isBusy ? (
+                              <ActivityIndicator size="small" color={INK.onPaper} />
+                            ) : (
+                              <Text style={styles.primaryPillText}>{t('立即执行')}</Text>
+                            )}
+                          </Pressable>
+                          <Pressable
+                            disabled={isBusy}
+                            onPress={() => {
+                              void Haptics.selectionAsync?.().catch(() => undefined);
+                              void sendMuseIdeaFeedback(accountId, idea.id, 'feedback_up').catch(() => false);
+                            }}
+                            style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('更多类似')}</Text>
+                          </Pressable>
+                          <Pressable
+                            disabled={isBusy}
+                            onPress={() => {
+                              void Haptics.selectionAsync?.().catch(() => undefined);
+                              setIdeas(prev => prev.filter(x => x.id !== idea.id));
+                              void sendMuseIdeaFeedback(accountId, idea.id, 'feedback_down').catch(() => false);
+                            }}
+                            style={({ pressed }) => [styles.tinyBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.tinyBtnText}>{t('不感兴趣')}</Text>
+                          </Pressable>
+                        </View>
                       </View>
-                      {idea.summary ? <Text numberOfLines={3} style={styles.taskPrompt}>{idea.summary}</Text> : null}
-                      <View style={styles.taskBtns}>
-                        <Pressable
-                          onPress={() => {
-                            onClose();
-                            onSendPrompt(idea.prompt || idea.title);
-                          }}
-                          style={({ pressed }) => [styles.primaryPillBtn, pressed && styles.pressed]}
-                        >
-                          <Text style={styles.primaryPillText}>{t('立即发给 Muse')}</Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                  ))
+                    );
+                  })
                 )}
               </View>
             ) : null}

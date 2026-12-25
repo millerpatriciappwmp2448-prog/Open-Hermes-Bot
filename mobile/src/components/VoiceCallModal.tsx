@@ -176,6 +176,10 @@ export function VoiceCallModal({
   const [userCaptionText, setUserCaptionText] = useState('');
   const [userCaptionFinal, setUserCaptionFinal] = useState(true);
   const [assistantCaptionText, setAssistantCaptionText] = useState('');
+  const userCaptionTextRef = useRef('');
+  userCaptionTextRef.current = userCaptionText;
+  const assistantCaptionTextRef = useRef('');
+  assistantCaptionTextRef.current = assistantCaptionText;
   const [statusHint, setStatusHint] = useState('');
   const [errorText, setErrorText] = useState('');
   const [avatarReactionKey, setAvatarReactionKey] = useState(0);
@@ -1295,17 +1299,19 @@ export function VoiceCallModal({
     }
 
     const mirrored = officialMirroredTextRef.current;
-    const recentWebRtc = Date.now() - lastWebRtcCaptionAtRef.current < 1500;
+    const recentWebRtc = Date.now() - lastWebRtcCaptionAtRef.current < 8000;
+    if (recentWebRtc) return;
     if (newestUser) {
       const uText = newestUser.text.trim();
       if (newestUser.id !== mirrored.userId || uText.length > mirrored.userLen) {
         mirrored.userId = newestUser.id;
         mirrored.userLen = uText.length;
-        if ((!recentWebRtc || !userCaptionText) && !isNonSpeechCallCaption(uText)) {
+        if (!userCaptionTextRef.current && !isNonSpeechCallCaption(uText)) {
           setUserCaptionText(uText);
           setUserCaptionFinal(true);
           recordTranscriptTurn('user', uText, true);
           if (!newestAssistant) {
+            setAssistantCaptionText('');
             setCaptionRole('user');
             setCaptionText(uText);
           }
@@ -1317,7 +1323,8 @@ export function VoiceCallModal({
       if (newestAssistant.id !== mirrored.assistantId || aText.length > mirrored.assistantLen) {
         mirrored.assistantId = newestAssistant.id;
         mirrored.assistantLen = aText.length;
-        if ((!recentWebRtc || !assistantCaptionText) && !isNonSpeechCallCaption(aText)) {
+        if (!isNonSpeechCallCaption(aText)) {
+          setUserCaptionText('');
           setAssistantCaptionText(aText);
           setCaptionRole('assistant');
           setCaptionText(aText);
@@ -1325,7 +1332,7 @@ export function VoiceCallModal({
         }
       }
     }
-  }, [visible, voiceMode, officialConnected, messages, userCaptionText, assistantCaptionText, recordTranscriptTurn]);
+  }, [visible, voiceMode, officialConnected, messages, recordTranscriptTurn]);
 
   // Local speech recognizer & native MuseVoiceSpeaker lifecycle
   useEffect(() => {

@@ -63,6 +63,8 @@ export type MessageArtifact = {
   cardData?: Record<string, any>;
   durationSec?: number;
   isVoiceNote?: boolean;
+  isPodcast?: boolean;
+  feedName?: string;
   widgetId?: string;
   hostMessageId?: string;
   imageId?: string;

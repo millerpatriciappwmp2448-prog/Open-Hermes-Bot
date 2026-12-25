@@ -301,9 +301,10 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
         reused.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         reused.scrollView.keyboardDismissMode = .interactive
         reused.scrollView.contentInsetAdjustmentBehavior = .never
-        reused.scrollView.bounces = true
+        reused.scrollView.bounces = false
         reused.scrollView.isScrollEnabled = true
         reused.scrollView.alwaysBounceVertical = false
+        reused.scrollView.alwaysBounceHorizontal = false
         reused.scrollView.delaysContentTouches = false
         reused.scrollView.canCancelContentTouches = true
         reused.allowsBackForwardNavigationGestures = false
@@ -385,7 +386,9 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
           (function(){
             var SEL = 'iframe[data-hatch-space-frame],iframe[data-testid="connection-space-iframe"],iframe[src*="/api/hatch/cvm-frame"],iframe[data-space-slug]';
             var appliedFrame = null;
+            var appliedAncestors = [];
             var scheduled = false;
+            var lastApplyAt = 0;
             var timer = null;
             var tries = 0;
             function postBridge(payload){
@@ -400,49 +403,141 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
               var st = document.createElement('style');
               st.id = '__hermes_muse_space_fs';
               st.textContent =
-                'nav,aside,[role="navigation"],[data-testid="hatch-space-stage-header"],[data-testid*="sidebar"],[data-testid*="bottom-nav"],[data-testid*="mobile-nav"]{display:none!important;visibility:hidden!important;}' +
+                'html.__hermes_space_fs_active nav,html.__hermes_space_fs_active aside,html.__hermes_space_fs_active [role="navigation"],html.__hermes_space_fs_active [data-testid="hatch-space-stage-header"],html.__hermes_space_fs_active [data-testid*="sidebar"],html.__hermes_space_fs_active [data-testid*="bottom-nav"],html.__hermes_space_fs_active [data-testid*="mobile-nav"]{display:none!important;visibility:hidden!important;}' +
                 '.__hermes_space_fs_iframe{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;z-index:2147483640!important;border:0!important;border-radius:0!important;margin:0!important;background:transparent!important;touch-action:pan-y pan-x!important;pointer-events:auto!important;-webkit-overflow-scrolling:touch!important;}' +
                 '.__hermes_space_fs_ancestor{overflow:visible!important;z-index:auto!important;transform:none!important;contain:none!important;filter:none!important;}' +
-                'html.__hermes_space_fs_active,html.__hermes_space_fs_active body{width:100%!important;height:100%!important;overflow:hidden!important;margin:0!important;padding:0!important;}';
+                'html.__hermes_space_fs_active,html.__hermes_space_fs_active body{position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-height:100%!important;overflow:hidden!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;}';
               (document.head || document.documentElement).appendChild(st);
+            }
+            function hasRealFrameSource(f){
+              var rawSrc = '';
+              try { rawSrc = String((f.getAttribute && f.getAttribute('src')) || f.src || '').trim(); } catch (_) {}
+              var lower = rawSrc.toLowerCase();
+              var hasSrcdoc = false;
+              try { hasSrcdoc = Boolean(f.hasAttribute && f.hasAttribute('srcdoc') && String(f.getAttribute('srcdoc') || '').trim()); } catch (_) {}
+              if (hasSrcdoc) return true;
+              if (!rawSrc || lower === 'about:blank' || lower === 'javascript:false') return false;
+              return true;
+            }
+            function isFrameHidden(f, skipRectCheck){
+              var inlineSt = f.style || {};
+              if (inlineSt.display === 'none' || inlineSt.visibility === 'hidden' || inlineSt.pointerEvents === 'none' || inlineSt.opacity === '0') {
+                return true;
+              }
+              if (typeof window.getComputedStyle === 'function') {
+                try {
+                  var cs = window.getComputedStyle(f);
+                  if (cs) {
+                    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.pointerEvents === 'none') return true;
+                    if (cs.opacity !== '' && cs.opacity !== undefined && parseFloat(cs.opacity) <= 0.05) return true;
+                  }
+                } catch (_) {}
+              }
+              if (!skipRectCheck && typeof f.getBoundingClientRect === 'function') {
+                try {
+                  var r = f.getBoundingClientRect();
+                  if (!r || r.width < 80 || r.height < 80) return true;
+                } catch (_) {}
+              }
+              return false;
+            }
+            function scoreFrame(f, index){
+              var src = String((f.getAttribute && f.getAttribute('src')) || f.src || '');
+              var frameAttr = String((f.getAttribute && f.getAttribute('data-hatch-space-frame')) || '');
+              var testId = String((f.getAttribute && f.getAttribute('data-testid')) || '');
+              var slug = String((f.getAttribute && f.getAttribute('data-space-slug')) || '').trim();
+              var score = 0;
+              if (src.indexOf('/api/hatch/cvm-frame') !== -1) score += 100;
+              if (testId === 'connection-space-iframe') score += 80;
+              if (frameAttr === 'cvm') score += 60;
+              if (slug) score += 40;
+              var zi = 0;
+              try {
+                var rawZi = (f.style && f.style.zIndex) || (typeof window.getComputedStyle === 'function' ? (window.getComputedStyle(f) || {}).zIndex : '');
+                zi = parseInt(rawZi || '0', 10);
+              } catch (_) {}
+              if (!isNaN(zi) && zi > 0) score += 20;
+              return score * 1000 + index;
+            }
+            function pickActiveSpaceFrame(){
+              var list = document.querySelectorAll(SEL);
+              var best = null;
+              var bestScore = -1;
+              for (var i = 0; i < list.length; i++) {
+                var f = list[i];
+                if (!f || !hasRealFrameSource(f)) continue;
+                var skipRect = (f === appliedFrame);
+                if (isFrameHidden(f, skipRect)) continue;
+                var sc = scoreFrame(f, i);
+                if (sc >= bestScore) {
+                  best = f;
+                  bestScore = sc;
+                }
+              }
+              return best;
+            }
+            function clearAppliedFrame(){
+              if (appliedFrame) {
+                try { appliedFrame.classList.remove('__hermes_space_fs_iframe'); } catch (_) {}
+                appliedFrame = null;
+              }
+              for (var i = 0; i < appliedAncestors.length; i++) {
+                try { appliedAncestors[i].classList.remove('__hermes_space_fs_ancestor'); } catch (_) {}
+              }
+              appliedAncestors = [];
+              if (document.documentElement) {
+                document.documentElement.classList.remove('__hermes_space_fs_active');
+              }
             }
             function applyFullscreen(){
               scheduled = false;
+              lastApplyAt = Date.now();
               ensureStyleTag();
-              if (appliedFrame && appliedFrame.isConnected) return;
-              var frame = document.querySelector(SEL);
-              if (!frame) return;
-              appliedFrame = frame;
-              if (!frame.classList.contains('__hermes_space_fs_iframe')) {
-                frame.classList.add('__hermes_space_fs_iframe');
+              var best = pickActiveSpaceFrame();
+              if (!best) {
+                if (appliedFrame) clearAppliedFrame();
+                return;
               }
-              try { frame.setAttribute('scrolling', 'yes'); } catch (_) {}
-              document.documentElement.classList.add('__hermes_space_fs_active');
-              var p = frame.parentElement;
+              if (appliedFrame && appliedFrame === best && best.isConnected && best.classList.contains('__hermes_space_fs_iframe')) {
+                return;
+              }
+              if (appliedFrame) clearAppliedFrame();
+              appliedFrame = best;
+              best.classList.add('__hermes_space_fs_iframe');
+              try { best.setAttribute('scrolling', 'yes'); } catch (_) {}
+              if (document.documentElement) {
+                document.documentElement.classList.add('__hermes_space_fs_active');
+              }
+              var p = best.parentElement;
               while (p && p !== document.body && p !== document.documentElement) {
                 if (!p.classList.contains('__hermes_space_fs_ancestor')) {
                   p.classList.add('__hermes_space_fs_ancestor');
+                  appliedAncestors.push(p);
                 }
                 p = p.parentElement;
               }
               postBridge({ type: 'space_frame_ready', hasFrame: true });
-              frame.addEventListener('load', function(){
+              best.addEventListener('load', function(){
                 postBridge({ type: 'space_frame_ready', hasFrame: true, loaded: true });
               }, { once: true });
               if (timer) { clearInterval(timer); timer = null; }
             }
             function scheduleApply(){
-              if (appliedFrame && appliedFrame.isConnected) return;
               if (scheduled) return;
+              var wait = Math.max(0, 120 - (Date.now() - lastApplyAt));
               scheduled = true;
-              if (typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(applyFullscreen);
-              } else {
-                setTimeout(applyFullscreen, 32);
-              }
+              var run = function(){
+                if (typeof requestAnimationFrame === 'function') {
+                  requestAnimationFrame(applyFullscreen);
+                } else {
+                  applyFullscreen();
+                }
+              };
+              if (wait > 0) setTimeout(run, wait);
+              else run();
             }
+            window.__hermesPickActiveSpaceFrame = pickActiveSpaceFrame;
             window.__hermesSpaceReapply = function(){
-              if (appliedFrame && !appliedFrame.isConnected) appliedFrame = null;
               applyFullscreen();
               if (appliedFrame && appliedFrame.isConnected) {
                 postBridge({ type: 'space_content_ready', reapplied: true });
@@ -452,7 +547,12 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
             document.addEventListener('DOMContentLoaded', scheduleApply, { once: true });
             var mo = new MutationObserver(scheduleApply);
             if (document.documentElement) {
-              mo.observe(document.documentElement, { childList: true, subtree: true });
+              mo.observe(document.documentElement, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['src', 'style', 'class', 'data-hatch-space-frame']
+              });
             }
             timer = setInterval(function(){
               tries += 1;
@@ -513,19 +613,48 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
               var innerStyle = document.createElement('style');
               innerStyle.id = '__hermes_space_inner_scroll';
               innerStyle.textContent =
-                'html{height:100%!important;width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;-webkit-text-size-adjust:100%!important;}' +
-                'body{height:100%!important;width:100%!important;max-width:100%!important;overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;overscroll-behavior-y:contain!important;touch-action:pan-y pinch-zoom!important;box-sizing:border-box!important;}' +
+                'html{min-height:100%!important;height:auto!important;width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;-webkit-text-size-adjust:100%!important;}' +
+                'body{min-height:100%!important;width:100%!important;max-width:100%!important;overflow-x:hidden!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y pinch-zoom!important;box-sizing:border-box!important;}' +
                 'main,[role="main"]{-webkit-overflow-scrolling:touch;}' +
                 'canvas{touch-action:auto;}';
               (document.head || document.documentElement).appendChild(innerStyle);
             }
             var announcedReady = false;
+            function unlockTrappedWrapper(el){
+              if (!el || !el.style || typeof window.getComputedStyle !== 'function') return;
+              try {
+                var cs = window.getComputedStyle(el);
+                if (!cs) return;
+                if (cs.overflowY === 'hidden' && el.scrollHeight > el.clientHeight + 12) {
+                  var hasInnerScroller = false;
+                  var kids = el.querySelectorAll('*');
+                  for (var i = 0; i < Math.min(kids.length, 40); i++) {
+                    var kc = window.getComputedStyle(kids[i]);
+                    if (kc && (kc.overflowY === 'auto' || kc.overflowY === 'scroll') && kids[i].scrollHeight > kids[i].clientHeight + 8) {
+                      hasInnerScroller = true;
+                      break;
+                    }
+                  }
+                  if (!hasInnerScroller) {
+                    el.style.overflowY = 'auto';
+                    el.style.height = 'auto';
+                    el.style.webkitOverflowScrolling = 'touch';
+                  }
+                }
+              } catch (_) {}
+            }
             function checkInnerScrollAndReady(){
               try {
                 if (!document.body) return;
                 var cs = window.getComputedStyle(document.body);
                 if (cs && cs.display && cs.display.indexOf('flex') !== -1 && cs.alignItems === 'center' && document.body.scrollHeight > document.body.clientHeight + 4) {
                   document.body.style.alignItems = 'flex-start';
+                }
+                unlockTrappedWrapper(document.getElementById('root'));
+                unlockTrappedWrapper(document.getElementById('app'));
+                unlockTrappedWrapper(document.getElementById('__next'));
+                if (document.body.firstElementChild && document.body.firstElementChild.tagName === 'DIV') {
+                  unlockTrappedWrapper(document.body.firstElementChild);
                 }
                 if (!announcedReady) {
                   var hasVisible = (document.body.innerText && document.body.innerText.trim().length > 0)
@@ -618,9 +747,10 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       next.scrollView.keyboardDismissMode = .interactive
       next.scrollView.contentInsetAdjustmentBehavior = spaceMode ? .never : .automatic
-      next.scrollView.bounces = true
+      next.scrollView.bounces = !spaceMode
       next.scrollView.isScrollEnabled = true
       next.scrollView.alwaysBounceVertical = false
+      next.scrollView.alwaysBounceHorizontal = false
       next.scrollView.delaysContentTouches = false
       next.scrollView.canCancelContentTouches = true
       next.allowsBackForwardNavigationGestures = !spaceMode

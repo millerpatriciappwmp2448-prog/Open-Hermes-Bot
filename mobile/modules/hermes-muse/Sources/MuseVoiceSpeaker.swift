@@ -27,6 +27,7 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
   private var chatAvTimeObserver: Any?
   private var chatAvEndObserver: NSObjectProtocol?
   private var activeChatClipId = ""
+  private var chatPlaybackRate: Float = 1.0
   private var chatProgressTimer: Timer?
   var onEvent: (([String: Any]) -> Void)?
   var onAudioPlaybackEvent: (([String: Any]) -> Void)?
@@ -67,6 +68,7 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
       "status": status,
       "positionMs": Int(max(0, (targetPlayer?.currentTime ?? 0) * 1000)),
       "durationMs": Int(max(0, (targetPlayer?.duration ?? 0) * 1000)),
+      "rate": Double(chatPlaybackRate),
     ])
   }
 
@@ -216,12 +218,15 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
           "status": "paused",
           "positionMs": Int(max(0, existing.currentTime * 1000)),
           "durationMs": Int(max(0, existing.duration * 1000)),
+          "rate": Double(chatPlaybackRate),
         ]
       }
       configurePlaybackSession()
       if existing.currentTime >= max(0, existing.duration - 0.05) {
         existing.currentTime = 0
       }
+      existing.enableRate = true
+      existing.rate = chatPlaybackRate
       if existing.play() {
         startChatProgressTimer()
         emitChatAudioState("playing", clipId: cleanClipId, player: existing)
@@ -240,16 +245,17 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
       let durMs = durSec.isFinite && durSec > 0 ? Int(durSec * 1000) : 0
       if av.timeControlStatus == .playing || av.rate > 0 {
         av.pause()
-        onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "paused", "positionMs": curMs, "durationMs": durMs])
-        return ["ok": true, "status": "paused", "positionMs": curMs, "durationMs": durMs]
+        onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "paused", "positionMs": curMs, "durationMs": durMs, "rate": Double(chatPlaybackRate)])
+        return ["ok": true, "status": "paused", "positionMs": curMs, "durationMs": durMs, "rate": Double(chatPlaybackRate)]
       }
       configurePlaybackSession()
       if durSec.isFinite && durSec > 0 && CMTimeGetSeconds(av.currentTime()) >= max(0, durSec - 0.1) {
         av.seek(to: .zero)
       }
       av.play()
-      onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "playing", "positionMs": curMs, "durationMs": durMs])
-      return ["ok": true, "status": "playing", "positionMs": curMs, "durationMs": durMs]
+      av.rate = chatPlaybackRate
+      onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "playing", "positionMs": curMs, "durationMs": durMs, "rate": Double(chatPlaybackRate)])
+      return ["ok": true, "status": "playing", "positionMs": curMs, "durationMs": durMs, "rate": Double(chatPlaybackRate)]
     }
 
     stopAudioFile(clipId: nil)
@@ -272,6 +278,8 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
     if url.isFileURL, let player = try? AVAudioPlayer(contentsOf: url) {
       player.delegate = self
       player.volume = 1.0
+      player.enableRate = true
+      player.rate = chatPlaybackRate
       player.prepareToPlay()
       if player.play() {
         chatAudioPlayer = player
@@ -283,6 +291,7 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
           "status": "playing",
           "positionMs": 0,
           "durationMs": Int(max(0, player.duration * 1000)),
+          "rate": Double(chatPlaybackRate),
         ]
       }
     }
@@ -319,12 +328,13 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
         let posMs = Int(max(0, CMTimeGetSeconds(time) * 1000))
         let durSec = av.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
         let durMs = durSec.isFinite && durSec > 0 ? Int(durSec * 1000) : 0
-        self.onAudioPlaybackEvent?(["clipId": self.activeChatClipId, "status": av.rate > 0 ? "playing" : "paused", "positionMs": posMs, "durationMs": durMs])
+        self.onAudioPlaybackEvent?(["clipId": self.activeChatClipId, "status": av.rate > 0 ? "playing" : "paused", "positionMs": posMs, "durationMs": durMs, "rate": Double(self.chatPlaybackRate)])
       }
     }
     av.play()
-    onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "playing", "positionMs": 0, "durationMs": 0])
-    return ["ok": true, "status": "playing", "positionMs": 0, "durationMs": 0]
+    av.rate = chatPlaybackRate
+    onAudioPlaybackEvent?(["clipId": cleanClipId, "status": "playing", "positionMs": 0, "durationMs": 0, "rate": Double(chatPlaybackRate)])
+    return ["ok": true, "status": "playing", "positionMs": 0, "durationMs": 0, "rate": Double(chatPlaybackRate)]
   }
 
   private func stopAvAudioPlayer() {
@@ -342,6 +352,17 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
   }
 
   func pauseAudioFile(clipId: String?) -> Bool {
+    if let av = chatAvPlayer {
+      if let clipId, !clipId.isEmpty, clipId != activeChatClipId { return false }
+      let curMs = Int(max(0, CMTimeGetSeconds(av.currentTime()) * 1000))
+      let durSec = av.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
+      let durMs = durSec.isFinite && durSec > 0 ? Int(durSec * 1000) : 0
+      if av.timeControlStatus == .playing || av.rate > 0 {
+        av.pause()
+        onAudioPlaybackEvent?(["clipId": activeChatClipId, "status": "paused", "positionMs": curMs, "durationMs": durMs, "rate": Double(chatPlaybackRate)])
+      }
+      return true
+    }
     guard let player = chatAudioPlayer else { return false }
     if let clipId, !clipId.isEmpty, clipId != activeChatClipId { return false }
     if player.isPlaying {
@@ -350,6 +371,64 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
       emitChatAudioState("paused", clipId: activeChatClipId, player: player)
     }
     return true
+  }
+
+  func controlAudioFile(clipId: String?, positionMs: Double?, deltaMs: Double?, rate: Double?) -> [String: Any] {
+    if let r = rate, r.isFinite {
+      chatPlaybackRate = Float(min(max(r, 0.5), 2.5))
+    }
+    if let clipId, !clipId.isEmpty, !activeChatClipId.isEmpty, clipId != activeChatClipId {
+      return ["ok": false, "status": "mismatch", "rate": Double(chatPlaybackRate)]
+    }
+    if let player = chatAudioPlayer {
+      player.enableRate = true
+      if player.isPlaying { player.rate = chatPlaybackRate }
+      let durSec = max(0, player.duration)
+      var nextSec = player.currentTime
+      if let pos = positionMs, pos.isFinite {
+        nextSec = max(0, min(durSec, pos / 1000.0))
+        player.currentTime = nextSec
+      } else if let delta = deltaMs, delta.isFinite {
+        nextSec = max(0, min(durSec, player.currentTime + delta / 1000.0))
+        player.currentTime = nextSec
+      }
+      let status = player.isPlaying ? "playing" : "paused"
+      emitChatAudioState(status, clipId: activeChatClipId, player: player)
+      return [
+        "ok": true,
+        "status": status,
+        "positionMs": Int(max(0, nextSec * 1000)),
+        "durationMs": Int(durSec * 1000),
+        "rate": Double(chatPlaybackRate),
+      ]
+    }
+    if let av = chatAvPlayer {
+      let durSecRaw = av.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
+      let durSec = durSecRaw.isFinite && durSecRaw > 0 ? durSecRaw : 0
+      var nextSec = max(0, CMTimeGetSeconds(av.currentTime()))
+      if let pos = positionMs, pos.isFinite {
+        nextSec = durSec > 0 ? max(0, min(durSec, pos / 1000.0)) : max(0, pos / 1000.0)
+        av.seek(to: CMTime(seconds: nextSec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+      } else if let delta = deltaMs, delta.isFinite {
+        let raw = nextSec + delta / 1000.0
+        nextSec = durSec > 0 ? max(0, min(durSec, raw)) : max(0, raw)
+        av.seek(to: CMTime(seconds: nextSec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+      }
+      let wasPlaying = av.timeControlStatus == .playing || av.rate > 0
+      if wasPlaying { av.rate = chatPlaybackRate }
+      let posInt = Int(max(0, nextSec * 1000))
+      let durInt = Int(max(0, durSec * 1000))
+      let status = wasPlaying ? "playing" : "paused"
+      onAudioPlaybackEvent?(["clipId": activeChatClipId, "status": status, "positionMs": posInt, "durationMs": durInt, "rate": Double(chatPlaybackRate)])
+      return [
+        "ok": true,
+        "status": status,
+        "positionMs": posInt,
+        "durationMs": durInt,
+        "rate": Double(chatPlaybackRate),
+      ]
+    }
+    return ["ok": true, "status": "idle", "positionMs": 0, "durationMs": 0, "rate": Double(chatPlaybackRate)]
   }
 
   func stopAudioFile(clipId: String?) {

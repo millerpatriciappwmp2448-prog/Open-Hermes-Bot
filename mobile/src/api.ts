@@ -513,8 +513,10 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/agent/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
     codexHiveUpload: (input: { name: string; mimeType: string; base64: string }): Promise<{ ok: boolean; name: string; mime: string; path: string; size: number }> =>
       request('/v1/codex/hive/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
-    codexAgentJob: (jobId: string): Promise<{ jobId: string; status: 'running' | 'done' | 'error'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string }> =>
+    codexAgentJob: (jobId: string): Promise<{ jobId: string; status: 'running' | 'done' | 'error' | 'aborted'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string }> =>
       request('/v1/codex/agent/job', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId }) }, 20000),
+    codexAgentStop: (input: { jobId?: string; agent?: string; threadId?: string }): Promise<{ ok: boolean; stopped: boolean; stoppedJobIds?: string[]; status?: string }> =>
+      request('/v1/codex/agent/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 15000),
     codexHiveRooms: (): Promise<{ hostName: string; rooms: DesktopHiveRoomSummary[] }> =>
       request('/v1/codex/hive/rooms'),
     codexHiveWorkspaces: (): Promise<{ hostName: string; homeDir?: string; workspaces: import('./codexSupervisor').HiveWorkspace[] }> =>

@@ -79,6 +79,7 @@ import {
   MenuIcon,
   PhotoIcon,
   PlusIcon,
+  StopIcon,
 } from '../components/Icons';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { t, useTranslation } from '../i18n';
@@ -113,6 +114,7 @@ import {
   sayDirectDesktopHiveRoom,
   sendDirectAgentMessage,
   sendDirectHiveMessage,
+  stopDirectAgentJob,
   stopDirectDesktopHiveRoom,
   taskActionDirectDesktopHiveRoom,
   updateDirectDesktopHiveSeat,
@@ -210,6 +212,7 @@ export function HiveScreen() {
     loadCodexAgentMessages,
     sendCodexAgentMessage,
     pollCodexAgentJob,
+    stopCodexAgentJob,
     loadDesktopHiveRooms,
     loadDesktopHiveWorkspaces,
     desktopHiveWorkspacesAction,
@@ -283,6 +286,7 @@ export function HiveScreen() {
   const [draft, setDraft] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<HivePendingAttachment[]>([]);
   const [sending, setSending] = useState(false);
+  const [stoppingJob, setStoppingJob] = useState(false);
   const [liveJobDoing, setLiveJobDoing] = useState('');
   const [activeJob, setActiveJob] = useState<{
     jobId: string;
@@ -1087,6 +1091,18 @@ export function HiveScreen() {
                 }
                 return;
               }
+              if (polled.status === 'aborted') {
+                setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+                if (isViewingTracked()) {
+                  setLiveJobDoing('');
+                  setNotice(t('已停止当前任务'));
+                  const finalId = polled.sessionId || (trackedSessionId !== '__new__' ? trackedSessionId : '');
+                  if (finalId && finalId !== '__new__') {
+                    await loadMessagesFor({ ...targetSession, id: finalId }, mode, true).catch(() => undefined);
+                  }
+                }
+                return;
+              }
               if (polled.status === 'error') {
                 throw new Error(polled.error || t('消息发送失败，请重试。'));
               }
@@ -1273,6 +1289,43 @@ export function HiveScreen() {
       setSending(false);
     }
   }
+
+  const handleStopActiveJob = useCallback(async () => {
+    if (!activeJob || stoppingJob || transport === 'none') return;
+    setStoppingJob(true);
+    void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+    const jobSnapshot = activeJob;
+    try {
+      if (transport === 'bridge') {
+        await stopCodexAgentJob({
+          jobId: jobSnapshot.jobId,
+          agent: jobSnapshot.agentId,
+          threadId: jobSnapshot.sessionId !== '__new__' ? jobSnapshot.sessionId : undefined,
+        });
+      } else {
+        await stopDirectAgentJob({
+          jobId: jobSnapshot.jobId,
+          agent: jobSnapshot.agentId,
+          threadId: jobSnapshot.sessionId !== '__new__' ? jobSnapshot.sessionId : undefined,
+        });
+      }
+      activeJobTokenRef.current += 1;
+      setActiveJob(prev => (prev?.jobId === jobSnapshot.jobId ? null : prev));
+      setLiveJobDoing('');
+      setNotice(t('已停止当前任务'));
+      if (jobSnapshot.sessionId && jobSnapshot.sessionId !== '__new__') {
+        await loadMessagesFor(
+          { ...(selectedSessionRef.current || { id: jobSnapshot.sessionId, title: '' }), id: jobSnapshot.sessionId, agentId: jobSnapshot.agentId },
+          transport,
+          true,
+        ).catch(() => undefined);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('停止任务失败。'));
+    } finally {
+      setStoppingJob(false);
+    }
+  }, [activeJob, stoppingJob, transport, stopCodexAgentJob, loadMessagesFor]);
 
   async function handleConnectDirect() {
     setConnecting(true);
@@ -2052,6 +2105,19 @@ export function HiveScreen() {
                       || liveJobDoing
                       || t('{0} 正在电脑端执行中…', { '0': activeAgent.displayName })}
                   </Text>
+                  {isActiveJobForCurrentSession ? (
+                    <Pressable
+                      testID="hive-stop-job-btn"
+                      accessibilityRole="button"
+                      accessibilityLabel={t('停止当前任务')}
+                      disabled={stoppingJob}
+                      onPress={() => void handleStopActiveJob()}
+                      style={({ pressed }) => [styles.stopJobPill, stoppingJob && { opacity: 0.5 }, pressed && styles.pressed]}
+                    >
+                      <StopIcon size={10} color={C.red} />
+                      <Text style={styles.stopJobText}>{stoppingJob ? t('停止中…') : t('停止')}</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
             </ScrollView>
@@ -2272,23 +2338,45 @@ export function HiveScreen() {
                   editable={!sending}
                 />
 
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('发送')}
-                  disabled={sending || (!draft.trim() && pendingAttachments.length === 0)}
-                  onPress={() => void handleSendPrompt(draft, true)}
-                  style={({ pressed }) => [
-                    styles.sendBtn,
-                    ((!draft.trim() && pendingAttachments.length === 0) || sending) && styles.sendBtnDisabled,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  {sending ? (
-                    <ActivityIndicator size="small" color={INK.onPaper} />
-                  ) : (
-                    <ArrowUpIcon size={17} color={INK.onPaper} />
-                  )}
-                </Pressable>
+                {isActiveJobForCurrentSession && !draft.trim() && pendingAttachments.length === 0 ? (
+                  <Pressable
+                    testID="hive-composer-stop-btn"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('停止当前任务')}
+                    disabled={stoppingJob}
+                    onPress={() => void handleStopActiveJob()}
+                    style={({ pressed }) => [
+                      styles.sendBtn,
+                      styles.stopComposerBtn,
+                      stoppingJob && styles.sendBtnDisabled,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    {stoppingJob ? (
+                      <ActivityIndicator size="small" color={C.red} />
+                    ) : (
+                      <StopIcon size={14} color={C.red} />
+                    )}
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('发送')}
+                    disabled={sending || (!draft.trim() && pendingAttachments.length === 0)}
+                    onPress={() => void handleSendPrompt(draft, true)}
+                    style={({ pressed }) => [
+                      styles.sendBtn,
+                      ((!draft.trim() && pendingAttachments.length === 0) || sending) && styles.sendBtnDisabled,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    {sending ? (
+                      <ActivityIndicator size="small" color={INK.onPaper} />
+                    ) : (
+                      <ArrowUpIcon size={17} color={INK.onPaper} />
+                    )}
+                  </Pressable>
+                )}
               </View>
             </View>
           )
@@ -3148,8 +3236,31 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     backgroundColor: C.field,
   },
   runningText: {
+    flex: 1,
+    minWidth: 0,
     color: C.text2,
     fontSize: 12.5,
+  },
+  stopJobPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: C.recording,
+    borderWidth: 1,
+    borderColor: C.red,
+  },
+  stopJobText: {
+    color: C.red,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  stopComposerBtn: {
+    backgroundColor: C.recording,
+    borderWidth: 1,
+    borderColor: C.red,
   },
   scrollBottomFab: {
     position: 'absolute',

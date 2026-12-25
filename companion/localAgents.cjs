@@ -3039,7 +3039,7 @@ async function sendAgentMessage(agentId, input, opts = {}) {
 
 async function runSecondLook({ selfAgent = 'codex', reviewers = [], contextSummary = '', focus = '', cwd = '' } = {}, opts = {}) {
   const validReviewers = (Array.isArray(reviewers) ? reviewers : [])
-    .filter(id => typeof id === 'string' && ['codex', 'claude', 'dsh'].includes(id) && id !== selfAgent)
+    .filter(id => typeof id === 'string' && ['codex', 'claude', 'dsh', 'antigravity'].includes(id) && id !== selfAgent)
     .slice(0, 3);
   if (!validReviewers.length) {
     throw Object.assign(new Error('Choose at least one other online agent to review.'), { status: 400 });
@@ -3057,7 +3057,13 @@ async function runSecondLook({ selfAgent = 'codex', reviewers = [], contextSumma
 
   const results = await Promise.all(
     validReviewers.map(async reviewerId => {
-      const displayName = reviewerId === 'codex' ? 'Codex' : reviewerId === 'claude' ? 'Claude' : 'DSH';
+      const displayName = reviewerId === 'codex'
+        ? 'Codex'
+        : reviewerId === 'claude'
+          ? 'Claude'
+          : reviewerId === 'antigravity'
+            ? 'Antigravity'
+            : 'DSH';
       try {
         const res = await sendAgentMessage(
           reviewerId,

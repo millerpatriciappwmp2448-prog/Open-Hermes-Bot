@@ -464,7 +464,7 @@ export async function sendDirectAgentMessage(input: {
 
 export async function pollDirectAgentJob(jobId: string): Promise<{
   jobId: string;
-  status: 'running' | 'done' | 'error';
+  status: 'running' | 'done' | 'error' | 'aborted';
   doing?: string;
   liveText?: string;
   reply?: string;
@@ -478,6 +478,23 @@ export async function pollDirectAgentJob(jobId: string): Promise<{
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jobId }),
   }, 20000);
+}
+
+export async function stopDirectAgentJob(input: {
+  jobId?: string;
+  agent?: string;
+  threadId?: string;
+}): Promise<{ ok: boolean; stopped: boolean; stoppedJobIds?: string[]; status?: string }> {
+  const config = await requireConfig();
+  return request(config, '/agent/stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...(input.jobId ? { jobId: input.jobId } : {}),
+      ...(input.agent ? { agent: input.agent } : {}),
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+    }),
+  }, 15000);
 }
 
 export async function listDirectHiveWorkspaces(): Promise<{ hostName: string; homeDir?: string; workspaces: HiveWorkspace[] }> {

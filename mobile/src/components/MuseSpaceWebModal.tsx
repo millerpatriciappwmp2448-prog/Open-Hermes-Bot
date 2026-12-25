@@ -142,7 +142,7 @@ function buildStaticSpaceDocument(rawHtml: string, dark: boolean, enableSpaceTun
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
   const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=3,viewport-fit=cover,user-scalable=yes" />';
-  const mobileCss = `<style id="__hermes_static_space_css">:root{color-scheme:${dark ? 'dark' : 'light'};}*,*::before,*::after{box-sizing:border-box;}html{min-height:100%;-webkit-text-size-adjust:100%;}body{margin:0;min-height:100%;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;background:${bg};color:${fg};padding-bottom:max(20px,env(safe-area-inset-bottom));}img,video,svg,canvas{max-width:100%;}img,video{height:auto;}table,pre{max-width:100%;overflow-x:auto;}</style>`;
+  const mobileCss = `<style id="__hermes_static_space_css">:root{color-scheme:${dark ? 'dark' : 'light'};}*,*::before,*::after{box-sizing:border-box;}html{min-height:100%!important;height:auto!important;overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;-webkit-text-size-adjust:100%!important;}body{margin:0;min-height:100%!important;height:auto!important;overflow-x:hidden!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y pinch-zoom!important;background:${bg};color:${fg};padding-bottom:max(20px,env(safe-area-inset-bottom));}img,video,svg,canvas{max-width:100%;}img,video{height:auto;}table,pre{max-width:100%;overflow-x:auto;}</style>`;
   const tunnel = enableSpaceTunnel ? `
     var pending={},seq=1;
     window.__hermesSpaceResolve=function(id,res){
@@ -197,6 +197,18 @@ function buildStaticSpaceDocument(rawHtml: string, dark: boolean, enableSpaceTun
     }` : '';
   const bridgeScript = `<script>(function(){
     function post(obj){try{if(window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){window.ReactNativeWebView.postMessage(JSON.stringify(obj));}}catch(_){}}
+    function unclipTallBody(){
+      try{
+        if(!document.body||typeof window.getComputedStyle!=='function')return;
+        var cs=window.getComputedStyle(document.body);
+        if(cs&&cs.display&&cs.display.indexOf('flex')!==-1&&cs.alignItems==='center'&&document.body.scrollHeight>document.body.clientHeight+4){
+          document.body.style.alignItems='flex-start';
+        }
+      }catch(_){}
+    }
+    if(document.readyState!=='loading')unclipTallBody();
+    document.addEventListener('DOMContentLoaded',unclipTallBody,{once:true});
+    setTimeout(unclipTallBody,240);
     window.open=function(u){if(u&&typeof u==='string'){post({event:'open_url',url:u});}return null;};
     document.addEventListener('click',function(ev){
       try{
@@ -214,6 +226,12 @@ function buildStaticSpaceDocument(rawHtml: string, dark: boolean, enableSpaceTun
 
   if (/<!doctype|<html/i.test(rawHtml)) {
     const cleaned = rawHtml.replace(/<meta[^>]+name=["']viewport["'][^>]*>/gi, '');
+    if (/<\/head>/i.test(cleaned)) {
+      const withViewport = /<head[^>]*>/i.test(cleaned)
+        ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}`)
+        : `${viewportMeta}${cleaned}`;
+      return `${withViewport.replace(/<\/head>/i, `${mobileCss}</head>`)}${bridgeScript}`;
+    }
     if (/<head[^>]*>/i.test(cleaned)) {
       return `${cleaned.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}${mobileCss}`)}${bridgeScript}`;
     }

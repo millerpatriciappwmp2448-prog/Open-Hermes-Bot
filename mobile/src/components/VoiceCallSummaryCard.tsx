@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { t, useTranslation } from '../i18n';
 import { themedStyles } from '../theme';
-import { ChevronIcon, CloseIcon, PhoneIcon } from './Icons';
+import { CheckIcon, ChevronIcon, CloseIcon, CopyIcon, PhoneIcon } from './Icons';
 
 export type VoiceCallTranscriptTurn = {
   role: 'user' | 'assistant';
@@ -40,12 +41,29 @@ export function VoiceCallSummaryCard({
   const { styles, C, INK } = useStyles();
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
   const cleanSubtitle = typeof subtitle === 'string' ? subtitle.trim() : '';
   const hasDuration = typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0;
   const durationLabel = hasDuration
     ? formatDuration(durationSec)
     : (cleanSubtitle || t('已结束'));
   const validTurns = turns.filter(item => item.text && item.text.trim());
+
+  const handleCopyTranscript = () => {
+    if (validTurns.length === 0) return;
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    const formatted = validTurns
+      .map(turn => `${turn.role === 'user' ? t('我') : t('对方')}: ${turn.text.trim()}`)
+      .join('\n');
+    void Clipboard.setStringAsync(formatted).catch(() => undefined);
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
+  };
 
   return (
     <>
@@ -94,21 +112,48 @@ export function VoiceCallSummaryCard({
             ]}
           >
             <View style={styles.sheetHeader}>
-              <View style={styles.sheetTitleWrap}>
-                <PhoneIcon size={15} color={C.blue} />
-                <Text style={styles.sheetTitle}>
-                  {`${t('语音通话')} · ${durationLabel}`}
-                </Text>
+              <View style={styles.sheetTitleCol}>
+                <View style={styles.sheetTitleWrap}>
+                  <PhoneIcon size={15} color={C.blue} />
+                  <Text style={styles.sheetTitle}>
+                    {`${t('语音通话')} · ${durationLabel}`}
+                  </Text>
+                </View>
+                {validTurns.length > 0 ? (
+                  <Text style={styles.sheetSubTitle}>
+                    {t('{0} 轮对话', { '0': String(validTurns.length) })}
+                  </Text>
+                ) : null}
               </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('关闭')}
-                onPress={() => setOpen(false)}
-                hitSlop={10}
-                style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
-              >
-                <CloseIcon size={15} color={C.text2} />
-              </Pressable>
+              <View style={styles.sheetHeaderActions}>
+                {validTurns.length > 0 ? (
+                  <Pressable
+                    testID="voice-call-copy-transcript"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('复制记录')}
+                    onPress={handleCopyTranscript}
+                    style={({ pressed }) => [styles.copyBtn, copied && styles.copyBtnActive, pressed && styles.pressed]}
+                  >
+                    {copied ? (
+                      <CheckIcon size={12} color={C.blue} />
+                    ) : (
+                      <CopyIcon size={12} color={C.text2} />
+                    )}
+                    <Text style={[styles.copyBtnText, copied && styles.copyBtnTextActive]}>
+                      {copied ? t('已复制') : t('复制记录')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('关闭')}
+                  onPress={() => setOpen(false)}
+                  hitSlop={10}
+                  style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
+                >
+                  <CloseIcon size={15} color={C.text2} />
+                </Pressable>
+              </View>
             </View>
 
             <ScrollView
@@ -252,6 +297,11 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: C.line,
   },
+  sheetTitleCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
   sheetTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -262,6 +312,37 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     fontSize: 16,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+  },
+  sheetSubTitle: {
+    color: C.text2,
+    fontSize: 11.5,
+    fontWeight: '500',
+    marginLeft: 23,
+  },
+  sheetHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    paddingHorizontal: 10,
+    paddingVertical: 5.5,
+    borderRadius: 999,
+    backgroundColor: C.field,
+  },
+  copyBtnActive: {
+    backgroundColor: `${C.blue}18`,
+  },
+  copyBtnText: {
+    color: C.text2,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  copyBtnTextActive: {
+    color: C.blue,
   },
   closeBtn: {
     width: 30,

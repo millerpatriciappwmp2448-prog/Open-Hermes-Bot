@@ -19,6 +19,8 @@ function themeDisplayName(mode: ThemeName): string {
     case 'dusk': return t('暮光星海');
     case 'amber': return t('落日琥珀');
     case 'aurora': return t('极光松影');
+    case 'celadon': return t('青瓷朝露');
+    case 'lavender': return t('紫藤云雾');
     case 'ivory': return t('象牙金');
     case 'light': return t('白天');
     case 'dark': return t('夜间');
@@ -123,11 +125,15 @@ export function AppearanceScreen() {
           <ThemePreview mode="mist" selected={preference === 'mist'} onPress={() => { void setAppearance('mist'); }} />
         </View>
         <View style={styles.previews}>
-          <ThemePreview mode="tide" selected={preference === 'tide'} onPress={() => { void setAppearance('tide'); }} />
-          <ThemePreview mode="dusk" selected={preference === 'dusk'} onPress={() => { void setAppearance('dusk'); }} />
+          <ThemePreview mode="celadon" selected={preference === 'celadon'} onPress={() => { void setAppearance('celadon'); }} />
+          <ThemePreview mode="lavender" selected={preference === 'lavender'} onPress={() => { void setAppearance('lavender'); }} />
         </View>
         <View style={styles.previews}>
+          <ThemePreview mode="tide" selected={preference === 'tide'} onPress={() => { void setAppearance('tide'); }} />
           <ThemePreview mode="amber" selected={preference === 'amber'} onPress={() => { void setAppearance('amber'); }} />
+        </View>
+        <View style={styles.previews}>
+          <ThemePreview mode="dusk" selected={preference === 'dusk'} onPress={() => { void setAppearance('dusk'); }} />
           <ThemePreview mode="aurora" selected={preference === 'aurora'} onPress={() => { void setAppearance('aurora'); }} />
         </View>
 
@@ -227,7 +233,11 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
               ? t('暖橘晚霞 · 琥珀云海')
               : mode === 'aurora'
                 ? t('北境极光 · 苍松星夜')
-                : null;
+                : mode === 'celadon'
+                  ? t('青瓷薄雾 · 晨露微风')
+                  : mode === 'lavender'
+                    ? t('淡紫云纱 · 珍珠柔光')
+                    : null;
   const avatarTint = mode === 'ivory'
     ? '#b68d4c'
     : mode === 'mist'
@@ -242,7 +252,11 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
               ? '#d96b34'
               : mode === 'aurora'
                 ? '#2dd4bf'
-                : '#8b5cf6';
+                : mode === 'celadon'
+                  ? '#158068'
+                  : mode === 'lavender'
+                    ? '#7c5ce0'
+                    : '#8b5cf6';
 
   return (
     <View style={featured ? undefined : styles.regular}>

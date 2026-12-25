@@ -760,7 +760,7 @@ const ARTIFACT_NAME_RE = /\.(html?|pdf|pptx?|docx?|xlsx?|csv|tsv|txt|rtf|md|mark
 const DOCUMENT_NAME_RE = /\.(pdf|pptx?|docx?|xlsx?|csv|tsv|txt|rtf|md|markdown|mdx|json|jsonl|html?|ya?ml|xml|log)$/i;
 const DOWNLOADABLE_DOC_NAME_RE = /\.(pdf|pptx?|docx?|xlsx?|csv|tsv|txt|rtf|md|markdown|mdx|json|jsonl|log)$/i;
 const MUSE_HOST_URL_RE = /^https?:\/\/[^/]*(?:muse\.ai|metaaiusercontent\.com|metaaivm\.com)\//i;
-const ARTIFACT_PART_TYPES = new Set(['image', 'video', 'audio', 'voice', 'voice_note', 'podcast', 'media', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
+const ARTIFACT_PART_TYPES = new Set(['image', 'video', 'audio', 'voice', 'voice_note', 'podcast', 'podcast_episode', 'media', 'file', 'file_ref', 'artifact', 'sandbox_file', 'output_file']);
 const MUSE_LOCAL_MEDIA_RE = /^(?:sandbox:\/\/|\/?(?:workspace|home|tmp|Users)\/|\/(?:fs|media)\/raw\/|\/api\/session\/fileserver-read\?)/i;
 
 function normalizeMuseSandboxPath(raw: string): string {
@@ -780,7 +780,7 @@ function inferArtifactKind(rawType: string, name: string, mimeType?: string): Me
   const cleanMime = String(mimeType || '').toLowerCase();
   if (rawType === 'image' || cleanMime.startsWith('image/') || IMAGE_NAME_RE.test(name)) return 'image';
   if (rawType === 'video' || cleanMime.startsWith('video/') || VIDEO_NAME_RE.test(name)) return 'video';
-  if (rawType === 'audio' || rawType === 'voice' || rawType === 'voice_note' || rawType === 'podcast' || cleanMime.startsWith('audio/') || AUDIO_NAME_RE.test(name)) {
+  if (rawType === 'audio' || rawType === 'voice' || rawType === 'voice_note' || rawType === 'podcast' || rawType === 'podcast_episode' || cleanMime.startsWith('audio/') || AUDIO_NAME_RE.test(name)) {
     return 'audio';
   }
   if (rawType === 'widget' || rawType === 'hatch_widget') return 'widget';
@@ -856,6 +856,13 @@ function artifactFromRecord(raw: unknown, indexHint: number, typeHint = ''): Mes
   const kind = inferArtifactKind(rawType, finalName, mimeType);
   const durationSec = parseDurationSeconds(row, nested);
   const isVoiceNote = rawType === 'voice' || rawType === 'voice_note';
+  const isPodcast = rawType === 'podcast' || rawType === 'podcast_episode' || Boolean(nested.episode_slug || row.episode_slug || /\/podcasts?\//i.test(path || url));
+  const coverImage = String(
+    nested.cover_image_url || nested.cover_url || nested.coverUrl || nested.artwork_url || nested.artworkUrl || nested.thumbnail_url ||
+    row.cover_image_url || row.cover_url || row.coverUrl || row.artwork_url || row.artworkUrl || '',
+  ).trim() || undefined;
+  const feedName = String(nested.show_name || nested.feed_title || nested.feed_name || row.show_name || row.feed_title || row.feed_name || '').trim() || undefined;
+  const subtitle = String(nested.summary || nested.description || nested.subtitle || row.summary || row.description || row.subtitle || '').trim() || undefined;
   return {
     id,
     name: isVoiceNote && (!rawName || rawName === 'artifact') ? '语音消息' : finalName,
@@ -867,6 +874,10 @@ function artifactFromRecord(raw: unknown, indexHint: number, typeHint = ''): Mes
     ...(dataBase64 ? { dataBase64 } : {}),
     ...(durationSec !== undefined ? { durationSec } : {}),
     ...(isVoiceNote ? { isVoiceNote: true } : {}),
+    ...(isPodcast ? { isPodcast: true } : {}),
+    ...(isPodcast && coverImage ? { imageUrl: coverImage } : {}),
+    ...(isPodcast && feedName ? { feedName } : {}),
+    ...(isPodcast && subtitle ? { subtitle: subtitle.slice(0, 160) } : {}),
   };
 }
 
@@ -1622,6 +1633,35 @@ function parseMuseRichCardPresentation(
       ...(cleanedDetail ? { subtitle: cleanedDetail.slice(0, 120) } : {}),
       ...(durationSec !== undefined ? { durationSec } : {}),
     });
+  }
+
+  if (kind === 'podcast' || kind === 'podcast_episode') {
+    const audioObj = nestedObject(data.audio || data.episode || w.audio);
+    const title = String(data.title || audioObj.title || w.display_text || '播客剧集').trim();
+    const audioPath = String(data.audio_file_path || data.audio_path || data.audioPath || data.file_path || audioObj.audio_file_path || audioObj.audio_path || audioObj.path || '').trim() || undefined;
+    const audioUrl = String(data.audio_url || data.audioUrl || data.enclosure_url || data.url || audioObj.audio_url || audioObj.url || '').trim() || undefined;
+    const coverUrl = String(
+      data.cover_image_url || data.cover_url || data.coverUrl || data.artwork_url || data.artworkUrl || data.thumbnail_url || data.image_url ||
+      audioObj.cover_image_url || audioObj.cover_url || audioObj.artwork_url || '',
+    ).trim() || undefined;
+    const feedName = String(data.show_name || data.feed_title || data.feed_name || audioObj.show_name || audioObj.feed_title || '').trim() || undefined;
+    const summary = String(data.summary || data.description || data.subtitle || audioObj.summary || '').trim() || undefined;
+    const durationSec = parseDurationSeconds(data, audioObj);
+    if (!audioPath && !audioUrl) return null;
+    return {
+      id: `podcast:${widgetId}`,
+      name: title,
+      kind: 'audio',
+      isPodcast: true,
+      ...(audioPath ? { path: audioPath } : {}),
+      ...(audioUrl ? { url: audioUrl } : {}),
+      ...(coverUrl ? { imageUrl: coverUrl } : {}),
+      ...(feedName ? { feedName } : {}),
+      ...(summary ? { subtitle: summary.slice(0, 160) } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      widgetId,
+      ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
+    };
   }
 
   if (kind === 'fallback') {

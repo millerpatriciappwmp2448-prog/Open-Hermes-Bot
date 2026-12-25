@@ -200,6 +200,7 @@ export function HiveRoomsModal({
   const [addingTask, setAddingTask] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [wheelOpen, setWheelOpen] = useState(false);
+  const [liveExpanded, setLiveExpanded] = useState(false);
   const [roomLayoutMode, setRoomLayoutMode] = useState<'bubble' | 'plain'>('bubble');
   const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState('');
@@ -319,6 +320,8 @@ export function HiveRoomsModal({
       setBoardExpanded(false);
       setExpandedTaskId('');
       setAddingTask(false);
+      setLiveExpanded(false);
+      setAskReplyDrafts({});
       setExpandedMsgIds({});
       setShowRoomScrollBottom(false);
       pendingRoomScrollRef.current = true;
@@ -546,6 +549,31 @@ export function HiveRoomsModal({
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('合成结论请求失败。'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRetryMember(member: HiveRoomMember) {
+    if (!activeRoom || busy) return;
+    const targetMsg = [...activeRoom.messages]
+      .reverse()
+      .find(m =>
+        m.senderType === 'user' &&
+        Boolean(String(m.text || '').trim()) &&
+        (!Array.isArray(m.toSeatIds) || m.toSeatIds.length === 0 || m.toSeatIds.includes(member.seatId)),
+      );
+    const retryText = String(targetMsg?.text || '').trim();
+    if (!retryText) return;
+    setBusy(true);
+    setError('');
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    try {
+      const updated = await onSayRoom(activeRoom.id, retryText, [member.seatId]);
+      setActiveRoom(updated);
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('发送群消息失败。'));
     } finally {
       setBusy(false);
     }
@@ -1389,31 +1417,63 @@ export function HiveRoomsModal({
                 </View>
               </View>
 
-              {/* Live Working Strip + Stop All ("全部停下") OR Paused Banner */}
+              {/* Live Working Strip + Expandable Output + Stop All ("全部停下") OR Paused Banner */}
               {workingMembers.length > 0 ? (
-                <View style={styles.liveStrip}>
-                  <ActivityIndicator size="small" color={C.blue} />
-                  <View style={styles.liveCopy}>
-                    <Text style={styles.liveTitle} numberOfLines={1}>
-                      {workingMembers
-                        .map(m => `${m.label} ${m.doing || t('在想…')}${(m.queuedCount || 0) > 0 ? ` (+${m.queuedCount} ${t('排队')})` : ''}`)
-                        .join(' · ')}
-                    </Text>
-                    {workingMembers[0]?.liveText ? (
-                      <Text style={styles.livePreview} numberOfLines={1}>
-                        {workingMembers[0].liveText}
+                <View style={styles.liveStripOuter}>
+                  <View style={styles.liveStrip}>
+                    <ActivityIndicator size="small" color={C.blue} />
+                    <Pressable
+                      testID="hive-room-live-toggle"
+                      accessibilityRole="button"
+                      onPress={() => setLiveExpanded(prev => !prev)}
+                      style={styles.liveCopy}
+                    >
+                      <Text style={styles.liveTitle} numberOfLines={1}>
+                        {workingMembers
+                          .map(m => `${m.label} ${m.doing || t('在想…')}${(m.queuedCount || 0) > 0 ? ` (+${m.queuedCount} ${t('排队')})` : ''}`)
+                          .join(' · ')}
                       </Text>
-                    ) : null}
+                      {!liveExpanded && workingMembers.some(m => m.liveText) ? (
+                        <Text style={styles.livePreview} numberOfLines={3}>
+                          {cleanCodexDisplayText(workingMembers.find(m => m.liveText)?.liveText || '')}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                    <Pressable
+                      testID="hive-room-stop-all"
+                      disabled={busy}
+                      onPress={() => void handleStopAll()}
+                      style={({ pressed }) => [styles.stopAllPill, pressed && styles.pressed]}
+                    >
+                      <StopIcon size={10} color={statusPalette.danger} />
+                      <Text style={styles.stopAllText}>{t('全部停下')}</Text>
+                    </Pressable>
                   </View>
-                  <Pressable
-                    testID="hive-room-stop-all"
-                    disabled={busy}
-                    onPress={() => void handleStopAll()}
-                    style={({ pressed }) => [styles.stopAllPill, pressed && styles.pressed]}
-                  >
-                    <StopIcon size={10} color={statusPalette.danger} />
-                    <Text style={styles.stopAllText}>{t('全部停下')}</Text>
-                  </Pressable>
+                  {liveExpanded ? (
+                    <ScrollView style={styles.liveExpandedScroll} contentContainerStyle={styles.liveExpandedContent} nestedScrollEnabled>
+                      {workingMembers.map(m => (
+                        <View key={`live-${m.seatId}`} style={styles.liveMemberBox}>
+                          <View style={styles.liveMemberHead}>
+                            <AgentBrandBadge agentId={m.agentId} size={16} />
+                            <Text style={styles.liveMemberName} numberOfLines={1}>{m.label}</Text>
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => {
+                                onOpenMemberChat(m, { id: activeRoom.id, title: activeRoom.title });
+                                onClose();
+                              }}
+                              style={({ pressed }) => [styles.cardJumpBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.cardJumpBtnText}>{t('查看会话')} ›</Text>
+                            </Pressable>
+                          </View>
+                          <Text selectable style={styles.liveExpandedText}>
+                            {cleanCodexDisplayText(m.liveText || m.doing || t('正在思考…'))}
+                          </Text>
+                        </View>
+                      ))}
+                    </ScrollView>
+                  ) : null}
                 </View>
               ) : activeRoom.paused ? (
                 <View style={styles.pausedStrip}>
@@ -1530,6 +1590,15 @@ export function HiveRoomsModal({
                           <Text selectable style={styles.sysErrBody}>{errDetail || msg.text}</Text>
                           {matchedMember ? (
                             <View style={styles.cardJumpRow}>
+                              <Pressable
+                                testID={`hive-card-retry-${msg.id}`}
+                                accessibilityRole="button"
+                                disabled={busy}
+                                onPress={() => void handleRetryMember(matchedMember)}
+                                style={({ pressed }) => [styles.cardRetryBtn, busy && { opacity: 0.45 }, pressed && styles.pressed]}
+                              >
+                                <Text style={styles.cardRetryBtnText}>{t('重试')}</Text>
+                              </Pressable>
                               <Pressable
                                 testID={`hive-card-open-session-${msg.id}`}
                                 accessibilityRole="button"
@@ -2401,22 +2470,31 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     paddingVertical: 7,
   },
   addTaskTriggerText: { color: C.text2, fontSize: 12.5, fontWeight: '600' },
-  liveStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
+  liveStripOuter: {
     marginHorizontal: 12,
     marginTop: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
     borderRadius: 14,
     backgroundColor: '#2563eb12',
     borderWidth: 1,
     borderColor: '#2563eb30',
+    overflow: 'hidden',
   },
-  liveCopy: { flex: 1, minWidth: 0, gap: 1 },
+  liveStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  liveCopy: { flex: 1, minWidth: 0, gap: 2 },
   liveTitle: { color: C.text, fontSize: 12, fontWeight: '600' },
-  livePreview: { color: C.text2, fontSize: 11 },
+  livePreview: { color: C.text2, fontSize: 11, lineHeight: 15 },
+  liveExpandedScroll: { maxHeight: 180, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#2563eb26' },
+  liveExpandedContent: { padding: 10, gap: 8 },
+  liveMemberBox: { gap: 4 },
+  liveMemberHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  liveMemberName: { flex: 1, color: C.text, fontSize: 11.5, fontWeight: '700' },
+  liveExpandedText: { color: C.text2, fontSize: 11.5, lineHeight: 16.5 },
   stopAllPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2614,7 +2692,22 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
   cardJumpRow: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 7,
     marginTop: 2,
+  },
+  cardRetryBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: 99,
+    backgroundColor: '#2563eb16',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#2563eb44',
+  },
+  cardRetryBtnText: {
+    color: C.blue,
+    fontSize: 11,
+    fontWeight: '700',
   },
   cardJumpBtn: {
     paddingHorizontal: 9,

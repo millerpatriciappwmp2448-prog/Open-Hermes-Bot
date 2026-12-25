@@ -9,11 +9,13 @@ const THEME_WALLPAPERS: Readonly<Record<BackdropMotif, ImageSourcePropType>> = {
   tide: require('../../assets/themes/tide.jpg'),
   amber: require('../../assets/themes/amber.jpg'),
   aurora: require('../../assets/themes/aurora.jpg'),
+  celadon: require('../../assets/themes/celadon.jpg'),
+  lavender: require('../../assets/themes/lavender.jpg'),
 };
 
 /**
  * Full-bleed Retina atmospheric wallpaper backdrop (960x2079 painted JPEGs)
- * for non-solid themes (sakura, mist, dusk, tide). Renders null for solid themes.
+ * for non-solid atmospheric themes. Renders null for solid themes.
  */
 export function ThemeBackdrop({
   themeOverride,

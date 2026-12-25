@@ -125,6 +125,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
     var lastNotifiedConnected = false;
     var connectedAtMs = 0;
     var lastDataCaptionAt = 0;
+    var hasReceivedDataCaption = false;
     var lastCallClickAt = 0;
     var lastUnmuteClickAt = 0;
     var lastDomUserText = '';
@@ -802,27 +803,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       var phase = code === 2 ? 'listening' : code === 3 ? 'thinking' : code === 4 ? 'speaking' : '';
       if (phase && phase !== lastPhase) {
         lastPhase = phase;
-        if (phase === 'speaking') {
-          lastUserText = '';
-          lastDomUserText = '';
-        }
         post({ type: 'phase', phase: phase });
-      }
-      var userBox = st[2] && st[2][1];
-      var ut = '';
-      if (userBox && userBox[1]) {
-        ut = bytesToUtf8(userBox[1]).trim();
-      }
-      if (!ut && userBox) {
-        ut = extractFirstUtf8String(userBox, 0);
-      }
-      if (isNonCaptionTimestampOrId(ut)) ut = '';
-      if (ut && ut !== lastUserText) {
-        lastUserText = ut;
-        lastBotText = '';
-        lastDomBotText = '';
-        lastDataCaptionAt = Date.now();
-        post({ type: 'transcript', role: 'user', text: ut, isFinal: code !== 2 });
       }
       var botStruct = st[3];
       var botCaption = botStruct && botStruct[1];
@@ -834,9 +815,28 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         bt = extractFirstUtf8String(botCaption, 0);
       }
       if (isNonCaptionTimestampOrId(bt)) bt = '';
+      var userBox = st[2] && st[2][1];
+      var ut = '';
+      if (userBox && userBox[1]) {
+        ut = bytesToUtf8(userBox[1]).trim();
+      }
+      if (!ut && userBox) {
+        ut = extractFirstUtf8String(userBox, 0);
+      }
+      if (isNonCaptionTimestampOrId(ut)) ut = '';
+      // Never re-emit stale st[2] user text while the bot is actively speaking with its own caption.
+      if (ut && ut !== lastUserText && !(code === 4 && bt)) {
+        lastUserText = ut;
+        lastBotText = '';
+        lastDomBotText = '';
+        hasReceivedDataCaption = true;
+        lastDataCaptionAt = Date.now();
+        post({ type: 'transcript', role: 'user', text: ut, isFinal: code !== 2 });
+      }
       var isLast = Boolean(botStruct && botStruct[11]);
       if (bt && (bt !== lastBotText || isLast)) {
         lastBotText = bt;
+        hasReceivedDataCaption = true;
         lastDataCaptionAt = Date.now();
         post({ type: 'transcript', role: 'assistant', text: bt, isFinal: isLast });
       }
@@ -866,10 +866,6 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           var mappedPhase = rawPhase === 'listening' || rawPhase === 'thinking' || rawPhase === 'speaking' ? rawPhase : '';
           if (mappedPhase && mappedPhase !== lastPhase) {
             lastPhase = mappedPhase;
-            if (mappedPhase === 'speaking') {
-              lastUserText = '';
-              lastDomUserText = '';
-            }
             post({ type: 'phase', phase: mappedPhase });
           }
           var role = String(obj.role || obj.speaker || obj.sender || rootObj.role || '').toLowerCase();
@@ -886,11 +882,13 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
             lastUserText = userText;
             lastBotText = '';
             lastDomBotText = '';
+            hasReceivedDataCaption = true;
             lastDataCaptionAt = Date.now();
             post({ type: 'transcript', role: 'user', text: userText, isFinal: isFinal });
           }
           if (botText && (botText !== lastBotText || isFinal)) {
             lastBotText = botText;
+            hasReceivedDataCaption = true;
             lastDataCaptionAt = Date.now();
             post({ type: 'transcript', role: 'assistant', text: botText, isFinal: isFinal });
           }
@@ -1098,7 +1096,9 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         });
         return;
       }
-      if (!pc.__hermesInboundFlowing || reason === 'no_live_track' || reason === 'track_muted' || reason === 'zero_outbound_audio') {
+      if (!pc.__hermesInboundFlowing && (reason === 'no_live_track' || reason === 'track_muted' || reason === 'zero_outbound_audio')) {
+        post({ type: 'mic_stalled', reason: reason });
+      } else if (reason === 'no_live_track' || reason === 'track_muted') {
         post({ type: 'mic_stalled', reason: reason });
       }
     }
@@ -1158,11 +1158,12 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           pc.__hermesLastInboundBytes = totalInboundBytes;
           pc.__hermesInboundFlowing = prevInboundBytes >= 0 && totalInboundBytes > prevInboundBytes;
 
+          var sinceConnectedMs = connectedAtMs ? (Date.now() - connectedAtMs) : 0;
           var samplesFrozen = hasMediaSource && prevSamplesDur >= 0 && totalSamplesDur === prevSamplesDur;
           var rtpFrozen = hasOutboundAudio && prevPackets >= 0 && totalPackets === prevPackets && totalBytes === prevBytes;
-          var zeroAtStart = hasOutboundAudio && totalPackets === 0 && totalBytes === 0;
-          // Ignore quiet-listening Opus DTX pauses while hardware audio capture advances or bot is speaking.
           var dtxPaused = lastPhase === 'speaking' || (hasMediaSource && !samplesFrozen);
+          var zeroAtStart = hasOutboundAudio && totalPackets === 0 && totalBytes === 0 && sinceConnectedMs >= 7000 && !dtxPaused;
+          // Ignore quiet-listening Opus DTX pauses while hardware audio capture advances or bot is speaking.
           var deltaFrozen = rtpFrozen && !dtxPaused;
           var stalled = !hasLiveTrack || allTracksMuted || deltaFrozen || zeroAtStart;
           if (!stalled) {
@@ -1173,7 +1174,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
             return;
           }
           var reason = !hasLiveTrack ? 'no_live_track' : allTracksMuted ? 'track_muted' : deltaFrozen ? 'frozen_outbound_audio' : 'zero_outbound_audio';
-          var threshold = deltaFrozen ? 4 : 2;
+          var threshold = (deltaFrozen || reason === 'zero_outbound_audio') ? 4 : 2;
           pc.__hermesStallCount = (pc.__hermesStallCount || 0) + (immediate ? threshold : 1);
           if (pc.__hermesStallCount >= threshold) {
             pc.__hermesStallCount = 0;
@@ -1807,17 +1808,20 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
 
     captionObserverTimer = setInterval(function() {
       if (!isWebRtcConnected) return;
-      if (Date.now() - lastDataCaptionAt <= 1800) return;
+      var domSuppressMs = hasReceivedDataCaption ? 15000 : 1800;
+      if (Date.now() - lastDataCaptionAt <= domSuppressMs) return;
       try {
-        var nodes = document.querySelectorAll('[data-testid*="transcript"], [data-testid*="caption"], [aria-live="polite"], [aria-live="assertive"], [role="log"], [class*="transcript" i], [class*="caption" i], [class*="subtitle" i]');
+        var nodes = document.querySelectorAll('[data-testid*="transcript"], [data-testid*="caption"], [aria-live="polite"], [aria-live="assertive"], [class*="transcript" i], [class*="caption" i], [class*="subtitle" i]');
         for (var i = 0; i < nodes.length; i++) {
           var node = nodes[i];
           if (!node || !node.tagName) continue;
           var tag = String(node.tagName).toUpperCase();
           if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA') continue;
           var nodeRole = node.getAttribute('role');
-          if (nodeRole === 'alert' || nodeRole === 'timer') continue;
+          if (nodeRole === 'alert' || nodeRole === 'timer' || nodeRole === 'log') continue;
           if (typeof node.closest === 'function' && node.closest('[role="timer"]')) continue;
+          // Skip outer containers wrapping multiple turns/messages so user + bot captions never merge.
+          if (typeof node.querySelectorAll === 'function' && node.querySelectorAll('[data-testid*="transcript"], [data-testid*="caption"], [class*="transcript" i], [class*="caption" i], [class*="message" i], p, li').length > 1) continue;
           var txt = (node.innerText || '').trim();
           if (!txt || txt.length > 400) continue;
           if (/^(connected|connecting|listening|thinking|speaking|正在|已接通|静音|mute|unmute)/i.test(txt)) continue;
@@ -1825,6 +1829,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
           if (/^[\\w\\s()（）·.\\-]{1,28}\\s+\\d{1,2}:\\d{2}(?::\\d{2})?$/.test(txt)) continue;
           var hint = ((node.getAttribute('data-testid') || '') + ' ' + (node.className || '') + ' ' + (node.getAttribute('aria-label') || '')).toLowerCase();
           var isUser = /user|you|self|mine|outgoing|local/.test(hint);
+          if (!isUser && lastUserText && txt.length > lastUserText.length + 2 && txt.indexOf(lastUserText) !== -1) continue;
           if (isUser) {
             if (txt !== lastUserText && txt !== lastDomUserText) {
               lastDomUserText = txt;
@@ -1881,6 +1886,12 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
         inPageRedialCount = 0;
         inPlaceMicRecoveryCount = 0;
         micRecoveryInFlight = false;
+        hasReceivedDataCaption = false;
+        lastDataCaptionAt = 0;
+        lastUserText = '';
+        lastBotText = '';
+        lastDomUserText = '';
+        lastDomBotText = '';
         clickStageDone = { call: false, talk: false };
         lastCallClickAt = 0;
         reportedPageError = false;

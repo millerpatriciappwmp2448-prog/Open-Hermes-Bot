@@ -17,7 +17,9 @@ import {
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import Svg, { Path, Rect } from 'react-native-svg';
 import { Page } from '../components/Page';
 import { MuseFeedCard } from '../components/MuseFeedCard';
 import { MuseGoalsPanel } from '../components/MuseGoalsPanel';
@@ -49,6 +51,8 @@ import { openSmartUrl } from '../smartBrowser';
 import { useStore } from '../store';
 import { themedStyles } from '../theme';
 import {
+  addMuseAudioPlaybackListener,
+  clearCachedMuseStaticSpaceHtml,
   createMuseWorkspaceFolder,
   deleteMuseFeedUnit,
   deleteMusePodcastEpisode,
@@ -57,6 +61,7 @@ import {
   executeMuseIdeaCard,
   fetchMuseChatDocumentFile,
   fetchMuseFeedMediaUri,
+  fetchMusePodcastFeed,
   fetchMuseSpaceMediaUri,
   getMuseFeedPrompt,
   getMuseIdeaDetail,
@@ -87,10 +92,12 @@ import {
   type MuseFeedItem,
   type MuseIdeaCard,
   type MusePodcastEpisode,
+  type MusePodcastFeedInfo,
   type MuseSpaceSummary,
   type MuseWorkspaceFile,
 } from '../museNative';
 import { listMuseSharedPeerSpaces, type MuseSharedPeerSpace } from '../museConnections';
+import { invalidateMuseSpacesHubCache } from './MuseSpacesHubScreen';
 
 export type MuseLibrarySection =
   | 'spaces'
@@ -189,6 +196,74 @@ function parentDirOf(dirPath: string): string {
   const idx = clean.lastIndexOf('/');
   return idx > 0 ? clean.slice(0, idx) : '/';
 }
+
+function formatMinutesLabel(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '';
+  const mins = Math.max(1, Math.round(sec / 60));
+  return t('{0}分钟', { '0': String(mins) });
+}
+
+function PlayGlyph({ size = 18, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path d="M7.5 5.25v13.5l11.25-6.75z" fill={color} />
+    </Svg>
+  );
+}
+
+function PauseGlyph({ size = 18, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Rect x={6.5} y={5.5} width={4} height={13} rx={1.3} fill={color} />
+      <Rect x={13.5} y={5.5} width={4} height={13} rx={1.3} fill={color} />
+    </Svg>
+  );
+}
+
+const PODCAST_RATES = [1, 1.25, 1.5, 2, 0.75] as const;
+
+const MuseIdeaIcon = memo(function MuseIdeaIcon({
+  accountId,
+  rawUrl,
+  size = 44,
+}: {
+  accountId: string;
+  rawUrl?: string;
+  size?: number;
+}) {
+  const clean = String(rawUrl || '').trim();
+  const [uri, setUri] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setFailed(false);
+    if (!accountId || !clean) {
+      setUri(null);
+      return;
+    }
+    void fetchMuseFeedMediaUri(accountId, clean, undefined, { preferThumbnail: false })
+      .then(res => { if (alive) setUri(res); })
+      .catch(() => { if (alive) setUri(null); });
+    return () => { alive = false; };
+  }, [accountId, clean]);
+
+  if (uri && !failed) {
+    return (
+      <Image
+        source={{ uri }}
+        style={{ width: size, height: size }}
+        resizeMode="contain"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.28), backgroundColor: '#d9770616', alignItems: 'center', justifyContent: 'center' }}>
+      <LightbulbIcon size={Math.round(size * 0.44)} color="#d97706" />
+    </View>
+  );
+});
 
 const AsyncMediaThumb = memo(function AsyncMediaThumb({
   accountId,
@@ -291,13 +366,24 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
   const [videos, setVideos] = useState<MuseWorkspaceFile[]>([]);
   const [mediaLoading, setMediaLoading] = useState(false);
   const [mediaError, setMediaError] = useState('');
+  const [videoLoadingPath, setVideoLoadingPath] = useState('');
 
   // Podcasts state
   const [podcasts, setPodcasts] = useState<MusePodcastEpisode[]>([]);
+  const [podcastFeed, setPodcastFeed] = useState<MusePodcastFeedInfo | null>(null);
   const [podcastsLoading, setPodcastsLoading] = useState(false);
   const [podcastsError, setPodcastsError] = useState('');
+  const [selectedPodcastId, setSelectedPodcastId] = useState('');
   const [playingPodcastId, setPlayingPodcastId] = useState('');
+  const [podcastPaused, setPodcastPaused] = useState(false);
+  const [podcastRate, setPodcastRate] = useState<number>(1);
   const [podcastBusyId, setPodcastBusyId] = useState('');
+  const [heroTrackWidth, setHeroTrackWidth] = useState(0);
+  const [podcastPlaybackProgress, setPodcastPlaybackProgress] = useState<{
+    clipId: string;
+    positionMs: number;
+    durationMs: number;
+  } | null>(null);
 
   // System VM Files state
   const [dirPath, setDirPath] = useState('workspace');
@@ -470,8 +556,20 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     setPodcastsLoading(true);
     setPodcastsError('');
     try {
-      const list = await listMusePodcasts(accountId);
-      setPodcasts(list);
+      const [epRes, feedRes] = await Promise.allSettled([
+        listMusePodcasts(accountId),
+        fetchMusePodcastFeed(accountId),
+      ]);
+      const feedInfo = feedRes.status === 'fulfilled' ? feedRes.value : null;
+      setPodcastFeed(feedInfo);
+      const rawList = epRes.status === 'fulfilled' ? epRes.value : [];
+      const merged = rawList.map(ep => ({
+        ...ep,
+        coverUrl: ep.coverUrl || feedInfo?.coverUrl,
+        feedName: ep.feedName || feedInfo?.title,
+      }));
+      setPodcasts(merged);
+      setSelectedPodcastId(curr => (curr && merged.some(e => e.id === curr) ? curr : (merged[0]?.id || '')));
       loadedSectionsRef.current.add('podcasts');
     } catch (err) {
       setPodcastsError(err instanceof Error ? err.message : t('读取播客剧集失败。'));
@@ -517,7 +615,7 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     setIdeasLoading(true);
     setIdeasError('');
     try {
-      const list = await listMuseIdeas(accountId);
+      const list = await listMuseIdeas(accountId, undefined, { colorIcons: true });
       setIdeas(list);
       loadedSectionsRef.current.add('ideas');
     } catch (err) {
@@ -542,6 +640,43 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
   useEffect(() => {
     void loadCurrentSection(false);
   }, [loadCurrentSection]);
+
+  useEffect(() => {
+    const sub = addMuseAudioPlaybackListener(ev => {
+      if (!ev || !ev.clipId) return;
+      if (ev.status === 'ended' || ev.status === 'stopped' || ev.status === 'error') {
+        setPlayingPodcastId(curr => (curr === ev.clipId ? '' : curr));
+        setPodcastPaused(false);
+        setPodcastPlaybackProgress(curr => (curr?.clipId === ev.clipId ? null : curr));
+      } else if (ev.status === 'paused') {
+        setPlayingPodcastId(ev.clipId);
+        setPodcastPaused(true);
+        if (typeof ev.durationMs === 'number' && ev.durationMs > 0) {
+          setPodcastPlaybackProgress({
+            clipId: ev.clipId,
+            positionMs: Math.max(0, Number(ev.positionMs) || 0),
+            durationMs: ev.durationMs,
+          });
+        }
+      } else if (ev.status === 'playing') {
+        setPlayingPodcastId(ev.clipId);
+        setPodcastPaused(false);
+        if (typeof ev.durationMs === 'number' && ev.durationMs > 0) {
+          setPodcastPlaybackProgress({
+            clipId: ev.clipId,
+            positionMs: Math.max(0, Number(ev.positionMs) || 0),
+            durationMs: ev.durationMs,
+          });
+        }
+      }
+      if (typeof ev.rate === 'number' && Number.isFinite(ev.rate) && ev.rate > 0) {
+        setPodcastRate(ev.rate);
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -599,13 +734,17 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     }
     const badge = fileExtBadge(file);
     if (badge === 'VID') {
+      if (videoLoadingPath) return;
+      setVideoLoadingPath(file.path);
       try {
         const fetched = await museNative.fetchChatMedia?.(accountId, file.url || file.path, 'video');
         if (fetched?.localUri) {
           const played = await museNative.presentVideoPlayer?.(fetched.localUri);
           if (played) return;
         }
-      } catch { /* fall through */ }
+      } catch { /* fall through */ } finally {
+        setVideoLoadingPath(curr => (curr === file.path ? '' : curr));
+      }
       if (file.url && /^https?:\/\//i.test(file.url)) {
         void openSmartUrl(file.url, { preferInAppSafari: true });
         return;
@@ -710,14 +849,24 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
   const handleTogglePlayPodcast = useCallback(async (ep: MusePodcastEpisode) => {
     if (podcastBusyId) return;
     void Haptics.selectionAsync?.().catch(() => undefined);
-    if (playingPodcastId === ep.id) {
+    setSelectedPodcastId(ep.id);
+    if (playingPodcastId === ep.id && typeof museNative.togglePlayAudioFile === 'function') {
+      const source = ep.audioPath || ep.audioUrl || '';
+      const res = await museNative.togglePlayAudioFile(ep.id, source, true).catch(() => null);
+      if (res?.ok) {
+        setPodcastPaused(res.status === 'paused');
+        if (res.status === 'playing') setPlayingPodcastId(ep.id);
+        return;
+      }
       await museNative.stopAudioFile?.(ep.id).catch(() => undefined);
       setPlayingPodcastId('');
+      setPodcastPaused(false);
       return;
     }
     if (playingPodcastId) {
       await museNative.stopAudioFile?.(playingPodcastId).catch(() => undefined);
       setPlayingPodcastId('');
+      setPodcastPaused(false);
     }
     const source = ep.audioPath || ep.audioUrl || '';
     if (!source) {
@@ -735,6 +884,10 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
         const res = await museNative.togglePlayAudioFile(ep.id, localUri, true);
         if (res?.ok && res.status === 'playing') {
           setPlayingPodcastId(ep.id);
+          setPodcastPaused(false);
+          if (podcastRate !== 1) {
+            void museNative.controlAudioFile?.(ep.id, null, null, podcastRate).catch(() => undefined);
+          }
           return;
         }
       }
@@ -746,7 +899,45 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     } finally {
       setPodcastBusyId('');
     }
-  }, [accountId, playingPodcastId, podcastBusyId]);
+  }, [accountId, playingPodcastId, podcastBusyId, podcastRate]);
+
+  const handlePodcastSeek = useCallback(async (ep: MusePodcastEpisode, targetMs: number) => {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    const clamped = Math.max(0, Math.round(targetMs));
+    if (playingPodcastId !== ep.id) {
+      await handleTogglePlayPodcast(ep);
+    }
+    const res = await museNative.controlAudioFile?.(ep.id, clamped, null, null).catch(() => null);
+    if (res && typeof res.positionMs === 'number') {
+      setPodcastPlaybackProgress(curr => ({
+        clipId: ep.id,
+        positionMs: res.positionMs ?? clamped,
+        durationMs: (res.durationMs && res.durationMs > 0) ? res.durationMs : (curr?.durationMs || Math.round((ep.durationSec || 0) * 1000)),
+      }));
+    }
+  }, [handleTogglePlayPodcast, playingPodcastId]);
+
+  const handlePodcastSkip = useCallback(async (ep: MusePodcastEpisode, deltaMs: number) => {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (playingPodcastId !== ep.id) {
+      if (deltaMs > 0) {
+        await handleTogglePlayPodcast(ep);
+        await museNative.controlAudioFile?.(ep.id, null, deltaMs, null).catch(() => undefined);
+      }
+      return;
+    }
+    await museNative.controlAudioFile?.(ep.id, null, deltaMs, null).catch(() => undefined);
+  }, [handleTogglePlayPodcast, playingPodcastId]);
+
+  const handleCyclePodcastRate = useCallback(async (ep: MusePodcastEpisode) => {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    const idx = PODCAST_RATES.indexOf(podcastRate as typeof PODCAST_RATES[number]);
+    const nextRate = PODCAST_RATES[(idx + 1) % PODCAST_RATES.length];
+    setPodcastRate(nextRate);
+    if (playingPodcastId === ep.id) {
+      await museNative.controlAudioFile?.(ep.id, null, null, nextRate).catch(() => undefined);
+    }
+  }, [playingPodcastId, podcastRate]);
 
   const handleOpenIdeaDetail = useCallback(async (card: MuseIdeaCard) => {
     void Haptics.selectionAsync?.().catch(() => undefined);
@@ -874,6 +1065,18 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     [normalizedQuery, podcasts],
   );
 
+  const filteredFeedItems = useMemo(
+    () => (normalizedQuery
+      ? feedItems.filter(item =>
+          item.title.toLowerCase().includes(normalizedQuery)
+          || (item.summary || '').toLowerCase().includes(normalizedQuery)
+          || (item.kicker || '').toLowerCase().includes(normalizedQuery)
+          || (item.category || '').toLowerCase().includes(normalizedQuery),
+        )
+      : feedItems),
+    [feedItems, normalizedQuery],
+  );
+
   const filteredIdeas = useMemo(
     () => (normalizedQuery
       ? ideas.filter(i =>
@@ -884,6 +1087,32 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
         )
       : ideas),
     [ideas, normalizedQuery],
+  );
+
+  const groupedIdeaRows = useMemo(() => {
+    const out: Array<{ type: 'header'; key: string; title: string } | { type: 'idea'; key: string; idea: MuseIdeaCard }> = [];
+    const buckets = new Map<string, MuseIdeaCard[]>();
+    for (const idea of filteredIdeas) {
+      const sec = idea.section || '';
+      const arr = buckets.get(sec);
+      if (arr) arr.push(idea);
+      else buckets.set(sec, [idea]);
+    }
+    const showHeaders = buckets.size > 1 || (buckets.size === 1 && !buckets.has(''));
+    for (const [secTitle, list] of buckets.entries()) {
+      if (showHeaders && secTitle) {
+        out.push({ type: 'header', key: `hdr:${secTitle}`, title: secTitle });
+      }
+      for (const idea of list) {
+        out.push({ type: 'idea', key: `idea:${idea.id}`, idea });
+      }
+    }
+    return out;
+  }, [filteredIdeas]);
+
+  const heroPodcast = useMemo(
+    () => filteredPodcasts.find(p => p.id === (playingPodcastId || selectedPodcastId)) || filteredPodcasts[0] || null,
+    [filteredPodcasts, playingPodcastId, selectedPodcastId],
   );
 
   const activeTopMode: 'library' | 'feed' | 'ideas' | 'goals' = isLibrarySubSection(section) ? 'library' : section;
@@ -967,8 +1196,8 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
           </ScrollView>
         ) : null}
 
-        {/* Global Search Bar (for Library & Ideas) */}
-        {section !== 'goals' && section !== 'feed' ? (
+        {/* Global Search Bar (for Library, Feed & Ideas) */}
+        {section !== 'goals' ? (
           <View style={styles.searchRow}>
             <SearchIcon size={14} color={INK.meta} />
             <TextInput
@@ -980,9 +1209,11 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                   ? t('搜索系统文件（回车全库搜索）…')
                   : section === 'podcasts'
                     ? t('搜索播客剧集…')
-                    : section === 'ideas'
-                      ? t('搜索点子灵感…')
-                      : t('搜索资源库…')
+                    : section === 'feed'
+                      ? t('搜索动态内容…')
+                      : section === 'ideas'
+                        ? t('搜索点子灵感…')
+                        : t('搜索资源库…')
               }
               placeholderTextColor={INK.meta}
               style={styles.searchInput}
@@ -1145,8 +1376,13 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                                     onPress: () => {
                                       void deleteMuseSpace(accountId, sp.slug!, sp.isShared)
                                         .then(ok => {
-                                          if (ok) setSpaces(prev => prev.filter(x => x.key !== sp.key));
-                                          else Alert.alert(t('操作失败'), t('未能移除该空间，请稍后重试。'));
+                                          if (ok) {
+                                            clearCachedMuseStaticSpaceHtml(accountId, sp.slug!);
+                                            invalidateMuseSpacesHubCache({ accountId, slug: sp.slug!, remove: true });
+                                            setSpaces(prev => prev.filter(x => x.key !== sp.key));
+                                          } else {
+                                            Alert.alert(t('操作失败'), t('未能移除该空间，请稍后重试。'));
+                                          }
                                         });
                                     },
                                   },
@@ -1165,33 +1401,80 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                 </View>
               ) : (
                 pair.map(sp => (
-                  <Pressable
-                    key={sp.key}
-                    onPress={() => handleOpenSpace(sp)}
-                    style={({ pressed }) => [styles.rowCard, pressed && styles.pressed]}
-                  >
-                    <View style={styles.rowIconBox}>
-                      {sp.isShared ? <SparklesIcon size={17} color="#8b5cf6" /> : <GridIcon size={17} color="#2563eb" />}
-                      <AsyncMediaThumb
-                        accountId={accountId}
-                        rawUrl={sp.iconUrl}
-                        slug={sp.slug}
-                        hostMuse={sp.hostMuse}
-                        spaceId={sp.spaceId}
-                        title={sp.title}
-                        url={sp.url}
-                        mode="icon"
-                        style={styles.glyphImgAbs}
-                      />
+                  <View key={sp.key} style={styles.rowCard}>
+                    <Pressable
+                      onPress={() => handleOpenSpace(sp)}
+                      style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 11, minWidth: 0 }, pressed && styles.pressed]}
+                    >
+                      <View style={styles.rowIconBox}>
+                        {sp.isShared ? <SparklesIcon size={17} color="#8b5cf6" /> : <GridIcon size={17} color="#2563eb" />}
+                        <AsyncMediaThumb
+                          accountId={accountId}
+                          rawUrl={sp.iconUrl}
+                          slug={sp.slug}
+                          hostMuse={sp.hostMuse}
+                          spaceId={sp.spaceId}
+                          title={sp.title}
+                          url={sp.url}
+                          mode="icon"
+                          style={styles.glyphImgAbs}
+                        />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text numberOfLines={1} style={styles.cardTitle}>{sp.title}</Text>
+                        <Text numberOfLines={1} style={styles.cardSub}>
+                          {sp.subtitle || (sp.isShared ? t('共享空间') : t('Muse 空间'))}
+                        </Text>
+                      </View>
+                    </Pressable>
+                    <View style={styles.rowActions}>
+                      {!sp.isShared && sp.slug ? (
+                        <Pressable
+                          onPress={() => {
+                            setRenamingSpace(sp);
+                            setRenameSpaceDraft(sp.title);
+                          }}
+                          style={({ pressed }) => [styles.microBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.microBtnText}>{t('重命名')}</Text>
+                        </Pressable>
+                      ) : null}
+                      {sp.slug ? (
+                        <Pressable
+                          onPress={() => {
+                            Alert.alert(
+                              sp.isShared ? t('退出共享空间') : t('删除空间'),
+                              sp.isShared
+                                ? t('确定退出共享空间「{0}」吗？', { '0': sp.title })
+                                : t('确定删除空间「{0}」吗？此操作不可恢复。', { '0': sp.title }),
+                              [
+                                { text: t('取消'), style: 'cancel' },
+                                {
+                                  text: sp.isShared ? t('退出') : t('删除'),
+                                  style: 'destructive',
+                                  onPress: () => {
+                                    void deleteMuseSpace(accountId, sp.slug!, sp.isShared)
+                                      .then(ok => {
+                                        if (ok) {
+                                          clearCachedMuseStaticSpaceHtml(accountId, sp.slug!);
+                                          invalidateMuseSpacesHubCache({ accountId, slug: sp.slug!, remove: true });
+                                          setSpaces(prev => prev.filter(x => x.key !== sp.key));
+                                        } else {
+                                          Alert.alert(t('操作失败'), t('未能移除该空间，请稍后重试。'));
+                                        }
+                                      });
+                                  },
+                                },
+                              ],
+                            );
+                          }}
+                          style={({ pressed }) => [styles.microDangerBtn, pressed && styles.pressed]}
+                        >
+                          <TrashIcon size={11} color="#dc2626" />
+                        </Pressable>
+                      ) : null}
                     </View>
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text numberOfLines={1} style={styles.cardTitle}>{sp.title}</Text>
-                      <Text numberOfLines={1} style={styles.cardSub}>
-                        {sp.subtitle || (sp.isShared ? t('共享空间') : t('Muse 空间'))}
-                      </Text>
-                    </View>
-                    <ChevronIcon size={14} color={INK.meta} />
-                  </Pressable>
+                  </View>
                 ))
               )
             }
@@ -1384,43 +1667,56 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                 </View>
               )
             }
-            renderItem={({ item: vid }) => (
-              <View style={styles.rowCard}>
-                <Pressable
-                  onPress={() => void handleOpenWorkspaceFile(vid)}
-                  style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 11, minWidth: 0 }, pressed && styles.pressed]}
-                >
-                  <View style={[styles.extBadgeBox, { backgroundColor: '#0ea5e918' }]}>
-                    <Text style={[styles.extBadgeText, { color: '#0ea5e9' }]}>VID</Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text numberOfLines={1} style={styles.cardTitle}>{vid.name}</Text>
-                    <Text numberOfLines={1} style={styles.cardSub}>
-                      {[formatBytes(vid.sizeBytes), formatRelTime(vid.modifiedAtMs)].filter(Boolean).join(' · ') || vid.path}
-                    </Text>
-                  </View>
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    Alert.alert(t('删除视频'), t('确定删除「{0}」吗？', { '0': vid.name }), [
-                      { text: t('取消'), style: 'cancel' },
-                      {
-                        text: t('删除'),
-                        style: 'destructive',
-                        onPress: () => {
-                          void deleteMuseWorkspaceEntry(accountId, vid.path, false)
-                            .then(() => setVideos(prev => prev.filter(x => x.path !== vid.path)))
-                            .catch(() => undefined);
+            renderItem={({ item: vid }) => {
+              const isVidLoading = videoLoadingPath === vid.path;
+              return (
+                <View style={styles.rowCard}>
+                  <Pressable
+                    disabled={isVidLoading}
+                    onPress={() => void handleOpenWorkspaceFile(vid)}
+                    style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 11, minWidth: 0 }, pressed && styles.pressed]}
+                  >
+                    <View style={[styles.extBadgeBox, { backgroundColor: '#0ea5e918', overflow: 'hidden', position: 'relative' }]}>
+                      <Text style={[styles.extBadgeText, { color: '#0ea5e9' }]}>VID</Text>
+                      <AsyncMediaThumb
+                        accountId={accountId}
+                        rawUrl={vid.url || vid.path}
+                        mode="media"
+                        style={styles.thumbFill}
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text numberOfLines={1} style={styles.cardTitle}>{vid.name}</Text>
+                      <Text numberOfLines={1} style={styles.cardSub}>
+                        {[formatBytes(vid.sizeBytes), formatRelTime(vid.modifiedAtMs)].filter(Boolean).join(' · ') || vid.path}
+                      </Text>
+                    </View>
+                    {isVidLoading ? (
+                      <ActivityIndicator size="small" color="#0ea5e9" />
+                    ) : null}
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      Alert.alert(t('删除视频'), t('确定删除「{0}」吗？', { '0': vid.name }), [
+                        { text: t('取消'), style: 'cancel' },
+                        {
+                          text: t('删除'),
+                          style: 'destructive',
+                          onPress: () => {
+                            void deleteMuseWorkspaceEntry(accountId, vid.path, false)
+                              .then(() => setVideos(prev => prev.filter(x => x.path !== vid.path)))
+                              .catch(() => undefined);
+                          },
                         },
-                      },
-                    ]);
-                  }}
-                  style={({ pressed }) => [styles.microDangerBtn, pressed && styles.pressed]}
-                >
-                  <TrashIcon size={11} color="#dc2626" />
-                </Pressable>
-              </View>
-            )}
+                      ]);
+                    }}
+                    style={({ pressed }) => [styles.microDangerBtn, pressed && styles.pressed]}
+                  >
+                    <TrashIcon size={11} color="#dc2626" />
+                  </Pressable>
+                </View>
+              );
+            }}
           />
         ) : null}
 
@@ -1433,15 +1729,162 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
             showsVerticalScrollIndicator={false}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} tintColor={C.text2} />}
             ListHeaderComponent={
-              <View style={styles.sectionToolbar}>
-                <Text style={styles.sectionCountText}>{t('共 {0} 期播客剧集', { '0': String(filteredPodcasts.length) })}</Text>
-                <Pressable
-                  onPress={() => prefillChatAndReturn(t('请帮我制作一期播客，主题是：'))}
-                  style={({ pressed }) => [styles.createCtaBtn, pressed && styles.pressed]}
-                >
-                  <PlusIcon size={12} color={INK.onPaper} />
-                  <Text style={styles.createCtaText}>{t('创建播客')}</Text>
-                </Pressable>
+              <View style={{ gap: 12 }}>
+                {heroPodcast ? (() => {
+                  const isActiveHero = playingPodcastId === heroPodcast.id;
+                  const isPlayingHero = isActiveHero && !podcastPaused;
+                  const isBusyHero = podcastBusyId === heroPodcast.id;
+                  const progressMatch = podcastPlaybackProgress?.clipId === heroPodcast.id ? podcastPlaybackProgress : null;
+                  const totalMs = Math.max(
+                    progressMatch?.durationMs || 0,
+                    heroPodcast.durationSec ? Math.round(heroPodcast.durationSec * 1000) : 0,
+                  );
+                  const posMs = progressMatch ? progressMatch.positionMs : 0;
+                  const ratio = totalMs > 0 ? Math.min(1, Math.max(0, posMs / totalMs)) : 0;
+                  const rateLabel = `${podcastRate % 1 === 0 ? podcastRate.toFixed(0) : podcastRate}x`;
+                  return (
+                    <View testID="muse-podcast-hero-player" style={styles.podHeroCard}>
+                      <View style={styles.podHeroTop}>
+                        <View style={styles.podHeroArtBox}>
+                          <SparklesIcon size={28} color="rgba(255,255,255,0.85)" />
+                          {heroPodcast.coverUrl ? (
+                            <AsyncMediaThumb
+                              accountId={accountId}
+                              rawUrl={heroPodcast.coverUrl}
+                              mode="media"
+                              style={styles.thumbFill}
+                            />
+                          ) : null}
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                          <Text numberOfLines={1} style={styles.podHeroShowLabel}>
+                            {heroPodcast.feedName || podcastFeed?.title || t('Muse 播客')}
+                          </Text>
+                          <Text numberOfLines={2} style={styles.podHeroTitle}>{heroPodcast.title}</Text>
+                          {heroPodcast.summary ? (
+                            <Text numberOfLines={2} style={styles.podHeroSub}>{heroPodcast.summary}</Text>
+                          ) : null}
+                        </View>
+                      </View>
+                      <Pressable
+                        accessibilityRole="adjustable"
+                        accessibilityLabel={t('播客进度条')}
+                        onLayout={ev => setHeroTrackWidth(ev.nativeEvent.layout.width)}
+                        onPress={ev => {
+                          if (!heroTrackWidth || totalMs <= 0) return;
+                          const pct = Math.min(1, Math.max(0, ev.nativeEvent.locationX / heroTrackWidth));
+                          void handlePodcastSeek(heroPodcast, pct * totalMs);
+                        }}
+                        style={styles.podHeroSeekHit}
+                      >
+                        <View style={styles.podHeroTrack}>
+                          <View style={[styles.podHeroFill, { width: `${Math.round(ratio * 1000) / 10}%` }]} />
+                          <View style={[styles.podHeroKnob, { left: `${Math.min(97, Math.max(0, Math.round(ratio * 1000) / 10))}%` }]} />
+                        </View>
+                      </Pressable>
+                      <View style={styles.podHeroTimeRow}>
+                        <Text style={styles.podHeroTimeText}>{formatDuration(posMs / 1000) || '0:00'}</Text>
+                        <Text style={styles.podHeroTimeText}>{formatDuration(totalMs / 1000) || '--:--'}</Text>
+                      </View>
+                      <View style={styles.podHeroControls}>
+                        <Pressable
+                          testID="muse-podcast-rate-btn"
+                          accessibilityRole="button"
+                          onPress={() => void handleCyclePodcastRate(heroPodcast)}
+                          style={({ pressed }) => [styles.podHeroRatePill, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.podHeroRateText}>{rateLabel}</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('后退 15 秒')}
+                          onPress={() => void handlePodcastSkip(heroPodcast, -15000)}
+                          style={({ pressed }) => [styles.podHeroSkipPill, !isActiveHero && { opacity: 0.48 }, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.podHeroSkipText}>-15s</Text>
+                        </Pressable>
+                        <Pressable
+                          testID="muse-podcast-hero-play-btn"
+                          accessibilityRole="button"
+                          accessibilityLabel={isPlayingHero ? t('暂停播客') : t('播放播客')}
+                          disabled={isBusyHero}
+                          onPress={() => void handleTogglePlayPodcast(heroPodcast)}
+                          style={({ pressed }) => [styles.podHeroPlayBtn, pressed && styles.pressed]}
+                        >
+                          {isBusyHero ? (
+                            <ActivityIndicator size="small" color="#0A84FF" />
+                          ) : isPlayingHero ? (
+                            <PauseGlyph size={20} color="#0A84FF" />
+                          ) : (
+                            <PlayGlyph size={20} color="#0A84FF" />
+                          )}
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('前进 15 秒')}
+                          onPress={() => void handlePodcastSkip(heroPodcast, 15000)}
+                          style={({ pressed }) => [styles.podHeroSkipPill, !isActiveHero && { opacity: 0.48 }, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.podHeroSkipText}>+15s</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('在会话中讨论')}
+                          onPress={() => prefillChatAndReturn(t('关于播客「{0}」，我想和你聊聊：', { '0': heroPodcast.title }))}
+                          style={({ pressed }) => [styles.podHeroIconPill, pressed && styles.pressed]}
+                        >
+                          <ChatBubbleIcon size={15} color="#ffffff" />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })() : null}
+
+                {(podcastFeed?.rssUrl || podcastFeed?.spotifyUrl || podcastFeed?.appleUrl) ? (
+                  <View style={styles.podSubscribeCard}>
+                    <Text style={styles.podSubscribeLabel}>{t('订阅播客')}</Text>
+                    <View style={styles.toolbarLeft}>
+                      {podcastFeed.spotifyUrl ? (
+                        <Pressable
+                          onPress={() => void openSmartUrl(podcastFeed.spotifyUrl!, { preferInAppSafari: true })}
+                          style={({ pressed }) => [styles.podSubChip, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.podSubChipText}>Spotify</Text>
+                        </Pressable>
+                      ) : null}
+                      {podcastFeed.appleUrl ? (
+                        <Pressable
+                          onPress={() => void openSmartUrl(podcastFeed.appleUrl!, { preferInAppSafari: true })}
+                          style={({ pressed }) => [styles.podSubChip, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.podSubChipText}>Apple Podcasts</Text>
+                        </Pressable>
+                      ) : null}
+                      {podcastFeed.rssUrl ? (
+                        <Pressable
+                          onPress={() => {
+                            void Clipboard.setStringAsync(podcastFeed.rssUrl!).catch(() => undefined);
+                            Alert.alert(t('已复制 RSS 订阅地址'));
+                          }}
+                          style={({ pressed }) => [styles.podSubChip, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.podSubChipText}>{t('复制 RSS')}</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={styles.sectionToolbar}>
+                  <Text style={styles.sectionCountText}>{t('所有剧集 · {0}', { '0': String(filteredPodcasts.length) })}</Text>
+                  <Pressable
+                    onPress={() => prefillChatAndReturn(t('请帮我制作一期播客，主题是：'))}
+                    style={({ pressed }) => [styles.createCtaBtn, pressed && styles.pressed]}
+                  >
+                    <PlusIcon size={12} color={INK.onPaper} />
+                    <Text style={styles.createCtaText}>{t('创建播客')}</Text>
+                  </Pressable>
+                </View>
               </View>
             }
             ListEmptyComponent={
@@ -1449,62 +1892,95 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                 <View style={styles.emptyCard}><ActivityIndicator size="small" color={C.text} /></View>
               ) : (
                 <View style={styles.emptyCard}>
-                  <SparklesIcon size={24} color="#8b5cf6" />
+                  <SparklesIcon size={24} color="#0A84FF" />
                   <Text style={styles.emptyTitle}>{podcastsError || t('暂无播客剧集')}</Text>
                   <Text style={styles.emptySub}>{t('让 Muse 为你生成每日简报播客后，可在这里随时收听与管理。')}</Text>
                 </View>
               )
             }
-            renderItem={({ item: ep }) => {
-              const isPlaying = playingPodcastId === ep.id;
+            renderItem={({ item: ep, index }) => {
+              const isSelected = heroPodcast?.id === ep.id;
+              const isActive = playingPodcastId === ep.id;
+              const isPlaying = isActive && !podcastPaused;
               const isBusy = podcastBusyId === ep.id;
+              const durLabel = formatMinutesLabel(ep.durationSec) || formatDuration(ep.durationSec);
               return (
-                <View style={styles.ideaCard}>
-                  <View style={styles.rowHeader}>
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text numberOfLines={2} style={styles.cardTitle}>{ep.title}</Text>
-                      <Text numberOfLines={1} style={styles.cardSub}>
-                        {[ep.feedName, formatDuration(ep.durationSec), formatRelTime(ep.publishedAtMs)].filter(Boolean).join(' · ')}
-                      </Text>
-                    </View>
-                  </View>
-                  {ep.summary ? <Text numberOfLines={3} style={styles.bodyCopy}>{ep.summary}</Text> : null}
-                  <View style={styles.rowActionsWrap}>
-                    <Pressable
-                      disabled={isBusy}
-                      onPress={() => void handleTogglePlayPodcast(ep)}
-                      style={({ pressed }) => [styles.primaryMiniBtn, pressed && styles.pressed]}
-                    >
-                      {isBusy ? (
-                        <ActivityIndicator size="small" color={INK.onPaper} />
-                      ) : (
-                        <Text style={styles.primaryMiniBtnText}>{isPlaying ? t('停止播放') : t('播放剧集')}</Text>
-                      )}
-                    </Pressable>
-                    {ep.slug ? (
-                      <Pressable
-                        onPress={() => {
-                          Alert.alert(t('删除播客'), t('确定删除剧集「{0}」吗？', { '0': ep.title }), [
-                            { text: t('取消'), style: 'cancel' },
-                            {
-                              text: t('删除'),
-                              style: 'destructive',
-                              onPress: () => {
-                                void deleteMusePodcastEpisode(accountId, ep.slug!)
-                                  .then(ok => {
-                                    if (ok) setPodcasts(prev => prev.filter(x => x.id !== ep.id));
-                                  });
-                              },
-                            },
-                          ]);
-                        }}
-                        style={({ pressed }) => [styles.microDangerBtn, pressed && styles.pressed]}
-                      >
-                        <TrashIcon size={12} color="#dc2626" />
-                      </Pressable>
+                <Pressable
+                  testID={`muse-podcast-row-${ep.id}`}
+                  onPress={() => void handleTogglePlayPodcast(ep)}
+                  style={({ pressed }) => [
+                    styles.podEpisodeRow,
+                    isSelected && styles.podEpisodeRowActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={[styles.podEpisodeIdx, isActive && { color: '#0A84FF' }]}>{index + 1}</Text>
+                  <View style={styles.podEpisodeArt}>
+                    <SparklesIcon size={18} color="#0A84FF" />
+                    {ep.coverUrl ? (
+                      <AsyncMediaThumb
+                        accountId={accountId}
+                        rawUrl={ep.coverUrl}
+                        mode="media"
+                        style={styles.thumbFill}
+                      />
                     ) : null}
                   </View>
-                </View>
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <Text numberOfLines={1} style={[styles.cardTitle, isActive && { color: '#0A84FF' }]}>{ep.title}</Text>
+                    {ep.summary ? (
+                      <Text numberOfLines={1} style={styles.cardSub}>{ep.summary}</Text>
+                    ) : ep.publishedAtMs ? (
+                      <Text numberOfLines={1} style={styles.cardSub}>{formatRelTime(ep.publishedAtMs)}</Text>
+                    ) : null}
+                  </View>
+                  {isBusy ? (
+                    <ActivityIndicator size="small" color="#0A84FF" />
+                  ) : isPlaying ? (
+                    <View style={styles.podPlayingPill}>
+                      <Text style={styles.podPlayingPillText}>{t('播放中')}</Text>
+                    </View>
+                  ) : durLabel ? (
+                    <View style={styles.podDurPill}>
+                      <Text style={styles.podDurPillText}>{durLabel}</Text>
+                    </View>
+                  ) : null}
+                  {ep.slug ? (
+                    <Pressable
+                      hitSlop={8}
+                      onPress={ev => {
+                        ev.stopPropagation?.();
+                        Alert.alert(t('删除播客'), t('确定删除剧集「{0}」吗？', { '0': ep.title }), [
+                          { text: t('取消'), style: 'cancel' },
+                          {
+                            text: t('删除'),
+                            style: 'destructive',
+                            onPress: () => {
+                              void deleteMusePodcastEpisode(accountId, ep.slug!)
+                                .then(ok => {
+                                  if (!ok) return;
+                                  if (playingPodcastId === ep.id) {
+                                    void museNative.stopAudioFile?.(ep.id).catch(() => undefined);
+                                    setPlayingPodcastId('');
+                                    setPodcastPaused(false);
+                                    setPodcastPlaybackProgress(null);
+                                  }
+                                  setPodcasts(prev => {
+                                    const next = prev.filter(x => x.id !== ep.id);
+                                    setSelectedPodcastId(curr => (curr === ep.id ? (next[0]?.id || '') : curr));
+                                    return next;
+                                  });
+                                });
+                            },
+                          },
+                        ]);
+                      }}
+                      style={({ pressed }) => [styles.microDangerBtn, { marginLeft: 0 }, pressed && styles.pressed]}
+                    >
+                      <TrashIcon size={12} color="#dc2626" />
+                    </Pressable>
+                  ) : null}
+                </Pressable>
               );
             }}
           />
@@ -1664,7 +2140,7 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
         {/* SECTION: FEED (动态) */}
         {section === 'feed' ? (
           <FlatList
-            data={feedItems}
+            data={filteredFeedItems}
             keyExtractor={item => item.id}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
@@ -1743,13 +2219,13 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
         {/* SECTION: IDEAS (点子) */}
         {section === 'ideas' ? (
           <FlatList
-            data={filteredIdeas}
-            keyExtractor={item => item.id}
+            data={groupedIdeaRows}
+            keyExtractor={item => item.key}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
             removeClippedSubviews={Platform.OS === 'ios'}
-            initialNumToRender={6}
-            maxToRenderPerBatch={6}
+            initialNumToRender={8}
+            maxToRenderPerBatch={8}
             windowSize={5}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} tintColor={C.text2} />}
             ListHeaderComponent={
@@ -1791,7 +2267,11 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                 </View>
               )
             }
-            renderItem={({ item: idea }) => {
+            renderItem={({ item }) => {
+              if (item.type === 'header') {
+                return <Text style={styles.ideaSectionHeader}>{item.title}</Text>;
+              }
+              const idea = item.idea;
               const busy = ideasBusyId === idea.id;
               return (
                 <View style={styles.ideaCard} testID={`muse-idea-card-${idea.id}`}>
@@ -1800,22 +2280,12 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                     style={({ pressed }) => [{ gap: 6 }, pressed && styles.pressed]}
                   >
                     <View style={styles.rowHeader}>
-                      <View style={styles.ideaIconBox}>
-                        <LightbulbIcon size={16} color="#d97706" />
-                        {idea.iconUrl ? (
-                          <AsyncMediaThumb
-                            accountId={accountId}
-                            rawUrl={idea.iconUrl}
-                            mode="media"
-                            style={styles.thumbFill}
-                          />
-                        ) : null}
-                      </View>
+                      <MuseIdeaIcon accountId={accountId} rawUrl={idea.iconUrl} size={44} />
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                         <Text numberOfLines={2} style={styles.cardTitle}>{idea.title}</Text>
-                        {(idea.section || idea.category) ? (
+                        {idea.category ? (
                           <Text numberOfLines={1} style={[styles.cardSub, { color: '#d97706' }]}>
-                            {[idea.section, idea.category].filter(Boolean).join(' · ')}
+                            {idea.category}
                           </Text>
                         ) : null}
                       </View>
@@ -1982,12 +2452,25 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.modalBodyScroll}>
-            {ideaDetail?.summary ? <Text style={styles.modalLead}>{ideaDetail.summary}</Text> : null}
+            {ideaDetail ? (
+              <View style={styles.rowHeader}>
+                <MuseIdeaIcon accountId={accountId} rawUrl={ideaDetail.iconUrl} size={56} />
+                <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                  <Text selectable style={[styles.cardTitle, { fontSize: 17, lineHeight: 22 }]}>{ideaDetail.title}</Text>
+                  {(ideaDetail.section || ideaDetail.category) ? (
+                    <Text numberOfLines={1} style={[styles.cardSub, { color: '#d97706', fontWeight: '600' }]}>
+                      {[ideaDetail.section, ideaDetail.category].filter(Boolean).join(' · ')}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+            {ideaDetail?.summary ? <Text selectable style={styles.modalLead}>{ideaDetail.summary}</Text> : null}
             {ideaDetailLoading ? <ActivityIndicator size="small" color={C.blue} /> : null}
             {ideaDetail?.howItWorks ? (
               <View style={styles.modalSection}>
                 <Text style={styles.modalSectionTitle}>{t('工作原理')}</Text>
-                <Text style={styles.bodyCopy}>{ideaDetail.howItWorks}</Text>
+                <Text selectable style={styles.bodyCopy}>{ideaDetail.howItWorks}</Text>
               </View>
             ) : null}
             {ideaDetail?.packItems?.length ? (
@@ -2131,7 +2614,11 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
                     const targetKey = renamingSpace.key;
                     setRenamingSpace(null);
                     void renameMuseSpace(accountId, targetSlug, nextName)
-                      .then(() => setSpaces(prev => prev.map(x => (x.key === targetKey ? { ...x, title: nextName } : x))))
+                      .then(() => {
+                        clearCachedMuseStaticSpaceHtml(accountId, targetSlug);
+                        invalidateMuseSpacesHubCache({ accountId, slug: targetSlug, nextTitle: nextName });
+                        setSpaces(prev => prev.map(x => (x.key === targetKey ? { ...x, title: nextName } : x)));
+                      })
                       .catch(err => Alert.alert(t('重命名失败'), err instanceof Error ? err.message : t('重命名空间失败。')));
                   } else if (renameFileTarget && renameFileDraft.trim()) {
                     const nextName = renameFileDraft.trim().replace(/\//g, '');
@@ -2423,6 +2910,227 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     fontWeight: '600',
     paddingHorizontal: 8,
     paddingVertical: 6,
+  },
+  ideaSectionHeader: {
+    color: C.text,
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    paddingHorizontal: 4,
+    paddingTop: 10,
+    paddingBottom: 2,
+  },
+  podHeroCard: {
+    backgroundColor: '#0A84FF',
+    borderRadius: 24,
+    padding: 18,
+    gap: 12,
+    shadowColor: '#0A84FF',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+  },
+  podHeroTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  podHeroArtBox: {
+    width: 82,
+    height: 82,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  podHeroShowLabel: {
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  podHeroTitle: {
+    color: '#ffffff',
+    fontSize: 17,
+    fontWeight: '800',
+    lineHeight: 22,
+  },
+  podHeroSub: {
+    color: 'rgba(255,255,255,0.86)',
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  podHeroSeekHit: {
+    paddingVertical: 6,
+  },
+  podHeroTrack: {
+    height: 5,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.28)',
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  podHeroFill: {
+    height: '100%',
+    borderRadius: 99,
+    backgroundColor: '#ffffff',
+  },
+  podHeroKnob: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#ffffff',
+    marginLeft: -6,
+    top: -3.5,
+  },
+  podHeroTimeRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: -10,
+  },
+  podHeroTimeText: {
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  podHeroControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 2,
+  },
+  podHeroRatePill: {
+    minWidth: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+  },
+  podHeroRateText: {
+    color: '#ffffff',
+    fontSize: 12.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  podHeroSkipPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  podHeroSkipText: {
+    color: '#ffffff',
+    fontSize: 12.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  podHeroPlayBtn: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+  },
+  podHeroIconPill: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  podSubscribeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 16,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+  },
+  podSubscribeLabel: {
+    color: C.text2,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  podSubChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#0A84FF16',
+  },
+  podSubChipText: {
+    color: '#0A84FF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  podEpisodeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+  },
+  podEpisodeRowActive: {
+    borderColor: '#0A84FF55',
+    backgroundColor: '#0A84FF0C',
+  },
+  podEpisodeIdx: {
+    width: 18,
+    color: INK.quiet,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+  podEpisodeArt: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: '#0A84FF18',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  podDurPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: C.field,
+  },
+  podDurPillText: {
+    color: C.text2,
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  podPlayingPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#0A84FF1E',
+  },
+  podPlayingPillText: {
+    color: '#0A84FF',
+    fontSize: 11,
+    fontWeight: '700',
   },
   ideaCard: {
     padding: 14,

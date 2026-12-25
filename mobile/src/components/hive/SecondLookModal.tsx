@@ -31,7 +31,7 @@ export function SecondLookModal({
 }) {
   const { styles, C, INK, scheme } = useStyles();
   const candidates = agents.filter(
-    a => a.online && !a.readOnly && a.agentId !== selfAgentId && ['codex', 'claude', 'dsh'].includes(a.agentId),
+    a => a.online && !a.readOnly && a.agentId !== selfAgentId && ['codex', 'claude', 'dsh', 'antigravity'].includes(a.agentId),
   );
   const [picked, setPicked] = useState<string[]>([]);
   const [focus, setFocus] = useState('');
@@ -113,7 +113,7 @@ export function SecondLookModal({
               <Text style={styles.hint}>{t('请它独立看一遍，意见带回这里')}</Text>
             </>
           ) : (
-            <Text style={styles.hint}>{t('当前电脑上没有其他在线可交互的 Agent，请先确认 Claude / DSH / Codex 已就绪。')}</Text>
+            <Text style={styles.hint}>{t('当前电脑上没有其他在线可交互的 Agent，请先确认 Claude / DSH / Codex / Antigravity 已就绪。')}</Text>
           )}
         </View>
       </KeyboardAvoidingView>

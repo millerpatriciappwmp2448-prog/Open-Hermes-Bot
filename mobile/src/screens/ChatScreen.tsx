@@ -2863,7 +2863,6 @@ export function ChatScreen({ route, navigation }: Props) {
               { id: 'feed', label: t('动态'), Icon: SparklesIcon, accent: '#7c3aed', section: 'feed' as const },
               { id: 'ideas', label: t('点子'), Icon: LightbulbIcon, accent: '#d97706', section: 'ideas' as const },
               { id: 'goals', label: t('目标'), Icon: PinIcon, accent: '#16a34a', section: 'goals' as const },
-              { id: 'files', label: t('文件'), Icon: FolderIcon, accent: '#2563eb', section: 'files' as const },
             ] as const).map(item => {
               const IconComp = item.Icon;
               return (

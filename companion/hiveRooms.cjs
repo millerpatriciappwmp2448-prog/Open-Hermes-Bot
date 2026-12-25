@@ -1268,7 +1268,7 @@ class HiveRoomStore {
                   const latestProgress = [...after].reverse().find(i => i.text && i.type === 'agentMessage');
                   if (latestProgress?.text) {
                     member.doing = `刚才：${String(latestProgress.text).replace(/\s+/g, ' ').slice(0, 48)}`;
-                    member.liveText = String(latestProgress.text).slice(-320);
+                    member.liveText = String(latestProgress.text).slice(-2400);
                   }
                   const ans = [...after].reverse().find(i => i.type === 'agentMessage' && i.phase === 'final_answer' && i.text)
                     || [...after].reverse().find(i => i.type === 'agentMessage' && i.text);
@@ -1289,6 +1289,29 @@ class HiveRoomStore {
             }
           }
         }
+        const createMemberProgressHandler = () => {
+          const progressLog = [];
+          return ({ lastLine, preview } = {}) => {
+            if (ctrl.signal.aborted) return;
+            const rawLine = lastLine ? String(lastLine).trim() : '';
+            const cleanLine = rawLine && !rawLine.startsWith('{') ? rawLine.slice(0, 140) : '';
+            if (cleanLine) {
+              member.doing = cleanLine.slice(0, 72);
+              if (progressLog[progressLog.length - 1] !== cleanLine) {
+                progressLog.push(cleanLine);
+                if (progressLog.length > 12) progressLog.shift();
+              }
+            }
+            const rawPreview = preview ? String(preview).trim() : '';
+            const cleanPreview = rawPreview && !rawPreview.startsWith('{') ? rawPreview : '';
+            if (cleanPreview) {
+              member.liveText = cleanPreview.slice(-2400);
+            } else if (progressLog.length > 0 && (!member.liveText || member.liveText.startsWith('• '))) {
+              member.liveText = progressLog.map(line => `• ${line}`).join('\n').slice(-2400);
+            }
+          };
+        };
+        const handleMemberProgress = createMemberProgressHandler();
         if (!usedDesktopPipe) {
           const res = await sendAgentMessage(
             member.agentId,
@@ -1300,11 +1323,7 @@ class HiveRoomStore {
               permissionMode: effectivePermission,
               ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
               signal: ctrl.signal,
-              onProgress: ({ lastLine, preview }) => {
-                if (ctrl.signal.aborted) return;
-                if (lastLine) member.doing = `刚才：${lastLine.slice(0, 56)}`;
-                if (preview) member.liveText = preview.slice(-360);
-              },
+              onProgress: handleMemberProgress,
             },
             this.agentOpts,
           );
@@ -1357,11 +1376,7 @@ class HiveRoomStore {
               permissionMode: effectivePermission,
               ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
               signal: ctrl.signal,
-              onProgress: ({ lastLine, preview }) => {
-                if (ctrl.signal.aborted) return;
-                if (lastLine) member.doing = `刚才：${lastLine.slice(0, 56)}`;
-                if (preview) member.liveText = preview.slice(-360);
-              },
+              onProgress: createMemberProgressHandler(),
             },
             this.agentOpts,
           );

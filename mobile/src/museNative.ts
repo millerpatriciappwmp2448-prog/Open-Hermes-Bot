@@ -158,9 +158,10 @@ export type MuseModule = {
     mimeType?: string;
     sizeBytes?: number;
   }>;
-  togglePlayAudioFile?: (clipId: string, fileUri: string, loudspeaker: boolean) => Promise<{ ok: boolean; status: string; positionMs?: number; durationMs?: number; error?: string }>;
+  togglePlayAudioFile?: (clipId: string, fileUri: string, loudspeaker: boolean) => Promise<{ ok: boolean; status: string; positionMs?: number; durationMs?: number; rate?: number; error?: string }>;
   pauseAudioFile?: (clipId?: string | null) => Promise<boolean>;
   stopAudioFile?: (clipId?: string | null) => Promise<void>;
+  controlAudioFile?: (clipId?: string | null, positionMs?: number | null, deltaMs?: number | null, rate?: number | null) => Promise<{ ok: boolean; status: string; positionMs?: number; durationMs?: number; rate?: number }>;
   prewarmOfficialVoiceCall?: (accountId: string, sessionId?: string | null) => Promise<void>;
   startOfficialVoiceCall?: (accountId: string, sessionId?: string | null) => Promise<void>;
   setOfficialVoiceMuted?: (muted: boolean) => Promise<void>;
@@ -220,6 +221,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   togglePlayAudioFile: async () => ({ ok: false, status: 'error', error: 'Audio playback unavailable' }),
   pauseAudioFile: async () => false,
   stopAudioFile: async () => undefined,
+  controlAudioFile: async () => ({ ok: false, status: 'idle', positionMs: 0, durationMs: 0, rate: 1 }),
   prewarmOfficialVoiceCall: async () => undefined,
   startOfficialVoiceCall: async () => undefined,
   setOfficialVoiceMuted: async () => undefined,
@@ -273,6 +275,7 @@ export type MuseAudioPlaybackEvent = {
   status: 'playing' | 'paused' | 'stopped' | 'ended' | 'error';
   positionMs?: number;
   durationMs?: number;
+  rate?: number;
 };
 
 type MuseEvents = {
@@ -1185,6 +1188,7 @@ export type MuseIdeaCard = {
   category?: string;
   section?: string;
   iconUrl?: string;
+  hasColorIcon?: boolean;
   howItWorks?: string;
   packItems?: MuseIdeaPackItem[];
 };
@@ -1307,6 +1311,16 @@ export type MusePodcastEpisode = {
   audioUrl?: string;
   audioPath?: string;
   coverUrl?: string;
+};
+
+export type MusePodcastFeedInfo = {
+  title?: string;
+  description?: string;
+  coverUrl?: string;
+  rssUrl?: string;
+  spotifyUrl?: string;
+  appleUrl?: string;
+  episodeCount?: number;
 };
 
 export type MuseOverviewSnapshot = {
@@ -2430,11 +2444,17 @@ function mapMuseIdeaRow(row: Record<string, any>, idx: number, fallbackSection?:
   const summary = String(row.summary || row.subtitle || row.description || '').trim() || undefined;
   const category = String(row.category_label || row.category || row.tag || row.kind || '').trim() || undefined;
   const section = String(row.section || row.section_title || fallbackSection || '').trim() || undefined;
-  const rawMedia = String(row.icon_url || row.iconUrl || row.image_url || row.imageUrl || '').trim();
-  const mediaHandle = String(row.media_handle || row.icon_handle || row.iconHandle || '').trim();
+  const iconObj = row.icon && typeof row.icon === 'object' ? row.icon as Record<string, any> : null;
+  const rawColorIcon = String(
+    row.color_icon_url || row.colorIconUrl || (iconObj ? (iconObj.color_url || iconObj.colorUrl || iconObj.url || iconObj.icon_url || iconObj.src) : '') || '',
+  ).trim();
+  const rawMedia = String(rawColorIcon || row.icon_url || row.iconUrl || row.image_url || row.imageUrl || '').trim();
+  const colorIconHandle = String(row.color_icon_handle || row.colorIconHandle || '').trim();
+  const mediaHandle = String(colorIconHandle || row.media_handle || row.mediaHandle || row.icon_handle || row.iconHandle || '').trim();
   const iconUrl = (rawMedia && isRenderableMuseImageUrl(rawMedia))
     ? rawMedia
     : (mediaHandle ? `/api/idea-cards/media/${encodeURIComponent(mediaHandle)}` : undefined);
+  const hasColorIcon = Boolean(rawColorIcon || colorIconHandle || (iconUrl && /\/(?:api\/)?idea-cards\/media\//i.test(iconUrl)));
   const howItWorks = String(row.how_it_works || row.howItWorks || row.explanation || '').trim() || undefined;
   const packItems = parseMuseIdeaPackItems(row.pack_items || row.packItems || row.items || row.included_items);
   return {
@@ -2445,6 +2465,7 @@ function mapMuseIdeaRow(row: Record<string, any>, idx: number, fallbackSection?:
     ...(category ? { category } : {}),
     ...(section ? { section } : {}),
     ...(iconUrl ? { iconUrl } : {}),
+    ...(hasColorIcon ? { hasColorIcon: true } : {}),
     ...(howItWorks ? { howItWorks } : {}),
     ...(packItems ? { packItems } : {}),
   };
@@ -2525,7 +2546,7 @@ function extractFeedImageUrls(row: Record<string, any>, att: Record<string, any>
   const push = (raw: unknown) => {
     const s = String(raw || '').trim();
     if (!s || seen.has(s)) return;
-    if (/^(https?:\/\/|data:image\/|\/(?:api\/)?feed\/|\/(?:api\/)?idea-cards\/)/i.test(s)) {
+    if (/^(https?:\/\/|data:image\/|sandbox:\/\/|\/(?:api\/)?feed\/|\/(?:api\/)?idea-cards\/|\/(?:fs|media)\/raw\/|\/(?:images|assets|workspace)\/|\/api\/session\/fileserver-read)/i.test(s)) {
       seen.add(s);
       out.push(s);
     }
@@ -2846,17 +2867,30 @@ export function parseMuseSharedAgents(raw: unknown): MuseSharedAgentSummary[] {
 
 /** Parse Muse podcasts feeds/episodes payload. */
 export function parseMusePodcasts(raw: unknown): MusePodcastEpisode[] {
+  const rootObj = unwrapMuseObject(raw);
+  const rootCover = rootObj
+    ? String(rootObj.cover_image_url || rootObj.cover_url || rootObj.coverUrl || rootObj.artwork_url || rootObj.artworkUrl || rootObj.image_url || '').trim() || undefined
+    : undefined;
+  const rootFeedName = rootObj
+    ? String(rootObj.show_name || rootObj.feed_title || rootObj.feed_name || rootObj.show_title || '').trim() || undefined
+    : undefined;
   return unwrapMuseCollection(raw, ['episodes', 'feeds', 'podcasts', 'items', 'results']).flatMap((row, idx) => {
     const title = String(row.title || row.name || '').trim();
     if (!title) return [];
     const slug = String(row.slug || row.episode_slug || '').trim() || undefined;
     const summary = String(row.summary || row.description || row.subtitle || '').trim() || undefined;
-    const durationVal = Number(row.duration_sec ?? row.durationSec ?? row.duration);
+    const durationRawSec = Number(row.duration_secs ?? row.durationSecs ?? row.duration_sec ?? row.durationSec ?? row.duration);
+    const durationRawMs = Number(row.duration_ms ?? row.durationMs);
+    const durationVal = Number.isFinite(durationRawSec) && durationRawSec > 0
+      ? durationRawSec
+      : (Number.isFinite(durationRawMs) && durationRawMs > 0 ? durationRawMs / 1000 : NaN);
     const publishedAtMs = museEpochMs(row.published_at_ms ?? row.published_at ?? row.created_at) || undefined;
-    const feedName = String(row.feed_title || row.feed_name || row.show_title || '').trim() || undefined;
+    const feedName = String(row.show_name || row.feed_title || row.feed_name || row.show_title || rootFeedName || '').trim() || undefined;
     const audioUrl = String(row.audio_url || row.audioUrl || row.enclosure_url || row.media_url || '').trim() || undefined;
-    const audioPath = String(row.audio_path || row.audioPath || row.file_path || row.path || '').trim() || undefined;
-    const coverUrl = String(row.cover_url || row.coverUrl || row.artwork_url || row.image_url || '').trim() || undefined;
+    const audioPath = String(row.audio_file_path || row.audio_path || row.audioPath || row.file_path || row.path || '').trim() || undefined;
+    const coverUrl = String(
+      row.cover_image_url || row.cover_url || row.coverUrl || row.cover_path || row.artwork_url || row.artworkUrl || row.artwork_path || row.thumbnail_url || row.image_url || rootCover || '',
+    ).trim() || undefined;
     return [{
       id: String(row.id || row.episode_id || slug || row.feed_id || idx),
       ...(slug ? { slug } : {}),
@@ -2904,20 +2938,25 @@ export async function fetchMuseIdentity(
 export async function listMuseIdeas(
   accountId: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+  opts?: { colorIcons?: boolean },
 ): Promise<MuseIdeaCard[]> {
-  const raw = await queryMuseFirstOk(
-    accountId,
-    [
-      { path: '/api/idea-cards', method: 'GET', body: null },
-      { path: '/api/idea-cards?colorIcons=true&pageSize=30', method: 'GET', body: null },
-      { path: '/api/idea-cards/list', method: 'GET', body: null },
-      { path: '/api/idea-cards/list', method: 'POST', body: '{}' },
-      { path: '/idea-cards/list', method: 'GET', body: null },
-      { path: '/idea-cards', method: 'GET', body: null },
-      { path: '/ideas', method: 'GET', body: null },
-    ],
-    gatewayRequest,
+  const routes: Array<{ service?: string; path: string; method: 'GET' | 'POST'; body: string | null }> = opts?.colorIcons
+    ? [
+        { path: '/api/idea-cards?colorIcons=true&pageSize=30', method: 'GET', body: null },
+        { path: '/api/idea-cards', method: 'GET', body: null },
+      ]
+    : [
+        { path: '/api/idea-cards', method: 'GET', body: null },
+        { path: '/api/idea-cards?colorIcons=true&pageSize=30', method: 'GET', body: null },
+      ];
+  routes.push(
+    { path: '/api/idea-cards/list', method: 'GET', body: null },
+    { path: '/api/idea-cards/list', method: 'POST', body: '{}' },
+    { path: '/idea-cards/list', method: 'GET', body: null },
+    { path: '/idea-cards', method: 'GET', body: null },
+    { path: '/ideas', method: 'GET', body: null },
   );
+  const raw = await queryMuseFirstOk(accountId, routes, gatewayRequest);
   return raw ? parseMuseIdeas(raw) : [];
 }
 
@@ -3070,6 +3109,18 @@ export function normalizeMuseFeedMediaPaths(rawUrl: string): string[] {
   if (/^\/feed\/social-source-icon\//i.test(clean)) {
     return [`/api${clean}`, clean];
   }
+  if (/^\/idea-cards\//i.test(clean)) {
+    return [`/api${clean}`, clean];
+  }
+  if (/^\/api\/idea-cards\//i.test(clean)) {
+    return [clean, clean.replace(/^\/api/i, '')];
+  }
+  if (/^\/podcasts\//i.test(clean)) {
+    return [`/api${clean}`, clean];
+  }
+  if (/^\/api\/podcasts\//i.test(clean)) {
+    return [clean, clean.replace(/^\/api/i, '')];
+  }
   if (/^\/api\/spaces\/icons\//i.test(clean) || /^\/spaces\/cvm\//i.test(clean) || /^\/peer-spaces\//i.test(clean)) {
     return [clean];
   }
@@ -3165,6 +3216,9 @@ export async function fetchMuseFeedMediaUri(
         } catch {
           // Try next path candidate.
         }
+      }
+      if (/^\/(?:images|assets)\//i.test(clean)) {
+        return rememberUri(`https://muse.ai${clean}`);
       }
       feedMediaMissingCache.set(cacheKey, Date.now());
       return null;
@@ -3509,13 +3563,48 @@ export async function listMusePodcasts(
   const raw = await queryMuseFirstOk(
     accountId,
     [
-      { path: '/podcasts/episodes', method: 'GET', body: null },
       { path: '/api/podcasts/episodes', method: 'GET', body: null },
+      { path: '/podcasts/episodes', method: 'GET', body: null },
+      { path: '/api/podcasts/feeds', method: 'GET', body: null },
       { path: '/podcasts/feeds', method: 'GET', body: null },
     ],
     gatewayRequest,
   );
   return raw ? parseMusePodcasts(raw) : [];
+}
+
+export async function fetchMusePodcastFeed(
+  accountId: string,
+  gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
+): Promise<MusePodcastFeedInfo | null> {
+  const raw = await queryMuseFirstOk(
+    accountId,
+    [
+      { path: '/api/podcasts/feed', method: 'GET', body: null },
+      { path: '/podcasts/feed', method: 'GET', body: null },
+    ],
+    gatewayRequest,
+  );
+  const root = unwrapMuseObject(raw);
+  if (!root) return null;
+  const nested = (root.feed && typeof root.feed === 'object' ? root.feed : root.show && typeof root.show === 'object' ? root.show : root) as Record<string, any>;
+  const title = String(nested.title || nested.show_name || nested.name || '').trim() || undefined;
+  const description = String(nested.description || nested.summary || nested.subtitle || '').trim() || undefined;
+  const coverUrl = String(nested.cover_image_url || nested.cover_url || nested.coverUrl || nested.artwork_url || nested.artworkUrl || nested.image_url || '').trim() || undefined;
+  const rssUrl = String(nested.rss_url || nested.rssUrl || nested.feed_url || nested.feedUrl || '').trim() || undefined;
+  const spotifyUrl = String(nested.spotify_url || nested.spotifyUrl || '').trim() || undefined;
+  const appleUrl = String(nested.apple_podcasts_url || nested.apple_url || nested.appleUrl || '').trim() || undefined;
+  const epCountRaw = Number(nested.episode_count ?? nested.episodeCount ?? (Array.isArray(nested.episodes) ? nested.episodes.length : NaN));
+  if (!title && !description && !coverUrl && !rssUrl && !spotifyUrl && !appleUrl) return null;
+  return {
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    ...(coverUrl ? { coverUrl } : {}),
+    ...(rssUrl ? { rssUrl } : {}),
+    ...(spotifyUrl ? { spotifyUrl } : {}),
+    ...(appleUrl ? { appleUrl } : {}),
+    ...(Number.isFinite(epCountRaw) && epCountRaw >= 0 ? { episodeCount: epCountRaw } : {}),
+  };
 }
 
 /** Proactively wake Muse's assigned cloud VM. */

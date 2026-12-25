@@ -147,7 +147,7 @@ export const TOKENS = {
 
 export type DesignTokens = typeof TOKENS;
 
-export type BackdropMotif = 'mist' | 'tide' | 'sakura' | 'dusk' | 'amber' | 'aurora';
+export type BackdropMotif = 'mist' | 'tide' | 'sakura' | 'dusk' | 'amber' | 'aurora' | 'celadon' | 'lavender';
 
 export type BackdropAtmosphere = {
   motif: BackdropMotif;
@@ -410,6 +410,72 @@ export const palettes: Record<ThemeName, Palette> = {
       specularHighlight: 'rgba(255,255,255,0.15)',
     },
   },
+  celadon: {
+    C: {
+      bg: '#f0f7f4', sidebar: '#ebf4f0', divider: 'rgba(22,72,58,0.085)',
+      hover: 'rgba(22,72,58,0.04)', active: '#dfece6', field: '#e7f1ec',
+      field2: '#dae8e1', bubble: '#fbfefc', bean: '#e3efe9', paper: '#1d4d42',
+      text: '#132620', text2: '#436056', text3: '#59756b',
+      green: '#0e7a5d', blue: '#1d6f8a', red: '#c43b42',
+      sheet: '#f6fbf8', sheet2: '#ecf5f0', card: '#f9fdfb', cardRaised: '#ffffff',
+      line: 'rgba(22,72,58,0.10)', hairline: 'rgba(22,72,58,0.065)',
+      border: 'rgba(22,72,58,0.16)', strongBorder: 'rgba(22,72,58,0.30)',
+      selected: '#ddf3ea', selectedBorder: '#68bfa2', warning: '#9a5a14',
+      recording: '#fcebe9', recordingButton: '#f7d6d2', recordingInk: '#a02d2f',
+      mention: 'rgba(255,255,255,0.20)', scrim: 'rgba(16,38,32,0.26)', handle: '#9cbcb0',
+    },
+    INK: {
+      title: '#10211c', body: '#172b25', quiet: '#456157', quiet2: '#567369',
+      label: '#567369', faint: '#6f8c82', meta: '#617e74',
+      onPaper: '#f7fcf9', onPaperQuiet: '#cce5db',
+    },
+    T: TOKENS,
+    atmosphere: {
+      motif: 'celadon',
+      gradient: ['#eef8f3', '#f4fbf8', '#f5f6ee'],
+      orbs: [
+        { cx: '16%', cy: '12%', r: '48%', color: '#86efac', opacity: 0.28 },
+        { cx: '84%', cy: '36%', r: '46%', color: '#6ee7b7', opacity: 0.24 },
+        { cx: '26%', cy: '86%', r: '50%', color: '#fde68a', opacity: 0.20 },
+      ],
+      glassSurface: 'rgba(255,255,255,0.85)',
+      glassBorder: 'rgba(42,102,84,0.10)',
+      specularHighlight: 'rgba(255,255,255,0.97)',
+    },
+  },
+  lavender: {
+    C: {
+      bg: '#f6f3fc', sidebar: '#f2eefb', divider: 'rgba(76,52,126,0.085)',
+      hover: 'rgba(76,52,126,0.045)', active: '#e8e0f7', field: '#efeaf9',
+      field2: '#e4dcf5', bubble: '#fdfcff', bean: '#ebe4f8', paper: '#4b3578',
+      text: '#211834', text2: '#55486e', text3: '#6c5f86',
+      green: '#127668', blue: '#5b4bd6', red: '#c63554',
+      sheet: '#faf8fe', sheet2: '#f3eefb', card: '#fcfaff', cardRaised: '#ffffff',
+      line: 'rgba(76,52,126,0.10)', hairline: 'rgba(76,52,126,0.068)',
+      border: 'rgba(76,52,126,0.16)', strongBorder: 'rgba(76,52,126,0.32)',
+      selected: '#ece4fb', selectedBorder: '#a78bfa', warning: '#9e5a16',
+      recording: '#fce8ee', recordingButton: '#f8d0dd', recordingInk: '#9e2449',
+      mention: 'rgba(255,255,255,0.20)', scrim: 'rgba(33,24,52,0.26)', handle: '#b5a6d0',
+    },
+    INK: {
+      title: '#1c132e', body: '#261c3b', quiet: '#564970', quiet2: '#685b83',
+      label: '#685b83', faint: '#81749b', meta: '#73668e',
+      onPaper: '#fcfaff', onPaperQuiet: '#dfd4f6',
+    },
+    T: TOKENS,
+    atmosphere: {
+      motif: 'lavender',
+      gradient: ['#f6f2ff', '#f3effd', '#fbf4fa'],
+      orbs: [
+        { cx: '18%', cy: '12%', r: '48%', color: '#c4b5fd', opacity: 0.30 },
+        { cx: '84%', cy: '36%', r: '46%', color: '#a5b4fc', opacity: 0.24 },
+        { cx: '26%', cy: '86%', r: '50%', color: '#f5d0fe', opacity: 0.24 },
+      ],
+      glassSurface: 'rgba(255,253,255,0.85)',
+      glassBorder: 'rgba(98,74,148,0.10)',
+      specularHighlight: 'rgba(255,255,255,0.97)',
+    },
+  },
 };
 
 export function useTheme() {
@@ -434,6 +500,8 @@ export function themedStyles<T extends Record<string, ViewStyle | TextStyle | Im
     dusk: build(factory(palettes.dusk)),
     amber: build(factory(palettes.amber)),
     aurora: build(factory(palettes.aurora)),
+    celadon: build(factory(palettes.celadon)),
+    lavender: build(factory(palettes.lavender)),
   };
   return function useStyles() {
     const theme = useTheme();

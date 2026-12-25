@@ -741,6 +741,10 @@ public final class HermesMuseModule: Module {
       }
     }
 
+    AsyncFunction("controlAudioFile") { (clipId: String?, positionMs: Double?, deltaMs: Double?, rate: Double?) async -> [String: Any] in
+      await MainActor.run { MuseVoiceSpeaker.shared.controlAudioFile(clipId: clipId, positionMs: positionMs, deltaMs: deltaMs, rate: rate) }
+    }
+
     AsyncFunction("speakMuseCloudVoice") { (accountId: String, utteranceId: String, text: String, voiceId: String?, loudspeaker: Bool) async -> Bool in
       let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
       let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)

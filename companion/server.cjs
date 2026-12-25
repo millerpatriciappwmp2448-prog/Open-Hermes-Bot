@@ -113,10 +113,12 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
   async function runAgentWithAsyncFallback(agent, input, waitMs = 3_000) {
     pruneAgentJobs();
     const jobId = `job-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+    const controller = new AbortController();
     const job = {
       id: jobId,
       agent,
       status: 'running',
+      controller,
       title: String(input.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 60) || '新对话',
       cwd: input.cwd || '',
       doing: '正在电脑端执行…',
@@ -134,7 +136,9 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       agent,
       {
         ...input,
+        signal: controller.signal,
         onProgress: ({ lastLine, preview, sessionId }) => {
+          if (controller.signal.aborted || job.status === 'aborted') return;
           const cleanLine = lastLine && !String(lastLine).trim().startsWith('{') ? String(lastLine).trim().slice(0, 140) : '';
           if (cleanLine) {
             job.doing = cleanLine.slice(0, 120);
@@ -161,6 +165,13 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       agentOpts,
     ).then(
       res => {
+        if (controller.signal.aborted || job.status === 'aborted') {
+          job.status = 'aborted';
+          job.doing = '';
+          job.error = '';
+          job.updatedAt = Date.now();
+          return { ok: false, aborted: true };
+        }
         job.status = 'done';
         job.reply = res?.reply || '';
         if (res?.sessionId) job.sessionId = res.sessionId;
@@ -170,6 +181,13 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         return { ok: true, res };
       },
       err => {
+        if (controller.signal.aborted || job.status === 'aborted' || err?.aborted) {
+          job.status = 'aborted';
+          job.doing = '';
+          job.error = '';
+          job.updatedAt = Date.now();
+          return { ok: false, aborted: true, err };
+        }
         job.status = 'error';
         job.error = err instanceof Error ? err.message.slice(0, 360) : 'Agent execution failed.';
         if (err?.sessionId) job.sessionId = err.sessionId;
@@ -195,6 +213,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       };
     }
     if (!outcome.ok) {
+      if (outcome.aborted) return { status: 'aborted', jobId };
       if (outcome.err?.ambiguous) return { status: 'ambiguous' };
       throw Object.assign(new Error(job.error || 'Agent execution failed.'), {
         status: outcome.err?.status || 422,
@@ -378,7 +397,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       }
       if (![
         'POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send',
-        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/delete', 'POST /agent/send', 'POST /agent/job', 'POST /agent/second-look',
+        'POST /agent/threads', 'POST /agent/messages', 'POST /agent/delete', 'POST /agent/send', 'POST /agent/job', 'POST /agent/stop', 'POST /agent/second-look',
         'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task',
         'POST /hive/room/task-action', 'POST /hive/room/stop', 'POST /hive/room/seat', 'POST /hive/room/ask',
         'POST /hive/room/delete', 'POST /hive/workspaces', 'POST /hive/upload',
@@ -531,6 +550,44 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           ...(job.sessionId ? { sessionId: job.sessionId } : {}),
           ...(job.conversationId ? { conversationId: job.conversationId } : {}),
           ...(job.error ? { error: job.error } : {}),
+        });
+        return;
+      }
+      if (route === 'POST /agent/stop') {
+        const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
+        const agent = typeof body.agent === 'string' ? body.agent.trim() : '';
+        const threadId = typeof body.threadId === 'string' ? body.threadId.trim() : '';
+        if (
+          (!jobId && !agent) ||
+          (jobId && !THREAD_ID.test(jobId)) ||
+          (agent && !SENDABLE_AGENTS.has(agent)) ||
+          (threadId && threadId !== '__new__' && !THREAD_ID.test(threadId)) ||
+          Object.keys(body).some(key => !['jobId', 'agent', 'threadId'].includes(key))
+        ) {
+          throw Object.assign(new Error('Provide a valid agent job id or agent target to stop.'), { status: 400 });
+        }
+        const stoppedIds = [];
+        const candidates = jobId
+          ? [agentJobs.get(jobId)].filter(Boolean)
+          : [...agentJobs.values()].filter(job =>
+              job.status === 'running' &&
+              job.agent === agent &&
+              (!threadId || threadId === '__new__' || job.sessionId === threadId || job.conversationId === threadId || job.id === threadId),
+            );
+        for (const job of candidates) {
+          if (!job || job.status !== 'running') continue;
+          job.status = 'aborted';
+          job.doing = '';
+          job.error = '';
+          job.updatedAt = Date.now();
+          try { job.controller?.abort(); } catch {}
+          stoppedIds.push(job.id);
+        }
+        json(200, {
+          ok: true,
+          stopped: stoppedIds.length > 0,
+          stoppedJobIds: stoppedIds,
+          status: stoppedIds.length > 0 ? 'aborted' : 'idle',
         });
         return;
       }

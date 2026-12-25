@@ -6,6 +6,7 @@ import type { MessageArtifact } from '../data';
 import { t } from '../i18n';
 import {
   addMuseAudioPlaybackListener,
+  fetchMuseFeedMediaUri,
   getCachedMuseChatMediaMeta,
   getCachedMuseChatMediaUri,
   museNative,
@@ -174,6 +175,8 @@ function MuseChatImageTile({
   );
 }
 
+const CHAT_PODCAST_RATES = [1, 1.25, 1.5, 2, 0.75] as const;
+
 function MuseChatAudioRow({
   accountId,
   messageId,
@@ -189,10 +192,16 @@ function MuseChatAudioRow({
   const clipId = `${messageId}:${artifact.id}`;
   const source = artifact.path || artifact.url || '';
   const initialDurationMs = artifact.durationSec ? Math.round(artifact.durationSec * 1000) : 0;
+  const isPodcastCard = Boolean(artifact.isPodcast || artifact.feedName || (artifact.imageUrl && !artifact.isVoiceNote));
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<'idle' | 'playing' | 'paused' | 'error'>('idle');
   const [positionMs, setPositionMs] = useState(0);
   const [durationMs, setDurationMs] = useState(initialDurationMs);
+  const [rate, setRate] = useState(1);
+  const [trackWidth, setTrackWidth] = useState(0);
+  const [coverUri, setCoverUri] = useState<string | null>(
+    artifact.imageUrl && /^https?:|^file:|^data:/i.test(artifact.imageUrl) ? artifact.imageUrl : null,
+  );
   const [errorMsg, setErrorMsg] = useState('');
   const localUriRef = useRef<string | null>(
     source ? getCachedMuseChatMediaUri?.(accountId, source) ?? null : null,
@@ -201,6 +210,21 @@ function MuseChatAudioRow({
   useEffect(() => {
     setDurationMs(prev => (prev > 0 ? prev : initialDurationMs));
   }, [initialDurationMs]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!isPodcastCard || !artifact.imageUrl || !accountId) return undefined;
+    if (/^https?:|^file:|^data:/i.test(artifact.imageUrl)) {
+      setCoverUri(artifact.imageUrl);
+      return undefined;
+    }
+    if (typeof fetchMuseFeedMediaUri === 'function') {
+      void fetchMuseFeedMediaUri(accountId, artifact.imageUrl, undefined, { preferThumbnail: true })
+        .then(res => { if (alive && res) setCoverUri(res); })
+        .catch(() => undefined);
+    }
+    return () => { alive = false; };
+  }, [accountId, artifact.imageUrl, isPodcastCard]);
 
   useEffect(() => {
     if (typeof addMuseAudioPlaybackListener !== 'function') return undefined;
@@ -223,6 +247,9 @@ function MuseChatAudioRow({
       }
       if (typeof event.durationMs === 'number' && Number.isFinite(event.durationMs) && event.durationMs > 0) {
         setDurationMs(event.durationMs);
+      }
+      if (typeof event.rate === 'number' && Number.isFinite(event.rate) && event.rate > 0) {
+        setRate(event.rate);
       }
     });
     return () => {
@@ -255,8 +282,12 @@ function MuseChatAudioRow({
         setErrorMsg(t('语音加载失败，点击重试'));
         return;
       }
-      if (res?.status === 'playing') setStatus('playing');
-      else if (res?.status === 'paused') setStatus('paused');
+      if (res?.status === 'playing') {
+        setStatus('playing');
+        if (rate !== 1) void museNative.controlAudioFile?.(clipId, null, null, rate).catch(() => undefined);
+      } else if (res?.status === 'paused') {
+        setStatus('paused');
+      }
       if (typeof res?.positionMs === 'number') setPositionMs(res.positionMs);
       if (typeof res?.durationMs === 'number' && res.durationMs > 0) setDurationMs(res.durationMs);
     } catch {
@@ -265,10 +296,42 @@ function MuseChatAudioRow({
     } finally {
       setLoading(false);
     }
-  }, [accountId, clipId, loading, source]);
+  }, [accountId, clipId, loading, rate, source]);
+
+  const handleSeek = useCallback(async (targetMs: number) => {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    const clamped = Math.max(0, Math.round(targetMs));
+    if (status !== 'playing' && status !== 'paused') {
+      await handleTogglePlay();
+    }
+    const res = await museNative.controlAudioFile?.(clipId, clamped, null, null).catch(() => null);
+    if (res && typeof res.positionMs === 'number') setPositionMs(res.positionMs);
+  }, [clipId, handleTogglePlay, status]);
+
+  const handleSkip = useCallback(async (deltaMs: number) => {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (status !== 'playing' && status !== 'paused') {
+      if (deltaMs > 0) {
+        await handleTogglePlay();
+        await museNative.controlAudioFile?.(clipId, null, deltaMs, null).catch(() => undefined);
+      }
+      return;
+    }
+    await museNative.controlAudioFile?.(clipId, null, deltaMs, null).catch(() => undefined);
+  }, [clipId, handleTogglePlay, status]);
+
+  const handleCycleRate = useCallback(async () => {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    const idx = CHAT_PODCAST_RATES.indexOf(rate as typeof CHAT_PODCAST_RATES[number]);
+    const nextRate = CHAT_PODCAST_RATES[(idx + 1) % CHAT_PODCAST_RATES.length];
+    setRate(nextRate);
+    if (status === 'playing' || status === 'paused') {
+      await museNative.controlAudioFile?.(clipId, null, null, nextRate).catch(() => undefined);
+    }
+  }, [clipId, rate, status]);
 
   const totalMs = Math.max(durationMs, initialDurationMs);
-  const progressPct = totalMs > 0 ? Math.min(100, Math.max(0, Math.round((positionMs / totalMs) * 100))) : 0;
+  const progressPct = totalMs > 0 ? Math.min(100, Math.max(0, (positionMs / totalMs) * 100)) : 0;
   const playing = status === 'playing';
   const titleText = artifact.isVoiceNote ? t('语音消息') : artifact.name;
   const timeText = loading
@@ -280,6 +343,96 @@ function MuseChatAudioRow({
         : totalMs > 0
           ? formatAudioMs(totalMs)
           : t('语音消息');
+
+  if (isPodcastCard && !mine) {
+    const rateLabel = `${rate % 1 === 0 ? rate.toFixed(0) : rate}x`;
+    return (
+      <View testID={`muse-podcast-chat-card-${artifact.id}`} style={styles.podChatCard}>
+        <View style={styles.podChatTop}>
+          <View style={styles.podChatArt}>
+            <VoiceWaveIcon size={20} color="rgba(255,255,255,0.88)" />
+            {coverUri ? (
+              <Image source={{ uri: coverUri }} style={styles.podChatArtImg} resizeMode="cover" />
+            ) : null}
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={styles.podChatBadgeRow}>
+              <View style={styles.podChatBadge}><Text style={styles.podChatBadgeText}>{t('播客')}</Text></View>
+              {artifact.feedName ? (
+                <Text numberOfLines={1} style={styles.podChatFeedName}>{artifact.feedName}</Text>
+              ) : null}
+            </View>
+            <Text numberOfLines={2} style={styles.podChatTitle}>{titleText}</Text>
+            {artifact.subtitle ? (
+              <Text numberOfLines={1} style={styles.podChatSub}>{artifact.subtitle}</Text>
+            ) : null}
+          </View>
+        </View>
+
+        <Pressable
+          accessibilityRole="adjustable"
+          accessibilityLabel={t('播客进度条')}
+          onLayout={ev => setTrackWidth(ev.nativeEvent.layout.width)}
+          onPress={ev => {
+            if (!trackWidth || totalMs <= 0) return;
+            const pct = Math.min(1, Math.max(0, ev.nativeEvent.locationX / trackWidth));
+            void handleSeek(pct * totalMs);
+          }}
+          style={styles.podChatSeekHit}
+        >
+          <View style={styles.podChatTrack}>
+            <View style={[styles.podChatFill, { width: `${playing && progressPct < 4 ? 5 : progressPct}%` }]} />
+          </View>
+        </Pressable>
+
+        <View style={styles.podChatBottomRow}>
+          <Text style={styles.podChatTime}>
+            {loading ? t('正在加载…') : errorMsg ? errorMsg : `${formatAudioMs(positionMs)} / ${totalMs > 0 ? formatAudioMs(totalMs) : '--:--'}`}
+          </Text>
+          <View style={styles.podChatControls}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void handleCycleRate()}
+              style={({ pressed }) => [styles.podChatMiniPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.podChatMiniText}>{rateLabel}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('后退 15 秒')}
+              onPress={() => void handleSkip(-15000)}
+              style={({ pressed }) => [styles.podChatMiniPill, status === 'idle' && { opacity: 0.55 }, pressed && styles.pressed]}
+            >
+              <Text style={styles.podChatMiniText}>-15</Text>
+            </Pressable>
+            <Pressable
+              testID={`muse-audio-play-${artifact.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={playing ? t('暂停播客') : t('播放播客')}
+              onPress={() => void handleTogglePlay()}
+              style={({ pressed }) => [styles.podChatPlayBtn, pressed && styles.pressed]}
+            >
+              {loading ? (
+                <ActivityIndicator size="small" color="#0A84FF" />
+              ) : playing ? (
+                <PauseBarsIcon size={15} color="#0A84FF" />
+              ) : (
+                <PlayTriangleIcon size={15} color="#0A84FF" />
+              )}
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('前进 15 秒')}
+              onPress={() => void handleSkip(15000)}
+              style={({ pressed }) => [styles.podChatMiniPill, status === 'idle' && { opacity: 0.55 }, pressed && styles.pressed]}
+            >
+              <Text style={styles.podChatMiniText}>+15</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <Pressable
@@ -641,6 +794,124 @@ const useStyles = themedStyles(({ C, INK }) => ({
     paddingVertical: 9,
     borderRadius: 16,
     borderWidth: 1,
+  },
+  podChatCard: {
+    width: 288,
+    maxWidth: '100%',
+    borderRadius: 20,
+    padding: 13,
+    gap: 10,
+    backgroundColor: '#0A84FF',
+    shadowColor: '#0A84FF',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+  },
+  podChatTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  podChatArt: {
+    width: 58,
+    height: 58,
+    borderRadius: 13,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  podChatArtImg: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  podChatBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  podChatBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.24)',
+  },
+  podChatBadgeText: {
+    color: '#ffffff',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  podChatFeedName: {
+    color: 'rgba(255,255,255,0.84)',
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  podChatTitle: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '800',
+    lineHeight: 18,
+  },
+  podChatSub: {
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 11.5,
+  },
+  podChatSeekHit: {
+    paddingVertical: 4,
+  },
+  podChatTrack: {
+    height: 4,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.3)',
+    overflow: 'hidden',
+  },
+  podChatFill: {
+    height: '100%',
+    borderRadius: 99,
+    backgroundColor: '#ffffff',
+  },
+  podChatBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  podChatTime: {
+    color: 'rgba(255,255,255,0.86)',
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  podChatControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  podChatMiniPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  podChatMiniText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  podChatPlayBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   audioCardBot: {
     backgroundColor: C.cardRaised,
