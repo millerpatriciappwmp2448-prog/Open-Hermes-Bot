@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createServer } = require('../server.cjs');
+const { createServer, saveUploadedHiveFile } = require('../server.cjs');
 const { runSecondLook } = require('../localAgents.cjs');
 const { HiveRoomStore } = require('../hiveRooms.cjs');
 
@@ -131,4 +131,25 @@ test('HiveRoomStore accumulates multi-step progressLog into member.liveText whil
   }
   store.stop(room.id);
   assert.equal(sawRichLiveText, true, 'expected accumulated non-JSON progress steps in member.liveText');
+});
+
+test('saveUploadedHiveFile prunes expired upload attachments older than 7 days', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-upload-prune-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stalePath = path.join(dir, '20200101-stale.txt');
+  const freshPath = path.join(dir, 'recent.txt');
+  fs.writeFileSync(stalePath, 'old');
+  fs.writeFileSync(freshPath, 'fresh');
+  const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(stalePath, tenDaysAgo, tenDaysAgo);
+
+  const saved = saveUploadedHiveFile({
+    name: 'new.txt',
+    mimeType: 'text/plain',
+    base64: Buffer.from('hello', 'utf8').toString('base64'),
+  }, dir);
+
+  assert.equal(fs.existsSync(stalePath), false, 'expired attachment must be pruned');
+  assert.equal(fs.existsSync(freshPath), true, 'recent attachment must be kept');
+  assert.equal(fs.existsSync(saved.path), true, 'new attachment must be written');
 });

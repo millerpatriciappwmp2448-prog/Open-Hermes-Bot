@@ -228,6 +228,8 @@ actor MuseAsyncGate {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
         if let settled {
           continuation.resume(with: settled)
+        } else if Task.isCancelled {
+          continuation.resume(throwing: MuseError(message: "Muse 连接等待已取消，请重试。"))
         } else {
           waiters[id] = continuation
         }

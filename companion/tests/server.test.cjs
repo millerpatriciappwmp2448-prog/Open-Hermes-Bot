@@ -315,4 +315,11 @@ test('hive upload stores sanitized attachments and injects local paths into agen
   assert.equal(lastMsg.attachments.length, 1);
   assert.equal(lastMsg.attachments[0].path, uploaded.path);
   assert.equal(lastMsg.text, '请查看附件');
+
+  // Stop the room so background desktop polling exits cleanly when the test finishes.
+  await fetch(`${base}/hive/room/stop`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ roomId: roomCreated.room.id }),
+  });
 });

@@ -209,6 +209,7 @@ export function ChatScreen({ route, navigation }: Props) {
   } | null>(null);
   const [selectedOptionByWidgetId, setSelectedOptionByWidgetId] = useState<Record<string, string>>({});
   const seenMusePromptIdsRef = useRef<Set<string>>(new Set());
+  const lastGroupApprovalRefreshAtRef = useRef(0);
   const lastApprovalRefreshAtRef = useRef<number>(0);
   const prevTurnCountForApprovalsRef = useRef<number>(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -511,7 +512,7 @@ export function ChatScreen({ route, navigation }: Props) {
     if (isGroupThread && groupMemberReceipts.length > 0) {
       const seen = new Set<string>();
       const groupPrompts = groupMemberReceipts
-        .map(item => item.prompt)
+        .flatMap(item => (item.prompts?.length ? item.prompts : (item.prompt ? [item.prompt] : [])))
         .filter((item): item is NonNullable<typeof item> => {
           if (!item || seen.has(item.id)) return false;
           seen.add(item.id);
@@ -591,6 +592,54 @@ export function ChatScreen({ route, navigation }: Props) {
     : musePromptModalId
       ? activeMusePrompts.find(item => item.id === musePromptModalId) || null
       : null;
+
+  const resolveMusePromptContext = useCallback((prompt: MuseInteractivePrompt | null) => {
+    if (!prompt) return { botId: undefined as string | undefined, botName: undefined as string | undefined, contextText: '', ownerThreadId: undefined as string | undefined };
+    const ownerBot = isGroupThread
+      ? groupMembers.find(m => m.nativeBinding?.provider === 'muse' && m.nativeBinding.accountId === prompt.accountId)
+      : (rawThread?.botId ? botById(rawThread.botId) : undefined);
+    const ownerThreadId = isGroupThread && ownerBot ? threadByBotIdMap.get(ownerBot.id)?.id : undefined;
+    let ctx = (prompt.contextText || '').trim();
+    if (!ctx) {
+      const hostId = 'hostMessageId' in prompt ? String(prompt.hostMessageId || '').trim() : '';
+      const widgetId = 'widgetId' in prompt ? String(prompt.widgetId || '').trim() : '';
+      const histHostId = hostId ? `muse-history:${hostId}` : '';
+      if (hostId || widgetId) {
+        for (let i = activeTurns.length - 1; i >= 0; i -= 1) {
+          const msg = activeTurns[i];
+          if (!msg || !msg.text?.trim()) continue;
+          const hostHit = Boolean(hostId && (msg.id === hostId || msg.id === histHostId));
+          const artHit = (msg.artifacts || []).some(a =>
+            (Boolean(widgetId) && a.widgetId === widgetId)
+            || a.promptId === prompt.id
+            || (Boolean(hostId) && a.hostMessageId === hostId),
+          );
+          if (hostHit || artHit) {
+            ctx = msg.text.trim();
+            break;
+          }
+        }
+      }
+    }
+    if (!ctx && isGroupThread && ownerBot) {
+      for (let i = activeTurns.length - 1; i >= 0; i -= 1) {
+        const msg = activeTurns[i];
+        if (msg && msg.from === ownerBot.id && msg.text?.trim()) {
+          ctx = msg.text.trim();
+          break;
+        }
+      }
+    }
+    const cleanCtx = ctx ? ctx.replace(/\s+/g, ' ').trim().slice(0, 280) : '';
+    return {
+      botId: ownerBot?.id,
+      botName: ownerBot?.name,
+      contextText: cleanCtx,
+      ownerThreadId,
+    };
+  }, [activeTurns, botById, groupMembers, isGroupThread, rawThread?.botId, threadByBotIdMap]);
+  const bannerPromptCtx = useMemo(() => resolveMusePromptContext(activeMusePrompt), [activeMusePrompt, resolveMusePromptContext]);
+  const openPromptCtx = useMemo(() => resolveMusePromptContext(openMusePrompt), [openMusePrompt, resolveMusePromptContext]);
 
   const handleOpenMarkdownLink = useCallback((rawUrl: string, label?: string) => {
     const cleanUrl = unwrapMuseOutboundUrl(String(rawUrl || '').trim());
@@ -721,6 +770,35 @@ export function ChatScreen({ route, navigation }: Props) {
     const timer = setInterval(triggerRefresh, 3500);
     return () => clearInterval(timer);
   }, [focused, hasPendingMuseApprovals, nativeHistoryAccountId, nativeHistoryProvider, refreshMusePrompts, thread?.tool, thread?.typing]);
+
+  useEffect(() => {
+    if (!focused || !isGroupThread || typeof refreshMusePrompts !== 'function') return;
+    const activeGroupMuseAccounts = Array.from(new Set(
+      groupMembers
+        .filter(m => {
+          const acc = m.nativeBinding?.provider === 'muse' ? m.nativeBinding.accountId : '';
+          if (!acc) return false;
+          const hasGroupSession = Boolean(rawThread?.nativeGroupMuseSessions?.[m.id]);
+          const isWorking = groupMemberReceipts.some(r => r.memberId === m.id && (r.state === 'working' || r.state === 'received'));
+          return hasGroupSession || isWorking;
+        })
+        .map(m => m.nativeBinding!.accountId),
+    ));
+    if (!activeGroupMuseAccounts.length) return;
+    const shouldPoll = inlineApprovalPrompts.length > 0 || groupMemberReceipts.some(r => r.state === 'working' || r.state === 'received');
+    if (!shouldPoll) return;
+    const triggerRefresh = () => {
+      const now = Date.now();
+      if (now - lastGroupApprovalRefreshAtRef.current < 4000) return;
+      lastGroupApprovalRefreshAtRef.current = now;
+      for (const acc of activeGroupMuseAccounts) {
+        void refreshMusePrompts(acc).catch(() => undefined);
+      }
+    };
+    triggerRefresh();
+    const timer = setInterval(triggerRefresh, 4500);
+    return () => clearInterval(timer);
+  }, [focused, groupMemberReceipts, groupMembers, inlineApprovalPrompts.length, isGroupThread, rawThread?.nativeGroupMuseSessions, refreshMusePrompts]);
 
   useEffect(() => {
     const count = activeTurns.length;
@@ -1925,14 +2003,18 @@ export function ChatScreen({ route, navigation }: Props) {
                   disabled={Boolean(thread?.typing)}
                   locallySelectedText={selectedOptionByWidgetId[widgetKey]}
                   onSelectOption={(choice, pickedArt) => {
-                    const accId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+                    const senderBot = isGroup ? botById(message.from) : bot;
+                    const accId = senderBot?.nativeBinding?.accountId || nativeBinding?.accountId || nativeHistoryAccountId || '';
                     const key = pickedArt.widgetId || pickedArt.id;
                     setSelectedOptionByWidgetId(curr => ({ ...curr, [key]: choice }));
                     if (accId && pickedArt.widgetId) {
                       dismissMusePrompt?.(accId, `widget:${pickedArt.widgetId}`);
                       void setMuseWidgetState(accId, pickedArt.widgetId, { selectedText: choice }, pickedArt.stateVersion || 0).catch(() => undefined);
                     }
-                    delivery({ text: choice });
+                    const outgoing = isGroup && senderBot?.name && !choice.trim().startsWith('@')
+                      ? `@${senderBot.name} ${choice}`
+                      : choice;
+                    delivery({ text: outgoing });
                   }}
                 />
               );
@@ -2742,41 +2824,51 @@ export function ChatScreen({ route, navigation }: Props) {
               nestedScrollEnabled
               showsVerticalScrollIndicator={false}
             >
-              {inlineApprovalPrompts.map(ap => (
-                <MuseInlineApprovalCard
-                  key={ap.id}
-                  prompt={ap}
-                  onResolved={(promptId) => {
-                    const acc = ap.accountId || nativeBinding?.accountId;
-                    if (acc) dismissMusePrompt?.(acc, promptId);
-                    if (musePromptModalId === promptId) setMusePromptModalId(null);
-                    if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
-                  }}
-                  onOpenModal={(p) => {
-                    setAdHocMusePrompt(p);
-                    setMusePromptModalId(p.id);
-                  }}
-                />
-              ))}
+              {inlineApprovalPrompts.map(ap => {
+                const apCtx = resolveMusePromptContext(ap);
+                return (
+                  <MuseInlineApprovalCard
+                    key={ap.id}
+                    prompt={ap}
+                    senderName={isGroup ? apCtx.botName : undefined}
+                    contextText={apCtx.contextText}
+                    onResolved={(promptId) => {
+                      const acc = ap.accountId || nativeBinding?.accountId;
+                      if (acc) dismissMusePrompt?.(acc, promptId);
+                      if (musePromptModalId === promptId) setMusePromptModalId(null);
+                      if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
+                    }}
+                    onOpenModal={(p) => {
+                      setAdHocMusePrompt(p);
+                      setMusePromptModalId(p.id);
+                    }}
+                  />
+                );
+              })}
             </ScrollView>
           ) : (
             <View testID="muse-inline-approvals-list">
-              {inlineApprovalPrompts.map(ap => (
-                <MuseInlineApprovalCard
-                  key={ap.id}
-                  prompt={ap}
-                  onResolved={(promptId) => {
-                    const acc = ap.accountId || nativeBinding?.accountId;
-                    if (acc) dismissMusePrompt?.(acc, promptId);
-                    if (musePromptModalId === promptId) setMusePromptModalId(null);
-                    if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
-                  }}
-                  onOpenModal={(p) => {
-                    setAdHocMusePrompt(p);
-                    setMusePromptModalId(p.id);
-                  }}
-                />
-              ))}
+              {inlineApprovalPrompts.map(ap => {
+                const apCtx = resolveMusePromptContext(ap);
+                return (
+                  <MuseInlineApprovalCard
+                    key={ap.id}
+                    prompt={ap}
+                    senderName={isGroup ? apCtx.botName : undefined}
+                    contextText={apCtx.contextText}
+                    onResolved={(promptId) => {
+                      const acc = ap.accountId || nativeBinding?.accountId;
+                      if (acc) dismissMusePrompt?.(acc, promptId);
+                      if (musePromptModalId === promptId) setMusePromptModalId(null);
+                      if (acc) void refreshMusePrompts?.(acc).catch(() => undefined);
+                    }}
+                    onOpenModal={(p) => {
+                      setAdHocMusePrompt(p);
+                      setMusePromptModalId(p.id);
+                    }}
+                  />
+                );
+              })}
             </View>
           )
         ) : (isMuseBot || isGroup) && otherSessionApprovals.length > 0 ? (
@@ -2816,16 +2908,20 @@ export function ChatScreen({ route, navigation }: Props) {
               <ShieldIcon size={16} color={C.blue} />
               <View style={styles.musePromptBannerTextWrap}>
                 <Text style={styles.musePromptBannerTitle} numberOfLines={1}>
-                  {activeMusePrompt.kind === 'options' ? (activeMusePrompt.title || t('Muse 需要你的选择')) : activeMusePrompt.title}
+                  {`${isGroup && bannerPromptCtx.botName ? `${bannerPromptCtx.botName} · ` : ''}${activeMusePrompt.kind === 'options' ? (activeMusePrompt.title || t('Muse 需要你的选择')) : activeMusePrompt.title}`}
                 </Text>
-                <Text style={styles.musePromptBannerSub} numberOfLines={1}>
-                  {activeMusePrompt.kind === 'credentials'
-                    ? t('Muse 请求安全输入密码或验证码 · 点击填写')
-                    : activeMusePrompt.kind === 'api_key'
-                      ? t('Muse 请求安全填写 API Key · 点击配置')
-                      : activeMusePrompt.kind === 'approval'
-                        ? t('Muse 请求确认操作或关联凭证 · 点击处理')
-                        : t('Muse 等待你的操作确认 · 点击打开')}
+                <Text style={styles.musePromptBannerSub} numberOfLines={2}>
+                  {bannerPromptCtx.contextText
+                    || (activeMusePrompt.kind === 'approval'
+                      ? (activeMusePrompt.summary || activeMusePrompt.reason)
+                      : activeMusePrompt.subtitle)
+                    || (activeMusePrompt.kind === 'credentials'
+                      ? t('Muse 请求安全输入密码或验证码 · 点击填写')
+                      : activeMusePrompt.kind === 'api_key'
+                        ? t('Muse 请求安全填写 API Key · 点击配置')
+                        : activeMusePrompt.kind === 'approval'
+                          ? t('Muse 请求确认操作或关联凭证 · 点击处理')
+                          : t('Muse 等待你的操作确认 · 点击打开'))}
                 </Text>
               </View>
             </Pressable>
@@ -2979,6 +3075,9 @@ export function ChatScreen({ route, navigation }: Props) {
         <MusePromptModal
           visible={Boolean(openMusePrompt)}
           prompt={openMusePrompt}
+          senderName={isGroup ? openPromptCtx.botName : undefined}
+          contextText={openPromptCtx.contextText}
+          onOpenBotChat={isGroup && openPromptCtx.ownerThreadId ? () => navigation.navigate('Chat', { threadId: openPromptCtx.ownerThreadId! }) : undefined}
           onClose={() => {
             const closingPrompt = openMusePrompt;
             const wasAdHoc = Boolean(adHocMusePrompt && closingPrompt && adHocMusePrompt.id === closingPrompt.id);
@@ -3017,7 +3116,15 @@ export function ChatScreen({ route, navigation }: Props) {
               }
             }
           }}
-          onSendPrompt={promptText => delivery({ text: promptText })}
+          onSendPrompt={promptText => {
+            if (openMusePrompt?.kind === 'options' && openMusePrompt.widgetId && openMusePrompt.accountId) {
+              void setMuseWidgetState(openMusePrompt.accountId, openMusePrompt.widgetId, { selectedText: promptText }, 0).catch(() => undefined);
+            }
+            const outgoing = isGroup && openPromptCtx.botName && !promptText.trim().startsWith('@')
+              ? `@${openPromptCtx.botName} ${promptText}`
+              : promptText;
+            delivery({ text: outgoing });
+          }}
         />
       ) : null}
 

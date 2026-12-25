@@ -18,8 +18,10 @@ const {
 } = require('../src/groupMemberStatus.ts');
 const {
   buildNativeGroupPrompt,
+  collectGroupTurnArtifacts,
   runNativeGroupRound,
 } = require('../src/nativeGroup.ts');
+const { museEventInteractivePrompts } = require('../src/museEvents.ts');
 const { GroupMemorySheet } = require('../src/components/GroupMemorySheet.tsx');
 const {
   reconcileGroupThreadPreview,
@@ -180,6 +182,113 @@ test('deriveGroupMemberReceipts merges runtime states with live Muse approval pr
   assert.equal(derived[0].prompt.id, 'ap-1');
   assert.equal(derived[1].memberId, 'hermes');
   assert.equal(derived[1].state, 'replied');
+});
+
+test('deriveGroupMemberReceipts blocks cross-session prompt leakage and preserves group options context', () => {
+  const museMember = {
+    id: 'muse',
+    name: 'Muse',
+    shape: 'cercle',
+    color: '#2563eb',
+    role: 'Muse',
+    session: 's1',
+    nativeBinding: {
+      id: 'muse',
+      name: 'Muse',
+      provider: 'muse',
+      accountId: 'acc-m1',
+      sessionId: 'sess-private',
+    },
+  };
+  const privateOptions = {
+    id: 'widget:opt-private',
+    kind: 'options',
+    accountId: 'acc-m1',
+    sessionId: 'sess-private',
+    title: '选择主题',
+    options: [{ label: '深色', value: '深色' }],
+  };
+  const unscopedApproval = {
+    id: 'approval:unscoped-1',
+    kind: 'approval',
+    accountId: 'acc-m1',
+    approvalId: 'unscoped-1',
+    title: 'Allow example.com',
+    decisionOptions: ['allow_once', 'deny'],
+  };
+  const groupApproval = {
+    id: 'approval:grp-1',
+    kind: 'approval',
+    accountId: 'acc-m1',
+    sessionId: 'sess-grp-1',
+    approvalId: 'grp-1',
+    title: 'Allow api.github.com',
+    decisionOptions: ['allow_once', 'deny'],
+  };
+
+  // Idle group member with NO group session must NOT show private options or unscoped approval
+  const idleLeaks = deriveGroupMemberReceipts({
+    statuses: patchMemberReceipt(undefined, 'muse', 'Muse', 'replied'),
+    members: [museMember],
+    groupMuseSessions: {},
+    musePromptsByAccount: () => [privateOptions, unscopedApproval],
+  });
+  assert.equal(idleLeaks[0].state, 'replied');
+  assert.equal(idleLeaks[0].prompt, undefined);
+
+  // Active working member gets unscoped approval when no session ID is present
+  const activeScoped = deriveGroupMemberReceipts({
+    statuses: patchMemberReceipt(undefined, 'muse', 'Muse', 'working'),
+    members: [museMember],
+    groupMuseSessions: { muse: 'sess-grp-1' },
+    musePromptsByAccount: () => [privateOptions, unscopedApproval, groupApproval],
+  });
+  assert.equal(activeScoped[0].state, 'needs_action');
+  assert.equal(activeScoped[0].prompts.length, 2);
+  assert.deepEqual(activeScoped[0].prompts.map(p => p.id), ['approval:unscoped-1', 'approval:grp-1']);
+
+  // museEventInteractivePrompts attaches host message contextText
+  const extracted = museEventInteractivePrompts(
+    {
+      type: 'event',
+      event: 'message.assistant',
+      payload: {
+        message_id: 'msg-grp-opt-1',
+        session_id: 'sess-grp-1',
+        text: '我已整理好两种部署方案，你希望采用哪种？',
+        widgets: [{
+          widget_id: 'w-grp-opt-1',
+          kind: 'option',
+          data: { title: '选择部署方案', options: ['方案 A', '方案 B'] },
+        }],
+      },
+    },
+    'acc-grp-1',
+    'sess-grp-1',
+  );
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].contextText, '我已整理好两种部署方案，你希望采用哪种？');
+
+  // collectGroupTurnArtifacts keeps option_group widgets across final reply updates
+  const preserved = collectGroupTurnArtifacts(
+    [
+      {
+        id: 'r1:0:muse:msg1',
+        from: 'muse',
+        text: '请选择',
+        artifacts: [{ id: 'a1', name: '选项', kind: 'option_group', widgetId: 'w-1', options: [{ label: 'A', value: 'A' }] }],
+      },
+      {
+        id: 'r1:0:other',
+        from: 'other',
+        text: '无关消息',
+        artifacts: [{ id: 'a2', name: 'other', kind: 'file' }],
+      },
+    ],
+    'r1:0:muse',
+  );
+  assert.equal(preserved?.length, 1);
+  assert.equal(preserved?.[0].widgetId, 'w-1');
 });
 
 test('GroupMemorySheet loads, edits, adds decisions/tasks, and persists HIVE memory', async () => {

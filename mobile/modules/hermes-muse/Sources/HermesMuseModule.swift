@@ -345,24 +345,7 @@ public final class HermesMuseModule: Module {
     }
 
     AsyncFunction("prepareAccountStore") { (accountId: String) async throws -> String in
-      let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
-      await self.cookieMutationGate.acquire()
-      let stored = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId))
-      let storeId: String
-      if let stored, UUID(uuidString: stored) != nil {
-        storeId = stored
-      } else {
-        storeId = UUID().uuidString
-        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(cleanId))
-      }
-      let existing = await self.cookies(storeId: storeId)
-      if !existing.contains(where: { $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
-         let saved = self.loadCookieData(cleanId) {
-        await self.restore(saved, storeId: storeId, clearExisting: false)
-      }
-      await self.cookieMutationGate.release()
-      return storeId
+      return try await self.prepareSpaceAccountStore(accountId: accountId)
     }
 
     AsyncFunction("selectLoginSession") { (storeId: String, accountId: String) async throws -> Void in
@@ -444,13 +427,13 @@ public final class HermesMuseModule: Module {
         }
       }
       guard !cookiesToSet.isEmpty else { throw self.error("No valid Muse session cookie found.", 400) }
-      await self.cookieMutationGate.acquire()
-      self.activeLoginStoreId = storeId
-      for cookie in cookiesToSet {
-        await self.setCookie(cookie, storeId: storeId)
+      await self.cookieMutationGate.withLock {
+        self.activeLoginStoreId = storeId
+        for cookie in cookiesToSet {
+          await self.setCookie(cookie, storeId: storeId)
+        }
+        self.invalidateCookieCache(storeId: storeId)
       }
-      self.invalidateCookieCache(storeId: storeId)
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("exportSessionCookies") { (accountId: String) async throws -> [[String: Any]] in
@@ -479,6 +462,7 @@ public final class HermesMuseModule: Module {
       await MainActor.run {
         HermesWebsiteDataStoreRegistry.applyProxyToCachedStores()
         MuseOfficialVoiceEngine.shared.invalidateWarmView()
+        MuseSpaceWebPool.shared.evictAll()
       }
       self.rebuildNetworkSessions()
     }
@@ -949,8 +933,7 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("captureAccount") { (accountId: String, storeId: String) async throws -> Void in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Muse login store", 400) }
-      await self.cookieMutationGate.acquire()
-      do {
+      try await self.cookieMutationGate.withLock {
         var cookies: [HTTPCookie] = []
         for attempt in 0..<6 {
           cookies = await self.cookies(storeId: storeId)
@@ -960,10 +943,6 @@ public final class HermesMuseModule: Module {
         guard !cookies.isEmpty else { throw self.error("No Muse website session found. Sign in first.", 401) }
         try self.save(accountId, cookies, staged: true)
         self.invalidateCookieCache(storeId: storeId, accountId: accountId)
-        await self.cookieMutationGate.release()
-      } catch {
-        await self.cookieMutationGate.release()
-        throw error
       }
     }
 
@@ -973,12 +952,10 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("commitStagedAccount") { (accountId: String, storeId: String) async throws -> Void in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Muse login store", 400) }
-      await self.cookieMutationGate.acquire()
-      guard let staged = self.loadCookieData(accountId, staged: true) else {
-        await self.cookieMutationGate.release()
-        throw self.error("Staged Muse account session not found. Sign in again.", 404)
-      }
-      do {
+      try await self.cookieMutationGate.withLock {
+        guard let staged = self.loadCookieData(accountId, staged: true) else {
+          throw self.error("Staged Muse account session not found. Sign in again.", 404)
+        }
         guard let stagedData = staged.data(using: .utf8) else { throw self.error("Invalid staged Muse session", 500) }
         let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
         try self.save(accountId, data: stagedData, staged: false)
@@ -989,6 +966,8 @@ public final class HermesMuseModule: Module {
         self.resetAccountSessions(for: accountId)
         await MainActor.run {
           MuseOfficialVoiceEngine.shared.invalidateWarmView(accountId: accountId)
+          MuseSpaceWebPool.shared.evict(storeId: storeId)
+          if let previousStoreId, previousStoreId != storeId { MuseSpaceWebPool.shared.evict(storeId: previousStoreId) }
         }
         await self.gatewayPool.reset(accountId: accountId)
         self.activeAccountId = accountId
@@ -1005,17 +984,11 @@ public final class HermesMuseModule: Module {
         if liveCookies.isEmpty || (previousStoreId != storeId && !hasLiveSession) {
           await self.restore(staged, storeId: storeId, clearExisting: true)
         }
-        await self.cookieMutationGate.release()
-      } catch {
-        await self.cookieMutationGate.release()
-        throw error
       }
     }
 
     AsyncFunction("discardStagedAccount") { (accountId: String) async -> Void in
-      await self.cookieMutationGate.acquire()
-      self.deleteStaged(accountId)
-      await self.cookieMutationGate.release()
+      await self.cookieMutationGate.withLock { self.deleteStaged(accountId) }
     }
 
     AsyncFunction("activateAccount") { (accountId: String, storeId: String) async throws -> Void in
@@ -1060,12 +1033,12 @@ public final class HermesMuseModule: Module {
     }
 
     AsyncFunction("clearLoginSession") { (storeId: String) async -> Void in
-      await self.cookieMutationGate.acquire()
-      if self.activeLoginStoreId == storeId {
-        self.activeLoginStoreId = nil
-        self.activeAccountId = nil
+      await self.cookieMutationGate.withLock {
+        if self.activeLoginStoreId == storeId {
+          self.activeLoginStoreId = nil
+          self.activeAccountId = nil
+        }
       }
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("removeLoginStore") { (storeId: String) async -> Void in
@@ -1076,28 +1049,29 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("signOut") { (accountId: String, storeId: String?) async -> Void in
       await self.subscriptionRegistry.removeAll(forAccount: accountId)
-      await self.cookieMutationGate.acquire()
-      self.clearGatewayTicket(for: accountId)
-      self.clearKnownVm(for: accountId)
-      self.invalidateCookieCache(storeId: storeId, accountId: accountId)
-      Self.clearAccountAvatarCache(accountId: accountId)
-      UserDefaults.standard.removeObject(forKey: self.accountAvatarOverrideKey(accountId))
-      self.clearClientProfile(for: accountId)
-      self.resetAccountSessions(for: accountId)
-      await MainActor.run {
-        MuseOfficialVoiceEngine.shared.invalidateWarmView(accountId: accountId)
+      await self.cookieMutationGate.withLock {
+        self.clearGatewayTicket(for: accountId)
+        self.clearKnownVm(for: accountId)
+        self.invalidateCookieCache(storeId: storeId, accountId: accountId)
+        Self.clearAccountAvatarCache(accountId: accountId)
+        UserDefaults.standard.removeObject(forKey: self.accountAvatarOverrideKey(accountId))
+        self.clearClientProfile(for: accountId)
+        self.resetAccountSessions(for: accountId)
+        await MainActor.run {
+          MuseOfficialVoiceEngine.shared.invalidateWarmView(accountId: accountId)
+          if let storeId { MuseSpaceWebPool.shared.evict(storeId: storeId) }
+        }
+        await self.gatewayPool.reset(accountId: accountId)
+        self.delete(accountId)
+        UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
+        if self.activeAccountId == accountId {
+          self.activeAccountId = nil
+          if self.activeLoginStoreId == storeId { self.activeLoginStoreId = nil }
+        }
+        if let storeId, UUID(uuidString: storeId) != nil {
+          await self.clearCurrentCookies(storeId: storeId)
+        }
       }
-      await self.gatewayPool.reset(accountId: accountId)
-      self.delete(accountId)
-      UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
-      if self.activeAccountId == accountId {
-        self.activeAccountId = nil
-        if self.activeLoginStoreId == storeId { self.activeLoginStoreId = nil }
-      }
-      if let storeId, UUID(uuidString: storeId) != nil {
-        await self.clearCurrentCookies(storeId: storeId)
-      }
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("presentCommunicationNotification") { (payload: [String: Any]) async -> Bool in

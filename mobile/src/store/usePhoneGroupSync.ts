@@ -17,6 +17,7 @@ export function usePhoneGroupSync({
   connectionStatus,
   connectionUrl,
   appActive,
+  hydrated = true,
   threads,
   bots,
   threadsRef,
@@ -30,6 +31,7 @@ export function usePhoneGroupSync({
   connectionStatus: string;
   connectionUrl: string;
   appActive: boolean;
+  hydrated?: boolean;
   threads: Thread[];
   bots: Bot[];
   threadsRef: MutableRefObject<Thread[]>;
@@ -56,11 +58,11 @@ export function usePhoneGroupSync({
 
   useEffect(() => {
     const active = clientRef.current;
-    if (connectionStatus !== 'connected' || !active?.phoneGroups) return;
+    if (!hydrated || connectionStatus !== 'connected' || !active?.phoneGroups) return;
     if (typeof active.phoneGroups.sync !== 'function') return;
     const parsed = JSON.parse(phoneGroupDirSignature) as Array<{ id: string; name: string; members: string[] }>;
     void active.phoneGroups.sync(parsed).catch(() => undefined);
-  }, [clientRef, connectionStatus, connectionUrl, phoneGroupDirSignature]);
+  }, [clientRef, hydrated, connectionStatus, connectionUrl, phoneGroupDirSignature]);
 
   useEffect(() => {
     const active = clientRef.current;

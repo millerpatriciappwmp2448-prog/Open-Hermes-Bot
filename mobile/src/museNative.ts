@@ -1149,6 +1149,7 @@ export type MuseSpaceSummary = {
   name: string;
   slug?: string;
   spaceId?: string;
+  hostMuse?: string;
   sessionId?: string;
   description?: string;
   url?: string;
@@ -1666,14 +1667,18 @@ export function isRenderableMuseImageUrl(raw: unknown): raw is string {
 export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
   return unwrapMuseCollection(raw, ['spaces', 'saved_spaces', 'peer_spaces', 'items', 'results']).flatMap((row, idx) => {
     const slug = String(row.slug || '').trim() || undefined;
-    const spaceId = String(row.space_id || row.spaceId || '').trim() || undefined;
+    const rawUrl = String(
+      row.share_url || row.view_url || row.source_url || row.url || row.web_url || row.preview_url || '',
+    ).trim() || undefined;
+    const connFromUrl = parseConnectionSpaceUrl(rawUrl);
+    const spaceId = String(row.space_id || row.spaceId || connFromUrl.spaceId || '').trim() || undefined;
+    const hostMuse = String(
+      row.host_muse || row.hostMuse || row.owner_muse || row.owner_muse_id || row.host_muse_id || connFromUrl.hostMuse || '',
+    ).trim() || undefined;
     const name = String(row.name || row.title || row.space_name || slug || spaceId || '').trim();
     if (!name && !slug && !spaceId) return [];
     const sid = String(row.session_id || row.sessionId || row.thread_id || '').trim() || undefined;
     const desc = String(row.description || row.summary || '').trim() || undefined;
-    const rawUrl = String(
-      row.share_url || row.view_url || row.source_url || row.url || row.web_url || row.preview_url || '',
-    ).trim() || undefined;
     const rawIdx = String(row.index_path || row.entry_path || row.html_path || row.path || '').trim() || undefined;
     const previewObj = row.preview_image && typeof row.preview_image === 'object' ? row.preview_image as Record<string, any> : null;
     const previewImageUrl = [
@@ -1691,7 +1696,7 @@ export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
     const imageUrl = previewImageUrl || iconUrl;
     const constructionStatus = String(row.construction_status || row.build_status || row.status || '').trim() || undefined;
     const shortcode = String(row.shortcode || '').trim() || undefined;
-    const isShared = Boolean(row.is_shared || row.is_saved_foreign_share);
+    const isShared = Boolean(row.is_shared || row.is_saved_foreign_share || hostMuse);
     const runtime = typeof row.runtime === 'string' && row.runtime.trim() ? row.runtime.trim() : undefined;
     const hasServerActions = typeof row.has_server_actions === 'boolean'
       ? row.has_server_actions
@@ -1702,6 +1707,7 @@ export function parseMuseSpaceSummaries(raw: unknown): MuseSpaceSummary[] {
       name: name || slug || 'Space',
       ...(slug ? { slug } : spaceId ? { slug: spaceId } : {}),
       ...(spaceId ? { spaceId } : {}),
+      ...(hostMuse ? { hostMuse } : {}),
       ...(sid ? { sessionId: sid } : {}),
       ...(desc ? { description: desc } : {}),
       ...(rawUrl && /^https?:\/\//i.test(rawUrl) ? { url: rawUrl } : {}),
@@ -1815,6 +1821,16 @@ export function isSelfContainedStaticSpaceHtml(html: string): boolean {
   if (!looksLikeHtmlDocument(s)) return false;
   if (isCvmWrappedSpaceHtml(s)) return false;
   if (/\/_next\/static\/|\/api\/hatch\/cvm-frame|__next_f/i.test(s)) return false;
+  // Reject Spaces requiring Muse's host iframe bridge, server actions, or relative ESM imports.
+  if (/(?:window\.parent|parent)\.postMessage\s*\(|\/_actions\/|__HATCH__|hatch-cvm|cvm-bridge|data-hatch-space|\bnew\s+MessageChannel\s*\(/i.test(s)) {
+    return false;
+  }
+  if (/\b(?:import|export)\b[^;\n]*?['"](?:\.\.?\/|\/)/i.test(s) || /\bimport\s*\(\s*['"](?:\.\.?\/|\/)/i.test(s)) {
+    return false;
+  }
+  if (/<(?:iframe|embed)\b[^>]*\bsrc\s*=\s*(?:"(?:\.\.?\/|\/)|'(?:\.\.?\/|\/))/i.test(s)) {
+    return false;
+  }
   const isExternalOrData = (u: string) => /^(?:https?:\/\/|\/\/|data:|blob:)/i.test(u.trim());
   const scriptSrcRe = /<script\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
   let m: RegExpExecArray | null;
@@ -3061,6 +3077,18 @@ const feedMediaMissingCache = new Map<string, number>();
 const feedMediaInFlight = new Map<string, Promise<string | null>>();
 let activeFeedMediaFetches = 0;
 const feedMediaWaitQueue: Array<() => void> = [];
+let mediaBackgroundPaused = false;
+const mediaPauseWaiters: Array<() => void> = [];
+
+export function setMuseMediaBackgroundPaused(paused: boolean): void {
+  mediaBackgroundPaused = Boolean(paused);
+  if (!mediaBackgroundPaused) {
+    while (mediaPauseWaiters.length > 0) {
+      const resolve = mediaPauseWaiters.shift();
+      if (resolve) resolve();
+    }
+  }
+}
 
 function hashMediaCacheName(raw: string, ext: string): string {
   let h = 2166136261;
@@ -3078,12 +3106,25 @@ function extForImageMime(mime: string): string {
   return 'png';
 }
 
-function acquireFeedMediaSlot(): Promise<void> {
+async function acquireFeedMediaSlot(): Promise<void> {
+  if (mediaBackgroundPaused) {
+    await new Promise<void>(resolve => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 12000);
+      mediaPauseWaiters.push(done);
+    });
+  }
   if (activeFeedMediaFetches < 3) {
     activeFeedMediaFetches += 1;
-    return Promise.resolve();
+    return;
   }
-  return new Promise(resolve => {
+  await new Promise<void>(resolve => {
     feedMediaWaitQueue.push(() => {
       activeFeedMediaFetches += 1;
       resolve();

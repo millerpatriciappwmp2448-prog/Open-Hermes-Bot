@@ -11,7 +11,19 @@ private final class MuseSpaceBridgeRelay {
 }
 
 @MainActor
-private final class MuseSpaceWebPool {
+private final class PooledWebViewSentinel: NSObject, WKNavigationDelegate {
+  weak var pool: MuseSpaceWebPool?
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    Task { @MainActor [weak self, weak webView] in
+      guard let self, let webView else { return }
+      self.pool?.evictWebView(webView)
+    }
+  }
+}
+
+@MainActor
+final class MuseSpaceWebPool {
   static let shared = MuseSpaceWebPool()
 
   struct Entry {
@@ -19,15 +31,18 @@ private final class MuseSpaceWebPool {
     let relay: MuseSpaceBridgeRelay
     var lastUrl: String
     var lastUsedAt: Date
+    var renderedReady: Bool
   }
 
   private var entries: [String: Entry] = [:]
   private var order: [String] = []
   private let maxEntries = 2
+  private let sentinel = PooledWebViewSentinel()
   private var memWarningObserver: NSObjectProtocol?
   private var backgroundObserver: NSObjectProtocol?
 
   private init() {
+    sentinel.pool = self
     memWarningObserver = NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification,
       object: nil,
@@ -54,24 +69,37 @@ private final class MuseSpaceWebPool {
     return entry
   }
 
-  func release(storeId: String, webView: WKWebView, relay: MuseSpaceBridgeRelay, lastUrl: String) {
-    guard !storeId.isEmpty else {
+  func release(storeId: String, webView: WKWebView, relay: MuseSpaceBridgeRelay, lastUrl: String, renderedReady: Bool) {
+    let lowerUrl = lastUrl.lowercased()
+    guard !storeId.isEmpty, renderedReady, !lowerUrl.contains("/login"), !lowerUrl.contains("/auth") else {
       teardown(webView)
       return
     }
     relay.owner = nil
-    webView.navigationDelegate = nil
+    webView.navigationDelegate = sentinel
     webView.uiDelegate = nil
     webView.removeFromSuperview()
     if let existing = entries.removeValue(forKey: storeId), existing.webView !== webView {
       teardown(existing.webView)
     }
     order.removeAll { $0 == storeId }
-    entries[storeId] = Entry(webView: webView, relay: relay, lastUrl: lastUrl, lastUsedAt: Date())
+    entries[storeId] = Entry(webView: webView, relay: relay, lastUrl: lastUrl, lastUsedAt: Date(), renderedReady: renderedReady)
     order.append(storeId)
     while order.count > maxEntries {
       let oldestKey = order.removeFirst()
       if let evicted = entries.removeValue(forKey: oldestKey) {
+        teardown(evicted.webView)
+      }
+    }
+  }
+
+  func evictWebView(_ target: WKWebView) {
+    let keys = entries.compactMap { key, value in
+      value.webView === target ? key : nil
+    }
+    for key in keys {
+      order.removeAll { $0 == key }
+      if let evicted = entries.removeValue(forKey: key) {
         teardown(evicted.webView)
       }
     }
@@ -87,6 +115,14 @@ private final class MuseSpaceWebPool {
       if let evicted = entries.removeValue(forKey: key) {
         teardown(evicted.webView)
       }
+    }
+  }
+
+  func evict(storeId: String) {
+    guard !storeId.isEmpty else { return }
+    order.removeAll { $0 == storeId }
+    if let evicted = entries.removeValue(forKey: storeId) {
+      teardown(evicted.webView)
     }
   }
 
@@ -148,6 +184,8 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   private var voicePermissionPending = false
   private var didAttemptAutoClickVoice = false
   private var browserScriptRegistered = false
+  private var hasRenderedSpaceContent = false
+  private var lastLoadFailed = false
 
   deinit {
     progressObservation?.invalidate()
@@ -160,6 +198,15 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
 
   func handleBrowserScriptData(_ data: Data) {
     guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    if spaceMode, let type = dict["type"] as? String {
+      if type == "space_content_ready" || type == "space_cvm_inner_loaded"
+        || (type == "space_frame_ready" && (dict["loaded"] as? Bool) == true && (dict["isCvm"] as? Bool) == false) {
+        hasRenderedSpaceContent = true
+        lastLoadFailed = false
+      } else if type == "space_auth_required" || type == "space_page_error" {
+        hasRenderedSpaceContent = false
+      }
+    }
     onBrowserState(dict)
   }
 
@@ -196,11 +243,14 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     popupViews.removeAll()
     activePopup = nil
     let currentUrl = activeWv.url?.absoluteString.isEmpty == false ? (activeWv.url?.absoluteString ?? requestedSourceUrl) : requestedSourceUrl
+    let readyToPool = hasRenderedSpaceContent && !lastLoadFailed
     webView = nil
     spaceBridgeRelay = nil
     isPooledSpaceWebView = false
     browserScriptRegistered = false
-    MuseSpaceWebPool.shared.release(storeId: loadedStoreId, webView: activeWv, relay: relay, lastUrl: currentUrl)
+    hasRenderedSpaceContent = false
+    lastLoadFailed = false
+    MuseSpaceWebPool.shared.release(storeId: loadedStoreId, webView: activeWv, relay: relay, lastUrl: currentUrl, renderedReady: readyToPool)
   }
 
   private func activateVoiceSessionIfNeeded() {
@@ -326,18 +376,34 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
         lastFocusViewport = focusViewport
         lastBrowserTaskId = browserTaskId
         observe(reused)
-        let sameUrl = !pooled.lastUrl.isEmpty
+        lastLoadFailed = false
+        let sameUrl = pooled.renderedReady
+          && !pooled.lastUrl.isEmpty
           && reused.url != nil
           && Self.normalizedSpaceUrl(pooled.lastUrl) == Self.normalizedSpaceUrl(sourceUrl)
           && !reused.isLoading
           && Date().timeIntervalSince(pooled.lastUsedAt) < 180
         if sameUrl {
-          emitNavigation(for: reused)
-          onProgress(["progress": 1.0, "loading": false])
-          onLoadEnd([:])
-          onBrowserState(["type": "space_content_ready", "warmHit": true])
-          reused.evaluateJavaScript("window.__hermesSpaceReapply && window.__hermesSpaceReapply();", completionHandler: nil)
+          reused.evaluateJavaScript("window.__hermesSpaceReapply ? window.__hermesSpaceReapply() : false") { [weak self, weak reused] result, error in
+            Task { @MainActor [weak self, weak reused] in
+              guard let self, let reused, self.webView === reused else { return }
+              if error == nil, (result as? Bool) == true {
+                self.hasRenderedSpaceContent = true
+                self.emitNavigation(for: reused)
+                self.onProgress(["progress": 1.0, "loading": false])
+                self.onLoadEnd([:])
+                self.onBrowserState(["type": "space_content_ready", "warmHit": true])
+              } else if let url = URL(string: self.sourceUrl) {
+                self.hasRenderedSpaceContent = false
+                self.onProgress(["progress": 0.12, "loading": true])
+                reused.load(URLRequest(url: url))
+              }
+            }
+          }
         } else if let url = URL(string: sourceUrl) {
+          hasRenderedSpaceContent = false
+          reused.stopLoading()
+          onProgress(["progress": 0.12, "loading": true])
           reused.load(URLRequest(url: url))
         }
         return
@@ -390,7 +456,11 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
             var scheduled = false;
             var lastApplyAt = 0;
             var timer = null;
+            var recheckTimer = null;
             var tries = 0;
+            var authNotified = false;
+            var errorNotified = false;
+            var lastReadyFrame = null;
             function postBridge(payload){
               try {
                 if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.museBrowserBridge) {
@@ -404,7 +474,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
               st.id = '__hermes_muse_space_fs';
               st.textContent =
                 'html.__hermes_space_fs_active nav,html.__hermes_space_fs_active aside,html.__hermes_space_fs_active [role="navigation"],html.__hermes_space_fs_active [data-testid="hatch-space-stage-header"],html.__hermes_space_fs_active [data-testid*="sidebar"],html.__hermes_space_fs_active [data-testid*="bottom-nav"],html.__hermes_space_fs_active [data-testid*="mobile-nav"]{display:none!important;visibility:hidden!important;}' +
-                '.__hermes_space_fs_iframe{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;z-index:2147483640!important;border:0!important;border-radius:0!important;margin:0!important;background:transparent!important;touch-action:pan-y pan-x!important;pointer-events:auto!important;-webkit-overflow-scrolling:touch!important;}' +
+                '.__hermes_space_fs_iframe{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;z-index:2147483640!important;border:0!important;border-radius:0!important;margin:0!important;background:transparent!important;opacity:1!important;visibility:visible!important;touch-action:pan-y pan-x!important;pointer-events:auto!important;-webkit-overflow-scrolling:touch!important;}' +
                 '.__hermes_space_fs_ancestor{overflow:visible!important;z-index:auto!important;transform:none!important;contain:none!important;filter:none!important;}' +
                 'html.__hermes_space_fs_active,html.__hermes_space_fs_active body{position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-height:100%!important;overflow:hidden!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;}';
               (document.head || document.documentElement).appendChild(st);
@@ -421,7 +491,8 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
             }
             function isFrameHidden(f, skipRectCheck){
               var inlineSt = f.style || {};
-              if (inlineSt.display === 'none' || inlineSt.visibility === 'hidden' || inlineSt.pointerEvents === 'none' || inlineSt.opacity === '0') {
+              var inlineOp = (inlineSt.opacity !== '' && inlineSt.opacity !== undefined) ? parseFloat(inlineSt.opacity) : NaN;
+              if (inlineSt.display === 'none' || inlineSt.visibility === 'hidden' || inlineSt.pointerEvents === 'none' || (!isNaN(inlineOp) && inlineOp <= 0.05)) {
                 return true;
               }
               if (typeof window.getComputedStyle === 'function') {
@@ -429,11 +500,13 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                   var cs = window.getComputedStyle(f);
                   if (cs) {
                     if (cs.display === 'none' || cs.visibility === 'hidden' || cs.pointerEvents === 'none') return true;
-                    if (cs.opacity !== '' && cs.opacity !== undefined && parseFloat(cs.opacity) <= 0.05) return true;
+                    if (cs.opacity !== '' && cs.opacity !== undefined && parseFloat(cs.opacity) <= 0.05 && !(inlineOp > 0.5)) return true;
                   }
                 } catch (_) {}
               }
-              if (!skipRectCheck && typeof f.getBoundingClientRect === 'function') {
+              var skipViewportRect = (typeof window.innerWidth === 'number' && window.innerWidth >= 0 && window.innerWidth < 80)
+                || (typeof window.innerHeight === 'number' && window.innerHeight >= 0 && window.innerHeight < 80);
+              if (!skipRectCheck && !skipViewportRect && typeof f.getBoundingClientRect === 'function') {
                 try {
                   var r = f.getBoundingClientRect();
                   if (!r || r.width < 80 || r.height < 80) return true;
@@ -489,15 +562,56 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                 document.documentElement.classList.remove('__hermes_space_fs_active');
               }
             }
+            function checkAuthOrPageError(){
+              try {
+                var loc = window.location || (typeof location !== 'undefined' ? location : null);
+                var host = loc && loc.hostname ? String(loc.hostname).toLowerCase() : '';
+                var path = loc && loc.pathname ? String(loc.pathname).toLowerCase() : '';
+                var isAuthPath = path === '/login' || path.indexOf('/login/') === 0
+                  || path === '/signin' || path.indexOf('/signin/') === 0
+                  || path === '/auth' || path.indexOf('/auth/') === 0;
+                if (host === 'accountscenter.meta.com' || isAuthPath) {
+                  if (!authNotified) {
+                    authNotified = true;
+                    postBridge({ type: 'space_auth_required', url: String((loc && loc.href) || '') });
+                  }
+                  return true;
+                }
+              } catch (_) {}
+              try {
+                if (!appliedFrame && !errorNotified && document.body) {
+                  var bodyTxt = String(document.body.innerText || '').trim();
+                  if (bodyTxt.length > 0 && bodyTxt.length < 900 && /(?:not shared with you|未与你共享|space not found|找不到此空间|doesn't exist|unable to load space|failed to load space)/i.test(bodyTxt)) {
+                    errorNotified = true;
+                    postBridge({ type: 'space_page_error', message: bodyTxt.slice(0, 180) });
+                    return true;
+                  }
+                }
+              } catch (_) {}
+              return false;
+            }
             function applyFullscreen(){
               scheduled = false;
               lastApplyAt = Date.now();
               ensureStyleTag();
+              if (checkAuthOrPageError()) return;
               var best = pickActiveSpaceFrame();
               if (!best) {
                 if (appliedFrame) clearAppliedFrame();
+                var anyReal = false;
+                var all = document.querySelectorAll(SEL);
+                for (var j = 0; j < all.length; j++) {
+                  if (all[j] && hasRealFrameSource(all[j])) { anyReal = true; break; }
+                }
+                if (anyReal && !recheckTimer) {
+                  recheckTimer = setTimeout(function(){
+                    recheckTimer = null;
+                    scheduleApply();
+                  }, 260);
+                }
                 return;
               }
+              if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null; }
               if (appliedFrame && appliedFrame === best && best.isConnected && best.classList.contains('__hermes_space_fs_iframe')) {
                 return;
               }
@@ -516,10 +630,15 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                 }
                 p = p.parentElement;
               }
-              postBridge({ type: 'space_frame_ready', hasFrame: true });
-              best.addEventListener('load', function(){
-                postBridge({ type: 'space_frame_ready', hasFrame: true, loaded: true });
-              }, { once: true });
+              var frameSrc = String((best.getAttribute && best.getAttribute('src')) || best.src || '');
+              var isCvm = frameSrc.indexOf('/api/hatch/cvm-frame') !== -1 || String((best.getAttribute && best.getAttribute('data-hatch-space-frame')) || '') === 'cvm';
+              postBridge({ type: 'space_frame_ready', hasFrame: true, isCvm: isCvm });
+              if (lastReadyFrame !== best) {
+                lastReadyFrame = best;
+                best.addEventListener('load', function(){
+                  postBridge({ type: 'space_frame_ready', hasFrame: true, loaded: true, isCvm: isCvm });
+                }, { once: true });
+              }
               if (timer) { clearInterval(timer); timer = null; }
             }
             function scheduleApply(){
@@ -539,9 +658,11 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
             window.__hermesPickActiveSpaceFrame = pickActiveSpaceFrame;
             window.__hermesSpaceReapply = function(){
               applyFullscreen();
-              if (appliedFrame && appliedFrame.isConnected) {
+              var ok = Boolean(appliedFrame && appliedFrame.isConnected);
+              if (ok) {
                 postBridge({ type: 'space_content_ready', reapplied: true });
               }
+              return ok;
             };
             if (document.readyState !== 'loading') scheduleApply();
             document.addEventListener('DOMContentLoaded', scheduleApply, { once: true });
@@ -557,11 +678,11 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
             timer = setInterval(function(){
               tries += 1;
               scheduleApply();
-              if ((appliedFrame && appliedFrame.isConnected) || tries >= 40) {
+              if ((appliedFrame && appliedFrame.isConnected) || tries >= 90) {
                 clearInterval(timer);
                 timer = null;
               }
-            }, 350);
+            }, 500);
           })();
           """
           let spaceSubframeScrollScript = """
@@ -597,10 +718,33 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                   'iframe{display:block!important;width:100%!important;height:100%!important;border:0!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y pan-x!important;}';
                 (document.head || document.documentElement).appendChild(st);
               }
+              var mountedSent = false;
+              var loadedSent = false;
               function enableInnerIframeScroll(){
                 var frames = document.querySelectorAll('iframe');
                 for (var i = 0; i < frames.length; i++) {
-                  try { frames[i].setAttribute('scrolling', 'yes'); } catch (_) {}
+                  var fr = frames[i];
+                  try { fr.setAttribute('scrolling', 'yes'); } catch (_) {}
+                  var rawSrc = '';
+                  try { rawSrc = String((fr.getAttribute && fr.getAttribute('src')) || fr.src || '').trim(); } catch (_) {}
+                  var hasSrcdoc = false;
+                  try { hasSrcdoc = Boolean(fr.hasAttribute && fr.hasAttribute('srcdoc') && String(fr.getAttribute('srcdoc') || '').trim()); } catch (_) {}
+                  var hasReal = hasSrcdoc || (rawSrc && rawSrc.toLowerCase() !== 'about:blank');
+                  if (hasReal) {
+                    if (!mountedSent) {
+                      mountedSent = true;
+                      postBridge({ type: 'space_cvm_inner_mounted' });
+                    }
+                    if (!fr.__hermesLoadHooked) {
+                      fr.__hermesLoadHooked = true;
+                      fr.addEventListener('load', function(){
+                        if (!loadedSent) {
+                          loadedSent = true;
+                          postBridge({ type: 'space_cvm_inner_loaded' });
+                        }
+                      }, { once: true });
+                    }
+                  }
                 }
               }
               enableInnerIframeScroll();
@@ -657,8 +801,10 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                   unlockTrappedWrapper(document.body.firstElementChild);
                 }
                 if (!announcedReady) {
+                  var bodyRectH = (document.body.getBoundingClientRect && document.body.getBoundingClientRect().height) || 0;
                   var hasVisible = (document.body.innerText && document.body.innerText.trim().length > 0)
-                    || Boolean(document.body.querySelector('canvas,svg,img,video,button,input,table,main,section'));
+                    || Boolean(document.body.querySelector('canvas,svg,img,video,button,input,table,main,section'))
+                    || (document.body.children && document.body.children.length > 0 && bodyRectH > 20);
                   if (hasVisible) {
                     announcedReady = true;
                     postBridge({ type: 'space_content_ready', innerFrame: true });
@@ -666,15 +812,19 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                 }
               } catch (_) {}
             }
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', checkInnerScrollAndReady, { once: true });
+            }
             checkInnerScrollAndReady();
             setTimeout(checkInnerScrollAndReady, 180);
             setTimeout(checkInnerScrollAndReady, 650);
-            if (document.body) {
+            var obsRoot = document.body || document.documentElement;
+            if (obsRoot) {
               var innerMo = new MutationObserver(function(){
                 checkInnerScrollAndReady();
                 if (announcedReady) { try { innerMo.disconnect(); } catch (_) {} }
               });
-              innerMo.observe(document.body, { childList: true, subtree: true });
+              innerMo.observe(obsRoot, { childList: true, subtree: true });
             }
           })();
           """
@@ -782,7 +932,21 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     }
     if reloadSignal != lastReloadSignal {
       lastReloadSignal = reloadSignal
-      foregroundWebView?.reload()
+      hasRenderedSpaceContent = false
+      lastLoadFailed = false
+      if let fg = foregroundWebView {
+        let currentStr = fg.url?.absoluteString ?? ""
+        let lowerStr = currentStr.lowercased()
+        let needsFreshLoad = currentStr.isEmpty
+          || currentStr == "about:blank"
+          || (spaceMode && (lowerStr.contains("/login") || lowerStr.contains("/auth")))
+        if needsFreshLoad, let url = URL(string: sourceUrl) {
+          onProgress(["progress": 0.12, "loading": true])
+          fg.load(URLRequest(url: url))
+        } else {
+          fg.reload()
+        }
+      }
     }
     if closePopupSignal != lastClosePopupSignal {
       lastClosePopupSignal = closePopupSignal
@@ -796,6 +960,9 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     guard requestedSourceUrl != sourceUrl, let url = URL(string: sourceUrl) else { return }
     requestedSourceUrl = sourceUrl
     didAttemptAutoClickVoice = false
+    hasRenderedSpaceContent = false
+    lastLoadFailed = false
+    onProgress(["progress": 0.12, "loading": true])
     webView?.load(URLRequest(url: url))
   }
 
@@ -1049,7 +1216,16 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    webView.reload()
+    hasRenderedSpaceContent = false
+    if spaceMode {
+      onBrowserState(["type": "space_process_restarting"])
+    }
+    let currentStr = webView.url?.absoluteString ?? ""
+    if (currentStr.isEmpty || currentStr == "about:blank"), let url = URL(string: sourceUrl) {
+      webView.load(URLRequest(url: url))
+    } else {
+      webView.reload()
+    }
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { report(error) }
@@ -1073,6 +1249,8 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   private func report(_ error: Error) {
     let value = error as NSError
     guard value.code != NSURLErrorCancelled else { return }
+    lastLoadFailed = true
+    hasRenderedSpaceContent = false
     var details: [String] = []
     if let failingUrl = value.userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
        let host = URL(string: failingUrl)?.host, !host.isEmpty {

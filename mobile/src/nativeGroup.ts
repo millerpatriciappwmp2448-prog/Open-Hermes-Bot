@@ -1,3 +1,4 @@
+import type { Message, MessageArtifact } from './data';
 export type NativeGroupReply = { name: string; text: string };
 export type NativeGroupRecipient = { id: string; name: string };
 export type NativeGroupCompletion = 'complete' | 'limit' | 'cancelled' | 'no-recipient' | 'waiting';
@@ -13,6 +14,21 @@ export function nativeGroupHostSessionKey(groupId: string, botId: string): strin
 export function nativeGroupMuseSessionId(sessions: Record<string, string>, botId: string): string | undefined {
   const sessionId = sessions[botId]?.trim();
   return sessionId || undefined;
+}
+
+export function collectGroupTurnArtifacts(rows: readonly Message[], baseId: string): MessageArtifact[] | undefined {
+  const collected: MessageArtifact[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (row.id !== baseId && !row.id.startsWith(`${baseId}:`)) continue;
+    for (const art of row.artifacts || []) {
+      const k = art.widgetId || art.id || `${art.kind}:${art.name}:${art.url || art.path || ''}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      collected.push(art);
+    }
+  }
+  return collected.length ? collected : undefined;
 }
 
 function escapeMention(name: string): string {

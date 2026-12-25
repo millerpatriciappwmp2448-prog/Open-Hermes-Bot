@@ -609,26 +609,73 @@ extension HermesMuseModule {
   }
   func deleteStaleVmCookies(accountId: String) async {
     let staleNames: Set<String> = ["hatch_gw", "hatch_vml"]
-    await cookieMutationGate.acquire()
-    if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
-      let existing = await cookies(storeId: storeId)
-      for cookie in existing where staleNames.contains(cookie.name.lowercased()) {
-        await deleteCookie(cookie, storeId: storeId)
+    await cookieMutationGate.withLock {
+      if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+        let existing = await cookies(storeId: storeId)
+        for cookie in existing where staleNames.contains(cookie.name.lowercased()) {
+          await deleteCookie(cookie, storeId: storeId)
+        }
+      }
+      if let stored = loadCookieData(accountId, staged: false),
+         let data = stored.data(using: .utf8),
+         var rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        let before = rows.count
+        rows.removeAll { row in
+          guard let name = (row["name"] as? String)?.lowercased() else { return false }
+          return staleNames.contains(name)
+        }
+        if rows.count != before, let updated = try? JSONSerialization.data(withJSONObject: rows) {
+          try? save(accountId, data: updated, staged: false)
+        }
       }
     }
-    if let stored = loadCookieData(accountId, staged: false),
-       let data = stored.data(using: .utf8),
-       var rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-      let before = rows.count
-      rows.removeAll { row in
-        guard let name = (row["name"] as? String)?.lowercased() else { return false }
-        return staleNames.contains(name)
+  }
+  func prepareSpaceAccountStore(accountId: String) async throws -> String {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
+    return await self.cookieMutationGate.withLock {
+      let stored = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId))
+      let storeId: String
+      if let stored, UUID(uuidString: stored) != nil {
+        storeId = stored
+      } else {
+        storeId = UUID().uuidString
+        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(cleanId))
       }
-      if rows.count != before, let updated = try? JSONSerialization.data(withJSONObject: rows) {
-        try? save(accountId, data: updated, staged: false)
+      let existing = await self.cookies(storeId: storeId)
+      let saved = self.loadCookieData(cleanId)
+      let savedCookies = saved.flatMap { HermesKeychainVault.decodeCookies(from: $0) }
+      let existingSess = existing.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let savedSess = savedCookies?.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      var storeMutated = false
+      if (existingSess.isEmpty || (!savedSess.isEmpty && savedSess != existingSess)), let saved {
+        await self.restore(saved, storeId: storeId, clearExisting: true)
+        storeMutated = true
+      } else if let savedCookies {
+        for name in ["hatch_gw", "hatch_vml"] {
+          let existingMatches = existing.filter { $0.name.lowercased() == name }
+          let savedMatch = savedCookies.first { $0.name.lowercased() == name }
+          if let savedMatch {
+            if existingMatches.isEmpty || existingMatches.contains(where: { $0.value != savedMatch.value }) {
+              for stale in existingMatches {
+                await self.deleteCookie(stale, storeId: storeId)
+              }
+              await self.setCookie(savedMatch, storeId: storeId)
+              storeMutated = true
+            }
+          } else if !existingMatches.isEmpty {
+            for stale in existingMatches {
+              await self.deleteCookie(stale, storeId: storeId)
+            }
+            storeMutated = true
+          }
+        }
       }
+      if storeMutated {
+        await MainActor.run { MuseSpaceWebPool.shared.evict(storeId: storeId) }
+      }
+      return storeId
     }
-    await cookieMutationGate.release()
   }
   func fetchSsrTrustedCookieBootstrap(accountId: String) async -> (vmId: String, vmName: String, gatewayUrl: String, authToken: String, notaryToken: String)? {
     guard let cookieHeader = await accountCookieHeader(accountId: accountId, host: "muse.ai", path: "/", staged: false),
@@ -2953,42 +3000,38 @@ extension HermesMuseModule {
     }
     let updates = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
     guard !updates.isEmpty else { return }
-    await cookieMutationGate.acquire()
-    if staged {
-      guard loadCookieData(accountId, staged: true) != nil else {
-        await cookieMutationGate.release()
+    await cookieMutationGate.withLock {
+      if staged {
+        guard loadCookieData(accountId, staged: true) != nil else { return }
+      }
+      if !staged, let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+        for cookie in updates {
+          if cookie.expiresDate.map({ $0 <= Date() }) == true {
+            await deleteCookie(cookie, storeId: storeId)
+          } else {
+            await setCookie(cookie, storeId: storeId)
+          }
+        }
+      } else if !staged {
         return
       }
-    }
-    if !staged, let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+      var rows: [[String: Any]] = []
+      if let stored = loadCookieData(accountId, staged: staged), let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        rows = saved
+      }
       for cookie in updates {
-        if cookie.expiresDate.map({ $0 <= Date() }) == true {
-          await deleteCookie(cookie, storeId: storeId)
-        } else {
-          await setCookie(cookie, storeId: storeId)
+        rows.removeAll { ($0["name"] as? String) == cookie.name && ($0["domain"] as? String) == cookie.domain && ($0["path"] as? String ?? "/") == cookie.path }
+        if cookie.expiresDate.map({ $0 > Date() }) ?? true {
+          var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure]
+          if let expires = cookie.expiresDate { row["expires"] = expires.timeIntervalSince1970 }
+          rows.append(row)
         }
       }
-    } else if !staged {
-      await cookieMutationGate.release()
-      return
-    }
-    var rows: [[String: Any]] = []
-    if let stored = loadCookieData(accountId, staged: staged), let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-      rows = saved
-    }
-    for cookie in updates {
-      rows.removeAll { ($0["name"] as? String) == cookie.name && ($0["domain"] as? String) == cookie.domain && ($0["path"] as? String ?? "/") == cookie.path }
-      if cookie.expiresDate.map({ $0 > Date() }) ?? true {
-        var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure]
-        if let expires = cookie.expiresDate { row["expires"] = expires.timeIntervalSince1970 }
-        rows.append(row)
+      if let data = try? JSONSerialization.data(withJSONObject: rows) {
+        try? save(accountId, data: data, staged: staged)
       }
+      invalidateCookieCache(storeId: UserDefaults.standard.string(forKey: accountStoreKey(accountId)), accountId: accountId)
     }
-    if let data = try? JSONSerialization.data(withJSONObject: rows) {
-      try? save(accountId, data: data, staged: staged)
-    }
-    invalidateCookieCache(storeId: UserDefaults.standard.string(forKey: accountStoreKey(accountId)), accountId: accountId)
-    await cookieMutationGate.release()
   }
   func cookies(storeId: String? = nil) async -> [HTTPCookie] {
     guard let selectedStoreId = storeId ?? activeLoginStoreId else { return [] }

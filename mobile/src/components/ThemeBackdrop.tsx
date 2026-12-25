@@ -3,6 +3,7 @@ import { palettes, useTheme, type BackdropAtmosphere, type BackdropMotif } from 
 import type { ThemeName } from '../appearance';
 
 const THEME_WALLPAPERS: Readonly<Record<BackdropMotif, ImageSourcePropType>> = {
+  ivory: require('../../assets/themes/ivory.jpg'),
   sakura: require('../../assets/themes/sakura.jpg'),
   mist: require('../../assets/themes/mist.jpg'),
   dusk: require('../../assets/themes/dusk.jpg'),

@@ -147,7 +147,7 @@ export const TOKENS = {
 
 export type DesignTokens = typeof TOKENS;
 
-export type BackdropMotif = 'mist' | 'tide' | 'sakura' | 'dusk' | 'amber' | 'aurora' | 'celadon' | 'lavender';
+export type BackdropMotif = 'ivory' | 'mist' | 'tide' | 'sakura' | 'dusk' | 'amber' | 'aurora' | 'celadon' | 'lavender';
 
 export type BackdropAtmosphere = {
   motif: BackdropMotif;
@@ -193,24 +193,36 @@ export const palettes: Record<ThemeName, Palette> = {
   },
   ivory: {
     C: {
-      bg: '#faf7f0', sidebar: '#faf7f0', divider: 'rgba(71,52,25,0.10)',
-      hover: 'rgba(137,101,46,0.05)', active: '#efe6d6', field: '#f0eade',
-      field2: '#e8ddc9', bubble: '#eee7d9', bean: '#e9dfcd', paper: '#86612e',
-      text: '#352e24', text2: '#736653', text3: '#827158',
-      green: '#80602e', blue: '#956c33', red: '#a23d31',
-      sheet: '#faf7f0', sheet2: '#f3ecdf', card: '#f3ecdf', cardRaised: '#fffdf8',
-      line: 'rgba(111,82,39,0.13)', hairline: 'rgba(111,82,39,0.09)',
-      border: 'rgba(111,82,39,0.22)', strongBorder: 'rgba(111,82,39,0.40)',
-      selected: '#f3e8d2', selectedBorder: '#c6ab78', warning: '#86521d',
-      recording: '#f4e6dc', recordingButton: '#ead7c9', recordingInk: '#8c4932',
-      mention: 'rgba(255,255,255,0.13)', scrim: 'rgba(47,36,21,0.30)', handle: '#b5a589',
+      bg: '#fbf9f4', sidebar: '#f7f3eb', divider: 'rgba(148,116,60,0.11)',
+      hover: 'rgba(184,146,78,0.06)', active: '#efe7d8', field: '#f3ede2',
+      field2: '#e9e0cf', bubble: '#fffefc', bean: '#efe7d9', paper: '#755723',
+      text: '#29231d', text2: '#665c50', text3: '#7a6f62',
+      green: '#78581f', blue: '#8c6523', red: '#b83c34',
+      sheet: '#fdfbf7', sheet2: '#f6f0e5', card: '#fefcf8', cardRaised: '#ffffff',
+      line: 'rgba(148,116,60,0.14)', hairline: 'rgba(148,116,60,0.09)',
+      border: 'rgba(168,132,68,0.22)', strongBorder: 'rgba(168,132,68,0.40)',
+      selected: '#f8f1e1', selectedBorder: '#cfa962', warning: '#9a5a14',
+      recording: '#fbeae6', recordingButton: '#f4d6ce', recordingInk: '#9c3329',
+      mention: 'rgba(255,255,255,0.20)', scrim: 'rgba(41,35,29,0.26)', handle: '#c4b396',
     },
     INK: {
-      title: '#2b251c', body: '#352e24', quiet: '#6f624f', quiet2: '#7e705c',
-      label: '#7d6e59', faint: '#91826d', meta: '#877863',
-      onPaper: '#fffbf3', onPaperQuiet: '#f1e1c7',
+      title: '#241e19', body: '#2d2620', quiet: '#665c50', quiet2: '#756a5d',
+      label: '#756a5d', faint: '#8c8072', meta: '#807466',
+      onPaper: '#fffdf8', onPaperQuiet: '#f0dfbe',
     },
     T: TOKENS,
+    atmosphere: {
+      motif: 'ivory',
+      gradient: ['#fdfbf6', '#f9f3e6', '#fcf8ef'],
+      orbs: [
+        { cx: '16%', cy: '12%', r: '48%', color: '#e6c884', opacity: 0.30 },
+        { cx: '84%', cy: '36%', r: '46%', color: '#f7e3b5', opacity: 0.28 },
+        { cx: '26%', cy: '86%', r: '50%', color: '#f3d9c6', opacity: 0.20 },
+      ],
+      glassSurface: 'rgba(255,253,249,0.85)',
+      glassBorder: 'rgba(184,146,78,0.16)',
+      specularHighlight: 'rgba(255,254,250,0.98)',
+    },
   },
   mist: {
     C: {

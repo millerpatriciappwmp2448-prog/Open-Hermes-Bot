@@ -56,7 +56,7 @@ import { addMuseGatewayListener, cancelMuseChat, createMuseAccountSession, isMus
 import { readNativeGroupSnapshot, removeNativeGroupSnapshot, writeNativeGroupSnapshot } from './nativeGroupStorage';
 import { autoUpdateGroupMemoryFromReply, formatGroupSharedMemoryForPrompt, getCachedGroupSharedMemory, readGroupSharedMemory } from './groupMemory';
 import { patchMemberReceipt } from './groupMemberStatus';
-import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
+import { canonicalizeNativeGroupBindings, clearInterruptedGroupTurns, collectGroupTurnArtifacts, groupHasEnoughMembers, nativeGroupHostSessionKey, nativeGroupMuseSessionId, NATIVE_GROUP_TURN_LIMIT, runNativeGroupRound, withUpdatedGroupMemberBinding, withoutGroupMember } from './nativeGroup';
 import { createNativeQueueAbortSignal, withNativeSessionQueue } from './nativeSessionQueue';
 import { buildNativeRelayAgents, createNativeRelayLoop, extractCrossSpaceHermesTarget, formatCrossSpacePromptForNative } from './nativeRelay';
 import { normalizeDepartmentName, readLocalBotSections, registerDepartment, writeLocalBotSection } from './departments';
@@ -420,7 +420,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       setNativeGroupsHydrated(true);
       nativeGroupsRestored.current = true;
-    }).catch(() => undefined);
+    }).catch(() => undefined).finally(() => setNativeGroupsHydrated(true));
   }, []);
   const connectionRef = useRef(connection);
   /** The pairing this phone last synced with; a later failed refresh keeps it usable. */
@@ -2315,7 +2315,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [connection.status, connection.url, connection.device, appActive, relayAgentsSignature, executeRelayedNativeRequest]);
 
   usePhoneGroupSync({
-    clientRef: client, connectionStatus: connection.status, connectionUrl: connection.url, appActive,
+    clientRef: client, connectionStatus: connection.status, connectionUrl: connection.url, appActive, hydrated: nativeGroupsHydrated,
     threads, bots, threadsRef, messagesRef, botsRef, viewingThreadRef, setMessages, setThreads,
   });
 
@@ -3621,9 +3621,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (!text.trim() || cancelled) return;
                   setMessages(current => {
                     const rows = current[threadId] || [];
-                    const next: Message = { id: assistantId, from: recipient.id, text, createdAt: Date.now() };
-                    const cleanRows = rows.filter(row => row.id !== assistantId && !row.id.startsWith(`${assistantId}:`));
-                    return { ...current, [threadId]: [...cleanRows, next] };
+                    const artifacts = collectGroupTurnArtifacts(rows, assistantId);
+                    const next: Message = { id: assistantId, from: recipient.id, text, createdAt: Date.now(), ...(artifacts ? { artifacts } : {}) };
+                    return { ...current, [threadId]: [...rows.filter(row => row.id !== assistantId && !row.id.startsWith(`${assistantId}:`)), next] };
                   });
                 };
                 const native = nativeById.get(recipient.id);
@@ -3757,13 +3757,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 persistGroupSnapshot({ nativeGroupPendingMembers: [...pendingMembers] });
                 const id = `${roundId}:${turn}:${recipient.id}`;
                 const visible = final && thread.nativeGroupMode !== 'manual' ? `${text}\n\n${t('已完成协作并形成最终答复。')}` : text;
-                setMessages(current => ({
-                  ...current,
-                  [threadId]: [
-                    ...(current[threadId] || []).filter(row => row.id !== id && !row.id.startsWith(`${id}:`)),
-                    { id, from: recipient.id, text: visible, createdAt: Date.now() },
-                  ],
-                }));
+                setMessages(current => {
+                  const rows = current[threadId] || [];
+                  const artifacts = collectGroupTurnArtifacts(rows, id);
+                  return { ...current, [threadId]: [...rows.filter(row => row.id !== id && !row.id.startsWith(`${id}:`)), { id, from: recipient.id, text: visible, createdAt: Date.now(), ...(artifacts ? { artifacts } : {}) }] };
+                });
                 patchNativeThread(threadId, text, false, Math.floor(Date.now() / 1000));
                 void replyNotifier.complete({ host: 'native:group', botId: recipient.id, threadId, groupId: thread.groupId || threadId, groupName: thread.name, sessionId: `${thread.id}:${recipient.id}`, requestId: id, name: recipient.name, preview: text });
                 void autoUpdateGroupMemoryFromReply(threadId, { author: recipient.name, text, isFinal: final, userBrief: body });

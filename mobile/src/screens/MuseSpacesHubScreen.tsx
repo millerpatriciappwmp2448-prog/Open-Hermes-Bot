@@ -231,9 +231,11 @@ const SpaceCardThumb = memo(function SpaceCardThumb({
 
 const VisualSpaceCard = memo(function VisualSpaceCard({
   item,
+  synced,
   onOpen,
 }: {
   item: AggregatedSpaceCard;
+  synced?: boolean;
   onOpen: (item: AggregatedSpaceCard) => void;
 }) {
   const { styles } = useStyles();
@@ -244,6 +246,8 @@ const VisualSpaceCard = memo(function VisualSpaceCard({
   const relTime = formatSpaceRelativeTime(item.modifiedAtMs);
   const previewRaw = item.previewImageUrl || item.imageUrl;
   const glyphRaw = item.iconUrl && item.iconUrl !== previewRaw ? item.iconUrl : undefined;
+  const shouldFetchCover = Boolean(previewRaw) || !synced || isShared;
+  const shouldFetchIcon = Boolean(glyphRaw) || !synced || isShared;
   const typeText = isBuilding ? t('构建中') : isShared ? t('共享') : t('空间');
   const detailLine = relTime ? `${typeText} · ${relTime}` : typeText;
   return (
@@ -259,7 +263,7 @@ const VisualSpaceCard = memo(function VisualSpaceCard({
             <GridIcon size={26} color="#2563eb" />
           )}
         </View>
-        {(previewRaw || item.slug || item.hostMuse || item.spaceId) ? (
+        {shouldFetchCover && (previewRaw || item.slug || item.hostMuse || item.spaceId) ? (
           <SpaceCardThumb
             accountId={item.accountId}
             rawUrl={previewRaw}
@@ -278,7 +282,7 @@ const VisualSpaceCard = memo(function VisualSpaceCard({
       </View>
       <View style={styles.visualSpaceFooter}>
         <View style={[styles.visualGlyphBox, !glyphRaw && { backgroundColor: isShared ? '#8b5cf618' : '#2563eb16' }]}>
-          {(glyphRaw || item.slug || item.hostMuse || item.spaceId) ? (
+          {shouldFetchIcon && (glyphRaw || item.slug || item.hostMuse || item.spaceId) ? (
             <SpaceCardThumb
               accountId={item.accountId}
               rawUrl={glyphRaw}
@@ -400,7 +404,12 @@ async function writeSpacesCache(items: AggregatedSpaceCard[]): Promise<void> {
       await SecureStore.deleteItemAsync?.(SPACES_CACHE_KEY);
       return;
     }
-    const json = JSON.stringify(compact);
+    let slice = compact;
+    let json = JSON.stringify(slice);
+    while (json.length > 24000 && slice.length > 1) {
+      slice = slice.slice(0, Math.max(1, Math.floor(slice.length * 0.75)));
+      json = JSON.stringify(slice);
+    }
     if (json.length <= 24000) {
       await SecureStore.setItemAsync?.(SPACES_CACHE_KEY, json);
     }
@@ -646,13 +655,11 @@ export function MuseSpacesHubScreen() {
         const acc = accounts[idx];
         try {
           // Two-phase progressive fetch: flush official Spaces + peer shared spaces IMMEDIATELY
-          // instead of blocking on slower web-artifact / workspace directory scans.
-          const pSpaces = listMuseSpaces(acc.accountId);
-          const pShared = listMuseSharedPeerSpaces(acc.accountId);
-          const pArtifacts = listMuseWebArtifacts(acc.accountId);
-          const pTsSpaces = listMuseWorkspaceFiles(acc.accountId, 'workspace/ts-spaces');
-
-          const [spacesRes, sharedRes] = await Promise.allSettled([pSpaces, pShared]);
+          // before starting web-artifact / fallback legacy directory scans.
+          const [spacesRes, sharedRes] = await Promise.allSettled([
+            listMuseSpaces(acc.accountId),
+            listMuseSharedPeerSpaces(acc.accountId),
+          ]);
           const accItems: AggregatedSpaceCard[] = [];
 
           if (spacesRes.status === 'fulfilled' && Array.isArray(spacesRes.value)) {
@@ -671,6 +678,7 @@ export function MuseSpacesHubScreen() {
                 botAvatarStyle: acc.avatarStyle,
                 slug: sp.slug,
                 spaceId: sp.spaceId,
+                hostMuse: sp.hostMuse,
                 sessionId: sp.sessionId,
                 path: sp.indexPath,
                 url: sp.url,
@@ -712,11 +720,11 @@ export function MuseSpacesHubScreen() {
           byAccount.set(acc.accountId, accItems.slice());
           flush();
 
-          // Phase 2: merge web artifacts & workspace directories (skip legacy 404 probe when spaces.list succeeded)
+          // Phase 2: fetch web artifacts after Phase 1 settles, and only probe legacy dirs if spaces.list failed/empty.
           const needLegacyDir = !(spacesRes.status === 'fulfilled' && Array.isArray(spacesRes.value) && spacesRes.value.length > 0);
           const [artifactsRes, tsSpacesDirRes, spacesDirRes] = await Promise.allSettled([
-            pArtifacts,
-            pTsSpaces,
+            listMuseWebArtifacts(acc.accountId),
+            needLegacyDir ? listMuseWorkspaceFiles(acc.accountId, 'workspace/ts-spaces') : Promise.resolve([]),
             needLegacyDir ? listMuseWorkspaceFiles(acc.accountId, 'workspace/spaces') : Promise.resolve([]),
           ]);
 
@@ -911,35 +919,60 @@ export function MuseSpacesHubScreen() {
   const allItems = useMemo(() => {
     const syncedSet = new Set(syncedAccountIds);
     const map = new Map<string, AggregatedSpaceCard>();
+    const keyToSlot = new Map<string, string>();
+    const keysFor = (item: AggregatedSpaceCard) => {
+      const keys: string[] = [];
+      const acc = item.accountId;
+      if (item.spaceId) keys.push(`${acc}:id:${item.spaceId.toLowerCase()}`);
+      if (item.slug) keys.push(`${acc}:slug:${item.slug.toLowerCase()}`);
+      if (item.path) keys.push(`${acc}:path:${item.path.toLowerCase()}`);
+      if (item.url) keys.push(`${acc}:url:${item.url.toLowerCase()}`);
+      if (keys.length === 0) keys.push(`${acc}:title:${(item.title || '').toLowerCase()}`);
+      return keys;
+    };
+    const mergeInto = (item: AggregatedSpaceCard) => {
+      const keys = keysFor(item);
+      let slot: string | undefined;
+      for (const k of keys) {
+        const hit = keyToSlot.get(k);
+        if (hit) { slot = hit; break; }
+      }
+      if (!slot) {
+        slot = keys[0];
+        map.set(slot, item);
+        for (const k of keys) keyToSlot.set(k, slot);
+        return;
+      }
+      const prev = map.get(slot)!;
+      map.set(slot, {
+        ...prev,
+        kind: prev.kind === 'shared_space' || item.kind === 'shared_space' ? 'shared_space' : prev.kind,
+        hostMuse: prev.hostMuse || item.hostMuse,
+        spaceId: prev.spaceId || item.spaceId,
+        slug: prev.slug || item.slug,
+        url: prev.url || item.url,
+        previewImageUrl: prev.previewImageUrl || item.previewImageUrl,
+        imageUrl: prev.imageUrl || item.imageUrl,
+        iconUrl: prev.iconUrl || item.iconUrl,
+        runtime: prev.runtime || item.runtime,
+        hasServerActions: prev.hasServerActions ?? item.hasServerActions,
+        htmlContent: prev.htmlContent || item.htmlContent,
+        modifiedAtMs: Math.max(prev.modifiedAtMs || 0, item.modifiedAtMs || 0) || undefined,
+      });
+      for (const k of keys) keyToSlot.set(k, slot);
+    };
     for (const item of remoteItems) {
       if (isHiddenOrInternalSpaceEntry(item.title)) continue;
-      const dedupKey = `${item.accountId}:${item.slug || item.path || item.url || item.title}`.toLowerCase();
-      const prev = map.get(dedupKey);
-      if (!prev) {
-        map.set(dedupKey, item);
-      } else {
-        map.set(dedupKey, {
-          ...prev,
-          kind: prev.kind === 'shared_space' || item.kind === 'shared_space' ? 'shared_space' : prev.kind,
-          hostMuse: prev.hostMuse || item.hostMuse,
-          spaceId: prev.spaceId || item.spaceId,
-          url: prev.url || item.url,
-          previewImageUrl: prev.previewImageUrl || item.previewImageUrl,
-          imageUrl: prev.imageUrl || item.imageUrl,
-          iconUrl: prev.iconUrl || item.iconUrl,
-          runtime: prev.runtime || item.runtime,
-          hasServerActions: prev.hasServerActions ?? item.hasServerActions,
-          modifiedAtMs: Math.max(prev.modifiedAtMs || 0, item.modifiedAtMs || 0) || undefined,
-        });
-      }
+      mergeInto(item);
     }
     for (const item of localChatItems) {
       if (isHiddenOrInternalSpaceEntry(item.title)) continue;
-      const dedupKey = `${item.accountId}:${item.slug || item.path || item.url || item.title}`.toLowerCase();
-      const prev = map.get(dedupKey);
-      if (prev) {
+      const keys = keysFor(item);
+      const existingSlot = keys.map(k => keyToSlot.get(k)).find(Boolean);
+      if (existingSlot) {
+        const prev = map.get(existingSlot)!;
         if (!prev.htmlContent && item.htmlContent) {
-          map.set(dedupKey, { ...prev, htmlContent: item.htmlContent });
+          map.set(existingSlot, { ...prev, htmlContent: item.htmlContent });
         }
         continue;
       }
@@ -947,7 +980,7 @@ export function MuseSpacesHubScreen() {
       if (syncedSet.has(item.accountId) && item.kind !== 'shared_space') {
         continue;
       }
-      map.set(dedupKey, item);
+      mergeInto(item);
     }
     return Array.from(map.values()).sort((a, b) => (b.modifiedAtMs || 0) - (a.modifiedAtMs || 0));
   }, [remoteItems, localChatItems, syncedAccountIds]);
@@ -1194,12 +1227,19 @@ export function MuseSpacesHubScreen() {
     void handleOpenItem(item);
   }, [handleOpenItem]);
 
+  const syncedAccountSet = useMemo(() => new Set(syncedAccountIds), [syncedAccountIds]);
+
   const renderHubRow = useCallback(({ item: row }: { item: HubListRow }) => {
     if (row.kind === 'space_pair') {
       return (
         <View style={styles.visualGridRow}>
           {row.items.map(card => (
-            <VisualSpaceCard key={card.key} item={card} onOpen={handleOpenSpaceCallback} />
+            <VisualSpaceCard
+              key={card.key}
+              item={card}
+              synced={syncedAccountSet.has(card.accountId)}
+              onOpen={handleOpenSpaceCallback}
+            />
           ))}
           {row.items.length === 1 ? <View style={styles.visualGridSpacer} /> : null}
         </View>
@@ -1255,7 +1295,7 @@ export function MuseSpacesHubScreen() {
         }}
       />
     );
-  }, [handleOpenSpaceCallback, navigation, styles.visualGridRow, styles.visualGridSpacer]);
+  }, [handleOpenSpaceCallback, navigation, styles.visualGridRow, styles.visualGridSpacer, syncedAccountSet]);
 
   const listHeader = useMemo(() => {
     if (museAccounts.length === 0) return null;

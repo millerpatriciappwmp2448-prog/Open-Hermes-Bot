@@ -496,7 +496,7 @@ async function run() {
   assert.equal(viteCalls, 1);
 
   const webViewSwift = fs.readFileSync(path.join(root, 'modules/hermes-muse/Sources/MuseAccountWebView.swift'), 'utf8');
-  assert.match(webViewSwift, /private final class MuseSpaceWebPool/);
+  assert.match(webViewSwift, /(?:private )?final class MuseSpaceWebPool/);
   assert.match(webViewSwift, /didReceiveMemoryWarningNotification/);
   assert.match(webViewSwift, /next\.scrollView\.isScrollEnabled = true/);
   assert.match(webViewSwift, /next\.scrollView\.canCancelContentTouches = true/);

@@ -235,6 +235,7 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
           "status": "playing",
           "positionMs": Int(max(0, existing.currentTime * 1000)),
           "durationMs": Int(max(0, existing.duration * 1000)),
+          "rate": Double(chatPlaybackRate),
         ]
       }
     }

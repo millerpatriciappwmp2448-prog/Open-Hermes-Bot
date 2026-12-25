@@ -71,8 +71,23 @@ export function useNativeBackgroundSync(opts: {
   } = opts;
 
   const threadBgSyncAtRef = useRef<Record<string, number>>({});
+  const pendingSyncTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
-  const syncAllNativeBotsInBackground = useCallback((force = false, allowBackground = false) => {
+  const clearPendingSyncTimers = useCallback(() => {
+    for (const timer of pendingSyncTimersRef.current) clearTimeout(timer);
+    pendingSyncTimersRef.current = [];
+  }, []);
+
+  const scheduleSyncTimer = useCallback((fn: () => void, delayMs: number) => {
+    const timer = setTimeout(() => {
+      pendingSyncTimersRef.current = pendingSyncTimersRef.current.filter(item => item !== timer);
+      fn();
+    }, delayMs);
+    pendingSyncTimersRef.current.push(timer);
+  }, []);
+
+  const syncAllNativeBotsInBackground = useCallback((force = false, allowBackground = false, opts?: { skipSubscriptions?: boolean }) => {
+    if (force) clearPendingSyncTimers();
     const now = Date.now();
     const prefs = chatPreferencesRef.current;
 
@@ -97,7 +112,7 @@ export function useNativeBackgroundSync(opts: {
       ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding
       : undefined;
 
-    if (museBots.length) {
+    if (museBots.length && !opts?.skipSubscriptions) {
       const uniqueAccounts = Array.from(new Set(museBots.map(bot => bot.nativeBinding!.accountId)));
       const priorityAcc = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
       const orderedAccounts = priorityAcc && uniqueAccounts.includes(priorityAcc)
@@ -105,7 +120,7 @@ export function useNativeBackgroundSync(opts: {
         : uniqueAccounts;
       orderedAccounts.forEach((accId, index) => {
         const delayMs = index === 0 ? 150 : 150 + index * 500;
-        setTimeout(() => {
+        scheduleSyncTimer(() => {
           if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
           void ensureMuseSubscription(accId).catch(() => undefined);
         }, delayMs);
@@ -121,7 +136,7 @@ export function useNativeBackgroundSync(opts: {
         if (seenCue.has(key)) return;
         seenCue.add(key);
         const delayMs = 200 + index * 400;
-        setTimeout(() => {
+        scheduleSyncTimer(() => {
           if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
           void startCueSocket(accId, sid).catch(() => undefined);
         }, delayMs);
@@ -140,7 +155,7 @@ export function useNativeBackgroundSync(opts: {
     nativeCandidateThreads.forEach((th, index) => {
       threadBgSyncAtRef.current[th.id] = now;
       const delayMs = 350 + index * 450;
-      setTimeout(() => {
+      scheduleSyncTimer(() => {
         if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
         const latest = threadsRef.current.find(row => row.id === th.id);
         if (!latest || latest.typing) return;
@@ -166,7 +181,7 @@ export function useNativeBackgroundSync(opts: {
       hermesCandidateThreads.forEach((th, index) => {
         threadBgSyncAtRef.current[th.id] = now;
         const delayMs = 450 + index * 500;
-        setTimeout(() => {
+        scheduleSyncTimer(() => {
           if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
           const latest = threadsRef.current.find(row => row.id === th.id);
           if (!latest || latest.typing) return;
@@ -174,7 +189,7 @@ export function useNativeBackgroundSync(opts: {
         }, delayMs);
       });
     }
-  }, [botsRef, chatPreferencesRef, ensureMuseSubscription, hermesThreadRefresher, nativeHistoryLoader, startCueSocket, threadsRef, viewingThreadRef]);
+  }, [botsRef, chatPreferencesRef, clearPendingSyncTimers, ensureMuseSubscription, hermesThreadRefresher, nativeHistoryLoader, scheduleSyncTimer, startCueSocket, threadsRef, viewingThreadRef]);
 
   const syncedBotSignature = useMemo(
     () =>
@@ -228,6 +243,7 @@ export function useNativeBackgroundSync(opts: {
       setWatchdogForegroundState(activeNow);
       if (!activeNow) {
         clearForegroundTimers();
+        clearPendingSyncTimers();
         clearBackgroundPoll();
         replySpeaker.cancel();
         const hasInFlight =
@@ -305,19 +321,20 @@ export function useNativeBackgroundSync(opts: {
         }
         const syncTimer = setTimeout(() => {
           if (AppState.currentState && AppState.currentState !== 'active') return;
-          syncAllNativeBotsInBackground(true);
+          syncAllNativeBotsInBackground(true, false, { skipSubscriptions: true });
         }, 650);
         foregroundTimers.push(syncTimer);
       }
     });
     return () => {
       clearForegroundTimers();
+      clearPendingSyncTimers();
       clearBackgroundPoll();
       void endBackgroundReplyKeepAlive();
       subscription.remove();
     };
   }, [
-    botsRef, chatPreferencesRef, cueRequest, ensureMuseSubscription, isLazySessionId, musePendingRef,
+    botsRef, chatPreferencesRef, clearPendingSyncTimers, cueRequest, ensureMuseSubscription, isLazySessionId, musePendingRef,
     museSubscriptionsRef, nativePendingRef, replySpeaker, retry, savedRef,
     scheduleMuseHistoryBackfill, setAppActive, startCueSocket, syncAllNativeBotsInBackground,
     threadsRef, viewingThreadRef, watchesRef,

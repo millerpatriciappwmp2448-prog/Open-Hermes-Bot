@@ -46,6 +46,47 @@ function formatHiveAttachmentsForPrompt(attachments) {
   return `\n\n[附件已保存到电脑本地，请直接读取查看：\n${lines.join('\n')}]`;
 }
 
+function pruneUploadedHiveFiles(dir, {
+  maxAgeMs = 7 * 24 * 60 * 60 * 1000,
+  maxFiles = 200,
+  maxTotalBytes = 500 * 1024 * 1024,
+  now = Date.now(),
+} = {}) {
+  try {
+    if (!dir || !fs.existsSync(dir)) return 0;
+    const entries = [];
+    for (const name of fs.readdirSync(dir)) {
+      const fullPath = path.join(dir, name);
+      try {
+        const st = fs.statSync(fullPath);
+        if (!st.isFile()) continue;
+        entries.push({ fullPath, mtimeMs: st.mtimeMs, size: st.size });
+      } catch {}
+    }
+    entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    let removed = 0;
+    let totalBytes = 0;
+    let kept = 0;
+    for (const item of entries) {
+      const expired = maxAgeMs > 0 && now - item.mtimeMs > maxAgeMs;
+      const overFiles = kept >= maxFiles;
+      const overBytes = totalBytes + item.size > maxTotalBytes;
+      if (expired || overFiles || overBytes) {
+        try {
+          fs.unlinkSync(item.fullPath);
+          removed += 1;
+        } catch {}
+      } else {
+        totalBytes += item.size;
+        kept += 1;
+      }
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
 function saveUploadedHiveFile({ name, mimeType, base64 }, uploadRoot) {
   const rawName = typeof name === 'string' ? path.basename(name.trim()) : '';
   const safeName = (rawName || 'attachment.bin').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment.bin';
@@ -65,6 +106,7 @@ function saveUploadedHiveFile({ name, mimeType, base64 }, uploadRoot) {
   }
   const dir = uploadRoot || path.join(stateDirectory(), 'uploads');
   fs.mkdirSync(dir, { recursive: true });
+  pruneUploadedHiveFiles(dir);
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const unique = `${stamp}-${randomBytes(4).toString('hex')}-${safeName}`;
   const destPath = path.join(dir, unique);
@@ -719,6 +761,7 @@ async function main() {
   const directory = stateDirectory();
   if (process.argv.includes('--register')) { register(directory); console.log('Codex desktop connection registered.'); return; }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  pruneUploadedHiveFiles(path.join(directory, 'uploads'));
   if (process.env.CODEX_APP_TOOLS_PIPE_PATH && process.env.CODEX_THREAD_ID) register(directory);
   const connection = readConnection(directory);
   const tokenFile = path.join(directory, 'token');
@@ -747,4 +790,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { createServer, register, stateDirectory };
+module.exports = { createServer, register, stateDirectory, saveUploadedHiveFile, pruneUploadedHiveFiles };

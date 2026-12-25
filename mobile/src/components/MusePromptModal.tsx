@@ -47,6 +47,9 @@ function decisionLabel(decision: string): string {
 export function MusePromptModal({
   visible,
   prompt,
+  senderName,
+  contextText,
+  onOpenBotChat,
   onClose,
   onCompleted,
   onSendPrompt,
@@ -54,6 +57,9 @@ export function MusePromptModal({
 }: {
   visible: boolean;
   prompt: MuseInteractivePrompt | null;
+  senderName?: string;
+  contextText?: string;
+  onOpenBotChat?: () => void;
   onClose: () => void;
   onCompleted: (promptId: string) => void;
   onSendPrompt?: (text: string) => void;
@@ -240,6 +246,17 @@ export function MusePromptModal({
     ? prompt.decisionOptions.filter(d => d.startsWith('deny'))
     : [];
 
+  const cleanSender = String(senderName || '').trim();
+  const rawContext = String(contextText || prompt.contextText || '').trim();
+  const promptSubtitle = prompt.kind === 'approval' ? (prompt.reason || prompt.summary || '') : (prompt.subtitle || '');
+  const normCmp = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const normCtx = normCmp(rawContext);
+  const showContextBox = Boolean(
+    normCtx
+    && normCtx !== normCmp(prompt.title || '')
+    && normCtx !== normCmp(promptSubtitle),
+  );
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View testID="muse-prompt-modal" style={styles.backdrop}>
@@ -253,6 +270,11 @@ export function MusePromptModal({
                   <ShieldIcon size={16} color={C.blue} />
                 </View>
                 <View style={styles.headerTitles}>
+                  {cleanSender ? (
+                    <Text testID="muse-prompt-sender" style={styles.senderTag} numberOfLines={1}>
+                      {t('来自 {0}', { '0': cleanSender })}
+                    </Text>
+                  ) : null}
                   <Text style={styles.title} numberOfLines={4}>
                     {prompt.kind === 'options' ? (prompt.title || t('请选择操作选项')) : prompt.title}
                   </Text>
@@ -278,6 +300,37 @@ export function MusePromptModal({
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator
             >
+              {showContextBox ? (
+                <View testID="muse-prompt-context-box" style={styles.contextBox}>
+                  <View style={styles.contextHeaderRow}>
+                    <Text style={styles.contextLabel}>{t('关联上下文')}</Text>
+                    {onOpenBotChat && cleanSender ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          onClose();
+                          onOpenBotChat();
+                        }}
+                        hitSlop={6}
+                      >
+                        <Text style={styles.linkText}>{t('前往 {0} 对话查看', { '0': cleanSender })}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  <Text selectable style={styles.contextBody} numberOfLines={6}>{rawContext}</Text>
+                </View>
+              ) : onOpenBotChat && cleanSender ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    onClose();
+                    onOpenBotChat();
+                  }}
+                  style={styles.contextJumpBtn}
+                >
+                  <Text style={styles.linkText}>{t('前往 {0} 对话查看', { '0': cleanSender })}</Text>
+                </Pressable>
+              ) : null}
               {(prompt.kind === 'credentials' || prompt.kind === 'api_key') ? (
                 <View style={styles.privacyBanner}>
                   <Text style={styles.privacyText}>
@@ -668,6 +721,12 @@ const useStyles = themedStyles(({ C, INK }) => ({
   headerTitles: {
     flex: 1,
   },
+  senderTag: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: C.blue,
+    marginBottom: 2,
+  },
   title: {
     fontSize: 16,
     lineHeight: 22,
@@ -692,6 +751,37 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   bodyContent: {
     paddingBottom: 8,
+  },
+  contextBox: {
+    backgroundColor: C.field,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+    gap: 5,
+  },
+  contextHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  contextLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: INK.quiet,
+  },
+  contextBody: {
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: INK.body,
+  },
+  contextJumpBtn: {
+    alignSelf: 'flex-start',
+    marginBottom: 10,
+    paddingVertical: 2,
   },
   privacyBanner: {
     backgroundColor: 'rgba(36, 150, 232, 0.1)',

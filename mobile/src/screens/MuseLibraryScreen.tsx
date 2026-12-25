@@ -466,18 +466,24 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
         listMuseSharedPeerSpaces(accountId),
       ]);
       const rows: LibrarySpaceRow[] = [];
-      const seen = new Set<string>();
+      const rowIndexByKey = new Map<string, number>();
       if (ownRes.status === 'fulfilled') {
         for (const sp of ownRes.value as MuseSpaceSummary[]) {
-          const k = (sp.slug || sp.spaceId || sp.id || sp.name).toLowerCase();
-          if (seen.has(k)) continue;
-          seen.add(k);
+          const slugKey = sp.slug ? `slug:${sp.slug.toLowerCase()}` : '';
+          const idKey = sp.spaceId ? `id:${sp.spaceId.toLowerCase()}` : '';
+          const fallbackKey = `name:${(sp.id || sp.name).toLowerCase()}`;
+          const existingIdx = (slugKey ? rowIndexByKey.get(slugKey) : undefined)
+            ?? (idKey ? rowIndexByKey.get(idKey) : undefined)
+            ?? rowIndexByKey.get(fallbackKey);
+          if (existingIdx !== undefined) continue;
+          const nextIdx = rows.length;
           rows.push({
-            key: `sp:${k}`,
+            key: `sp:${sp.slug || sp.spaceId || sp.id || sp.name}`,
             title: sp.name || sp.slug || t('Muse 空间'),
             subtitle: sp.description || sp.slug,
             slug: sp.slug,
             spaceId: sp.spaceId,
+            hostMuse: sp.hostMuse,
             url: sp.url,
             previewImageUrl: sp.previewImageUrl || sp.imageUrl,
             iconUrl: sp.iconUrl,
@@ -486,25 +492,50 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
             hasServerActions: sp.hasServerActions,
             updatedAtMs: sp.updatedAtMs,
           });
+          if (slugKey) rowIndexByKey.set(slugKey, nextIdx);
+          if (idKey) rowIndexByKey.set(idKey, nextIdx);
+          rowIndexByKey.set(fallbackKey, nextIdx);
         }
       }
       if (sharedRes.status === 'fulfilled') {
         for (const sp of sharedRes.value as MuseSharedPeerSpace[]) {
-          const k = `peer:${sp.hostMuse}:${sp.spaceId || sp.slug}`.toLowerCase();
-          if (seen.has(k)) continue;
-          seen.add(k);
+          const slugKey = sp.slug ? `slug:${sp.slug.toLowerCase()}` : '';
+          const idKey = sp.spaceId ? `id:${sp.spaceId.toLowerCase()}` : '';
+          const peerKey = `peer:${sp.hostMuse}:${sp.spaceId || sp.slug}`.toLowerCase();
+          const existingIdx = (idKey ? rowIndexByKey.get(idKey) : undefined)
+            ?? (slugKey ? rowIndexByKey.get(slugKey) : undefined)
+            ?? rowIndexByKey.get(peerKey);
+          const sharedSubtitle = sp.memberCount
+            ? t('共享空间 · {0} 位协作者', { '0': String(sp.memberCount) })
+            : t('与我共享的空间');
+          if (existingIdx !== undefined) {
+            const prev = rows[existingIdx];
+            rows[existingIdx] = {
+              ...prev,
+              hostMuse: prev.hostMuse || sp.hostMuse,
+              spaceId: prev.spaceId || sp.spaceId,
+              slug: prev.slug || sp.slug,
+              isShared: true,
+              subtitle: prev.subtitle || sharedSubtitle,
+              updatedAtMs: Math.max(prev.updatedAtMs || 0, sp.sharedAtMs || 0) || undefined,
+            };
+            rowIndexByKey.set(peerKey, existingIdx);
+            continue;
+          }
+          const nextIdx = rows.length;
           rows.push({
-            key: k,
+            key: peerKey,
             title: sp.spaceName || sp.slug,
-            subtitle: sp.memberCount
-              ? t('共享空间 · {0} 位协作者', { '0': String(sp.memberCount) })
-              : t('与我共享的空间'),
+            subtitle: sharedSubtitle,
             slug: sp.slug,
             spaceId: sp.spaceId,
             hostMuse: sp.hostMuse,
             isShared: true,
             updatedAtMs: sp.sharedAtMs,
           });
+          if (slugKey) rowIndexByKey.set(slugKey, nextIdx);
+          if (idKey) rowIndexByKey.set(idKey, nextIdx);
+          rowIndexByKey.set(peerKey, nextIdx);
         }
       }
       setSpaces(rows);
@@ -641,9 +672,15 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     void loadCurrentSection(false);
   }, [loadCurrentSection]);
 
+  const podcastsRef = useRef<MusePodcastEpisode[]>(podcasts);
+  podcastsRef.current = podcasts;
+  const playingPodcastIdRef = useRef(playingPodcastId);
+  playingPodcastIdRef.current = playingPodcastId;
+
   useEffect(() => {
     const sub = addMuseAudioPlaybackListener(ev => {
       if (!ev || !ev.clipId) return;
+      if (!podcastsRef.current.some(p => p.id === ev.clipId)) return;
       if (ev.status === 'ended' || ev.status === 'stopped' || ev.status === 'error') {
         setPlayingPodcastId(curr => (curr === ev.clipId ? '' : curr));
         setPodcastPaused(false);
@@ -680,11 +717,12 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     return () => {
-      if (playingPodcastId) {
-        void museNative.stopAudioFile?.(playingPodcastId).catch(() => undefined);
+      const id = playingPodcastIdRef.current;
+      if (id) {
+        void museNative.stopAudioFile?.(id).catch(() => undefined);
       }
     };
-  }, [playingPodcastId]);
+  }, []);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);

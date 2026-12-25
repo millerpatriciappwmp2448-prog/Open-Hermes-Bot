@@ -2384,6 +2384,7 @@ export type MuseCredentialPrompt = {
   approvalId?: string;
   title: string;
   subtitle?: string;
+  contextText?: string;
   pageUrl: string;
   capture: 'sign_in' | 'verification_code';
   authMethod: 'login' | 'email' | 'otp';
@@ -2416,6 +2417,7 @@ export type MuseApprovalPrompt = {
   scopeType?: string;
   title: string;
   summary?: string;
+  contextText?: string;
   approvalType?: string;
   host?: string;
   reason?: string;
@@ -2441,6 +2443,7 @@ export type MuseOptionsPrompt = {
   widgetId?: string;
   title?: string;
   subtitle?: string;
+  contextText?: string;
   options: Array<{ label: string; value: string; description?: string }>;
   customInputPlaceholder?: string;
 };
@@ -2456,6 +2459,7 @@ export type MuseApiKeyPrompt = {
   actionLabel?: string;
   title: string;
   subtitle?: string;
+  contextText?: string;
   provider: string;
   url?: string;
   connectorSpec?: Record<string, unknown>;
@@ -2731,6 +2735,11 @@ export function museEventInteractivePrompts(
   const message = nestedObject(row.message);
   const sessionId = museEventSessionId(value) || sessionIdHint || undefined;
   const hostMessageId = museEventMessageId(value) || undefined;
+  const rawContextText = (
+    museEventText(name || 'message.assistant', { ...row, ...message })
+    || String(row.display_text || row.markdown || row.text || message.text || '')
+  ).replace(/\s+/g, ' ').trim();
+  const contextText = rawContextText ? rawContextText.slice(0, 360) : undefined;
   const out: MuseInteractivePrompt[] = [];
 
   // 1. Live approval snapshot & single approval events (`approvals.snapshot` / `approval.*`)
@@ -2797,6 +2806,7 @@ export function museEventInteractivePrompts(
           ...(approvalId ? { approvalId } : {}),
           title: String(data.title || (capture === 'verification_code' ? '输入验证码' : '输入账号或密码')).trim(),
           ...(typeof data.subtitle === 'string' && data.subtitle.trim() ? { subtitle: data.subtitle.trim() } : {}),
+          ...(contextText ? { contextText } : {}),
           pageUrl,
           capture,
           authMethod,
@@ -2828,6 +2838,7 @@ export function museEventInteractivePrompts(
           ...(actionLabel ? { actionLabel } : {}),
           title: String(data.title || `输入 ${resolvedProvider} API Key`).trim(),
           ...(typeof data.subtitle === 'string' && data.subtitle.trim() ? { subtitle: data.subtitle.trim() } : {}),
+          ...(contextText ? { contextText } : {}),
           provider: resolvedProvider,
           ...(rawActionUrl ? { url: rawActionUrl } : {}),
           ...(apiKeySpec?.connectorSpec ? { connectorSpec: apiKeySpec.connectorSpec } : {}),
@@ -2863,6 +2874,7 @@ export function museEventInteractivePrompts(
         widgetId,
         ...(typeof data.title === 'string' && data.title.trim() ? { title: data.title.trim() } : {}),
         ...(subtitle ? { subtitle } : {}),
+        ...(contextText ? { contextText } : {}),
         options,
         ...(typeof customObj.placeholder === 'string' && customObj.placeholder.trim() ? { customInputPlaceholder: customObj.placeholder.trim() } : {}),
       });
@@ -2897,6 +2909,7 @@ export function museEventInteractivePrompts(
         ...(hostMessageId ? { hostMessageId } : {}),
         title: spec.serviceName || label || 'API Key',
         subtitle: label || undefined,
+        ...(contextText ? { contextText } : {}),
         provider: spec.serviceName,
         url: spec.url,
         ...(spec.connectorSpec ? { connectorSpec: spec.connectorSpec } : {}),

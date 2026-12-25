@@ -218,4 +218,135 @@ assert.ok(appearanceSrc.includes("t('青瓷朝露')") && appearanceSrc.includes(
 const settingsSrc = read('mobile/src/screens/SettingsScreen.tsx');
 assert.ok(settingsSrc.includes("t('青瓷朝露')") && settingsSrc.includes("t('紫藤云雾')"), 'SettingsScreen must display 青瓷朝露 and 紫藤云雾');
 
+// 11. Wave 5 audit fixes: phone-groups hydration guard, podcast ref/unmount safety, AsyncGate cancel race, foreground sync dedup, SpacePool eviction, HermesAsyncMutex.withLock, uploads pruning
+const phoneSyncSrc = read('mobile/src/store/usePhoneGroupSync.ts');
+assert.ok(phoneSyncSrc.includes('!hydrated || connectionStatus !=='), 'usePhoneGroupSync must wait for local hydration before syncing phone groups');
+const storeSrc = read('mobile/src/store.tsx');
+assert.ok(storeSrc.includes('hydrated: nativeGroupsHydrated'), 'store.tsx must pass nativeGroupsHydrated to usePhoneGroupSync');
+assert.ok(storeSrc.includes('.finally(() => setNativeGroupsHydrated(true))'), 'store.tsx must settle nativeGroupsHydrated in finally');
+
+assert.ok(libScreen.includes('podcastsRef.current.some(p => p.id === ev.clipId)'), 'MuseLibraryScreen must ignore non-podcast audio events');
+assert.ok(libScreen.includes('playingPodcastIdRef.current'), 'MuseLibraryScreen unmount cleanup must read playingPodcastIdRef');
+assert.ok(speakerSwift.includes('"status": "playing",\n          "positionMs": Int(max(0, existing.currentTime * 1000)),\n          "durationMs": Int(max(0, existing.duration * 1000)),\n          "rate": Double(chatPlaybackRate)') || speakerSwift.includes('"status": "playing",\r\n          "positionMs": Int(max(0, existing.currentTime * 1000)),\r\n          "durationMs": Int(max(0, existing.duration * 1000)),\r\n          "rate": Double(chatPlaybackRate)'), 'MuseVoiceSpeaker resume must return rate');
+
+const gwSwift = read('mobile/modules/hermes-muse/Sources/MuseGatewayTransport.swift');
+assert.ok(gwSwift.includes('} else if Task.isCancelled {'), 'MuseAsyncGate.wait must check Task.isCancelled before storing waiter');
+
+const bgSyncSrc = read('mobile/src/store/useNativeBackgroundSync.ts');
+assert.ok(bgSyncSrc.includes('pendingSyncTimersRef'), 'useNativeBackgroundSync must track scheduled sync timers');
+assert.ok(bgSyncSrc.includes('skipSubscriptions: true'), 'foreground resume must not trigger duplicate Muse subscription waves');
+
+const webKitPrimitives = read('mobile/modules/hermes-core/Sources/HermesWebKitPrimitives.swift');
+assert.ok(webKitPrimitives.includes('func withLock<T>('), 'HermesAsyncMutex must expose safe withLock helper');
+assert.ok(spaceWv.includes('func evict(storeId: String)'), 'MuseSpaceWebPool must support targeted storeId eviction');
+assert.ok(hermesMuseMod.includes('MuseSpaceWebPool.shared.evict(storeId:'), 'HermesMuseModule must evict Space pool on commit/signOut');
+assert.ok(hermesMuseMod.includes('cookieMutationGate.withLock'), 'HermesMuseModule must use cookieMutationGate.withLock');
+assert.ok(read('companion/server.cjs').includes('pruneUploadedHiveFiles'), 'companion server must prune stale uploads');
+
+// 12. Upgraded luxury atmospheric Ivory Gold theme (珠光象牙丝绸 · 香槟流金)
+assert.ok(themeSrc.includes("motif: 'ivory'"), 'theme.ts must give ivory an atmospheric motif');
+assert.ok(themeSrc.includes("glassBorder: 'rgba(184,146,78,0.16)'"), 'ivory atmosphere must use champagne-gold glass border');
+assert.ok(backdropSrc.includes("ivory: require('../../assets/themes/ivory.jpg')"), 'ThemeBackdrop must map ivory.jpg');
+assert.ok(fs.existsSync(path.join(repoRoot, 'mobile/assets/themes/ivory.jpg')), 'ivory.jpg wallpaper asset missing');
+assert.ok(appearanceSrc.includes("t('珠光象牙丝绸 · 香槟流金')"), 'AppearanceScreen must display upgraded ivory subtitle');
+
+// 13. Space Loading End-to-End Fixes (cookie sync, zombie pool sentinel, transition opacity race, static watchdog, media pause gate, Hub/Library hostMuse merge)
+const opsSwift = read('mobile/modules/hermes-muse/Sources/MuseModuleOperations.swift');
+assert.ok(opsSwift.includes('func prepareSpaceAccountStore(accountId: String)'), 'MuseModuleOperations must implement prepareSpaceAccountStore');
+assert.ok(opsSwift.includes('for name in ["hatch_gw", "hatch_vml"]'), 'prepareSpaceAccountStore must reconcile stale hatch_gw/hatch_vml cookies');
+assert.ok(opsSwift.includes('MuseSpaceWebPool.shared.evict(storeId: storeId)'), 'prepareSpaceAccountStore must evict pooled WebView when cookies mutate');
+assert.ok(hermesMuseMod.includes('MuseSpaceWebPool.shared.evictAll()'), 'setProxyConfig must evict all pooled Space WebViews');
+
+assert.ok(spaceWv.includes('private final class PooledWebViewSentinel: NSObject, WKNavigationDelegate'), 'MuseSpaceWebPool must use sentinel delegate to evict terminated parked WebViews');
+assert.ok(spaceWv.includes('var renderedReady: Bool'), 'MuseSpaceWebPool.Entry must track renderedReady');
+assert.ok(spaceWv.includes('window.__hermesSpaceReapply ? window.__hermesSpaceReapply() : false'), 'pooled warm-hit must verify __hermesSpaceReapply returns true');
+assert.ok(spaceWv.includes('let needsFreshLoad = currentStr.isEmpty'), 'reloadSignal must fall back to load(sourceUrl) when URL is empty/about:blank/login');
+assert.ok(spaceWv.includes('space_cvm_inner_mounted') && spaceWv.includes('space_cvm_inner_loaded'), 'CVM bridge script must emit inner mount and load events');
+assert.ok(spaceWv.includes('space_auth_required') && spaceWv.includes('space_page_error'), 'spaceFullscreenScript must detect auth redirects and Space errors');
+assert.ok(spaceWv.includes('opacity:1!important;visibility:visible!important;'), 'promoted Space iframe must force opacity:1 and visibility:visible');
+
+// Verify vm.runInNewContext: iframe with inline opacity:1 and mid-transition computed opacity:0.02 is STILL picked
+const fadingCvmFrame = makeMockIframe({
+  src: '/api/hatch/cvm-frame?protocol=3&v=1',
+  frameAttr: 'cvm',
+  slug: 'fading-space',
+  zIndex: '10',
+  rect: { width: 390, height: 784 },
+});
+fadingCvmFrame.style.opacity = '1';
+const fadingWin = {
+  innerWidth: 390,
+  innerHeight: 844,
+  getComputedStyle: el => ({
+    display: el.style.display || 'block',
+    visibility: 'visible',
+    pointerEvents: 'auto',
+    opacity: el === fadingCvmFrame ? '0.02' : '1',
+    zIndex: el.style.zIndex || 'auto',
+  }),
+  webkit: { messageHandlers: { museBrowserBridge: { postMessage() {} } } },
+};
+const fadingDoc = {
+  readyState: 'loading',
+  documentElement: { classList: { add() {}, remove() {} } },
+  head: { appendChild() {} },
+  getElementById: () => null,
+  createElement: () => ({ id: '', textContent: '' }),
+  querySelectorAll: () => [hiddenPlaceholder, fadingCvmFrame],
+  addEventListener() {},
+};
+vm.runInNewContext(fsScriptMatch[1], {
+  window: fadingWin,
+  document: fadingDoc,
+  MutationObserver: class { observe() {} },
+  setInterval: () => 1,
+  clearInterval() {},
+  setTimeout: () => 1,
+  requestAnimationFrame: fn => fn(),
+  Date,
+});
+assert.equal(fadingWin.__hermesPickActiveSpaceFrame(), fadingCvmFrame, 'pickActiveSpaceFrame must not skip an iframe whose inline opacity is 1 during a CSS fade-in transition');
+
+assert.ok(museNativeSrc.includes('export function setMuseMediaBackgroundPaused'), 'museNative must export setMuseMediaBackgroundPaused');
+assert.ok(museNativeSrc.includes('mediaBackgroundPaused'), 'acquireFeedMediaSlot must respect mediaBackgroundPaused');
+assert.ok(museNativeSrc.includes('connFromUrl.hostMuse'), 'parseMuseSpaceSummaries must extract hostMuse');
+assert.ok(museNativeSrc.includes("window\\.parent|parent)\\.postMessage"), 'isSelfContainedStaticSpaceHtml must reject host-bridge postMessage Spaces');
+assert.ok(museNativeSrc.includes("\\b(?:import|export)\\b[^;\\n]*?['\"](?:\\.\\.?\\/|\\/)"), 'isSelfContainedStaticSpaceHtml must reject relative ESM imports');
+
+assert.ok(!spaceWebModalSrc.includes("'probing'"), 'MuseSpaceWebModal must eliminate dead-blocking probing renderMode');
+assert.ok(spaceWebModalSrc.includes('wakeMuseVm'), 'MuseSpaceWebModal must proactively wake sleeping VM');
+assert.ok(spaceWebModalSrc.includes('setMuseMediaBackgroundPaused'), 'MuseSpaceWebModal must pause background Hub thumbnails during Space load');
+assert.ok(spaceWebModalSrc.includes('static_render_failed'), 'MuseSpaceWebModal must watch for blank/broken static renders');
+assert.ok(spaceWebModalSrc.includes('space_cvm_inner_loaded'), 'MuseSpaceWebModal must dismiss veil on space_cvm_inner_loaded');
+assert.ok(spaceWebModalSrc.includes('space_auth_required'), 'MuseSpaceWebModal must handle space_auth_required recovery');
+
+assert.ok(spacesHubSrc.includes('hostMuse: sp.hostMuse'), 'MuseSpacesHubScreen must propagate hostMuse from spaces.list');
+assert.ok(spacesHubSrc.includes('const shouldFetchCover = Boolean(previewRaw) || !synced || isShared;'), 'MuseSpacesHubScreen must skip blind cover 404 probes for synced Spaces without preview');
+assert.ok(libScreen.includes('hostMuse: sp.hostMuse'), 'MuseLibraryScreen must propagate hostMuse from spaces.list');
+assert.ok(libScreen.includes('hostMuse: prev.hostMuse || sp.hostMuse'), 'MuseLibraryScreen must merge sharedRes hostMuse onto matching rows');
+
+// 14. Group Muse confirmation/option prompts carry sender & context and stop cross-session leakage
+const eventsSrc = read('mobile/src/museEvents.ts');
+assert.ok(eventsSrc.includes('contextText?: string;'), 'museEvents prompt types must declare contextText');
+assert.ok(eventsSrc.includes('...(contextText ? { contextText } : {})'), 'museEventInteractivePrompts must attach host message contextText');
+
+const groupStatusSrc = read('mobile/src/groupMemberStatus.ts');
+assert.ok(groupStatusSrc.includes('prompts?: MuseInteractivePrompt[];'), 'DerivedGroupMemberReceipt must expose all matching prompts');
+assert.ok(groupStatusSrc.includes('const isActiveInGroup ='), 'deriveGroupMemberReceipts must gate unscoped approvals by active group status');
+
+const promptModalSrc = read('mobile/src/components/MusePromptModal.tsx');
+assert.ok(promptModalSrc.includes('testID="muse-prompt-sender"'), 'MusePromptModal must render sender tag');
+assert.ok(promptModalSrc.includes('testID="muse-prompt-context-box"'), 'MusePromptModal must render context box');
+
+const inlineCardsSrc = read('mobile/src/components/MuseInlineCards.tsx');
+assert.ok(inlineCardsSrc.includes('testID="muse-inline-approval-sender"'), 'MuseInlineApprovalCard must render sender tag');
+assert.ok(inlineCardsSrc.includes('muse-approval-context-${prompt.approvalId}'), 'MuseInlineApprovalCard must render context quote box');
+
+assert.ok(chatScreenSrc.includes('const resolveMusePromptContext = useCallback'), 'ChatScreen must define resolveMusePromptContext');
+assert.ok(chatScreenSrc.includes('senderName={isGroup ? apCtx.botName : undefined}'), 'ChatScreen must pass senderName to MuseInlineApprovalCard');
+assert.ok(chatScreenSrc.includes('senderName={isGroup ? openPromptCtx.botName : undefined}'), 'ChatScreen must pass senderName to MusePromptModal');
+assert.ok(chatScreenSrc.includes('bannerPromptCtx.contextText'), 'ChatScreen prompt banner must prefer actual contextText');
+assert.ok(chatScreenSrc.includes('@${senderBot.name} ${choice}'), 'ChatScreen group inline options must @mention owning Muse bot');
+assert.ok(chatScreenSrc.includes('@${openPromptCtx.botName} ${promptText}'), 'ChatScreen group modal options must @mention owning Muse bot');
+
 console.log('PASS: test-muse-hive-polish.cjs (all assertions passed)');

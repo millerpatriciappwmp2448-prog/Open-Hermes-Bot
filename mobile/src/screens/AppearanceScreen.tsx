@@ -120,6 +120,7 @@ export function AppearanceScreen() {
           <SparklesIcon size={13} color={C.green} />
           <Text style={styles.sectionTitle}>{t('流光氛围主题')}</Text>
         </View>
+        <ThemePreview mode="ivory" selected={preference === 'ivory'} onPress={() => { void setAppearance('ivory'); }} />
         <View style={styles.previews}>
           <ThemePreview mode="sakura" selected={preference === 'sakura'} onPress={() => { void setAppearance('sakura'); }} />
           <ThemePreview mode="mist" selected={preference === 'mist'} onPress={() => { void setAppearance('mist'); }} />
@@ -140,7 +141,6 @@ export function AppearanceScreen() {
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>{t('经典质感主题')}</Text>
         </View>
-        <ThemePreview mode="ivory" selected={preference === 'ivory'} onPress={() => { void setAppearance('ivory'); }} />
         <View style={styles.previews}>
           {(['light', 'dark'] as const).map(mode => (
             <ThemePreview key={mode} mode={mode} selected={preference === mode} onPress={() => { void setAppearance(mode); }} />
@@ -220,7 +220,7 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
   const atmospheric = Boolean(preview.atmosphere);
   const label = themeDisplayName(mode);
   const subtitle = mode === 'ivory'
-    ? t('暖象牙白 · 香槟金')
+    ? t('珠光象牙丝绸 · 香槟流金')
     : mode === 'mist'
       ? t('冰川雾蓝 · 暮霞柔光')
       : mode === 'tide'
@@ -239,7 +239,7 @@ function ThemePreview({ mode, selected, onPress }: { mode: ThemeName; selected: 
                     ? t('淡紫云纱 · 珍珠柔光')
                     : null;
   const avatarTint = mode === 'ivory'
-    ? '#b68d4c'
+    ? '#c5a059'
     : mode === 'mist'
       ? '#0b6e6e'
       : mode === 'tide'

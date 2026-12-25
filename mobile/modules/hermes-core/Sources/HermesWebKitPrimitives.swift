@@ -23,6 +23,18 @@ public actor HermesAsyncMutex {
       waiters.removeFirst().resume()
     }
   }
+
+  public nonisolated func withLock<T>(_ body: () async throws -> T) async rethrows -> T {
+    await acquire()
+    do {
+      let result = try await body()
+      await release()
+      return result
+    } catch {
+      await release()
+      throw error
+    }
+  }
 }
 
 public enum HermesAccountIdentityCheck: Sendable {

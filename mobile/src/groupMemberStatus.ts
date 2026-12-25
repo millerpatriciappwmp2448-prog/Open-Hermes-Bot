@@ -4,6 +4,7 @@ import type { MuseInteractivePrompt } from './museEvents';
 
 export type DerivedGroupMemberReceipt = GroupMemberReceipt & {
   prompt?: MuseInteractivePrompt;
+  prompts?: MuseInteractivePrompt[];
 };
 
 const STATE_PRIORITY: Record<GroupMemberStatusState, number> = {
@@ -64,23 +65,39 @@ export function deriveGroupMemberReceipts(input: {
   for (const member of input.members) {
     const binding = member.nativeBinding;
     if (!binding || binding.provider !== 'muse' || !binding.accountId || !input.musePromptsByAccount) continue;
-    const memberGroupSession = input.groupMuseSessions?.[member.id];
-    const prompts = input.musePromptsByAccount(binding.accountId);
-    const matching = prompts.find(prompt => {
-      if ('sessionId' in prompt && prompt.sessionId && memberGroupSession) {
-        return prompt.sessionId === memberGroupSession;
-      }
-      return !('sessionId' in prompt && prompt.sessionId) || !memberGroupSession;
-    });
-    if (!matching) continue;
+    const memberGroupSession = String(input.groupMuseSessions?.[member.id] || '').trim();
     const prev = map.get(member.id);
+    const isActiveInGroup = prev?.state === 'working' || prev?.state === 'received';
+    const prompts = input.musePromptsByAccount(binding.accountId);
+    const matchingPrompts = prompts.filter(prompt => {
+      if (!prompt) return false;
+      if (prompt.kind === 'approval') {
+        const tid = String(prompt.threadId || '').trim();
+        const scopeSid = String(prompt.sessionScopeId || '').trim();
+        const fallbackSid = String(prompt.sessionId || '').trim();
+        const hasAnySession = Boolean(tid || scopeSid || fallbackSid);
+        if (hasAnySession) {
+          return Boolean(memberGroupSession) && (
+            tid === memberGroupSession
+            || scopeSid === memberGroupSession
+            || fallbackSid === memberGroupSession
+          );
+        }
+        return isActiveInGroup;
+      }
+      const promptSid = 'sessionId' in prompt ? String(prompt.sessionId || '').trim() : '';
+      return Boolean(memberGroupSession && promptSid && promptSid === memberGroupSession);
+    });
+    if (!matchingPrompts.length) continue;
+    const primary = matchingPrompts[0];
     map.set(member.id, {
       memberId: member.id,
       name: prev?.name || member.name,
       state: 'needs_action',
-      detail: groupPromptActionLabel(matching),
+      detail: groupPromptActionLabel(primary),
       updatedAt: prev?.updatedAt || Date.now(),
-      prompt: matching,
+      prompt: primary,
+      prompts: matchingPrompts,
     });
   }
 

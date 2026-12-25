@@ -44,11 +44,15 @@ function decisionText(kind: string, fallbackLabel?: string): string {
 
 export function MuseInlineApprovalCard({
   prompt,
+  senderName,
+  contextText,
   onResolved,
   onOpenModal,
   gatewayRequest,
 }: {
   prompt: MuseApprovalPrompt;
+  senderName?: string;
+  contextText?: string;
   onResolved: (promptId: string) => void;
   onOpenModal?: (prompt: MuseApprovalPrompt) => void;
   gatewayRequest?: (accountId: string, path: string, method: string, body?: string | null) => Promise<{ status: number; body: string }>;
@@ -125,11 +129,27 @@ export function MuseInlineApprovalCard({
     }
   };
 
+  const cleanSender = String(senderName || '').trim();
+  const cleanCtx = String(contextText || prompt.contextText || '').trim();
+  const normCmp = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const showContext = Boolean(
+    cleanCtx
+    && normCmp(cleanCtx) !== normCmp(prompt.title || '')
+    && normCmp(cleanCtx) !== normCmp(detailPreview || ''),
+  );
+
   return (
     <View testID={`muse-inline-approval-${prompt.approvalId}`} style={styles.approvalSection}>
-      <Text testID="muse-inline-approval-header" style={styles.sectionHeader}>
-        {t('需要审核')}
-      </Text>
+      <View style={styles.sectionHeaderRow}>
+        <Text testID="muse-inline-approval-header" style={styles.sectionHeader}>
+          {t('需要审核')}
+        </Text>
+        {cleanSender ? (
+          <Text testID="muse-inline-approval-sender" style={styles.sectionSender} numberOfLines={1}>
+            {t('来自 {0}', { '0': cleanSender })}
+          </Text>
+        ) : null}
+      </View>
       <View style={styles.approvalCard}>
         <View style={styles.approvalTopRow}>
           <View style={styles.approvalIconWrap}>
@@ -146,6 +166,14 @@ export function MuseInlineApprovalCard({
             ) : null}
           </View>
         </View>
+
+        {showContext ? (
+          <View testID={`muse-approval-context-${prompt.approvalId}`} style={styles.contextQuoteBox}>
+            <Text style={styles.contextQuoteText} numberOfLines={expanded ? undefined : 2}>
+              {cleanCtx}
+            </Text>
+          </View>
+        ) : null}
 
         {hasDetails ? (
           <View style={styles.detailBox}>
@@ -679,11 +707,36 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
       gap: 7,
       backgroundColor: atmosphere ? 'transparent' : C.bg,
     },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
     sectionHeader: {
       fontSize: 13.5,
       fontWeight: '700',
       color: C.text,
       paddingLeft: 2,
+    },
+    sectionSender: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: C.blue,
+      flexShrink: 1,
+    },
+    contextQuoteBox: {
+      borderLeftWidth: 2.5,
+      borderLeftColor: C.blue,
+      backgroundColor: approvalDetailBg,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    contextQuoteText: {
+      fontSize: 12.5,
+      lineHeight: 17.5,
+      color: C.text2,
     },
     approvalCard: {
       borderRadius: 18,
