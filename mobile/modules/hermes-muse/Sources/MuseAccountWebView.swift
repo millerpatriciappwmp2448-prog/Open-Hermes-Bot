@@ -6,7 +6,7 @@ import UIKit
 import WebKit
 
 @MainActor
-private final class MuseSpaceBridgeRelay {
+final class MuseSpaceBridgeRelay {
   weak var owner: MuseAccountWebView?
 }
 
