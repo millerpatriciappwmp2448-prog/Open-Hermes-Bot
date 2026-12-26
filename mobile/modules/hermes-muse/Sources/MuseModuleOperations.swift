@@ -630,51 +630,82 @@ extension HermesMuseModule {
       }
     }
   }
+  func spaceStoreKey(_ accountId: String) -> String {
+    "hermes.muse.space-store.\(accountId)"
+  }
+
+  func evictSpaceStore(for accountId: String, clearCookies: Bool = false) async {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { return }
+    let spaceStoreId = UserDefaults.standard.string(forKey: spaceStoreKey(cleanId))
+    await MainActor.run {
+      if let spaceStoreId, !spaceStoreId.isEmpty {
+        MuseSpaceWebPool.shared.evict(storeId: spaceStoreId)
+      }
+    }
+    if clearCookies, let spaceStoreId, UUID(uuidString: spaceStoreId) != nil {
+      await clearCurrentCookies(storeId: spaceStoreId)
+    }
+  }
+
   func prepareSpaceAccountStore(accountId: String) async throws -> String {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
+    let volatileVmCookies: Set<String> = ["hatch_gw", "hatch_vml"]
     return await self.cookieMutationGate.withLock {
-      let stored = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId))
-      let storeId: String
-      if let stored, UUID(uuidString: stored) != nil {
-        storeId = stored
+      let primaryStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId))
+      let storedSpace = UserDefaults.standard.string(forKey: self.spaceStoreKey(cleanId))
+      let spaceStoreId: String
+      if let storedSpace, UUID(uuidString: storedSpace) != nil, storedSpace != primaryStoreId {
+        spaceStoreId = storedSpace
       } else {
-        storeId = UUID().uuidString
-        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(cleanId))
+        spaceStoreId = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(spaceStoreId, forKey: self.spaceStoreKey(cleanId))
       }
-      let existing = await self.cookies(storeId: storeId)
-      let saved = self.loadCookieData(cleanId)
-      let savedCookies = saved.flatMap { HermesKeychainVault.decodeCookies(from: $0) }
-      let existingSess = existing.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      let savedSess = savedCookies?.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      var storeMutated = false
-      if (existingSess.isEmpty || (!savedSess.isEmpty && savedSess != existingSess)), let saved {
-        await self.restore(saved, storeId: storeId, clearExisting: true)
-        storeMutated = true
-      } else if let savedCookies {
-        for name in ["hatch_gw", "hatch_vml"] {
-          let existingMatches = existing.filter { $0.name.lowercased() == name }
-          let savedMatch = savedCookies.first { $0.name.lowercased() == name }
-          if let savedMatch {
-            if existingMatches.isEmpty || existingMatches.contains(where: { $0.value != savedMatch.value }) {
-              for stale in existingMatches {
-                await self.deleteCookie(stale, storeId: storeId)
-              }
-              await self.setCookie(savedMatch, storeId: storeId)
-              storeMutated = true
-            }
-          } else if !existingMatches.isEmpty {
-            for stale in existingMatches {
-              await self.deleteCookie(stale, storeId: storeId)
-            }
-            storeMutated = true
-          }
+
+      var sourceCookies: [HTTPCookie] = []
+      if let primaryStoreId, UUID(uuidString: primaryStoreId) != nil {
+        let primaryCookies = await self.cookies(storeId: primaryStoreId)
+        if Self.hasValidSessionCookie(primaryCookies) {
+          sourceCookies = primaryCookies
         }
       }
-      if storeMutated {
-        await MainActor.run { MuseSpaceWebPool.shared.evict(storeId: storeId) }
+      if !Self.hasValidSessionCookie(sourceCookies),
+         let saved = self.loadCookieData(cleanId),
+         let savedCookies = HermesKeychainVault.decodeCookies(from: saved) {
+        sourceCookies = savedCookies
       }
-      return storeId
+
+      let filteredSource = sourceCookies.filter { !volatileVmCookies.contains($0.name.lowercased()) }
+      let spaceExisting = await self.cookies(storeId: spaceStoreId)
+      let existingSess = spaceExisting.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let sourceSess = filteredSource.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let spaceHasVolatile = spaceExisting.contains { volatileVmCookies.contains($0.name.lowercased()) }
+
+      if !sourceSess.isEmpty && (existingSess.isEmpty || existingSess != sourceSess || spaceHasVolatile) {
+        await self.clearCurrentCookies(storeId: spaceStoreId)
+        for cookie in filteredSource {
+          await self.setCookie(cookie, storeId: spaceStoreId)
+        }
+        await MainActor.run { MuseSpaceWebPool.shared.evict(storeId: spaceStoreId) }
+      }
+      return spaceStoreId
+    }
+  }
+
+  func recoverAfterSpaceExit(accountId: String) async {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    await MainActor.run {
+      MuseSpaceWebPool.shared.evictAll()
+    }
+    guard !cleanId.isEmpty else { return }
+    let hasWarm = await gatewayPool.hasWarmGateway(for: cleanId)
+    guard hasWarm else { return }
+    let gw = await gatewayPool.gateway(for: cleanId)
+    let healthy = await gw.probeHealth(timeoutSeconds: 4)
+    if !healthy {
+      await recoverAccountConnectionState(for: cleanId)
+      await gw.disconnect(reason: "space-exit-recover")
     }
   }
   func fetchSsrTrustedCookieBootstrap(accountId: String) async -> (vmId: String, vmName: String, gatewayUrl: String, authToken: String, notaryToken: String)? {
@@ -2659,14 +2690,8 @@ extension HermesMuseModule {
   private func recoverAccountConnectionState(for accountId: String) async {
     clearGatewayTicket(for: accountId)
     clearKnownVm(for: accountId)
-    if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)),
-       UUID(uuidString: storeId) != nil {
-      let liveCookies = await cookies(storeId: storeId)
-      if liveCookies.contains(where: { $0.name == "hatch_sess" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-        try? save(accountId, liveCookies, staged: false)
-        invalidateCookieCache(storeId: storeId, accountId: accountId)
-      }
-    }
+    resetAccountSessions(for: accountId)
+    await deleteStaleVmCookies(accountId: accountId)
   }
 
   func gatewayRaw(accountId: String, path: String, method: String, body: String?, timeoutSeconds: UInt64 = 20, maxBodyBytes: Int = 4 * 1024 * 1024, service: String? = nil) async throws -> (status: Int, data: Data) {
@@ -2775,7 +2800,8 @@ extension HermesMuseModule {
         let knownVmId = cachedGatewayTicket(for: accountId)?.vmId ?? cachedKnownVm(for: accountId)?.vmId
         let socketAlive = await gw.isSocketAlive()
         let hasOtherWork = await gw.hasInFlightActivity()
-        if isStreamTimeout && socketAlive && !isPingProbe && hasOtherWork {
+        let inboundAge = await gw.secondsSinceLastInbound()
+        if isStreamTimeout && socketAlive && !isPingProbe && hasOtherWork && inboundAge < 10 {
           throw error
         }
         if !socketAlive || isPingProbe || (isStreamTimeout && !hasOtherWork) {

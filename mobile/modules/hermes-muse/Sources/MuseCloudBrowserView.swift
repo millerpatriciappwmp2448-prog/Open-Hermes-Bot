@@ -1034,6 +1034,7 @@ final class MuseCloudBrowserView: ExpoView {
     if cancelReconnect {
       reconnectTask?.cancel()
       reconnectTask = nil
+      imageView.image = nil
     }
     connectTask?.cancel()
     connectTask = nil

@@ -73,7 +73,7 @@ assert.ok(spaceWv.includes('function pickActiveSpaceFrame()'), 'MuseAccountWebVi
 assert.ok(spaceWv.includes('function clearAppliedFrame()'), 'MuseAccountWebView must clear stale promoted iframe classes');
 assert.ok(spaceWv.includes('html.__hermes_space_fs_active nav,'), 'host chrome hiding must be scoped under html.__hermes_space_fs_active');
 assert.ok(spaceWv.includes('reused.scrollView.bounces = false'), 'pooled spaceMode WKWebView must disable outer bounce');
-assert.ok(spaceWv.includes('next.scrollView.bounces = !spaceMode'), 'fresh spaceMode WKWebView must disable outer bounce');
+assert.ok(spaceWv.includes('next.scrollView.bounces = isLocalLoopbackSpace || !spaceMode'), 'fresh non-loopback spaceMode WKWebView must disable outer bounce while loopback enables native bounce');
 assert.ok(!spaceWv.includes("html{height:100%!important;width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;"), 'inner Space html must not trap overflow:hidden');
 assert.ok(spaceWv.includes('html{min-height:100%!important;height:auto!important;width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;'), 'inner Space html must allow Standards-Mode vertical root scrolling');
 
@@ -253,11 +253,13 @@ assert.ok(appearanceSrc.includes("t('珠光象牙丝绸 · 香槟流金')"), 'Ap
 // 13. Space Loading End-to-End Fixes (cookie sync, zombie pool sentinel, transition opacity race, static watchdog, media pause gate, Hub/Library hostMuse merge)
 const opsSwift = read('mobile/modules/hermes-muse/Sources/MuseModuleOperations.swift');
 assert.ok(opsSwift.includes('func prepareSpaceAccountStore(accountId: String)'), 'MuseModuleOperations must implement prepareSpaceAccountStore');
-assert.ok(opsSwift.includes('for name in ["hatch_gw", "hatch_vml"]'), 'prepareSpaceAccountStore must reconcile stale hatch_gw/hatch_vml cookies');
-assert.ok(opsSwift.includes('MuseSpaceWebPool.shared.evict(storeId: storeId)'), 'prepareSpaceAccountStore must evict pooled WebView when cookies mutate');
+assert.ok(opsSwift.includes('func spaceStoreKey(_ accountId: String)'), 'MuseModuleOperations must isolate Space store via spaceStoreKey');
+assert.ok(opsSwift.includes('let volatileVmCookies: Set<String> = ["hatch_gw", "hatch_vml"]'), 'prepareSpaceAccountStore must strip volatile VM cookies');
+assert.ok(opsSwift.includes('MuseSpaceWebPool.shared.evict(storeId: spaceStoreId)'), 'prepareSpaceAccountStore must evict pooled WebView when Space cookies mutate');
 assert.ok(hermesMuseMod.includes('MuseSpaceWebPool.shared.evictAll()'), 'setProxyConfig must evict all pooled Space WebViews');
 
-assert.ok(spaceWv.includes('private final class PooledWebViewSentinel: NSObject, WKNavigationDelegate'), 'MuseSpaceWebPool must use sentinel delegate to evict terminated parked WebViews');
+assert.ok(spaceWv.includes('webView.loadHTMLString("", baseURL: nil)'), 'MuseSpaceWebPool.teardown must destroy live WebView JS and WebSockets');
+assert.ok(spaceWv.includes('override func didMoveToWindow()'), 'MuseAccountWebView must defer subview teardown out of willMove(toWindow:)');
 assert.ok(spaceWv.includes('var renderedReady: Bool'), 'MuseSpaceWebPool.Entry must track renderedReady');
 assert.ok(spaceWv.includes('window.__hermesSpaceReapply ? window.__hermesSpaceReapply() : false'), 'pooled warm-hit must verify __hermesSpaceReapply returns true');
 assert.ok(spaceWv.includes('let needsFreshLoad = currentStr.isEmpty'), 'reloadSignal must fall back to load(sourceUrl) when URL is empty/about:blank/login');
@@ -415,5 +417,46 @@ const storeLineCount = read('mobile/src/store.tsx').split(/\r?\n/).length;
 const museModuleLineCount = read('mobile/modules/hermes-muse/Sources/HermesMuseModule.swift').split(/\r?\n/).length;
 assert.ok(storeLineCount < 4200, `store.tsx must stay under 4200 lines (got ${storeLineCount})`);
 assert.ok(museModuleLineCount < 1200, `HermesMuseModule.swift must stay under 1200 lines (got ${museModuleLineCount})`);
+
+// 16. Post-Space disconnect & crash fixes (isolated Space WKWebsiteDataStore, immediate teardown, gateway inbound freshness, deferred didMoveToWindow, termination circuit breaker)
+const gwTransportSwift = read('mobile/modules/hermes-muse/Sources/MuseGatewayTransport.swift');
+const cloudBrowserSwift = read('mobile/modules/hermes-muse/Sources/MuseCloudBrowserView.swift');
+assert.ok(opsSwift.includes('"hermes.muse.space-store.\\(accountId)"'), 'spaceStoreKey must use dedicated prefix separate from accountStoreKey');
+assert.ok(opsSwift.includes('storedSpace != primaryStoreId'), 'prepareSpaceAccountStore must never reuse the primary login store');
+assert.ok(opsSwift.includes('func recoverAfterSpaceExit(accountId: String)'), 'MuseModuleOperations must implement recoverAfterSpaceExit');
+assert.ok(opsSwift.includes('await deleteStaleVmCookies(accountId: accountId)'), 'recoverAccountConnectionState must clear stale VM cookies');
+assert.ok(opsSwift.includes('resetAccountSessions(for: accountId)'), 'recoverAccountConnectionState must reset account URLSession pool');
+assert.ok(opsSwift.includes('&& inboundAge < 10'), 'concurrent gateway timeouts must reconnect when inbound socket traffic is stale');
+assert.ok(hermesMuseMod.includes('AsyncFunction("recoverAfterSpaceExit")'), 'HermesMuseModule must expose recoverAfterSpaceExit');
+assert.ok(gwTransportSwift.includes('func secondsSinceLastInbound()'), 'MusePersistentGateway must expose secondsSinceLastInbound');
+assert.ok(gwTransportSwift.includes('func probeHealth(timeoutSeconds: UInt64 = 4)'), 'MusePersistentGateway must expose probeHealth');
+assert.ok(gwTransportSwift.includes('func hasWarmGateway(for accountId: String)'), 'MuseGatewayPool must expose hasWarmGateway');
+assert.ok(spaceWv.includes('processTerminateCount > 2'), 'MuseAccountWebView must cap WebContent termination auto-reloads');
+assert.ok(spaceWv.includes('DispatchQueue.main.async'), 'MuseAccountWebView must defer teardown and deinit WebKit cleanup to main queue');
+assert.ok(!/willMove\(toWindow[\s\S]{0,180}releaseSpaceWebViewToPoolIfNeeded/.test(spaceWv), 'willMove(toWindow:) must not call releaseSpaceWebViewToPoolIfNeeded synchronously');
+assert.ok(cloudBrowserSwift.includes('imageView.image = nil'), 'MuseCloudBrowserView must release decoded VNC image on teardown');
+assert.ok(museNativeSrc.includes('recoverAfterSpaceExit?'), 'museNative must declare recoverAfterSpaceExit');
+assert.ok(spaceWebModalSrc.includes('recoverAfterSpaceExit'), 'MuseSpaceWebModal must invoke recoverAfterSpaceExit on close/unmount');
+
+// 17. Native 127.0.0.1 loopback Space proxy backed by existing Noise daemon gateway
+const localServerSwift = read('mobile/modules/hermes-muse/Sources/MuseSpaceLocalServer.swift');
+assert.ok(localServerSwift.includes('final class MuseSpaceLocalServer'), 'MuseSpaceLocalServer class must exist');
+assert.ok(localServerSwift.includes('.ipv4(.loopback)'), 'MuseSpaceLocalServer must bind strictly to 127.0.0.1 loopback');
+assert.ok(localServerSwift.includes('206') && localServerSwift.includes('Content-Range: bytes'), 'MuseSpaceLocalServer must support HTTP Range / 206 for audio & video');
+assert.ok(localServerSwift.includes('extractTokenFromReferer') && localServerSwift.includes('extractTokenAndSubpath'), 'MuseSpaceLocalServer must authenticate via path token or Referer');
+assert.ok(localServerSwift.includes('peer-spaces/by-id/') && localServerSwift.includes('ts-spaces/'), 'MuseSpaceLocalServer must proxy both own and shared peer Spaces');
+assert.ok(localServerSwift.includes('contains("..")'), 'MuseSpaceLocalServer must reject path traversal');
+assert.ok(!/\btry!|\bas!|\bunowned\b/.test(localServerSwift), 'MuseSpaceLocalServer must not use force-try, force-cast, or unowned');
+
+assert.ok(hermesMuseMod.includes('AsyncFunction("openLocalSpaceSession")'), 'HermesMuseModule must expose openLocalSpaceSession');
+assert.ok(hermesMuseMod.includes('AsyncFunction("closeLocalSpaceSession")'), 'HermesMuseModule must expose closeLocalSpaceSession');
+assert.ok(spaceWv.includes('isLocalLoopbackSpace'), 'MuseAccountWebView must detect loopback Space URLs');
+assert.ok(spaceWv.includes('configuration.websiteDataStore = .nonPersistent()'), 'loopback Space WebView must use nonPersistent data store');
+
+assert.ok(museNativeSrc.includes('openLocalSpaceSession?'), 'museNative must declare openLocalSpaceSession');
+assert.ok(museNativeSrc.includes('closeLocalSpaceSession?'), 'museNative must declare closeLocalSpaceSession');
+assert.ok(spaceWebModalSrc.includes("renderMode === 'local'"), 'MuseSpaceWebModal must render local loopback Space mode');
+assert.ok(spaceWebModalSrc.includes('space_local_needs_compat'), 'MuseSpaceWebModal must auto-fallback on space_local_needs_compat');
+assert.ok(spaceWebModalSrc.includes('testID="muse-space-mode-toggle"'), 'MuseSpaceWebModal must offer 1-tap mode toggle pill');
 
 console.log('PASS: test-muse-hive-polish.cjs (all assertions passed)');

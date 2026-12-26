@@ -70,27 +70,15 @@ final class MuseSpaceWebPool {
   }
 
   func release(storeId: String, webView: WKWebView, relay: MuseSpaceBridgeRelay, lastUrl: String, renderedReady: Bool) {
-    let lowerUrl = lastUrl.lowercased()
-    guard !storeId.isEmpty, renderedReady, !lowerUrl.contains("/login"), !lowerUrl.contains("/auth") else {
-      teardown(webView)
-      return
-    }
+    // Always tear down live Space WebViews on exit instead of parking active muse.ai / CVM /
+    // Noise WebSocket processes in RAM where they cause Jetsam OOM kills and compete with the
+    // app's native gateway socket.
     relay.owner = nil
-    webView.navigationDelegate = sentinel
-    webView.uiDelegate = nil
-    webView.removeFromSuperview()
-    if let existing = entries.removeValue(forKey: storeId), existing.webView !== webView {
+    if !storeId.isEmpty, let existing = entries.removeValue(forKey: storeId), existing.webView !== webView {
+      order.removeAll { $0 == storeId }
       teardown(existing.webView)
     }
-    order.removeAll { $0 == storeId }
-    entries[storeId] = Entry(webView: webView, relay: relay, lastUrl: lastUrl, lastUsedAt: Date(), renderedReady: renderedReady)
-    order.append(storeId)
-    while order.count > maxEntries {
-      let oldestKey = order.removeFirst()
-      if let evicted = entries.removeValue(forKey: oldestKey) {
-        teardown(evicted.webView)
-      }
-    }
+    teardown(webView)
   }
 
   func evictWebView(_ target: WKWebView) {
@@ -140,6 +128,7 @@ final class MuseSpaceWebPool {
     webView.uiDelegate = nil
     webView.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
     webView.stopLoading()
+    webView.loadHTMLString("", baseURL: nil)
     webView.removeFromSuperview()
   }
 }
@@ -186,13 +175,36 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   private var browserScriptRegistered = false
   private var hasRenderedSpaceContent = false
   private var lastLoadFailed = false
+  private var processTerminateCount = 0
+  private var lastProcessTerminateAt: Date = .distantPast
 
   deinit {
     progressObservation?.invalidate()
     loadingObservation?.invalidate()
     urlObservation?.invalidate()
-    if browserScriptRegistered && !isPooledSpaceWebView {
-      webView?.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
+    let wv = webView
+    let popups = Array(popupViews.values)
+    let shouldUnregister = browserScriptRegistered && !isPooledSpaceWebView
+    if wv != nil || !popups.isEmpty {
+      DispatchQueue.main.async {
+        for popup in popups {
+          popup.navigationDelegate = nil
+          popup.uiDelegate = nil
+          popup.stopLoading()
+          popup.loadHTMLString("", baseURL: nil)
+          popup.removeFromSuperview()
+        }
+        if let wv {
+          wv.navigationDelegate = nil
+          wv.uiDelegate = nil
+          if shouldUnregister {
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
+          }
+          wv.stopLoading()
+          wv.loadHTMLString("", baseURL: nil)
+          wv.removeFromSuperview()
+        }
+      }
     }
   }
 
@@ -203,6 +215,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
         || (type == "space_frame_ready" && (dict["loaded"] as? Bool) == true && (dict["isCvm"] as? Bool) == false) {
         hasRenderedSpaceContent = true
         lastLoadFailed = false
+        processTerminateCount = 0
       } else if type == "space_auth_required" || type == "space_page_error" {
         hasRenderedSpaceContent = false
       }
@@ -214,7 +227,23 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     super.willMove(toWindow: newWindow)
     if newWindow == nil {
       deactivateVoiceSessionIfNeeded()
-      releaseSpaceWebViewToPoolIfNeeded()
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      progressObservation?.invalidate()
+      loadingObservation?.invalidate()
+      urlObservation?.invalidate()
+      progressObservation = nil
+      loadingObservation = nil
+      urlObservation = nil
+      // Defer subview teardown out of UIKit's window transition traversal to prevent NSGenericException.
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.window == nil else { return }
+        self.releaseSpaceWebViewToPoolIfNeeded()
+      }
     } else if spaceMode && webView == nil && !storeId.isEmpty && !sourceUrl.isEmpty {
       update()
     }
@@ -322,7 +351,9 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     } else {
       deactivateVoiceSessionIfNeeded()
     }
-    guard !storeId.isEmpty, let identifier = UUID(uuidString: storeId), !sourceUrl.isEmpty else { return }
+    let isLocalLoopbackSpace = spaceMode && sourceUrl.hasPrefix("http://127.0.0.1:")
+    guard !sourceUrl.isEmpty, (isLocalLoopbackSpace || (!storeId.isEmpty && UUID(uuidString: storeId) != nil)) else { return }
+    let identifier = UUID(uuidString: storeId)
     if webView == nil || loadedStoreId != storeId {
       if spaceMode && webView != nil && spaceBridgeRelay != nil && !loadedStoreId.isEmpty {
         releaseSpaceWebViewToPoolIfNeeded()
@@ -344,7 +375,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
         webView = nil
       }
 
-      if spaceMode, let pooled = MuseSpaceWebPool.shared.acquire(storeId: storeId) {
+      if spaceMode && !isLocalLoopbackSpace, let pooled = MuseSpaceWebPool.shared.acquire(storeId: storeId) {
         let reused = pooled.webView
         pooled.relay.owner = self
         reused.frame = bounds
@@ -410,7 +441,11 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       }
 
       let configuration = WKWebViewConfiguration()
-      if #available(iOS 17.0, *) { configuration.websiteDataStore = HermesWebsiteDataStoreRegistry.store(for: identifier) }
+      if isLocalLoopbackSpace {
+        configuration.websiteDataStore = .nonPersistent()
+      } else if #available(iOS 17.0, *), let identifier {
+        configuration.websiteDataStore = HermesWebsiteDataStoreRegistry.store(for: identifier)
+      }
       configuration.limitsNavigationsToAppBoundDomains = false
       configuration.defaultWebpagePreferences.allowsContentJavaScript = true
       configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -447,7 +482,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
           )
         }
         browserScriptRegistered = true
-        if spaceMode {
+        if spaceMode && !isLocalLoopbackSpace {
           let spaceFullscreenScript = """
           (function(){
             var SEL = 'iframe[data-hatch-space-frame],iframe[data-testid="connection-space-iframe"],iframe[src*="/api/hatch/cvm-frame"],iframe[data-space-slug]';
@@ -896,14 +931,14 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       next.customUserAgent = Self.safariUserAgent()
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       next.scrollView.keyboardDismissMode = .interactive
-      next.scrollView.contentInsetAdjustmentBehavior = spaceMode ? .never : .automatic
-      next.scrollView.bounces = !spaceMode
+      next.scrollView.contentInsetAdjustmentBehavior = (spaceMode && !isLocalLoopbackSpace) ? .never : .automatic
+      next.scrollView.bounces = isLocalLoopbackSpace || !spaceMode
       next.scrollView.isScrollEnabled = true
       next.scrollView.alwaysBounceVertical = false
       next.scrollView.alwaysBounceHorizontal = false
       next.scrollView.delaysContentTouches = false
       next.scrollView.canCancelContentTouches = true
-      next.allowsBackForwardNavigationGestures = !spaceMode
+      next.allowsBackForwardNavigationGestures = isLocalLoopbackSpace || !spaceMode
       next.navigationDelegate = self
       next.uiDelegate = self
       addSubview(next)
@@ -962,6 +997,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     didAttemptAutoClickVoice = false
     hasRenderedSpaceContent = false
     lastLoadFailed = false
+    processTerminateCount = 0
     onProgress(["progress": 0.12, "loading": true])
     webView?.load(URLRequest(url: url))
   }
@@ -1071,6 +1107,11 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       return
     }
     guard isAllowedMainFrame(url) else { decisionHandler(.cancel); return }
+    if spaceMode && sourceUrl.hasPrefix("http://127.0.0.1:") && navigationAction.navigationType == .linkActivated && url.host != "127.0.0.1" {
+      onBrowserState(["type": "space_open_url", "url": url.absoluteString])
+      decisionHandler(.cancel)
+      return
+    }
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView, pendingUrl: url)
     decisionHandler(.allow)
@@ -1165,6 +1206,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    processTerminateCount = 0
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView)
     onLoadEnd([:])
@@ -1217,6 +1259,18 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     hasRenderedSpaceContent = false
+    let now = Date()
+    if now.timeIntervalSince(lastProcessTerminateAt) < 30 {
+      processTerminateCount += 1
+    } else {
+      processTerminateCount = 1
+    }
+    lastProcessTerminateAt = now
+    if processTerminateCount > 2 {
+      lastLoadFailed = true
+      onError(["message": "空间页面内存占用过高，已停止自动重载，请点击重试或在浏览器打开。"])
+      return
+    }
     if spaceMode {
       onBrowserState(["type": "space_process_restarting"])
     }

@@ -273,6 +273,11 @@ actor MuseGatewayPool {
     return warm.sorted { $0.usedAt > $1.usedAt }.map(\.id)
   }
 
+  func hasWarmGateway(for accountId: String) async -> Bool {
+    guard let gw = gateways[accountId] else { return false }
+    return await gw.isWarm()
+  }
+
   func gateway(for accountId: String) -> MusePersistentGateway {
     lastUsedAccountId = accountId
     lastUsedAt[accountId] = Date()
@@ -435,6 +440,7 @@ actor MusePersistentGateway {
   private var connectStartedAt: Date?
   private var sendChain: Task<Void, Never>?
   private var lastActivityAt: Date = Date()
+  private var lastInboundAt: Date = Date()
   private var generation: Int = 0
   private var connectStage: String = "准备连接"
 
@@ -465,6 +471,30 @@ actor MusePersistentGateway {
   func isSocketAlive() -> Bool {
     guard socket != nil, sendCipher != nil, recvCipher != nil else { return false }
     return Date().timeIntervalSince(lastActivityAt) <= 45
+  }
+
+  func secondsSinceLastInbound() -> TimeInterval {
+    Date().timeIntervalSince(lastInboundAt)
+  }
+
+  func probeHealth(timeoutSeconds: UInt64 = 4) async -> Bool {
+    guard isWarm() else { return false }
+    do {
+      _ = try await executeStreamOnActiveSocket(
+        path: "/api/ping",
+        method: "POST",
+        body: "{\"presence\":\"visible\"}",
+        timeoutSeconds: timeoutSeconds,
+        isSubscription: false,
+        resolveOnFirstAck: false,
+        subscriptionId: nil,
+        onAck: nil,
+        onLine: nil
+      )
+      return true
+    } catch {
+      return false
+    }
   }
 
   func hasActiveSubscription(id: String) -> Bool {
@@ -653,6 +683,7 @@ actor MusePersistentGateway {
       self.activeVmId = ticket.vmId
       self.nextStreamId = 1
       self.lastActivityAt = Date()
+      self.lastInboundAt = Date()
       self.connectStage = "已连接"
       self.sendChain?.cancel()
       self.sendChain = nil
@@ -704,6 +735,7 @@ actor MusePersistentGateway {
         let message = try await socket.receive()
         guard generation == connectionGeneration else { return }
         self.lastActivityAt = Date()
+        self.lastInboundAt = Date()
         guard case .data(let data) = message else { continue }
         try handleInboundEncrypted(data)
       } catch {

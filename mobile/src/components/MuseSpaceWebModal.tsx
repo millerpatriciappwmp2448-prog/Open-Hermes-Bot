@@ -271,6 +271,7 @@ export function MuseSpaceWebModal({
   sourceUrl,
   slug,
   hostMuse,
+  spaceId,
   isShared,
   runtime,
   hasServerActions,
@@ -284,6 +285,7 @@ export function MuseSpaceWebModal({
   sourceUrl: string;
   slug?: string;
   hostMuse?: string;
+  spaceId?: string;
   isShared?: boolean;
   runtime?: string;
   hasServerActions?: boolean;
@@ -296,19 +298,36 @@ export function MuseSpaceWebModal({
   const staticWebViewRef = useRef<any>(null);
   const StaticWebView = useMemo(() => getStaticWebViewComponent(), []);
 
+  const parsedConn = useMemo(() => parseConnSpace(sourceUrl), [sourceUrl]);
   const effectiveSlug = useMemo(
     () => (slug && slug.trim()) || extractOwnedSpaceSlug(sourceUrl),
     [slug, sourceUrl],
   );
-  const metaHint = useMemo(
-    () => (accountId && (effectiveSlug || title)
-      ? lookupMuseSpaceMeta(accountId, { slug: effectiveSlug, title })
-      : null),
-    [accountId, effectiveSlug, title],
+  const effectiveHostMuse = useMemo(
+    () => (hostMuse && hostMuse.trim()) || parsedConn.hostMuse || '',
+    [hostMuse, parsedConn.hostMuse],
   );
+  const effectiveSpaceId = useMemo(
+    () => (spaceId && spaceId.trim()) || parsedConn.spaceId || '',
+    [spaceId, parsedConn.spaceId],
+  );
+  const metaHint = useMemo(
+    () => (accountId && (effectiveSlug || effectiveSpaceId || title)
+      ? lookupMuseSpaceMeta(accountId, { slug: effectiveSlug, spaceId: effectiveSpaceId || undefined, title })
+      : null),
+    [accountId, effectiveSlug, effectiveSpaceId, title],
+  );
+  const resolvedSpaceId = effectiveSpaceId || metaHint?.spaceId || '';
   const resolvedRuntime = runtime ?? metaHint?.runtime;
   const resolvedHasServerActions = hasServerActions ?? metaHint?.hasServerActions;
-  const isPeerSpace = Boolean(hostMuse || isShared || /\/connection-space\//i.test(sourceUrl));
+  const isPeerSpace = Boolean(effectiveHostMuse || isShared || /\/connection-space\//i.test(sourceUrl));
+  const canTryLocalDirect = Boolean(
+    Platform.OS === 'ios'
+    && NativeAccountWebView
+    && accountId
+    && (effectiveSlug || resolvedSpaceId)
+    && typeof museNative.openLocalSpaceSession === 'function',
+  );
   const canTryStaticFastPath = Boolean(
     StaticWebView
     && accountId
@@ -318,8 +337,11 @@ export function MuseSpaceWebModal({
     && (!resolvedRuntime || resolvedRuntime.toLowerCase() === 'static'),
   );
 
-  const [renderMode, setRenderMode] = useState<'static' | 'live'>('live');
+  const [renderMode, setRenderMode] = useState<'static' | 'local' | 'live'>('live');
   const [staticHtml, setStaticHtml] = useState('');
+  const [localSession, setLocalSession] = useState<{ url: string; token: string } | null>(null);
+  const localTokenRef = useRef('');
+  const [localAttemptNonce, setLocalAttemptNonce] = useState(0);
   const [storeId, setStoreId] = useState(() => (accountId ? preparedStoreIdCache.get(accountId) || '' : ''));
   const [storeReady, setStoreReady] = useState(false);
   const [syncNonce, setSyncNonce] = useState(0);
@@ -328,6 +350,7 @@ export function MuseSpaceWebModal({
   const [liveContentReady, setLiveContentReady] = useState(false);
   const liveContentReadyRef = useRef(false);
   liveContentReadyRef.current = liveContentReady;
+  const openedLiveAccountRef = useRef('');
   const [loadStage, setLoadStage] = useState<'session' | 'connect' | 'wake' | 'render'>('session');
   const [slowHint, setSlowHint] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
@@ -337,16 +360,41 @@ export function MuseSpaceWebModal({
   const [backSignal, setBackSignal] = useState(0);
   const [reloadSignal, setReloadSignal] = useState(0);
 
+  const releaseLocalSession = useCallback(() => {
+    const tok = localTokenRef.current;
+    if (tok) {
+      localTokenRef.current = '';
+      void museNative.closeLocalSpaceSession?.(tok).catch(() => undefined);
+    }
+    setLocalSession(null);
+  }, []);
+
   const fallbackToLive = useCallback(() => {
+    releaseLocalSession();
     setStaticHtml('');
     setRenderMode('live');
     setLiveContentReady(false);
     setSlowHint(false);
     setAuthRequired(false);
-    setLoadStage('connect');
+    setErrorMsg('');
+    setLoadStage('session');
     setLoading(true);
     setProgress(0.18);
-  }, []);
+  }, [releaseLocalSession]);
+
+  const startLocalDirect = useCallback(() => {
+    releaseLocalSession();
+    setStaticHtml('');
+    setErrorMsg('');
+    setAuthRequired(false);
+    setSlowHint(false);
+    setLiveContentReady(false);
+    setRenderMode('local');
+    setLoadStage('connect');
+    setLoading(true);
+    setProgress(0.2);
+    setLocalAttemptNonce(n => n + 1);
+  }, [releaseLocalSession]);
 
   useEffect(() => {
     if (!visible) return;
@@ -361,6 +409,7 @@ export function MuseSpaceWebModal({
     if (canTryStaticFastPath && effectiveSlug) {
       const cached = getCachedMuseStaticSpaceHtml(accountId, effectiveSlug);
       if (cached?.html) {
+        releaseLocalSession();
         setStaticHtml(cached.html);
         setRenderMode('static');
         setLoading(false);
@@ -369,7 +418,16 @@ export function MuseSpaceWebModal({
       }
     }
 
-    // Start live WebView path immediately with zero blocking probe stall.
+    if (canTryLocalDirect) {
+      startLocalDirect();
+      if (accountId && Platform.OS === 'ios') {
+        void wakeMuseVm(accountId).catch(() => undefined);
+      }
+      return undefined;
+    }
+
+    // Fallback to isolated live WebView compatibility mode.
+    releaseLocalSession();
     setStaticHtml('');
     setRenderMode('live');
     setLoading(true);
@@ -393,11 +451,43 @@ export function MuseSpaceWebModal({
       return () => { active = false; };
     }
     return undefined;
-  }, [accountId, canTryStaticFastPath, effectiveSlug, sourceUrl, visible]);
+  }, [accountId, canTryLocalDirect, canTryStaticFastPath, effectiveSlug, releaseLocalSession, sourceUrl, startLocalDirect, visible]);
 
-  // Pause background Spaces Hub thumbnail fetches while a live Space is actively booting.
+  // Boot the native 127.0.0.1 loopback Space proxy backed by the existing Noise gateway.
   useEffect(() => {
-    const shouldPause = visible && renderMode === 'live' && !liveContentReady && !errorMsg && !authRequired;
+    if (!visible || renderMode !== 'local' || !canTryLocalDirect) return undefined;
+    let active = true;
+    const openFn = museNative.openLocalSpaceSession;
+    if (!openFn) {
+      fallbackToLive();
+      return undefined;
+    }
+    void openFn(accountId, effectiveSlug || null, effectiveHostMuse || null, resolvedSpaceId || null, dark)
+      .then(res => {
+        if (!active) {
+          if (res?.token) void museNative.closeLocalSpaceSession?.(res.token).catch(() => undefined);
+          return;
+        }
+        if (res?.ok && res.localUrl && res.token) {
+          localTokenRef.current = res.token;
+          setLocalSession({ url: res.localUrl, token: res.token });
+          setLoadStage('render');
+          setProgress(0.58);
+        } else {
+          fallbackToLive();
+        }
+      })
+      .catch(() => {
+        if (active) fallbackToLive();
+      });
+    return () => {
+      active = false;
+    };
+  }, [accountId, canTryLocalDirect, dark, effectiveHostMuse, effectiveSlug, fallbackToLive, localAttemptNonce, renderMode, resolvedSpaceId, visible]);
+
+  // Pause background Spaces Hub thumbnail fetches while a Space is actively booting.
+  useEffect(() => {
+    const shouldPause = visible && (renderMode === 'live' || renderMode === 'local') && !liveContentReady && !errorMsg && !authRequired;
     if (shouldPause) {
       setMuseMediaBackgroundPaused(true);
       return () => setMuseMediaBackgroundPaused(false);
@@ -406,9 +496,40 @@ export function MuseSpaceWebModal({
     return undefined;
   }, [authRequired, errorMsg, liveContentReady, renderMode, visible]);
 
+  // Immediately tear down local proxy session + residual live Space WebViews on exit.
+  useEffect(() => {
+    if (!visible) {
+      releaseLocalSession();
+    }
+    if (visible && renderMode === 'live' && accountId) {
+      openedLiveAccountRef.current = accountId;
+      return;
+    }
+    if (!visible && openedLiveAccountRef.current) {
+      const exitedAccount = openedLiveAccountRef.current;
+      openedLiveAccountRef.current = '';
+      setMuseMediaBackgroundPaused(false);
+      void museNative.recoverAfterSpaceExit?.(exitedAccount).catch(() => undefined);
+    }
+  }, [accountId, releaseLocalSession, renderMode, visible]);
+
+  useEffect(() => () => {
+    setMuseMediaBackgroundPaused(false);
+    const tok = localTokenRef.current;
+    if (tok) {
+      localTokenRef.current = '';
+      void museNative.closeLocalSpaceSession?.(tok).catch(() => undefined);
+    }
+    if (openedLiveAccountRef.current) {
+      const exitedAccount = openedLiveAccountRef.current;
+      openedLiveAccountRef.current = '';
+      void museNative.recoverAfterSpaceExit?.(exitedAccount).catch(() => undefined);
+    }
+  }, []);
+
   // Show quick-action hints if loading takes >6.5s and safety-dismiss veil at 14s so interactive content is never hidden.
   useEffect(() => {
-    if (!visible || renderMode !== 'live' || liveContentReady || errorMsg || authRequired) return;
+    if (!visible || (renderMode !== 'live' && renderMode !== 'local') || liveContentReady || errorMsg || authRequired) return;
     const hintTimer = setTimeout(() => {
       setSlowHint(true);
     }, 6500);
@@ -419,10 +540,10 @@ export function MuseSpaceWebModal({
       clearTimeout(hintTimer);
       clearTimeout(veilTimer);
     };
-  }, [authRequired, errorMsg, liveContentReady, renderMode, reloadSignal, sourceUrl, visible]);
+  }, [authRequired, errorMsg, liveContentReady, localAttemptNonce, renderMode, reloadSignal, sourceUrl, visible]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || renderMode !== 'live') return undefined;
     let active = true;
     if (!accountId || Platform.OS !== 'ios') {
       setStoreId('');
@@ -466,7 +587,7 @@ export function MuseSpaceWebModal({
       active = false;
       if (fallbackTimer) clearTimeout(fallbackTimer);
     };
-  }, [accountId, syncNonce, visible]);
+  }, [accountId, renderMode, syncNonce, visible]);
 
   const preparedStaticDoc = useMemo(
     () => (staticHtml ? buildStaticSpaceDocument(staticHtml, dark, Boolean(accountId && effectiveSlug)) : ''),
@@ -494,6 +615,13 @@ export function MuseSpaceWebModal({
         .catch(() => fallbackToLive());
       return;
     }
+    if (renderMode === 'local') {
+      if (accountId && Platform.OS === 'ios') {
+        void wakeMuseVm(accountId).catch(() => undefined);
+      }
+      startLocalDirect();
+      return;
+    }
     if (accountId && Platform.OS === 'ios') {
       void wakeMuseVm(accountId).catch(() => undefined);
     }
@@ -502,7 +630,7 @@ export function MuseSpaceWebModal({
     setLoading(true);
     setProgress(0.15);
     setReloadSignal(n => n + 1);
-  }, [accountId, effectiveSlug, fallbackToLive, renderMode]);
+  }, [accountId, effectiveSlug, fallbackToLive, renderMode, startLocalDirect]);
 
   const handleResyncRetry = useCallback(() => {
     void Haptics.selectionAsync?.().catch(() => undefined);
@@ -522,13 +650,15 @@ export function MuseSpaceWebModal({
     setReloadSignal(n => n + 1);
   }, [accountId]);
 
-  const stageLabel = loadStage === 'session'
-    ? t('正在准备空间会话…')
-    : loadStage === 'wake'
-      ? t('正在唤醒云端空间…')
-      : loadStage === 'render'
-        ? t('正在渲染空间界面…')
-        : t('正在连接云端空间…');
+  const stageLabel = renderMode === 'local'
+    ? t('正在直连空间源码…')
+    : loadStage === 'session'
+      ? t('正在准备空间会话…')
+      : loadStage === 'wake'
+        ? t('正在唤醒云端空间…')
+        : loadStage === 'render'
+          ? t('正在渲染空间界面…')
+          : t('正在连接云端空间…');
 
   if (!visible) return null;
 
@@ -551,7 +681,7 @@ export function MuseSpaceWebModal({
           accessibilityLabel={canGoBack ? t('后退') : t('关闭')}
           onPress={() => {
             void Haptics.selectionAsync?.().catch(() => undefined);
-            if (renderMode === 'live' && canGoBack) setBackSignal(n => n + 1);
+            if ((renderMode === 'live' || renderMode === 'local') && canGoBack) setBackSignal(n => n + 1);
             else onClose();
           }}
           hitSlop={8}
@@ -560,6 +690,22 @@ export function MuseSpaceWebModal({
           <BackIcon size={16} color={C.text} />
         </Pressable>
         <Text numberOfLines={1} style={styles.title}>{title || t('Muse 空间')}</Text>
+        {canTryLocalDirect ? (
+          <Pressable
+            testID="muse-space-mode-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={renderMode === 'live' ? t('直连模式') : t('网页模式')}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              if (renderMode === 'live') startLocalDirect();
+              else fallbackToLive();
+            }}
+            hitSlop={6}
+            style={({ pressed }) => [styles.modePill, pressed && styles.pressed]}
+          >
+            <Text style={styles.modePillText}>{renderMode === 'live' ? t('直连模式') : t('网页模式')}</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           testID="muse-space-web-reload"
           accessibilityRole="button"
@@ -675,6 +821,77 @@ export function MuseSpaceWebModal({
             }}
             style={[styles.staticWebView, { backgroundColor: dark ? '#0b101b' : '#ffffff' }]}
           />
+        ) : renderMode === 'local' && NativeAccountWebView ? (
+          !localSession ? (
+            <View style={styles.fallback}>
+              <ActivityIndicator size="small" color={C.blue} />
+              <Text style={styles.fallbackText}>{stageLabel}</Text>
+            </View>
+          ) : (
+            <View style={styles.liveWrap}>
+              <NativeAccountWebView
+                key={localSession.token}
+                style={{ flex: 1, width: '100%', height: '100%' }}
+                storeId="local-space"
+                sourceUrl={localSession.url}
+                allowedHosts={['127.0.0.1']}
+                backSignal={backSignal}
+                forwardSignal={0}
+                reloadSignal={reloadSignal}
+                closePopupSignal={0}
+                spaceMode
+                onLoadEnd={() => {
+                  setLoading(false);
+                  setProgress(1);
+                }}
+                onProgress={ev => {
+                  const p = typeof ev?.nativeEvent?.progress === 'number' ? ev.nativeEvent.progress : 0;
+                  const isLoading = ev?.nativeEvent?.loading !== false;
+                  setProgress(p);
+                  setLoading(isLoading && p < 0.99);
+                }}
+                onBrowserState={ev => {
+                  const type = ev?.nativeEvent?.type;
+                  if (type === 'space_content_ready') {
+                    setLiveContentReady(true);
+                    setLoading(false);
+                    setProgress(1);
+                    setSlowHint(false);
+                  } else if (type === 'space_local_needs_compat') {
+                    fallbackToLive();
+                  } else if (type === 'space_open_url' && typeof ev?.nativeEvent?.url === 'string') {
+                    void openSmartUrl(ev.nativeEvent.url, { preferInAppSafari: true });
+                  }
+                }}
+                onNavigation={ev => {
+                  if (typeof ev?.nativeEvent?.canGoBack === 'boolean') setCanGoBack(ev.nativeEvent.canGoBack);
+                }}
+                onError={() => fallbackToLive()}
+              />
+              {!liveContentReady ? (
+                <View pointerEvents={slowHint ? 'auto' : 'none'} style={styles.loadingVeil}>
+                  <ActivityIndicator size="small" color={C.blue} />
+                  <Text style={styles.fallbackText}>{stageLabel}</Text>
+                  {slowHint ? (
+                    <View style={styles.fallbackRow}>
+                      <Pressable
+                        onPress={fallbackToLive}
+                        style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.primaryBtnText}>{t('网页模式')}</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={handleReload}
+                        style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.secondaryBtnText}>{t('重新加载')}</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          )
         ) : !NativeAccountWebView ? (
           <View style={styles.fallback}>
             <Text style={styles.fallbackText}>{t('请在浏览器中打开此空间网页。')}</Text>
@@ -876,6 +1093,19 @@ const useStyles = themedStyles(({ C, INK }) => ({
     fontSize: 15,
     fontWeight: '700',
     textAlign: 'center',
+  },
+  modePill: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  modePillText: {
+    color: C.text2,
+    fontSize: 11,
+    fontWeight: '600',
   },
   pressed: { opacity: 0.72 },
   progressTrack: {

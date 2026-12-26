@@ -539,6 +539,7 @@ export function MuseSpacesHubScreen() {
     url: string;
     slug?: string;
     hostMuse?: string;
+    spaceId?: string;
     isShared?: boolean;
     runtime?: string;
     hasServerActions?: boolean;
@@ -1074,6 +1075,7 @@ export function MuseSpacesHubScreen() {
           url: liveUrl,
           slug: item.slug,
           hostMuse: item.hostMuse,
+          spaceId: item.spaceId,
           isShared: item.kind === 'shared_space',
           runtime: item.runtime,
           hasServerActions: item.hasServerActions,
@@ -1468,6 +1470,7 @@ export function MuseSpacesHubScreen() {
         sourceUrl={spaceWeb.url}
         slug={spaceWeb.slug}
         hostMuse={spaceWeb.hostMuse}
+        spaceId={spaceWeb.spaceId}
         isShared={spaceWeb.isShared}
         runtime={spaceWeb.runtime}
         hasServerActions={spaceWeb.hasServerActions}

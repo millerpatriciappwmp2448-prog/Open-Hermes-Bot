@@ -425,6 +425,7 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     url: string;
     slug?: string;
     hostMuse?: string;
+    spaceId?: string;
     isShared?: boolean;
     runtime?: string;
     hasServerActions?: boolean;
@@ -758,6 +759,7 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
       url: liveUrl,
       slug: sp.slug,
       hostMuse: sp.hostMuse,
+      spaceId: sp.spaceId,
       isShared: sp.isShared,
       runtime: sp.runtime,
       hasServerActions: sp.hasServerActions,
@@ -2392,6 +2394,7 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
         sourceUrl={spaceWeb.url}
         slug={spaceWeb.slug}
         hostMuse={spaceWeb.hostMuse}
+        spaceId={spaceWeb.spaceId}
         isShared={spaceWeb.isShared}
         runtime={spaceWeb.runtime}
         hasServerActions={spaceWeb.hasServerActions}

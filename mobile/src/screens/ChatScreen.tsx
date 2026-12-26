@@ -228,6 +228,7 @@ export function ChatScreen({ route, navigation }: Props) {
     url: string;
     slug?: string;
     hostMuse?: string;
+    spaceId?: string;
     isShared?: boolean;
   } | null>(null);
   const [docPreview, setDocPreview] = useState<{
@@ -1858,6 +1859,7 @@ export function ChatScreen({ route, navigation }: Props) {
                       url: liveUrl,
                       slug: space.slug,
                       hostMuse: space.hostMuse,
+                      spaceId: space.spaceId,
                       isShared: Boolean(space.hostMuse || /\/connection-space\//i.test(liveUrl)),
                     });
                     return;
@@ -3348,6 +3350,7 @@ export function ChatScreen({ route, navigation }: Props) {
         sourceUrl={spaceWebPreview?.url || ''}
         slug={spaceWebPreview?.slug}
         hostMuse={spaceWebPreview?.hostMuse}
+        spaceId={spaceWebPreview?.spaceId}
         isShared={spaceWebPreview?.isShared}
         onClose={() => setSpaceWebPreview(null)}
       />

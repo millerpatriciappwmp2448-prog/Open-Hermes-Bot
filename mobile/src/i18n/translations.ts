@@ -3226,4 +3226,7 @@ export const english: Readonly<Record<string, string>> = {
   "- 开始时间设为我要被叫醒的准确时间": "- Set the start time to the exact time I want to be called",
   "- 描述里写一句简洁清晰的口语播报内容，方便电话接通后直接朗读两遍。": "- Put a short, clear spoken reminder message in the description so it can be read aloud twice.",
   "- 如果是在 Hermes 蜂巢中执行长任务，也可以在完成后直接提醒我查看结果。": "- For long-running tasks in Hermes Hive, notify me directly when finished so I can review the result.",
+  "正在直连空间源码…": "Connecting directly to Space…",
+  "网页模式": "Web mode",
+  "直连模式": "Direct mode",
 };

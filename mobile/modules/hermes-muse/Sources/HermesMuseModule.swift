@@ -348,6 +348,24 @@ public final class HermesMuseModule: Module {
       return try await self.prepareSpaceAccountStore(accountId: accountId)
     }
 
+    AsyncFunction("recoverAfterSpaceExit") { (accountId: String) async -> Void in
+      await self.recoverAfterSpaceExit(accountId: accountId)
+    }
+
+    AsyncFunction("openLocalSpaceSession") { (accountId: String, slug: String?, hostMuse: String?, spaceId: String?, dark: Bool?) async -> [String: Any] in
+      return await MuseSpaceLocalServer.shared.openSession(
+        accountId: accountId, slug: slug ?? "", hostMuse: hostMuse ?? "", spaceId: spaceId ?? "", dark: dark ?? false,
+        fetcher: { [weak self] acc, path, method, body in
+          guard let self else { throw MuseError(message: "Muse module released") }
+          return try await self.gatewayRaw(accountId: acc, path: path, method: method, body: body, timeoutSeconds: 20, maxBodyBytes: 15 * 1024 * 1024, service: "daemon")
+        }
+      )
+    }
+
+    AsyncFunction("closeLocalSpaceSession") { (token: String) -> Void in
+      MuseSpaceLocalServer.shared.closeSession(token: token)
+    }
+
     AsyncFunction("selectLoginSession") { (storeId: String, accountId: String) async throws -> Void in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Muse login store", 400) }
       await self.cookieMutationGate.acquire()
@@ -968,6 +986,7 @@ public final class HermesMuseModule: Module {
           MuseOfficialVoiceEngine.shared.invalidateWarmView(accountId: accountId)
           MuseSpaceWebPool.shared.evict(storeId: storeId)
           if let previousStoreId, previousStoreId != storeId { MuseSpaceWebPool.shared.evict(storeId: previousStoreId) }
+          if let spaceStoreId = UserDefaults.standard.string(forKey: self.spaceStoreKey(accountId)) { MuseSpaceWebPool.shared.evict(storeId: spaceStoreId) }
         }
         await self.gatewayPool.reset(accountId: accountId)
         self.activeAccountId = accountId
@@ -1057,6 +1076,7 @@ public final class HermesMuseModule: Module {
         UserDefaults.standard.removeObject(forKey: self.accountAvatarOverrideKey(accountId))
         self.clearClientProfile(for: accountId)
         self.resetAccountSessions(for: accountId)
+        await self.evictSpaceStore(for: accountId, clearCookies: true)
         await MainActor.run {
           MuseOfficialVoiceEngine.shared.invalidateWarmView(accountId: accountId)
           if let storeId { MuseSpaceWebPool.shared.evict(storeId: storeId) }

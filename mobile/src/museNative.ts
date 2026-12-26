@@ -173,6 +173,15 @@ export type MuseModule = {
   startChatSubscription(accountId: string, subscriptionId: string): Promise<void>;
   stopChatSubscription(subscriptionId: string): Promise<void>;
   prepareAccountStore(accountId: string): Promise<string>;
+  recoverAfterSpaceExit?(accountId: string): Promise<void>;
+  openLocalSpaceSession?(
+    accountId: string,
+    slug?: string | null,
+    hostMuse?: string | null,
+    spaceId?: string | null,
+    dark?: boolean,
+  ): Promise<{ ok: boolean; localUrl?: string; token?: string; source?: string; fallbackReason?: string }>;
+  closeLocalSpaceSession?(token: string): Promise<void>;
   presentSafariAuth?(url: string): Promise<{ dismissed?: boolean }>;
   captureAccount(accountId: string, storeId: string): Promise<void>;
   commitStagedAccount(accountId: string, storeId: string): Promise<void>;
@@ -233,6 +242,9 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   startChatSubscription: unavailable as MuseModule['startChatSubscription'],
   stopChatSubscription: unavailable as MuseModule['stopChatSubscription'],
   prepareAccountStore: unavailable as MuseModule['prepareAccountStore'],
+  recoverAfterSpaceExit: async () => undefined,
+  openLocalSpaceSession: async () => ({ ok: false, fallbackReason: 'unsupported' }),
+  closeLocalSpaceSession: async () => undefined,
   activateAccount: unavailable as MuseModule['activateAccount'], signOut: unavailable as MuseModule['signOut'],
 };
 
