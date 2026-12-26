@@ -430,8 +430,15 @@ final class NativeTouchCaptureEngine {
       case "type_text":
         let text = action["text"] as? String ?? ""
         let submit = (action["submit"] as? Bool) ?? false
-        onMainSync {
+        if Thread.isMainThread {
           UIPasteboard.general.string = text
+        } else {
+          let sem = DispatchSemaphore(value: 0)
+          DispatchQueue.main.async {
+            UIPasteboard.general.string = text
+            sem.signal()
+          }
+          _ = sem.wait(timeout: .now() + 0.35)
         }
         guard let createKbd = hidCreateKeyboardFn else {
           throw NativePilotError.unavailable("Native keyboard HID symbol unavailable.")
