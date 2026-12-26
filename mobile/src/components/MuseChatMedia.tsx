@@ -510,63 +510,49 @@ export function MuseChatVideoTile({
     w: initialMeta?.width || artifact.width,
     h: initialMeta?.height || artifact.height,
   });
-  const [loading, setLoading] = useState(!initialMeta?.localUri && Boolean(source));
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
-    let active = true;
     const cached = source ? getCachedMuseChatMediaMeta?.(accountId, source) : null;
     if (cached?.localUri) {
       setLocalUri(cached.localUri);
-      if (cached.posterUri) setPosterUri(cached.posterUri);
-      if (cached.durationSec) setDurationSec(cached.durationSec);
-      if (cached.width && cached.height) setDimensions({ w: cached.width, h: cached.height });
-      setLoading(false);
-      setFailed(false);
-      return () => { active = false; };
+      setPosterUri(cached.posterUri || (artifact.posterUrl && /^https?:|^file:/i.test(artifact.posterUrl) ? artifact.posterUrl : null));
+      setDurationSec(cached.durationSec || artifact.durationSec || 0);
+      setDimensions({
+        w: cached.width || artifact.width,
+        h: cached.height || artifact.height,
+      });
+    } else {
+      setLocalUri(null);
+      setPosterUri(artifact.posterUrl && /^https?:|^file:/i.test(artifact.posterUrl) ? artifact.posterUrl : null);
+      setDurationSec(artifact.durationSec || 0);
+      setDimensions({ w: artifact.width, h: artifact.height });
     }
-    if (!source) {
-      setLoading(false);
-      setFailed(true);
-      return () => { active = false; };
-    }
-    setLoading(true);
     setFailed(false);
-    void Promise.resolve(
-      typeof resolveMuseChatMediaMeta === 'function'
-        ? resolveMuseChatMediaMeta(accountId, source, 'video')
-        : (/^https?:\/\//i.test(source) ? ({ localUri: source } as MuseResolvedChatMedia) : null),
-    ).then(meta => {
-      if (!active) return;
-      if (meta?.localUri) {
+  }, [accountId, artifact.durationSec, artifact.height, artifact.posterUrl, artifact.width, source]);
+
+  const handlePress = useCallback(async () => {
+    if (opening || !source) return;
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    setOpening(true);
+    setFailed(false);
+    try {
+      let target = localUri;
+      if (!target) {
+        const meta = typeof resolveMuseChatMediaMeta === 'function'
+          ? await resolveMuseChatMediaMeta(accountId, source, 'video')
+          : (/^https?:\/\//i.test(source) ? ({ localUri: source } as MuseResolvedChatMedia) : null);
+        if (!meta?.localUri) {
+          setFailed(true);
+          return;
+        }
+        target = meta.localUri;
         setLocalUri(meta.localUri);
         if (meta.posterUri) setPosterUri(meta.posterUri);
         if (meta.durationSec) setDurationSec(meta.durationSec);
         if (meta.width && meta.height) setDimensions({ w: meta.width, h: meta.height });
-        setFailed(false);
-      } else {
-        setFailed(true);
       }
-    }).catch(() => {
-      if (active) setFailed(true);
-    }).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => { active = false; };
-  }, [accountId, retryToken, source]);
-
-  const handlePress = useCallback(async () => {
-    if (loading || opening) return;
-    if (failed || !localUri) {
-      setRetryToken(n => n + 1);
-      return;
-    }
-    void Haptics.selectionAsync?.().catch(() => undefined);
-    setOpening(true);
-    try {
-      const target = localUri || source;
       if (typeof museNative.presentVideoPlayer === 'function') {
         const shown = await museNative.presentVideoPlayer(target);
         if (shown) return;
@@ -579,7 +565,7 @@ export function MuseChatVideoTile({
     } finally {
       setOpening(false);
     }
-  }, [failed, loading, localUri, opening, source]);
+  }, [accountId, localUri, opening, source]);
 
   const ratio = dimensions.w && dimensions.h
     ? Math.max(0.75, Math.min(1.85, dimensions.w / dimensions.h))
@@ -609,7 +595,7 @@ export function MuseChatVideoTile({
       )}
       <View style={styles.videoCenterWrap}>
         <View style={styles.videoPlayCircle}>
-          {loading || opening ? (
+          {opening ? (
             <ActivityIndicator size="small" color="#ffffff" />
           ) : failed ? (
             <RefreshIcon size={16} color="#ffffff" />
@@ -617,7 +603,7 @@ export function MuseChatVideoTile({
             <PlayTriangleIcon size={18} color="#ffffff" />
           )}
         </View>
-        {failed && !loading ? (
+        {failed && !opening ? (
           <Text style={styles.videoErrorText}>{t('视频加载失败，点击重试')}</Text>
         ) : null}
       </View>

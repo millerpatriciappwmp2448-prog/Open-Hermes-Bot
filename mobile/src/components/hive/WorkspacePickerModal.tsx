@@ -118,6 +118,8 @@ export function WorkspacePickerModal({
 
   const allLabel = mode === 'filter' ? t('全部对话') : t('主目录');
 
+  if (!visible) return null;
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView

@@ -1214,7 +1214,7 @@ final class MuseCloudBrowserView: ExpoView {
     let originY = (viewH - drawH) * 0.5
     let relX = (localPoint.x - originX) / max(1, drawW)
     let relY = (localPoint.y - originY) / max(1, drawH)
-    guard relX >= 0, relX <= 1, relY >= 0, relY <= 1 else { return nil }
+    guard relX.isFinite, relY.isFinite, relX >= 0, relX <= 1, relY >= 0, relY <= 1 else { return nil }
     let fx = max(0, min(fbWidth - 1, Int(round(relX * CGFloat(fbWidth - 1)))))
     let fy = max(0, min(fbHeight - 1, Int(round(relY * CGFloat(fbHeight - 1)))))
     return (fx, fy)

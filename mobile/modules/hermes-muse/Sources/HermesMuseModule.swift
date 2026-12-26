@@ -19,7 +19,11 @@ private final class MuseSafariAuthPresenter: NSObject, SFSafariViewControllerDel
     if let previous = Self.active, previous !== self { previous.finish(false) }
     return await withCheckedContinuation { cont in
       self.continuation = cont
-      guard let root = Self.topViewController(), !root.isBeingDismissed, root.viewIfLoaded?.window != nil else {
+      guard let root = Self.topViewController(),
+            root.presentedViewController == nil,
+            !root.isBeingDismissed,
+            !root.isBeingPresented,
+            root.viewIfLoaded?.window != nil else {
         self.finish(false); return
       }
       let config = SFSafariViewController.Configuration()
@@ -899,7 +903,7 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("sendCloudBrowserKey") { (taskId: String, keysym: Int) async -> Bool in
       await MainActor.run {
-        guard let view = MuseCloudBrowserRegistry.shared.view(for: taskId), keysym > 0 else { return false }
+        guard let view = MuseCloudBrowserRegistry.shared.view(for: taskId), keysym > 0, keysym <= Int(UInt32.max) else { return false }
         view.sendKeysym(UInt32(keysym))
         return true
       }

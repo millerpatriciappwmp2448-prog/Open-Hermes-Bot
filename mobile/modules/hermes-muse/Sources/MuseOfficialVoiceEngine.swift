@@ -38,6 +38,7 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
   private var warmCreatedAt: Date?
   private var warmSeq = 0
   private var backgroundObserver: NSObjectProtocol?
+  private var memoryWarningObserver: NSObjectProtocol?
   private static let warmTtlSeconds: TimeInterval = 420
   private static let preferTcpDefaultsKey = "hermes.muse.voice.prefer-tcp.v1"
   private var userPreferTcp: Bool = UserDefaults.standard.bool(forKey: MuseOfficialVoiceEngine.preferTcpDefaultsKey)
@@ -2071,14 +2072,26 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
   }
 
   private func ensureBackgroundObserver() {
-    guard backgroundObserver == nil else { return }
-    backgroundObserver = NotificationCenter.default.addObserver(
-      forName: UIApplication.didEnterBackgroundNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      Task { @MainActor [weak self] in
-        self?.invalidateWarmView()
+    if backgroundObserver == nil {
+      backgroundObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          self?.invalidateWarmView()
+        }
+      }
+    }
+    if memoryWarningObserver == nil {
+      memoryWarningObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.didReceiveMemoryWarningNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          self?.invalidateWarmView()
+        }
       }
     }
   }

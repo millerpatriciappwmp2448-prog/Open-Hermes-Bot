@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { SvgXml } from 'react-native-svg';
+import { SafeSvgXml } from './SafeSvgXml';
 import { ImeTextInput } from './ImeTextInput';
 import type { Bot, Message, MessageArtifact, Thread } from '../data';
 import { t, useTranslation } from '../i18n';
@@ -299,10 +299,17 @@ function MuseWsIdeaIcon({ accountId, rawUrl, size = 44 }: { accountId: string; r
 
   if (uri && !failed) {
     const svgXml = decodeIdeaSvgDataUri(uri);
-    if (svgXml && (typeof SvgXml === 'function' || typeof SvgXml === 'string')) {
+    if (svgXml) {
       return (
         <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-          <SvgXml xml={svgXml} width={size} height={size} />
+          <SafeSvgXml
+            xml={svgXml}
+            width={size}
+            height={size}
+            fallback={
+              <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.28), backgroundColor: 'rgba(128,128,128,0.12)' }} />
+            }
+          />
         </View>
       );
     }

@@ -85,7 +85,7 @@ export function MessageSheet({
     }).start();
   }, [visible, message?.id, anim]);
 
-  if (!message) return null;
+  if (!visible || !message) return null;
 
   const isUser = message.from === 'user';
   const senderLabel = authorName

@@ -272,6 +272,8 @@ export function HiveDrawer({
     );
   }
 
+  if (!visible) return null;
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>

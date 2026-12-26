@@ -688,12 +688,16 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     if let current = webView {
       webView = nil
       current.evaluateJavaScript("window.__hermesCueVoiceControl && window.__hermesCueVoiceControl.hangUp();") { [weak current] _, _ in
+        current?.navigationDelegate = nil
+        current?.uiDelegate = nil
         current?.configuration.userContentController.removeScriptMessageHandler(forName: "hermesCueVoice")
         current?.stopLoading()
         current?.removeFromSuperview()
       }
       Task { @MainActor [weak current] in
         try? await Task.sleep(nanoseconds: 250_000_000)
+        current?.navigationDelegate = nil
+        current?.uiDelegate = nil
         current?.configuration.userContentController.removeScriptMessageHandler(forName: "hermesCueVoice")
         current?.stopLoading()
         current?.removeFromSuperview()
@@ -710,6 +714,7 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
   }
 
   func handleScriptMessageData(_ data: Data) {
+    guard webView != nil else { return }
     guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
     let type = (dict["type"] as? String) ?? ""
     if type == "state" {
@@ -773,7 +778,8 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
     decisionHandler(trusted ? .grant : .prompt)
   }
 
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+  func webViewWebContentProcessDidTerminate(_ terminatedWebView: WKWebView) {
+    guard terminatedWebView === webView else { return }
     emit(["type": "error", "code": "terminated", "message": "Cue 语音引擎进程异常结束，请点击重试。"])
     stop()
   }

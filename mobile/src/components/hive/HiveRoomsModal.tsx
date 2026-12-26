@@ -769,6 +769,8 @@ export function HiveRoomsModal({
 
   const modalBottomPadding = keyboardHeight > 0 ? keyboardHeight : Math.max(insets.bottom, 6);
 
+  if (!visible) return null;
+
   return (
     <Modal
       visible={visible}

@@ -2065,8 +2065,9 @@ export function VoiceCallModal({
 
   return (
     <>
+      {visible && !minimized ? (
       <Modal
-        visible={visible && !minimized}
+        visible
         animationType="fade"
         statusBarTranslucent
         transparent={false}
@@ -2837,6 +2838,7 @@ export function VoiceCallModal({
         </View>
       </KeyboardAvoidingView>
     </Modal>
+    ) : null}
     {visible && minimized ? (
       <Animated.View
         pointerEvents="box-none"

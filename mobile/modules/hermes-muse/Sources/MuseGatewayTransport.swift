@@ -943,7 +943,8 @@ actor MusePersistentGateway {
 
     if let responseData = serviceFrame[3] {
       let responseFields = MuseProto.fields(responseData)
-      let status = Int(MuseProto.integer(responseFields[1] ?? Data()))
+      let rawStatus = MuseProto.integer(responseFields[1] ?? Data())
+      let status = rawStatus <= UInt64(Int.max) ? Int(rawStatus) : 500
       pending.status = status
       if pending.isBidirectional {
         if status >= 200 && status < 300 {

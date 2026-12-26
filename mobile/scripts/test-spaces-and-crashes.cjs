@@ -84,7 +84,7 @@ function run() {
   const metalSrc = fs.readFileSync(path.join(root, 'modules/hermes-core/Sources/HermesNebulaMetalView.swift'), 'utf8');
   assert.match(metalSrc, /didEnterBackgroundNotification/);
   assert.match(metalSrc, /willResignActiveNotification/);
-  assert.match(metalSrc, /applicationState != \.background/);
+  assert.match(metalSrc, /applicationState == \.active/);
   assert.match(metalSrc, /removeObserver\(obs\)/);
 
   const fwSrc = fs.readFileSync(path.join(root, 'modules/hermes-core/Sources/HermesFireworksView.swift'), 'utf8');

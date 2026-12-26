@@ -1688,28 +1688,30 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
             />
           ) : null}
 
-          <Modal
-            visible={musePreviewImage !== null}
-            transparent
-            animationType="fade"
-            onRequestClose={() => setMusePreviewImage(null)}
-          >
-            <View style={{ flex: 1, backgroundColor: 'rgba(6,8,12,0.95)', paddingTop: insets.top + 10, paddingBottom: insets.bottom + 14, paddingHorizontal: 16 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-                <Pressable onPress={() => setMusePreviewImage(null)} style={styles.iconBtn}>
-                  <CloseIcon size={15} color={C.text} />
-                </Pressable>
-                <Text numberOfLines={1} style={{ flex: 1, color: '#ffffff', fontSize: 14, fontWeight: '600', textAlign: 'center' }}>
-                  {musePreviewImage?.title || t('图片预览')}
-                </Text>
+          {musePreviewImage ? (
+            <Modal
+              visible
+              transparent
+              animationType="fade"
+              onRequestClose={() => setMusePreviewImage(null)}
+            >
+              <View style={{ flex: 1, backgroundColor: 'rgba(6,8,12,0.95)', paddingTop: insets.top + 10, paddingBottom: insets.bottom + 14, paddingHorizontal: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+                  <Pressable onPress={() => setMusePreviewImage(null)} style={styles.iconBtn}>
+                    <CloseIcon size={15} color={C.text} />
+                  </Pressable>
+                  <Text numberOfLines={1} style={{ flex: 1, color: '#ffffff', fontSize: 14, fontWeight: '600', textAlign: 'center' }}>
+                    {musePreviewImage.title || t('图片预览')}
+                  </Text>
+                </View>
+                <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                  {Image ? (
+                    <Image source={{ uri: musePreviewImage.url }} style={{ width: '100%', height: '100%' }} resizeMode="contain" />
+                  ) : null}
+                </View>
               </View>
-              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-                {musePreviewImage && Image ? (
-                  <Image source={{ uri: musePreviewImage.url }} style={{ width: '100%', height: '100%' }} resizeMode="contain" />
-                ) : null}
-              </View>
-            </View>
-          </Modal>
+            </Modal>
+          ) : null}
         </View>
       ) : hermesUrl && !editingUrl && WebView ? (
         <View testID="computer-viewer-hermes" style={styles.stage}>
@@ -1722,6 +1724,10 @@ export function ComputerViewerScreen({ route, navigation }: Props) {
             onError={() => {
               setLoading(false);
               setError(t('无法加载远程桌面地址，请确认服务器上的 noVNC / computer-viewer 正在运行。'));
+            }}
+            onContentProcessDidTerminate={() => {
+              setLoading(false);
+              setError(t('远程桌面网页进程已重启，请点击刷新重试。'));
             }}
           />
           {loading ? (

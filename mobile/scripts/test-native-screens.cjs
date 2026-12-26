@@ -121,7 +121,7 @@ test('native language popup opens without DOM event APIs and switches both langu
       node.props.accessibilityRole === 'radio' && node.findAllByType('Text').some((text) => text.props.children === label));
     assert.ok(option, `${label} is selectable`);
     await press(option);
-    assert.equal(tree.root.findByType('Modal').props.visible, false);
+    assert.equal(tree.root.findAllByType('Modal').length, 0);
     assert.equal(harness.savedPreferences.get('hermes.interface.language'), language);
     assert.equal(languageTrigger(tree).props.accessibilityValue.text, label);
   }
@@ -133,7 +133,7 @@ test('native language popup closes from its backdrop and cancels measurement on 
   await press(languageTrigger(tree));
   await act(async () => { harness.flushFrames(); });
   await press(tree.root.findByProps({ accessibilityLabel: t('关闭') }));
-  assert.equal(tree.root.findByType('Modal').props.visible, false);
+  assert.equal(tree.root.findAllByType('Modal').length, 0);
   await press(languageTrigger(tree));
   assert.equal(harness.pendingFrames(), 1);
   await act(async () => { tree.unmount(); });
@@ -155,7 +155,7 @@ test('web language popup keeps Escape dismissal and removes its event listener',
   const escape = new Event('keydown');
   escape.key = 'Escape';
   await act(async () => { events.dispatchEvent(escape); });
-  assert.equal(tree.root.findByType('Modal').props.visible, false);
+  assert.equal(tree.root.findAllByType('Modal').length, 0);
   assert.equal(listeners.size, 0);
   await press(languageTrigger(tree));
   await act(async () => { tree.unmount(); });

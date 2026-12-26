@@ -176,6 +176,14 @@ export function MuseHtmlViewerModal({
   const dark = scheme === 'dark';
   const insets = useSafeAreaInsets();
   const NativeWebView = getWebViewComponent();
+  const [webTerminated, setWebTerminated] = useState(false);
+
+  useEffect(() => {
+    setWebTerminated(false);
+  }, [html, visible]);
+
+  if (!visible) return null;
+
   const resolvedTitle = (!title || title === '交互页面') ? (extractHtmlHeadline(html || '') || t('交互页面')) : title;
   const documentHtml = injectResponsiveHtml(html || '', dark);
 
@@ -194,12 +202,13 @@ export function MuseHtmlViewerModal({
             <CloseIcon size={16} color={C.text} />
           </Pressable>
         </View>
-        {NativeWebView ? (
+        {NativeWebView && !webTerminated ? (
           <NativeWebView
             source={{ html: documentHtml, baseUrl: 'https://muse.ai' }}
             originWhitelist={['*']}
             javaScriptEnabled
             domStorageEnabled
+            onContentProcessDidTerminate={() => setWebTerminated(true)}
             onShouldStartLoadWithRequest={(req: { url?: string }) => {
               const nextUrl = String(req?.url || '').trim();
               if (!nextUrl || nextUrl.startsWith('about:') || nextUrl.startsWith('data:') || nextUrl.startsWith('blob:') || /^https:\/\/muse\.ai\/?$/i.test(nextUrl)) {
@@ -224,6 +233,17 @@ export function MuseHtmlViewerModal({
             }}
             style={styles.modalWebView}
           />
+        ) : webTerminated ? (
+          <View style={styles.modalFallback}>
+            <Text style={styles.modalFallbackText}>{t('交互页面预览进程已中断，请点击重新加载。')}</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setWebTerminated(false)}
+              style={({ pressed }) => [styles.pillBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.pillBtnText}>{t('重新加载')}</Text>
+            </Pressable>
+          </View>
         ) : (
           <View style={styles.modalFallback}>
             <Text style={styles.modalFallbackText}>{t('交互页面预览仅在 iPhone 应用内可用。')}</Text>
@@ -708,6 +728,9 @@ export function MuseDocumentViewerModal({
               onError={() => {
                 setPptxJsFailed(true);
               }}
+              onContentProcessDidTerminate={() => {
+                setPptxJsFailed(true);
+              }}
               style={styles.modalWebView}
             />
           ) : (
@@ -718,6 +741,10 @@ export function MuseDocumentViewerModal({
               scalesPageToFit
               startInLoadingState
               onError={() => {
+                setWebViewFailed(true);
+                if (pptxSlides.length > 0) setViewMode('slides');
+              }}
+              onContentProcessDidTerminate={() => {
                 setWebViewFailed(true);
                 if (pptxSlides.length > 0) setViewMode('slides');
               }}
@@ -785,11 +812,13 @@ export function MuseDocumentViewerModal({
 
 export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
   artifact,
+  allowInlineWebView = true,
   onOpenHtml,
   onOpenUrl,
   onSendMessage,
 }: {
   artifact: MessageArtifact;
+  allowInlineWebView?: boolean;
   onOpenHtml: (title: string, html: string) => void;
   onOpenUrl?: (url: string) => void;
   onSendMessage?: (text: string) => void;
@@ -800,10 +829,13 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
   const NativeWebView = getWebViewComponent();
   const html = artifact.htmlContent || '';
   const [frameHeight, setFrameHeight] = useState(200);
+  const [webTerminated, setWebTerminated] = useState(false);
   useEffect(() => {
     setFrameHeight(200);
+    setWebTerminated(false);
   }, [html]);
   if (!html) return null;
+  const showInlineWebView = Boolean(NativeWebView && allowInlineWebView && !webTerminated);
   const resolvedTitle = (!artifact.name || artifact.name === '交互页面')
     ? (extractHtmlHeadline(html) || t('交互页面'))
     : artifact.name;
@@ -825,17 +857,17 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
         </View>
         <View style={styles.headerMeta}>
           <Text numberOfLines={1} style={styles.cardTitle}>{resolvedTitle}</Text>
-          {!NativeWebView ? (
+          {!showInlineWebView ? (
             <Text numberOfLines={2} style={styles.cardSubtitle}>
               {artifact.subtitle || t('包含可交互网页内容 · 点击全屏浏览')}
             </Text>
           ) : null}
         </View>
         <View style={styles.pillBtn}>
-          <Text style={styles.pillBtnText}>{NativeWebView ? t('全屏') : t('查看')}</Text>
+          <Text style={styles.pillBtnText}>{showInlineWebView ? t('全屏') : t('查看')}</Text>
         </View>
       </Pressable>
-      {NativeWebView ? (
+      {showInlineWebView && NativeWebView ? (
         <View style={[styles.inlineHtmlFrame, { height: frameHeight }]}>
           <NativeWebView
             source={{ html: injectResponsiveHtml(html, dark, { enableResizeBridge: true, inlineTapFallback: true }), baseUrl: 'https://muse.ai' }}
@@ -846,6 +878,7 @@ export const MuseHtmlWidgetCard = memo(function MuseHtmlWidgetCard({
             nestedScrollEnabled
             scalesPageToFit={false}
             automaticallyAdjustContentInsets={false}
+            onContentProcessDidTerminate={() => setWebTerminated(true)}
             onShouldStartLoadWithRequest={(req: { url?: string }) => {
               const nextUrl = String(req?.url || '').trim();
               if (!nextUrl || nextUrl.startsWith('about:') || nextUrl.startsWith('data:') || nextUrl.startsWith('blob:') || /^https:\/\/muse\.ai\/?$/i.test(nextUrl)) {

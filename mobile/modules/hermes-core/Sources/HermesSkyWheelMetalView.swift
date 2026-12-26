@@ -374,25 +374,25 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
     appInBackground = UIApplication.shared.applicationState == .background
     let nc = NotificationCenter.default
     let resign = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = true
         self?.updatePauseState()
       }
     }
     let bg = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = true
         self?.updatePauseState()
       }
     }
     let fg = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = false
         self?.updatePauseState()
       }
     }
     let active = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = false
         self?.updatePauseState()
       }
@@ -418,6 +418,7 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
   }
 
   public func setAudioLevel(_ level: Double) {
+    guard level.isFinite else { return }
     targetAudioLevel = Float(max(0.0, min(1.0, level)))
   }
 
@@ -453,8 +454,8 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
   }
 
   private func updatePauseState() {
-    let isBg = appInBackground || UIApplication.shared.applicationState == .background
-    let shouldRun = !isBg && activeRendering && window != nil && !isHidden && alpha > 0.01 && pipelineState != nil
+    let isActive = !appInBackground && UIApplication.shared.applicationState == .active
+    let shouldRun = isActive && activeRendering && window != nil && !isHidden && alpha > 0.01 && pipelineState != nil
     mtkView?.isPaused = !shouldRun
   }
 
@@ -505,7 +506,7 @@ public final class HermesSkyWheelMetalView: UIView, MTKViewDelegate {
 
   public func draw(in view: MTKView) {
     guard !appInBackground,
-          UIApplication.shared.applicationState != .background,
+          UIApplication.shared.applicationState == .active,
           window != nil,
           let pipeline = pipelineState,
           let queue = commandQueue,

@@ -97,12 +97,13 @@ export function VoiceCallSummaryCard({
         </View>
       </Pressable>
 
-      <Modal
-        visible={open}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setOpen(false)}
-      >
+      {open ? (
+        <Modal
+          visible
+          transparent
+          animationType="slide"
+          onRequestClose={() => setOpen(false)}
+        >
         <View style={styles.backdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(false)} />
           <View
@@ -200,6 +201,7 @@ export function VoiceCallSummaryCard({
           </View>
         </View>
       </Modal>
+      ) : null}
     </>
   );
 }

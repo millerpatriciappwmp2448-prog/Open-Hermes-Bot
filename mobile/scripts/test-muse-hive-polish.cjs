@@ -243,7 +243,7 @@ assert.ok(storeSrc.includes('.finally(() => setNativeGroupsHydrated(true))'), 's
 
 assert.ok(libScreen.includes('podcastsRef.current.some(p => p.id === ev.clipId)'), 'MuseLibraryScreen must ignore non-podcast audio events');
 assert.ok(libScreen.includes('playingPodcastIdRef.current'), 'MuseLibraryScreen unmount cleanup must read playingPodcastIdRef');
-assert.ok(speakerSwift.includes('"status": "playing",\n          "positionMs": Int(max(0, existing.currentTime * 1000)),\n          "durationMs": Int(max(0, existing.duration * 1000)),\n          "rate": Double(chatPlaybackRate)') || speakerSwift.includes('"status": "playing",\r\n          "positionMs": Int(max(0, existing.currentTime * 1000)),\r\n          "durationMs": Int(max(0, existing.duration * 1000)),\r\n          "rate": Double(chatPlaybackRate)'), 'MuseVoiceSpeaker resume must return rate');
+assert.ok(speakerSwift.includes('"status": "playing",\n          "positionMs": Self.safeMs(existing.currentTime),\n          "durationMs": Self.safeMs(existing.duration),\n          "rate": Double(chatPlaybackRate)') || speakerSwift.includes('"status": "playing",\r\n          "positionMs": Self.safeMs(existing.currentTime),\r\n          "durationMs": Self.safeMs(existing.duration),\r\n          "rate": Double(chatPlaybackRate)'), 'MuseVoiceSpeaker resume must return rate');
 
 const gwSwift = read('mobile/modules/hermes-muse/Sources/MuseGatewayTransport.swift');
 assert.ok(gwSwift.includes('} else if Task.isCancelled {'), 'MuseAsyncGate.wait must check Task.isCancelled before storing waiter');
@@ -484,7 +484,7 @@ assert.ok(spaceWebModalSrc.includes('testID="muse-space-mode-toggle"'), 'MuseSpa
 // 18. Muse Ideas v2 nested schema, iconPalette=color query param, /idea-cards/media/ normalization & SvgXml icon rendering
 assert.ok(museNativeSrc.includes('function extractMuseMediaVariantUrl'), 'museNative must extract media variants from Muse v2 icon/previewImage objects');
 assert.ok(museNativeSrc.includes("`/api/idea-cards/${encodeURIComponent(cleanId)}?iconPalette=color`"), 'getMuseIdeaDetail must use iconPalette=color');
-assert.ok(libScreen.includes('<SvgXml xml={svgXml}') && wsSheet.includes('<SvgXml xml={svgXml}'), 'MuseIdeaIcon and MuseWsIdeaIcon must render SVG data URIs via SvgXml');
+assert.ok((libScreen.includes('<SafeSvgXml') && libScreen.includes('xml={svgXml}')) && (wsSheet.includes('<SafeSvgXml') && wsSheet.includes('xml={svgXml}')), 'MuseIdeaIcon and MuseWsIdeaIcon must render SVG data URIs via SafeSvgXml');
 assert.ok(museNativeSrc.includes("mime !== 'image/svg+xml'"), 'fetchMuseFeedMediaUri must keep SVG icons inline instead of caching as .png');
 
 {

@@ -85,6 +85,8 @@ export function DiffViewerModal({
     );
   }
 
+  if (!visible) return null;
+
   return (
     <Modal
       visible={visible}

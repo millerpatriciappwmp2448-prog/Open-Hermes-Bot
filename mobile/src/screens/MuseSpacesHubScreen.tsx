@@ -1463,43 +1463,48 @@ export function MuseSpacesHubScreen() {
         }
       />
 
-      <MuseSpaceWebModal
-        visible={spaceWeb.visible}
-        title={spaceWeb.title}
-        accountId={spaceWeb.accountId}
-        sourceUrl={spaceWeb.url}
-        slug={spaceWeb.slug}
-        hostMuse={spaceWeb.hostMuse}
-        spaceId={spaceWeb.spaceId}
-        isShared={spaceWeb.isShared}
-        runtime={spaceWeb.runtime}
-        hasServerActions={spaceWeb.hasServerActions}
-        onClose={() => setSpaceWeb({ visible: false, title: '', accountId: '', url: '' })}
-      />
+      {spaceWeb.visible ? (
+        <MuseSpaceWebModal
+          visible
+          title={spaceWeb.title}
+          accountId={spaceWeb.accountId}
+          sourceUrl={spaceWeb.url}
+          slug={spaceWeb.slug}
+          hostMuse={spaceWeb.hostMuse}
+          spaceId={spaceWeb.spaceId}
+          isShared={spaceWeb.isShared}
+          runtime={spaceWeb.runtime}
+          hasServerActions={spaceWeb.hasServerActions}
+          onClose={() => setSpaceWeb({ visible: false, title: '', accountId: '', url: '' })}
+        />
+      ) : null}
 
-      <MuseDocumentViewerModal
-        visible={viewer.visible}
-        title={viewer.title}
-        extBadge={viewer.extBadge}
-        loading={viewer.loading}
-        text={viewer.text}
-        error={viewer.error}
-        accountId={viewer.accountId}
-        spaceTarget={viewer.spaceTarget}
-        onOpenExternal={viewer.url && /^https?:\/\//i.test(viewer.url) ? () => {
-          const targetUrl = viewer.url!;
-          setViewer({ visible: false, title: '', loading: false });
-          void openSmartUrl(targetUrl, { preferInAppSafari: true });
-        } : undefined}
-        onClose={() => setViewer({ visible: false, title: '', loading: false })}
-      />
+      {viewer.visible ? (
+        <MuseDocumentViewerModal
+          visible
+          title={viewer.title}
+          extBadge={viewer.extBadge}
+          loading={viewer.loading}
+          text={viewer.text}
+          error={viewer.error}
+          accountId={viewer.accountId}
+          spaceTarget={viewer.spaceTarget}
+          onOpenExternal={viewer.url && /^https?:\/\//i.test(viewer.url) ? () => {
+            const targetUrl = viewer.url!;
+            setViewer({ visible: false, title: '', loading: false });
+            void openSmartUrl(targetUrl, { preferInAppSafari: true });
+          } : undefined}
+          onClose={() => setViewer({ visible: false, title: '', loading: false })}
+        />
+      ) : null}
 
-      <Modal
-        visible={previewImage !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPreviewImage(null)}
-      >
+      {previewImage ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPreviewImage(null)}
+        >
         <View style={styles.lightboxBackdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setPreviewImage(null)} />
           <View style={[styles.lightboxHeader, { top: Math.max(16, insets.top + 8) }]}>
@@ -1534,6 +1539,7 @@ export function MuseSpacesHubScreen() {
           ) : null}
         </View>
       </Modal>
+      ) : null}
     </Page>
   );
 }

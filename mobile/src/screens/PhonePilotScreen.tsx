@@ -713,20 +713,20 @@ export function PhonePilotScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      <Modal visible={Boolean(previewBase64)} transparent animationType="fade" onRequestClose={() => setPreviewBase64('')}>
-        <View style={styles.modalBackdrop}>
-          <Pressable style={styles.modalCloseBtn} onPress={() => setPreviewBase64('')}>
-            <CloseIcon size={16} color="#fff" />
-          </Pressable>
-          {previewBase64 ? (
+      {previewBase64 ? (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setPreviewBase64('')}>
+          <View style={styles.modalBackdrop}>
+            <Pressable style={styles.modalCloseBtn} onPress={() => setPreviewBase64('')}>
+              <CloseIcon size={16} color="#fff" />
+            </Pressable>
             <Image
               source={{ uri: `data:image/jpeg;base64,${previewBase64}` }}
               style={styles.modalImage}
               resizeMode="contain"
             />
-          ) : null}
-        </View>
-      </Modal>
+          </View>
+        </Modal>
+      ) : null}
     </View>
   );
 }

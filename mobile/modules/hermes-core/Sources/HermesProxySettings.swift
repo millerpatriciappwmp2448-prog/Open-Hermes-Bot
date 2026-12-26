@@ -14,7 +14,13 @@ public enum HermesProxySettings {
     let enabled = (config["enabled"] as? Bool) ?? false
     let scheme = ((config["scheme"] as? String) ?? "http").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let host = ((config["host"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let port = (config["port"] as? Int) ?? Int((config["port"] as? Double) ?? 0)
+    let port: Int = {
+      if let intVal = config["port"] as? Int { return intVal }
+      if let dblVal = config["port"] as? Double, dblVal.isFinite, dblVal >= 0, dblVal <= 65535 {
+        return Int(dblVal)
+      }
+      return 0
+    }()
     let username = (config["username"] as? String) ?? ""
     let password = (config["password"] as? String) ?? ""
     defaults.set(enabled && !host.isEmpty && port >= 1 && port <= 65535, forKey: enabledKey)

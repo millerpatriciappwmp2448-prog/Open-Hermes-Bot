@@ -5989,9 +5989,61 @@ export type MuseResolvedChatMedia = {
   height?: number;
 };
 
+const MAX_CHAT_MEDIA_CACHE = 80;
+const MAX_CONCURRENT_CHAT_MEDIA = 3;
+const MAX_CONCURRENT_VIDEO_MEDIA = 1;
 const chatMediaUriCache = new Map<string, string>();
 const chatMediaMetaCache = new Map<string, MuseResolvedChatMedia>();
 const chatMediaInFlight = new Map<string, Promise<MuseResolvedChatMedia | null>>();
+let activeChatMediaDownloads = 0;
+let activeVideoMediaDownloads = 0;
+const chatMediaWaitQueue: Array<{
+  isVideo: boolean;
+  start: () => void;
+}> = [];
+
+function setBoundedCacheEntry<T>(map: Map<string, T>, key: string, value: T, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function drainChatMediaQueue(): void {
+  while (activeChatMediaDownloads < MAX_CONCURRENT_CHAT_MEDIA && chatMediaWaitQueue.length > 0) {
+    const idx = chatMediaWaitQueue.findIndex(item => !item.isVideo || activeVideoMediaDownloads < MAX_CONCURRENT_VIDEO_MEDIA);
+    if (idx === -1) break;
+    const [next] = chatMediaWaitQueue.splice(idx, 1);
+    activeChatMediaDownloads += 1;
+    if (next.isVideo) activeVideoMediaDownloads += 1;
+    next.start();
+  }
+}
+
+async function runWithChatMediaSlot<T>(
+  kindHint: 'image' | 'audio' | 'video' | 'document' | undefined,
+  task: () => Promise<T>,
+): Promise<T> {
+  const isVideo = kindHint === 'video';
+  if (activeChatMediaDownloads >= MAX_CONCURRENT_CHAT_MEDIA || (isVideo && activeVideoMediaDownloads >= MAX_CONCURRENT_VIDEO_MEDIA)) {
+    await new Promise<void>(resolve => {
+      chatMediaWaitQueue.push({ isVideo, start: resolve });
+    });
+  } else {
+    activeChatMediaDownloads += 1;
+    if (isVideo) activeVideoMediaDownloads += 1;
+  }
+  try {
+    return await task();
+  } finally {
+    activeChatMediaDownloads = Math.max(0, activeChatMediaDownloads - 1);
+    if (isVideo) activeVideoMediaDownloads = Math.max(0, activeVideoMediaDownloads - 1);
+    drainChatMediaQueue();
+  }
+}
 
 export function clearMuseChatMediaMemoryCache(): void {
   chatMediaUriCache.clear();
@@ -6034,7 +6086,7 @@ export async function resolveMuseChatMediaMeta(
   const work = (async (): Promise<MuseResolvedChatMedia | null> => {
     try {
       if (typeof museNative.fetchChatMedia === 'function') {
-        const res = await museNative.fetchChatMedia(cleanAcc, cleanSrc, kindHint ?? null);
+        const res = await runWithChatMediaSlot(kindHint, () => museNative.fetchChatMedia!(cleanAcc, cleanSrc, kindHint ?? null));
         const uri = String(res?.localUri || '').trim();
         if (uri) {
           const meta: MuseResolvedChatMedia = {
@@ -6045,8 +6097,8 @@ export async function resolveMuseChatMediaMeta(
             ...(typeof res?.width === 'number' && res.width > 0 ? { width: res.width } : {}),
             ...(typeof res?.height === 'number' && res.height > 0 ? { height: res.height } : {}),
           };
-          chatMediaUriCache.set(cacheKey, uri);
-          chatMediaMetaCache.set(cacheKey, meta);
+          setBoundedCacheEntry(chatMediaUriCache, cacheKey, uri, MAX_CHAT_MEDIA_CACHE);
+          setBoundedCacheEntry(chatMediaMetaCache, cacheKey, meta, MAX_CHAT_MEDIA_CACHE);
           return meta;
         }
       }

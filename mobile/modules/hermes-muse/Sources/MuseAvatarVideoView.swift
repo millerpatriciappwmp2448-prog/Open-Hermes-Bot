@@ -363,6 +363,7 @@ final class MuseSharedAvatarPlayerPool {
 
     let rawRect = CGRect(x: 0, y: 0, width: width, height: height)
     let transformedRect = rawRect.applying(transform)
+    guard transformedRect.width.isFinite, transformedRect.height.isFinite else { return rawImage }
     let maxExtent = max(1.0, max(abs(transformedRect.width), abs(transformedRect.height)))
     let scale = min(1.0, 384.0 / maxExtent)
     let outWidth = max(1, Int((abs(transformedRect.width) * scale).rounded()))

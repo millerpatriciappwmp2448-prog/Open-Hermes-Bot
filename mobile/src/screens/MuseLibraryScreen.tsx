@@ -19,8 +19,9 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import Svg, { Path, Rect, SvgXml } from 'react-native-svg';
+import Svg, { Path, Rect } from 'react-native-svg';
 import { Page } from '../components/Page';
+import { SafeSvgXml } from '../components/SafeSvgXml';
 import { MuseFeedCard } from '../components/MuseFeedCard';
 import { MuseGoalsPanel } from '../components/MuseGoalsPanel';
 import { MuseDocumentViewerModal } from '../components/MuseRichCards';
@@ -274,10 +275,17 @@ const MuseIdeaIcon = memo(function MuseIdeaIcon({
 
   if (uri && !failed) {
     const svgXml = decodeSvgDataUri(uri);
-    if (svgXml && (typeof SvgXml === 'function' || typeof SvgXml === 'string')) {
+    if (svgXml) {
       return (
         <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-          <SvgXml xml={svgXml} width={size} height={size} />
+          <SafeSvgXml
+            xml={svgXml}
+            width={size}
+            height={size}
+            fallback={
+              <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.28), backgroundColor: C.bg, opacity: 0.7 }} />
+            }
+          />
         </View>
       );
     }
@@ -2434,54 +2442,59 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
       </View>
 
       {/* Live / Fast-Static Fullscreen Space Viewer */}
-      <MuseSpaceWebModal
-        visible={spaceWeb.visible}
-        title={spaceWeb.title}
-        accountId={accountId}
-        sourceUrl={spaceWeb.url}
-        slug={spaceWeb.slug}
-        hostMuse={spaceWeb.hostMuse}
-        spaceId={spaceWeb.spaceId}
-        isShared={spaceWeb.isShared}
-        runtime={spaceWeb.runtime}
-        hasServerActions={spaceWeb.hasServerActions}
-        onClose={() => setSpaceWeb({ visible: false, title: '', url: '' })}
-      />
+      {spaceWeb.visible ? (
+        <MuseSpaceWebModal
+          visible
+          title={spaceWeb.title}
+          accountId={accountId}
+          sourceUrl={spaceWeb.url}
+          slug={spaceWeb.slug}
+          hostMuse={spaceWeb.hostMuse}
+          spaceId={spaceWeb.spaceId}
+          isShared={spaceWeb.isShared}
+          runtime={spaceWeb.runtime}
+          hasServerActions={spaceWeb.hasServerActions}
+          onClose={() => setSpaceWeb({ visible: false, title: '', url: '' })}
+        />
+      ) : null}
 
       {/* Fullscreen Document / HTML / PPTX / PDF Viewer */}
-      <MuseDocumentViewerModal
-        visible={docViewer.visible}
-        title={docViewer.title}
-        extBadge={docViewer.extBadge}
-        loading={docViewer.loading}
-        text={docViewer.text}
-        localUri={docViewer.localUri}
-        error={docViewer.error}
-        accountId={accountId}
-        onOpenQuickLook={docViewer.localUri ? () => {
-          void presentMuseNativeFilePreview(docViewer.localUri!, docViewer.title);
-        } : undefined}
-        onOpenExternal={docViewer.url && /^https?:\/\//i.test(docViewer.url) ? () => {
-          const u = docViewer.url!;
-          setDocViewer({ visible: false, title: '', loading: false });
-          void openSmartUrl(u, { preferInAppSafari: true });
-        } : undefined}
-        onSummarize={docViewer.filePath ? () => {
-          const p = docViewer.filePath!;
-          const name = docViewer.title;
-          setDocViewer({ visible: false, title: '', loading: false });
-          sendChatAndReturn(t('请帮我总结文件「{0}」（{1}）的核心要点。', { '0': name, '1': p }));
-        } : undefined}
-        onClose={() => setDocViewer({ visible: false, title: '', loading: false })}
-      />
+      {docViewer.visible ? (
+        <MuseDocumentViewerModal
+          visible
+          title={docViewer.title}
+          extBadge={docViewer.extBadge}
+          loading={docViewer.loading}
+          text={docViewer.text}
+          localUri={docViewer.localUri}
+          error={docViewer.error}
+          accountId={accountId}
+          onOpenQuickLook={docViewer.localUri ? () => {
+            void presentMuseNativeFilePreview(docViewer.localUri!, docViewer.title);
+          } : undefined}
+          onOpenExternal={docViewer.url && /^https?:\/\//i.test(docViewer.url) ? () => {
+            const u = docViewer.url!;
+            setDocViewer({ visible: false, title: '', loading: false });
+            void openSmartUrl(u, { preferInAppSafari: true });
+          } : undefined}
+          onSummarize={docViewer.filePath ? () => {
+            const p = docViewer.filePath!;
+            const name = docViewer.title;
+            setDocViewer({ visible: false, title: '', loading: false });
+            sendChatAndReturn(t('请帮我总结文件「{0}」（{1}）的核心要点。', { '0': name, '1': p }));
+          } : undefined}
+          onClose={() => setDocViewer({ visible: false, title: '', loading: false })}
+        />
+      ) : null}
 
       {/* Fullscreen Text File Editor */}
-      <Modal
-        visible={fileEditor !== null}
-        animationType="slide"
-        presentationStyle="fullScreen"
-        onRequestClose={() => setFileEditor(null)}
-      >
+      {fileEditor ? (
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={() => setFileEditor(null)}
+        >
         <View style={[styles.fullModal, { paddingTop: Math.max(12, insets.top + 4), paddingBottom: Math.max(12, insets.bottom) }]}>
           <View style={styles.fullModalHeader}>
             <Pressable onPress={() => setFileEditor(null)} style={styles.navBtn}>
@@ -2521,14 +2534,16 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
           />
         </View>
       </Modal>
+      ) : null}
 
       {/* Idea Detail Fullscreen Modal */}
-      <Modal
-        visible={ideaDetail !== null}
-        animationType="slide"
-        presentationStyle="fullScreen"
-        onRequestClose={() => setIdeaDetail(null)}
-      >
+      {ideaDetail ? (
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={() => setIdeaDetail(null)}
+        >
         <View style={[styles.fullModal, { paddingTop: Math.max(12, insets.top + 4), paddingBottom: Math.max(12, insets.bottom) }]}>
           <View style={styles.fullModalHeader}>
             <Pressable onPress={() => setIdeaDetail(null)} style={styles.navBtn}>
@@ -2623,14 +2638,16 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
           </ScrollView>
         </View>
       </Modal>
+      ) : null}
 
       {/* Feed Prompt Editor Modal */}
-      <Modal
-        visible={feedPromptOpen}
-        animationType="slide"
-        presentationStyle="fullScreen"
-        onRequestClose={() => setFeedPromptOpen(false)}
-      >
+      {feedPromptOpen ? (
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={() => setFeedPromptOpen(false)}
+        >
         <View style={[styles.fullModal, { paddingTop: Math.max(12, insets.top + 4), paddingBottom: Math.max(12, insets.bottom) }]}>
           <View style={styles.fullModalHeader}>
             <Pressable onPress={() => setFeedPromptOpen(false)} style={styles.navBtn}>
@@ -2666,14 +2683,16 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
           </View>
         </View>
       </Modal>
+      ) : null}
 
       {/* Rename Space / File Inline Modal */}
-      <Modal
-        visible={renamingSpace !== null || renameFileTarget !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => { setRenamingSpace(null); setRenameFileTarget(null); }}
-      >
+      {renamingSpace !== null || renameFileTarget !== null ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => { setRenamingSpace(null); setRenameFileTarget(null); }}
+        >
         <View style={styles.dialogBackdrop}>
           <View style={styles.dialogCard}>
             <Text style={styles.cardTitle}>
@@ -2727,14 +2746,16 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
           </View>
         </View>
       </Modal>
+      ) : null}
 
       {/* Fullscreen Image Lightbox */}
-      <Modal
-        visible={lightbox !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setLightbox(null)}
-      >
+      {lightbox ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setLightbox(null)}
+        >
         <View style={styles.lightboxBackdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setLightbox(null)} />
           <View style={[styles.lightboxHeader, { top: Math.max(16, insets.top + 8) }]}>
@@ -2758,6 +2779,7 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
           ) : null}
         </View>
       </Modal>
+      ) : null}
     </Page>
   );
 }

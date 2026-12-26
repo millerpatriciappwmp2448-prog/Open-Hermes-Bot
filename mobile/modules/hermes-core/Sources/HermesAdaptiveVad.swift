@@ -73,8 +73,9 @@ public final class HermesAdaptiveVad {
     lock.lock()
     defer { lock.unlock() }
 
-    let level = max(0.0, min(1.0, rawLevel))
-    let now = timestampMs > 0 ? timestampMs : (Date().timeIntervalSince1970 * 1000.0)
+    let safeRaw = rawLevel.isFinite ? rawLevel : 0.0
+    let level = max(0.0, min(1.0, safeRaw))
+    let now = (timestampMs.isFinite && timestampMs > 0) ? timestampMs : (Date().timeIntervalSince1970 * 1000.0)
 
     // Reset stale session if idle for > 8 seconds.
     if lastEvalAtMs > 0 && (now - lastEvalAtMs) > 8000 {
@@ -139,8 +140,8 @@ public final class HermesAdaptiveVad {
       "noiseFloor": round(noiseFloor * 1000.0) / 1000.0,
       "threshold": round(onsetThreshold * 1000.0) / 1000.0,
       "snr": round(snr * 100.0) / 100.0,
-      "speechMs": Int(speechMs),
-      "silenceMs": Int(silenceMs),
+      "speechMs": speechMs.isFinite ? Int(min(speechMs, Double(Int32.max))) : 0,
+      "silenceMs": silenceMs.isFinite ? Int(min(silenceMs, Double(Int32.max))) : 0,
     ]
   }
 }

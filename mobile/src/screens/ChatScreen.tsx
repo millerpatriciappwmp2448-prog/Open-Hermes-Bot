@@ -85,6 +85,8 @@ import { useChatDisplayPrefs } from '../chatDisplayPrefsStore';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
+const CHAT_HISTORY_PAGE_SIZE = 50;
+
 function isRawMuseCallMarkerText(text?: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return false;
@@ -253,8 +255,13 @@ export function ChatScreen({ route, navigation }: Props) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCursor, setSearchCursor] = useState(0);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [visibleTurnLimit, setVisibleTurnLimit] = useState(CHAT_HISTORY_PAGE_SIZE);
+  const visibleTurnLimitRef = useRef(CHAT_HISTORY_PAGE_SIZE);
+  visibleTurnLimitRef.current = visibleTurnLimit;
+  const turnsRef = useRef<Message[]>([]);
   const messageOffsetsRef = useRef<Record<string, number>>({});
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [avatarReaction, setAvatarReaction] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const scroll = useRef<ScrollViewInstance>(null);
@@ -280,6 +287,10 @@ export function ChatScreen({ route, navigation }: Props) {
     if (highlightTimerRef.current) {
       clearTimeout(highlightTimerRef.current);
       highlightTimerRef.current = null;
+    }
+    if (jumpScrollTimerRef.current) {
+      clearTimeout(jumpScrollTimerRef.current);
+      jumpScrollTimerRef.current = null;
     }
   }, []);
 
@@ -315,6 +326,7 @@ export function ChatScreen({ route, navigation }: Props) {
     setSearchQuery('');
     setSearchCursor(0);
     setHighlightedMessageId(null);
+    setVisibleTurnLimit(CHAT_HISTORY_PAGE_SIZE);
     messageOffsetsRef.current = {};
     setReplyTarget(null);
     knownMessageIdsRef.current = null;
@@ -329,13 +341,27 @@ export function ChatScreen({ route, navigation }: Props) {
   const jumpToMessage = useCallback((messageId: string) => {
     nearBottomRef.current = false;
     programmaticScrollUntilRef.current = 0;
-    const y = messageOffsetsRef.current[messageId];
-    if (typeof y === 'number' && Number.isFinite(y)) {
-      const targetScrollY = Math.max(0, y - 56);
-      (scroll.current as { scrollTo?: (opts: { y: number; animated?: boolean }) => void } | null)?.scrollTo?.({
-        y: targetScrollY,
-        animated: true,
-      });
+    const scrollToOffset = () => {
+      const y = messageOffsetsRef.current[messageId];
+      if (typeof y === 'number' && Number.isFinite(y)) {
+        const targetScrollY = Math.max(0, y - 56);
+        (scroll.current as { scrollTo?: (opts: { y: number; animated?: boolean }) => void } | null)?.scrollTo?.({
+          y: targetScrollY,
+          animated: true,
+        });
+      }
+    };
+    const allTurns = turnsRef.current;
+    const idx = allTurns.findIndex(item => item.id === messageId);
+    if (idx >= 0 && allTurns.length - idx > visibleTurnLimitRef.current) {
+      setVisibleTurnLimit(curr => Math.max(curr, allTurns.length - idx + 10));
+      if (jumpScrollTimerRef.current) clearTimeout(jumpScrollTimerRef.current);
+      jumpScrollTimerRef.current = setTimeout(() => {
+        jumpScrollTimerRef.current = null;
+        scrollToOffset();
+      }, 120);
+    } else {
+      scrollToOffset();
     }
     setHighlightedMessageId(messageId);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
@@ -383,16 +409,6 @@ export function ChatScreen({ route, navigation }: Props) {
       void loadNativeHistory(threadId).catch(() => undefined);
     }
   }, [focused, loadNativeHistory, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind, threadId]);
-
-  useEffect(() => {
-    if (!focused || thread?.kind !== 'bot' || nativeHistoryProvider !== 'muse' || !nativeHistoryAccountId || activeCall) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      void museNative.prewarmOfficialVoiceCall?.(nativeHistoryAccountId, nativeHistorySessionId).catch(() => undefined);
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [activeCall, focused, nativeHistoryAccountId, nativeHistoryProvider, nativeHistorySessionId, thread?.kind]);
 
   const groupId = thread?.groupId;
   const groupMemoryKey = thread?.kind === 'group' ? (groupId || thread.id) : '';
@@ -450,6 +466,7 @@ export function ChatScreen({ route, navigation }: Props) {
   }, [thread?.typing, thread?.tool, thread?.toolHistory, chatDisplayPrefs.collapseThinkingByDefault]);
 
   const activeTurns = thread ? (messages[thread.id] ?? []) : [];
+  turnsRef.current = activeTurns;
   const rawThread = thread;
   const rawThreadMembers = rawThread?.members;
   const rawThreadNativeMembers = rawThread?.nativeMembers;
@@ -1746,7 +1763,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   accountId={author.nativeBinding?.accountId}
                   avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle || (author.nativeBinding?.provider === 'muse' ? 'muse-live' : undefined)}
                   size={30}
-                  animated={liveFaces.has(message.id) || (author.nativeBinding?.provider === 'muse' && index >= turns.length - 4)}
+                  animated={liveFaces.has(message.id) || (author.nativeBinding?.provider === 'muse' && index === turns.length - 1)}
                   ringColor={C.bg}
                 />
               </Pressable>
@@ -1763,7 +1780,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   accountId={nativeBinding.accountId}
                   avatarStyle={bot.avatarStyle || nativeBinding.avatarStyle || 'muse-live'}
                   size={28}
-                  animated={index >= turns.length - 4}
+                  animated={false}
                   ringColor={C.bg}
                 />
               </View>
@@ -1823,6 +1840,7 @@ export function ChatScreen({ route, navigation }: Props) {
               <MuseHtmlWidgetCard
                 key={art.id}
                 artifact={art}
+                allowInlineWebView={index >= turns.length - 4}
                 onOpenHtml={(title, html) => setHtmlPreview({ title, html })}
                 onOpenUrl={url => handleOpenMarkdownLink(url)}
                 onSendMessage={text => delivery({ text })}
@@ -2511,23 +2529,6 @@ export function ChatScreen({ route, navigation }: Props) {
             </>
           ) : null}
 
-          {isCueBot && nativeBinding ? (
-        <CueWorkspaceSheet
-          visible={cueSheetOpen}
-          onClose={() => setCueSheetOpen(false)}
-          bot={bot}
-          thread={thread}
-          initialTab={cueSheetTab}
-          onPreviewImage={(url, title) => setPreviewImage({ url, title })}
-          onStartCall={() => {
-            setCueSheetOpen(false);
-            setTimeout(() => openOrExpandVoiceCall(), 120);
-          }}
-          onOpenComputer={() => navigation.navigate('ComputerViewer', { threadId: thread.id })}
-          onOpenAutomations={() => navigation.navigate('Automations')}
-        />
-      ) : null}
-
       {isCodexBot && bot ? (
             <SupervisorChatStatus
               botId={bot.id}
@@ -2637,38 +2638,64 @@ export function ChatScreen({ route, navigation }: Props) {
           ) : null}
 
           {(() => {
-            const timeline = interleaveMessagesAndCallSummaries(turns, callSummaries);
+            const hiddenTurnCount = Math.max(0, turns.length - visibleTurnLimit);
+            const fullTimeline = interleaveMessagesAndCallSummaries(turns, callSummaries);
+            const firstVisibleIdx = hiddenTurnCount > 0
+              ? fullTimeline.findIndex(entry => entry.kind === 'message' && entry.messageIndex >= hiddenTurnCount)
+              : 0;
+            const timeline = hiddenTurnCount > 0 && firstVisibleIdx > 0
+              ? fullTimeline.slice(firstVisibleIdx)
+              : fullTimeline;
             let prevRenderedTs: number | undefined;
-            return timeline.map(entry => {
-              if (entry.kind === 'message') {
-                if (typeof entry.message.createdAt === 'number' && Number.isFinite(entry.message.createdAt)) {
-                  prevRenderedTs = entry.message.createdAt < 1_000_000_000_000
-                    ? entry.message.createdAt * 1000
-                    : entry.message.createdAt;
-                }
-                return renderMessage(entry.message, entry.messageIndex);
-              }
-              const { summary } = entry;
-              const showCallDivider = Boolean(
-                summary.endedAt && (!prevRenderedTs || summary.endedAt - prevRenderedTs >= 15 * 60_000),
-              );
-              if (summary.endedAt) prevRenderedTs = summary.endedAt;
-              return (
-                <View key={summary.id}>
-                  {showCallDivider && summary.endedAt ? (
-                    <Text style={styles.timeDivider}>{formatMessageDivider(summary.endedAt)}</Text>
-                  ) : null}
-                  <View style={[styles.msg, styles.msgUser]}>
-                    <VoiceCallSummaryCard
-                      durationSec={summary.durationSec}
-                      turns={summary.turns}
-                      endedAt={summary.endedAt}
-                      mine
-                    />
-                  </View>
-                </View>
-              );
-            });
+            return (
+              <>
+                {hiddenTurnCount > 0 ? (
+                  <Pressable
+                    testID="chat-load-earlier-turns"
+                    accessibilityRole="button"
+                    onPress={() => {
+                      void Haptics.selectionAsync?.().catch(() => undefined);
+                      setVisibleTurnLimit(n => n + CHAT_HISTORY_PAGE_SIZE);
+                    }}
+                    style={({ pressed }) => [styles.loadEarlierBtn, pressed && styles.navPressed]}
+                  >
+                    <Text style={styles.loadEarlierText}>
+                      {t('加载更早消息（还有 {0} 条）', { '0': String(hiddenTurnCount) })}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {timeline.map(entry => {
+                  if (entry.kind === 'message') {
+                    if (typeof entry.message.createdAt === 'number' && Number.isFinite(entry.message.createdAt)) {
+                      prevRenderedTs = entry.message.createdAt < 1_000_000_000_000
+                        ? entry.message.createdAt * 1000
+                        : entry.message.createdAt;
+                    }
+                    return renderMessage(entry.message, entry.messageIndex);
+                  }
+                  const { summary } = entry;
+                  const showCallDivider = Boolean(
+                    summary.endedAt && (!prevRenderedTs || summary.endedAt - prevRenderedTs >= 15 * 60_000),
+                  );
+                  if (summary.endedAt) prevRenderedTs = summary.endedAt;
+                  return (
+                    <View key={summary.id}>
+                      {showCallDivider && summary.endedAt ? (
+                        <Text style={styles.timeDivider}>{formatMessageDivider(summary.endedAt)}</Text>
+                      ) : null}
+                      <View style={[styles.msg, styles.msgUser]}>
+                        <VoiceCallSummaryCard
+                          durationSec={summary.durationSec}
+                          turns={summary.turns}
+                          endedAt={summary.endedAt}
+                          mine
+                        />
+                      </View>
+                    </View>
+                  );
+                })}
+              </>
+            );
           })()}
 
           {showAuthCheckpoint && nativeBinding ? (
@@ -3281,117 +3308,127 @@ export function ChatScreen({ route, navigation }: Props) {
         }}
       />
 
-      <Modal
-        visible={previewImage !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPreviewImage(null)}
-      >
-        <View style={[styles.lightboxRoot, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 14 }]}>
-          <View style={styles.lightboxBar}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('关闭')}
-              onPress={() => setPreviewImage(null)}
-              style={styles.lightboxBtn}
-            >
-              <CloseIcon size={15} color="#ffffff" />
-            </Pressable>
-            <Text numberOfLines={1} style={styles.lightboxTitle}>
-              {previewImage?.title || t('图片预览')}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('分享')}
-              onPress={() => {
-                if (!previewImage?.url) return;
-                void Share.share({ url: previewImage.url, message: previewImage.url }).catch(() => undefined);
-              }}
-              style={styles.lightboxBtn}
-            >
-              <ExportIcon size={15} color="#ffffff" />
-            </Pressable>
+      {previewImage ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPreviewImage(null)}
+        >
+          <View style={[styles.lightboxRoot, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 14 }]}>
+            <View style={styles.lightboxBar}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+                onPress={() => setPreviewImage(null)}
+                style={styles.lightboxBtn}
+              >
+                <CloseIcon size={15} color="#ffffff" />
+              </Pressable>
+              <Text numberOfLines={1} style={styles.lightboxTitle}>
+                {previewImage.title || t('图片预览')}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('分享')}
+                onPress={() => {
+                  if (!previewImage.url) return;
+                  void Share.share({ url: previewImage.url, message: previewImage.url }).catch(() => undefined);
+                }}
+                style={styles.lightboxBtn}
+              >
+                <ExportIcon size={15} color="#ffffff" />
+              </Pressable>
+            </View>
+            <View style={styles.lightboxStage}>
+              {Image ? (
+                <Image
+                  source={{ uri: previewImage.url }}
+                  style={styles.lightboxImage}
+                  resizeMode="contain"
+                />
+              ) : null}
+            </View>
           </View>
-          <View style={styles.lightboxStage}>
-            {previewImage && Image ? (
-              <Image
-                source={{ uri: previewImage.url }}
-                style={styles.lightboxImage}
-                resizeMode="contain"
-              />
-            ) : null}
-          </View>
-        </View>
-      </Modal>
+        </Modal>
+      ) : null}
 
-      <MuseHtmlViewerModal
-        visible={htmlPreview !== null}
-        title={htmlPreview?.title || t('交互页面')}
-        html={htmlPreview?.html || ''}
-        onOpenUrl={url => {
-          setHtmlPreview(null);
-          handleOpenMarkdownLink(url);
-        }}
-        onSendMessage={text => delivery({ text })}
-        onClose={() => setHtmlPreview(null)}
-      />
+      {htmlPreview ? (
+        <MuseHtmlViewerModal
+          visible
+          title={htmlPreview.title || t('交互页面')}
+          html={htmlPreview.html || ''}
+          onOpenUrl={url => {
+            setHtmlPreview(null);
+            handleOpenMarkdownLink(url);
+          }}
+          onSendMessage={text => delivery({ text })}
+          onClose={() => setHtmlPreview(null)}
+        />
+      ) : null}
 
-      <MuseLiveMapModal
-        visible={liveMapTarget !== null}
-        target={liveMapTarget}
-        onAskMuseRoute={prompt => delivery({ text: prompt })}
-        onClose={() => setLiveMapTarget(null)}
-      />
+      {liveMapTarget ? (
+        <MuseLiveMapModal
+          visible
+          target={liveMapTarget}
+          onAskMuseRoute={prompt => delivery({ text: prompt })}
+          onClose={() => setLiveMapTarget(null)}
+        />
+      ) : null}
 
-      <MuseSpaceWebModal
-        visible={spaceWebPreview !== null}
-        title={spaceWebPreview?.title || t('Muse 空间')}
-        accountId={spaceWebPreview?.accountId || ''}
-        sourceUrl={spaceWebPreview?.url || ''}
-        slug={spaceWebPreview?.slug}
-        hostMuse={spaceWebPreview?.hostMuse}
-        spaceId={spaceWebPreview?.spaceId}
-        isShared={spaceWebPreview?.isShared}
-        onClose={() => setSpaceWebPreview(null)}
-      />
+      {spaceWebPreview ? (
+        <MuseSpaceWebModal
+          visible
+          title={spaceWebPreview.title || t('Muse 空间')}
+          accountId={spaceWebPreview.accountId || ''}
+          sourceUrl={spaceWebPreview.url || ''}
+          slug={spaceWebPreview.slug}
+          hostMuse={spaceWebPreview.hostMuse}
+          spaceId={spaceWebPreview.spaceId}
+          isShared={spaceWebPreview.isShared}
+          onClose={() => setSpaceWebPreview(null)}
+        />
+      ) : null}
 
-      <MuseDocumentViewerModal
-        visible={docPreview !== null}
-        title={docPreview?.title || t('文档预览')}
-        extBadge={docPreview?.extBadge}
-        loading={docPreview?.loading}
-        text={docPreview?.text}
-        localUri={docPreview?.localUri}
-        error={docPreview?.error}
-        accountId={docPreview?.accountId}
-        spaceTarget={docPreview?.spaceTarget}
-        onOpenExternal={docPreview?.url && /^https?:\/\//i.test(docPreview.url) ? () => {
-          const targetUrl = docPreview.url!;
-          setDocPreview(null);
-          handleOpenMarkdownLink(targetUrl);
-        } : undefined}
-        onOpenQuickLook={docPreview ? () => {
-          const target = docPreview.localUri || docPreview.path || docPreview.url || '';
-          const docAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
-          if (!target) return;
-          if (docPreview.localUri) {
-            void presentMuseNativeFilePreview(docPreview.localUri, docPreview.title);
-            return;
-          }
-          void fetchMuseDocWithHints(docAccountId, target, docPreview.title).then(cached => {
-            if (cached?.localUri) {
-              setDocPreview(curr => curr ? { ...curr, localUri: cached.localUri } : curr);
-              void presentMuseNativeFilePreview(cached.localUri, docPreview.title);
+      {docPreview ? (
+        <MuseDocumentViewerModal
+          visible
+          title={docPreview.title || t('文档预览')}
+          extBadge={docPreview.extBadge}
+          loading={docPreview.loading}
+          text={docPreview.text}
+          localUri={docPreview.localUri}
+          error={docPreview.error}
+          accountId={docPreview.accountId}
+          spaceTarget={docPreview.spaceTarget}
+          onOpenExternal={docPreview.url && /^https?:\/\//i.test(docPreview.url) ? () => {
+            const targetUrl = docPreview.url!;
+            setDocPreview(null);
+            handleOpenMarkdownLink(targetUrl);
+          } : undefined}
+          onOpenQuickLook={() => {
+            const target = docPreview.localUri || docPreview.path || docPreview.url || '';
+            const docAccountId = nativeBinding?.accountId || nativeHistoryAccountId || '';
+            if (!target) return;
+            if (docPreview.localUri) {
+              void presentMuseNativeFilePreview(docPreview.localUri, docPreview.title);
+              return;
             }
-          });
-        } : undefined}
-        onSummarize={docPreview ? () => {
-          const targetName = docPreview.path || docPreview.title;
-          setDocPreview(null);
-          delivery({ text: t('请帮我总结工作区文件 {0} 的核心要点：', { '0': targetName }) });
-        } : undefined}
-        onClose={() => setDocPreview(null)}
-      />
+            void fetchMuseDocWithHints(docAccountId, target, docPreview.title).then(cached => {
+              if (cached?.localUri) {
+                setDocPreview(curr => curr ? { ...curr, localUri: cached.localUri } : curr);
+                void presentMuseNativeFilePreview(cached.localUri, docPreview.title);
+              }
+            });
+          }}
+          onSummarize={() => {
+            const targetName = docPreview.path || docPreview.title;
+            setDocPreview(null);
+            delivery({ text: t('请帮我总结工作区文件 {0} 的核心要点：', { '0': targetName }) });
+          }}
+          onClose={() => setDocPreview(null)}
+        />
+      ) : null}
 
       {docLoadingTitle ? (
         <View pointerEvents="none" style={styles.docLoadingToast}>
@@ -4157,6 +4194,22 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   groupStatusLabel: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  loadEarlierBtn: {
+    alignSelf: 'center',
+    marginTop: 6,
+    marginBottom: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+  },
+  loadEarlierText: {
+    color: C.text2,
+    fontSize: 12,
+    fontWeight: '600',
   },
   docLoadingToast: {
     position: 'absolute',

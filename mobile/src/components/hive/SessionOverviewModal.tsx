@@ -50,6 +50,8 @@ export function SessionOverviewModal({
   const running = turnStatus === 'inProgress' || session?.status?.type === 'active';
   const resolvedCwd = session?.cwd || workspacePath || t('主机默认目录');
 
+  if (!visible) return null;
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.scrimWrap}>

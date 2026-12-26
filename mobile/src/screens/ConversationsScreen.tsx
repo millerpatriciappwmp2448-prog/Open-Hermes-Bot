@@ -488,7 +488,7 @@ export function ConversationsScreen() {
         accountId={bot?.nativeBinding?.accountId}
         avatarStyle={effectiveAvatarStyle}
         size={size}
-        animated={effectiveAvatarStyle === 'muse-live' ? true : undefined}
+        animated={false}
         active={thread.typing}
         ringColor={C.bg}
       />
@@ -1084,13 +1084,14 @@ export function ConversationsScreen() {
         }}
       />
 
-      <Modal
-        visible={menu !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={closeMenu}
-        statusBarTranslucent
-      >
+      {menu ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={closeMenu}
+          statusBarTranslucent
+        >
         <View style={[styles.contextBackdrop, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
           <Pressable
             style={StyleSheet.absoluteFill}
@@ -1384,6 +1385,7 @@ export function ConversationsScreen() {
           ) : null}
         </View>
       </Modal>
+      ) : null}
     </View>
   );
 }

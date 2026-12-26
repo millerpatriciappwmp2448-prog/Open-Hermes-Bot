@@ -15,7 +15,10 @@ public final class HermesFireworksView: UIView {
   nonisolated private static let period = 15.5
   nonisolated private static let turn = 2.0 * Double.pi
 
-  nonisolated private static func unit(_ x: Double) -> Double { min(1, max(0, x)) }
+  nonisolated private static func unit(_ x: Double) -> Double {
+    guard x.isFinite else { return 0 }
+    return min(1, max(0, x))
+  }
   nonisolated private static func ramp(_ a: Double, _ b: Double, _ x: Double) -> Double {
     let u = unit((x - a) / (b - a))
     return u * u * (3 - 2 * u)
@@ -971,25 +974,25 @@ public final class HermesFireworksView: UIView {
     appInBackground = UIApplication.shared.applicationState == .background
     let nc = NotificationCenter.default
     let resign = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = true
         self?.updateDisplayLink()
       }
     }
     let bg = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = true
         self?.invalidateDisplayLink()
       }
     }
     let fg = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = false
         self?.updateDisplayLink()
       }
     }
     let active = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appInBackground = false
         self?.updateDisplayLink()
       }
@@ -1101,8 +1104,8 @@ public final class HermesFireworksView: UIView {
   }
 
   private func updateDisplayLink() {
-    let isBg = appInBackground || UIApplication.shared.applicationState == .background
-    let shouldRun = !isBg && activeRendering && window != nil && !isHidden && alpha > 0.01
+    let isActive = !appInBackground && UIApplication.shared.applicationState == .active
+    let shouldRun = isActive && activeRendering && window != nil && !isHidden && alpha > 0.01
     if shouldRun {
       if displayLink == nil {
         let proxy = DisplayLinkProxy(target: self)
@@ -1117,7 +1120,7 @@ public final class HermesFireworksView: UIView {
       }
       lastFrameTimestamp = 0
       displayLink?.isPaused = false
-    } else if window == nil || isBg || !activeRendering {
+    } else if window == nil || !isActive || !activeRendering {
       invalidateDisplayLink()
     } else {
       lastFrameTimestamp = 0
@@ -1126,7 +1129,7 @@ public final class HermesFireworksView: UIView {
   }
 
   private func handleFrame(_ link: CADisplayLink) {
-    guard !appInBackground, UIApplication.shared.applicationState != .background else {
+    guard !appInBackground, UIApplication.shared.applicationState == .active else {
       invalidateDisplayLink()
       return
     }
@@ -1145,7 +1148,7 @@ public final class HermesFireworksView: UIView {
 
   public override func draw(_ rect: CGRect) {
     guard !appInBackground,
-          UIApplication.shared.applicationState != .background,
+          UIApplication.shared.applicationState == .active,
           let ctx = UIGraphicsGetCurrentContext(),
           bounds.width > 1,
           bounds.height > 1 else { return }

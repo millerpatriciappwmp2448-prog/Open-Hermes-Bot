@@ -120,4 +120,131 @@ for (const [name, src] of [['MuseAgentsScreen', museAgents], ['CueAgentsScreen',
   assert.match(src, /hasAccountsInStack[\s\S]*?navigation\.popTo\('NativeAccounts'\)[\s\S]*?navigation\.navigate\('NativeAccounts'\)/, `${name} must guard popTo('NativeAccounts') with navigate fallback`);
 }
 
+// 13. Chat screen crash hardening
+const chatScreen = read('src/screens/ChatScreen.tsx');
+assert.doesNotMatch(chatScreen, /prewarmOfficialVoiceCall/, 'ChatScreen must not auto-prewarm a hidden voice WKWebView on chat entry');
+assert.equal((chatScreen.match(/<CueWorkspaceSheet\b/g) || []).length, 1, 'ChatScreen must mount CueWorkspaceSheet exactly once');
+assert.match(chatScreen, /const CHAT_HISTORY_PAGE_SIZE = 50;/);
+assert.match(chatScreen, /testID="chat-load-earlier-turns"/);
+assert.match(chatScreen, /allowInlineWebView=\{index >= turns\.length - 4\}/);
+assert.match(chatScreen, /provider="muse"[\s\S]{0,220}animated=\{false\}/);
+for (const guard of ['{previewImage ?', '{htmlPreview ?', '{liveMapTarget ?', '{spaceWebPreview ?', '{docPreview ?']) {
+  assert.ok(chatScreen.includes(guard), `ChatScreen must conditionally mount ${guard}`);
+}
+
+const richCards = read('src/components/MuseRichCards.tsx');
+const htmlModalBody = richCards.slice(
+  richCards.indexOf('export function MuseHtmlViewerModal('),
+  richCards.indexOf('export function MuseDocumentViewerModal('),
+);
+assert.match(htmlModalBody, /if \(!visible\) return null;/, 'MuseHtmlViewerModal must return null when hidden');
+assert.match(htmlModalBody, /onContentProcessDidTerminate/, 'MuseHtmlViewerModal must handle WebContent process termination');
+const htmlCardBody = richCards.slice(
+  richCards.indexOf('export const MuseHtmlWidgetCard ='),
+  richCards.indexOf('type ListRowDisplay ='),
+);
+assert.match(htmlCardBody, /allowInlineWebView\s*=\s*true/);
+assert.match(htmlCardBody, /onContentProcessDidTerminate/);
+
+const voiceSummaryCard = read('src/components/VoiceCallSummaryCard.tsx');
+assert.match(voiceSummaryCard, /\{open \? \(\s*<Modal\b/, 'VoiceCallSummaryCard must conditionally mount its Modal');
+
+const messageSheet = read('src/screens/MessageSheet.tsx');
+assert.match(messageSheet, /if \(!visible \|\| !message\) return null;/, 'MessageSheet must not render hidden modal tree');
+
+const museNative = read('src/museNative.ts');
+assert.match(museNative, /MAX_CHAT_MEDIA_CACHE = 80/);
+assert.match(museNative, /async function runWithChatMediaSlot</);
+
+const chatMedia = read('src/components/MuseChatMedia.tsx');
+const videoTileBody = chatMedia.slice(
+  chatMedia.indexOf('export function MuseChatVideoTile('),
+  chatMedia.indexOf('export function MuseChatMedia('),
+);
+const videoEffectBody = videoTileBody.slice(
+  videoTileBody.indexOf('useEffect('),
+  videoTileBody.indexOf('const handlePress ='),
+);
+assert.doesNotMatch(videoEffectBody, /resolveMuseChatMediaMeta/, 'MuseChatVideoTile must not eagerly download videos on mount');
+
+const voiceSpeaker = readSwiftFile('hermes-muse', 'MuseVoiceSpeaker.swift');
+assert.match(voiceSpeaker, /private static func safeMs\(_ seconds: Double\) -> Int/);
+assert.match(voiceSpeaker, /private var _synthesizer: AVSpeechSynthesizer\?/);
+assert.doesNotMatch(voiceSpeaker, /Int\(max\(0,\s*CMTimeGetSeconds\(/);
+
+assert.match(museOps, /presenter\.presentedViewController == nil,\s*!presenter\.isBeingDismissed,\s*!presenter\.isBeingPresented,\s*presenter\.viewIfLoaded\?\.window != nil/);
+assert.match(museOps, /size\.intValue <= 10 \* 1024 \* 1024/);
+assert.match(museOps, /let maxTotalExtractedBytes = 40 \* 1024 \* 1024/);
+assert.match(museVoice, /didReceiveMemoryWarningNotification/);
+
+// 14. Whole-app crash hardening (Metal lifecycle, lazy orb allocation, Cue voice, Swift bounds, SafeSvgXml, conditional modals)
+for (const [name, src] of [
+  ['HermesNebulaMetalView.swift', readSwiftFile('hermes-core', 'HermesNebulaMetalView.swift')],
+  ['HermesSkyWheelMetalView.swift', readSwiftFile('hermes-core', 'HermesSkyWheelMetalView.swift')],
+  ['HermesFireworksView.swift', readSwiftFile('hermes-core', 'HermesFireworksView.swift')],
+]) {
+  assert.match(src, /MainActor\.assumeIsolated/, `${name} must pause/resume synchronously on lifecycle notifications`);
+  assert.match(src, /applicationState == \.active/, `${name} must require .active state before rendering`);
+}
+const orbExpo = readSwiftFile('hermes-pilot', 'HermesNebulaOrbExpoView.swift');
+assert.match(orbExpo, /private var nebulaView: HermesNebulaMetalView\?/);
+assert.match(orbExpo, /private var fireworksView: HermesFireworksView\?/);
+assert.match(orbExpo, /private var skyWheelView: HermesSkyWheelMetalView\?/);
+
+const cueVoice = readSwiftFile('hermes-cue', 'CueOfficialVoiceEngine.swift');
+assert.match(cueVoice, /guard webView != nil else \{ return \}/);
+assert.match(cueVoice, /guard terminatedWebView === webView else \{ return \}/);
+assert.match(cueVoice, /current\?\.navigationDelegate = nil\s*current\?\.uiDelegate = nil/);
+
+const gwTransport = readSwiftFile('hermes-muse', 'MuseGatewayTransport.swift');
+assert.match(gwTransport, /rawStatus <= UInt64\(Int\.max\)/);
+assert.match(museModule, /keysym <= Int\(UInt32\.max\)/);
+assert.match(museModule, /root\.presentedViewController == nil/);
+assert.match(proxySettings, /dblVal\.isFinite/);
+assert.match(readSwiftFile('hermes-core', 'HermesAdaptiveVad.swift'), /rawLevel\.isFinite/);
+assert.doesNotMatch(mapNav, /resolvedTitle!/);
+assert.match(readSwiftFile('hermes-pilot', 'PhonePilotPiPBubble.swift'), /pixelBufferPool = nil/);
+
+const safeSvg = read('src/components/SafeSvgXml.tsx');
+assert.match(safeSvg, /getDerivedStateFromError/);
+const libScreen = read('src/screens/MuseLibraryScreen.tsx');
+const wsSheet = read('src/components/MuseWorkspaceSheet.tsx');
+assert.match(libScreen, /<SafeSvgXml\b/);
+assert.match(wsSheet, /<SafeSvgXml\b/);
+for (const guard of ['{spaceWeb.visible ?', '{docViewer.visible ?', '{fileEditor ?', '{ideaDetail ?', '{feedPromptOpen ?', '{renamingSpace !== null || renameFileTarget !== null ?', '{lightbox ?']) {
+  assert.ok(libScreen.includes(guard), `MuseLibraryScreen must conditionally mount ${guard}`);
+}
+
+const convScreen = read('src/screens/ConversationsScreen.tsx');
+assert.match(convScreen, /animated=\{false\}/);
+assert.match(convScreen, /\{menu \? \(\s*<Modal\b/);
+
+const voiceModal = read('src/components/VoiceCallModal.tsx');
+assert.match(voiceModal, /\{visible && !minimized \? \(\s*<Modal\b/);
+
+const spacesHub = read('src/screens/MuseSpacesHubScreen.tsx');
+for (const guard of ['{spaceWeb.visible ?', '{viewer.visible ?', '{previewImage ?']) {
+  assert.ok(spacesHub.includes(guard), `MuseSpacesHubScreen must conditionally mount ${guard}`);
+}
+
+const compViewer = read('src/screens/ComputerViewerScreen.tsx');
+assert.match(compViewer, /\{musePreviewImage \? \(\s*<Modal\b/);
+assert.match(compViewer, /onContentProcessDidTerminate/);
+assert.match(read('src/screens/PhonePilotScreen.tsx'), /\{previewBase64 \? \(\s*<Modal\b/);
+assert.match(read('src/screens/SettingsScreen.tsx'), /\{languageOpen && languagePopup \? \(\s*<Modal\b/);
+
+for (const file of [
+  'DiffViewerModal.tsx',
+  'HiveConnectionModal.tsx',
+  'HiveDrawer.tsx',
+  'HiveRoomsModal.tsx',
+  'RoomDetailsModal.tsx',
+  'SecondLookModal.tsx',
+  'SessionOverviewModal.tsx',
+  'WorkspaceFilesModal.tsx',
+  'WorkspacePickerModal.tsx',
+]) {
+  assert.match(read(`src/components/hive/${file}`), /if \(!visible\) return null;/, `${file} must return null when hidden`);
+}
+
 console.log('test-ios-crash-hardening: OK');

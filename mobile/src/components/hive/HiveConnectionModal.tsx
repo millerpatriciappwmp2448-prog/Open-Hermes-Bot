@@ -59,6 +59,8 @@ export function HiveConnectionModal({
   const connected = directConnected || bridgeConnected;
   const canSubmit = !connecting && Boolean(endpoint.trim()) && (Boolean(token.trim()) || Boolean(directStatus?.credentialStored));
 
+  if (!visible) return null;
+
   return (
     <Modal
       visible={visible}

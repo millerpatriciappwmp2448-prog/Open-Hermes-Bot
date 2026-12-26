@@ -25,6 +25,7 @@ enum MuseGeoMath {
   }
 
   static func cardinalDirection(for degrees: Double) -> String {
+    guard degrees.isFinite else { return "正北" }
     let clean = ((degrees.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
     let dirs = ["正北", "东北", "正东", "东南", "正南", "西南", "正西", "西北"]
     let idx = Int((clean + 22.5) / 45.0) % 8
@@ -32,19 +33,20 @@ enum MuseGeoMath {
   }
 
   static func turnGuidance(relativeDeg: Double, bearingDeg: Double) -> String {
-    let absDeg = abs(relativeDeg)
+    let safeRel = relativeDeg.isFinite ? relativeDeg : 0
+    let absDeg = abs(safeRel)
     let dirName = cardinalDirection(for: bearingDeg)
-    let rounded = Int(absDeg.rounded())
+    let rounded = Int(min(absDeg.rounded(), 360))
     if absDeg <= 18 {
       return "朝\(dirName)直行（目标就在正前方）"
     }
     if absDeg <= 55 {
-      return relativeDeg > 0
+      return safeRel > 0
         ? "向右微调 \(rounded)°（朝\(dirName)）"
         : "向左微调 \(rounded)°（朝\(dirName)）"
     }
     if absDeg <= 125 {
-      return relativeDeg > 0
+      return safeRel > 0
         ? "请向右转约 \(rounded)°（朝\(dirName)）"
         : "请向左转约 \(rounded)°（朝\(dirName)）"
     }
@@ -254,7 +256,8 @@ enum MuseMapSnapshotService {
       let coord = item.placemark.coordinate
       if MuseGeoMath.isValidCoordinate(coord.latitude, coord.longitude) {
         let resolvedTitle = item.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (coord, (resolvedTitle?.isEmpty == false ? resolvedTitle! : title), item.placemark.title)
+        let displayTitle = (resolvedTitle?.isEmpty == false ? resolvedTitle : nil) ?? title
+        return (coord, displayTitle, item.placemark.title)
       }
     }
     if let placemarks = try? await CLGeocoder().geocodeAddressString(cleanQuery),
@@ -262,11 +265,12 @@ enum MuseMapSnapshotService {
        let loc = pm.location,
        MuseGeoMath.isValidCoordinate(loc.coordinate.latitude, loc.coordinate.longitude) {
       let resolvedTitle = pm.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let displayTitle = (resolvedTitle?.isEmpty == false ? resolvedTitle : nil) ?? title
       let subtitle = [pm.administrativeArea, pm.locality, pm.thoroughfare, pm.subThoroughfare]
         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
         .filter { !$0.isEmpty }
         .joined()
-      return (loc.coordinate, (resolvedTitle?.isEmpty == false ? resolvedTitle! : title), subtitle.isEmpty ? nil : subtitle)
+      return (loc.coordinate, displayTitle, subtitle.isEmpty ? nil : subtitle)
     }
     return nil
   }
@@ -683,7 +687,8 @@ final class MuseLiveMapView: ExpoView, MKMapViewDelegate, CLLocationManagerDeleg
         payload["relativeTurnDeg"] = rel
         payload["directionHint"] = MuseGeoMath.turnGuidance(relativeDeg: rel, bearingDeg: bearing)
       } else {
-        payload["directionHint"] = "目标在你的\(MuseGeoMath.cardinalDirection(for: bearing))方向（距离约 \(Int(dist.rounded())) 米）"
+        let safeDist = dist.isFinite && dist >= 0 ? Int(min(dist.rounded(), Double(Int32.max))) : 0
+        payload["directionHint"] = "目标在你的\(MuseGeoMath.cardinalDirection(for: bearing))方向（距离约 \(safeDist) 米）"
       }
 
       if let steps = activeRoute?.steps {

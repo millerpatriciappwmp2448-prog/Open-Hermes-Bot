@@ -338,21 +338,21 @@ export function SettingsScreen() {
             </View>
           </Pressable>
         </View>
-        <Modal
-          visible={languageOpen && languagePopup !== null}
-          transparent
-          animationType="none"
-          onRequestClose={() => setLanguageOpen(false)}
-          statusBarTranslucent
-          accessibilityViewIsModal
-        >
-          <View style={styles.popupRoot}>
-            <Pressable
-              style={styles.popupBackdrop}
-              onPress={() => setLanguageOpen(false)}
-              accessibilityLabel={t('关闭')}
-            />
-            {languagePopup ? (
+        {languageOpen && languagePopup ? (
+          <Modal
+            visible
+            transparent
+            animationType="none"
+            onRequestClose={() => setLanguageOpen(false)}
+            statusBarTranslucent
+            accessibilityViewIsModal
+          >
+            <View style={styles.popupRoot}>
+              <Pressable
+                style={styles.popupBackdrop}
+                onPress={() => setLanguageOpen(false)}
+                accessibilityLabel={t('关闭')}
+              />
               <View
                 style={[styles.languagePopup, { left: languagePopup.left, top: languagePopup.top }]}
                 accessibilityRole="radiogroup"
@@ -375,9 +375,9 @@ export function SettingsScreen() {
                   </Pressable>
                 ))}
               </View>
-            ) : null}
-          </View>
-        </Modal>
+            </View>
+          </Modal>
+        ) : null}
         <Text style={styles.foot}>{t('切换界面语言不会翻译服务器返回的聊天内容。')}</Text>
         {saveError ? <Text style={styles.foot}>{t('无法保存语言设置，重启后可能恢复默认语言。')}</Text> : null}
 

@@ -2689,7 +2689,7 @@ test('Stale error bubble pruning, redesigned HangUpIcon, VoiceCallModal minimize
     await act(async () => { miniTree.root.findByProps({ testID: 'voice-minimize-btn' }).props.onPress(); });
     assert.equal(closeCount, 0, 'Minimizing must not call onClose');
     assert.equal(stopOfficialCount, 0, 'Minimizing must not stop official WebRTC call');
-    assert.equal(miniTree.root.findByType('Modal').props.visible, false, 'Full-screen Modal should hide when minimized');
+    assert.equal(miniTree.root.findAllByType('Modal').length, 0, 'Full-screen Modal should unmount when minimized');
     assert.ok(miniTree.root.findByProps({ testID: 'voice-minimized-bar' }), 'Floating minimized call bar must appear');
 
     await act(async () => { miniTree.root.findByProps({ testID: 'voice-expand-btn' }).props.onPress(); });
@@ -3070,7 +3070,7 @@ test('UI/UX detail polish: no duplicate create/retry buttons, full pinned names,
   });
   try {
     await act(async () => { tree.root.findByProps({ testID: 'voice-minimize-btn' }).props.onPress(); });
-    assert.equal(tree.root.findByType('Modal').props.visible, false);
+    assert.equal(tree.root.findAllByType('Modal').length, 0, 'Full-screen Modal should unmount when minimized');
     assert.ok(tree.root.findByProps({ testID: 'voice-minimized-bar' }));
 
     await act(async () => {
@@ -4879,7 +4879,8 @@ test('Cue & Muse official voice call reliability + earpiece routing + Muse reply
   const museNativeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'museNative.ts'), 'utf8');
   assert.match(museNativeSrc, /prewarmOfficialVoiceCall\?:/);
   const chatScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
-  assert.match(chatScreenSrc, /prewarmOfficialVoiceCall\?\.\(nativeHistoryAccountId,\s*nativeHistorySessionId\)/);
+  assert.doesNotMatch(chatScreenSrc, /prewarmOfficialVoiceCall/, 'ChatScreen must not auto-prewarm a hidden voice WKWebView on chat entry');
+  assert.match(museVoiceSrc, /didReceiveMemoryWarningNotification/);
   const voiceModalSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'VoiceCallModal.tsx'), 'utf8');
   assert.match(voiceModalSrc, /case 'reconnecting':/);
   assert.match(voiceModalSrc, /officialAutoReconnectRef\.current >= 3/);

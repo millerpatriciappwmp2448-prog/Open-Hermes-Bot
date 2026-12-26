@@ -46,6 +46,8 @@ export function SecondLookModal({
     setPicked(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
   };
 
+  if (!visible) return null;
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView

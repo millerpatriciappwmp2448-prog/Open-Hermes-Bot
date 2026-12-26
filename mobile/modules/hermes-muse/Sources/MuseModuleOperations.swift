@@ -29,7 +29,11 @@ private final class MuseQuickLookCoordinator: NSObject, QLPreviewControllerDataS
 
   @MainActor
   func present(url: URL, title: String?) -> Bool {
-    guard let presenter = HermesWebKitUtils.topViewController() else {
+    guard let presenter = HermesWebKitUtils.topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          !presenter.isBeingPresented,
+          presenter.viewIfLoaded?.window != nil else {
       return false
     }
     let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2416,11 +2420,13 @@ extension HermesMuseModule {
       if let natural = try? await track.load(.naturalSize),
          let transform = try? await track.load(.preferredTransform) {
         let transformed = natural.applying(transform)
-        let w = Int(abs(transformed.width).rounded())
-        let h = Int(abs(transformed.height).rounded())
-        if w > 0 && h > 0 {
-          width = w
-          height = h
+        if transformed.width.isFinite && transformed.height.isFinite {
+          let w = Int(abs(transformed.width).rounded())
+          let h = Int(abs(transformed.height).rounded())
+          if w > 0 && h > 0 {
+            width = w
+            height = h
+          }
         }
       }
     }
@@ -2468,7 +2474,11 @@ extension HermesMuseModule {
     if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
       return false
     }
-    guard let presenter = HermesWebKitUtils.topViewController() else {
+    guard let presenter = HermesWebKitUtils.topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          !presenter.isBeingPresented,
+          presenter.viewIfLoaded?.window != nil else {
       return false
     }
     let session = AVAudioSession.sharedInstance()
@@ -3345,8 +3355,9 @@ extension HermesMuseModule {
   func extractPptxSlides(fileUri: String) -> [String: Any] {
     let trimmed = fileUri.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let url = URL(string: trimmed), url.isFileURL,
-          let zipData = try? Data(contentsOf: url),
-          zipData.count > 22 else {
+          let zipData = try? Data(contentsOf: url, options: .mappedIfSafe),
+          zipData.count > 22,
+          zipData.count <= 40 * 1024 * 1024 else {
       return ["slideCount": 0, "slides": []]
     }
     let entries = Self.readZipXmlEntries(from: zipData)
@@ -3480,7 +3491,11 @@ extension HermesMuseModule {
 
     var pos = cdOffset
     let cdEnd = cdOffset + cdSize
+    let maxEntries = 250
+    let maxTotalExtractedBytes = 40 * 1024 * 1024
+    var totalExtractedBytes = 0
     while pos + 46 <= cdEnd {
+      if result.count >= maxEntries || totalExtractedBytes >= maxTotalExtractedBytes { break }
       guard data[pos] == 0x50 && data[pos + 1] == 0x4B && data[pos + 2] == 0x01 && data[pos + 3] == 0x02 else { break }
       let method = readUInt16LE(data, at: pos + 10)
       let compSize = readUInt32LE(data, at: pos + 20)
@@ -3509,8 +3524,12 @@ extension HermesMuseModule {
       guard compSize >= 0, compSize <= 12 * 1024 * 1024, payloadStart + compSize <= count else { continue }
       let payload = Data(data[payloadStart..<(payloadStart + compSize)])
       if method == 0 {
+        guard totalExtractedBytes + payload.count <= maxTotalExtractedBytes else { break }
+        totalExtractedBytes += payload.count
         result[name] = payload
       } else if method == 8, let inflated = inflateDeflate(payload, expectedSize: uncompSize) {
+        guard totalExtractedBytes + inflated.count <= maxTotalExtractedBytes else { break }
+        totalExtractedBytes += inflated.count
         result[name] = inflated
       }
     }
@@ -3612,7 +3631,7 @@ extension HermesMuseModule {
     guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolvedTarget),
           let size = attrs[.size] as? NSNumber,
           size.intValue > 0,
-          size.intValue <= 30 * 1024 * 1024,
+          size.intValue <= 10 * 1024 * 1024,
           let data = try? Data(contentsOf: URL(fileURLWithPath: resolvedTarget), options: .mappedIfSafe),
           !data.isEmpty else {
       return nil

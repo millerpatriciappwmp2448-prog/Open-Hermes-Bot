@@ -145,6 +145,7 @@ final class PhonePilotVisionAnalyzer {
       if candidate.confidence < 0.25 { continue }
 
       let box = obs.boundingBox
+      guard box.origin.x.isFinite, box.origin.y.isFinite, box.size.width.isFinite, box.size.height.isFinite else { continue }
       let cx = Int(round((box.origin.x + box.size.width * 0.5) * 1000.0))
       // Vision origin is bottom-left; HermesPilot uses top-left (0, 0) to (1000, 1000).
       let cy = Int(round((1.0 - (box.origin.y + box.size.height * 0.5)) * 1000.0))

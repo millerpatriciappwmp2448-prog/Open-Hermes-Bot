@@ -162,6 +162,7 @@ final class PhonePilotPiPBubble: NSObject {
       view.removeFromSuperview()
     }
     hostView = nil
+    pixelBufferPool = nil
   }
 
   private func lampColor(for state: String) -> UIColor {
@@ -384,6 +385,11 @@ extension PhonePilotPiPBubble: AVPictureInPictureSampleBufferPlaybackDelegate {
 
 extension PhonePilotPiPBubble: AVPictureInPictureControllerDelegate {
   nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-    // Allow user to dismiss PiP visually without killing background task unless they hit Pause.
+    // Allow user to dismiss PiP visually without killing background task unless they hit Pause,
+    // while pausing the hidden frame pump timer to stop allocating CVPixelBuffers.
+    Task { @MainActor [weak self] in
+      self?.pulseTimer?.invalidate()
+      self?.pulseTimer = nil
+    }
   }
 }

@@ -126,6 +126,8 @@ export function WorkspaceFilesModal({
     setTimeout(() => setCopied(false), 1600);
   }
 
+  if (!visible) return null;
+
   return (
     <Modal
       visible={visible}
