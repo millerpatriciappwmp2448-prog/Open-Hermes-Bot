@@ -56,6 +56,7 @@ final class NativeTouchCaptureEngine {
   private var hidDispatchEventFn: IOHIDEventSystemClientDispatchEventFn?
   private var hidClient: UnsafeMutableRawPointer?
   private var loadedSymbols = false
+  private var cachedScreenPixels: (width: Int, height: Int)?
 
   private let defaultSenderID: UInt64 = 0x8000000817319372
 
@@ -137,20 +138,42 @@ final class NativeTouchCaptureEngine {
     return hidClient
   }
 
-  private func onMainSync<T>(_ block: () -> T) -> T {
-    if Thread.isMainThread { return block() }
-    return DispatchQueue.main.sync(execute: block)
-  }
-
   private func screenPixelDimensions() -> (width: Int, height: Int) {
-    onMainSync {
+    if Thread.isMainThread {
       let screen = UIScreen.main
       let nativeSize = screen.nativeBounds.size
       let scale = max(1.0, screen.scale)
-      let w = Int(round(nativeSize.width > 0 ? nativeSize.width : screen.bounds.width * scale))
-      let h = Int(round(nativeSize.height > 0 ? nativeSize.height : screen.bounds.height * scale))
-      return (max(1, w), max(1, h))
+      let w = max(1, Int(round(nativeSize.width > 0 ? nativeSize.width : screen.bounds.width * scale)))
+      let h = max(1, Int(round(nativeSize.height > 0 ? nativeSize.height : screen.bounds.height * scale)))
+      lock.lock()
+      cachedScreenPixels = (w, h)
+      lock.unlock()
+      return (w, h)
     }
+    lock.lock()
+    if let cached = cachedScreenPixels {
+      lock.unlock()
+      return cached
+    }
+    lock.unlock()
+    var resolved: (width: Int, height: Int)?
+    let sem = DispatchSemaphore(value: 0)
+    DispatchQueue.main.async { [weak self] in
+      let screen = UIScreen.main
+      let nativeSize = screen.nativeBounds.size
+      let scale = max(1.0, screen.scale)
+      let w = max(1, Int(round(nativeSize.width > 0 ? nativeSize.width : screen.bounds.width * scale)))
+      let h = max(1, Int(round(nativeSize.height > 0 ? nativeSize.height : screen.bounds.height * scale)))
+      resolved = (w, h)
+      self?.lock.lock()
+      self?.cachedScreenPixels = (w, h)
+      self?.lock.unlock()
+      sem.signal()
+    }
+    if sem.wait(timeout: .now() + 0.25) == .success, let resolved {
+      return resolved
+    }
+    return (1179, 2556)
   }
 
   private func createPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {

@@ -530,6 +530,10 @@ private final class MuseRfbClient: @unchecked Sendable {
       return
     }
 
+    guard rw >= 0, rh >= 0, rw <= 4096, rh <= 4096, rw * rh <= 16_777_216 else {
+      throw MuseRfbParseError.protocolViolation("VNC 矩形尺寸越界: \(rw)x\(rh)")
+    }
+
     switch encoding {
     case 0: // Raw (32bpp RGBA/RGBX)
       let needed = rw * rh * 4
@@ -567,6 +571,9 @@ private final class MuseRfbClient: @unchecked Sendable {
 
     if compType == 0x90 {
       let jpegLen = try readCompactLength(from: data, at: &cursor)
+      guard jpegLen >= 0, jpegLen <= 16 * 1024 * 1024 else {
+        throw MuseRfbParseError.protocolViolation("Tight JPEG 长度越界: \(jpegLen)")
+      }
       let jpegData = try readBytes(from: data, at: &cursor, count: jpegLen)
       applyTightReset(mask: pendingResetMask)
       applyJpegRect(jpegData, rx: rx, ry: ry, rw: rw, rh: rh)
@@ -619,6 +626,9 @@ private final class MuseRfbClient: @unchecked Sendable {
       return raw
     }
     let compLen = try readCompactLength(from: data, at: &cursor)
+    guard compLen >= 0, compLen <= 16 * 1024 * 1024 else {
+      throw MuseRfbParseError.protocolViolation("Tight 压缩块长度越界: \(compLen)")
+    }
     let compressed = try readBytes(from: data, at: &cursor, count: compLen)
     applyTightReset(mask: resetMask)
     guard let inflated = tightStreams[streamId].inflateData(compressed, expectedLength: expectedLength) else {

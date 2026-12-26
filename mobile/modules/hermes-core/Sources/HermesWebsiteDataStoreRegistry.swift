@@ -1,20 +1,23 @@
 import Foundation
+import Network
 import WebKit
 
 @MainActor
 public enum HermesWebsiteDataStoreRegistry {
   private static var cache: [UUID: WKWebsiteDataStore] = [:]
+  private static var appliedProxySignature: [UUID: String] = [:]
 
   public static func store(for identifier: UUID) -> WKWebsiteDataStore {
     if let existing = cache[identifier] {
-      if #available(iOS 17.0, *) {
-        existing.proxyConfigurations = HermesProxySettings.configurations()
-      }
       return existing
     }
     let created = WKWebsiteDataStore(forIdentifier: identifier)
     if #available(iOS 17.0, *) {
-      created.proxyConfigurations = HermesProxySettings.configurations()
+      let sig = HermesProxySettings.signature()
+      if !sig.isEmpty {
+        created.proxyConfigurations = HermesProxySettings.configurations()
+      }
+      appliedProxySignature[identifier] = sig
     }
     cache[identifier] = created
     return created
@@ -29,14 +32,17 @@ public enum HermesWebsiteDataStoreRegistry {
 
   public static func applyProxyToCachedStores() {
     guard #available(iOS 17.0, *) else { return }
+    let sig = HermesProxySettings.signature()
     let configs = HermesProxySettings.configurations()
-    for store in cache.values {
+    for (identifier, store) in cache where appliedProxySignature[identifier] != sig {
       store.proxyConfigurations = configs
+      appliedProxySignature[identifier] = sig
     }
   }
 
   public static func remove(for identifier: UUID) async {
     cache.removeValue(forKey: identifier)
+    appliedProxySignature.removeValue(forKey: identifier)
     if #available(iOS 17.0, *) {
       try? await WKWebsiteDataStore.remove(forIdentifier: identifier)
     }

@@ -358,17 +358,18 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       let sessionSyncNote = '';
       let quota: Record<string, any> | undefined;
       let quotaError: string | undefined;
-      const [sessionsRes, quotaRes] = await Promise.allSettled([
-        withSyncTimeout(listMuseAccountSessions(accountId), 35_000, t('Muse 会话同步超时，已先保存账号连接，发送消息时会自动重试。')),
-        withSyncTimeout(museNative.quotaAction(accountId), 20_000, 'quota timeout'),
-      ]);
-      if (sessionsRes.status === 'fulfilled') {
-        listedSessions = sessionsRes.value;
-      } else {
-        sessionSyncNote = sessionsRes.reason instanceof Error ? sessionsRes.reason.message : String(sessionsRes.reason);
+      try {
+        listedSessions = await withSyncTimeout(listMuseAccountSessions(accountId), 35_000, t('Muse 会话同步超时，已先保存账号连接，发送消息时会自动重试。'));
+      } catch (err) {
+        sessionSyncNote = err instanceof Error ? err.message : String(err);
       }
-      if (quotaRes.status === 'fulfilled' && quotaRes.value.status >= 200 && quotaRes.value.status < 300) {
-        quota = parseMuseQuota(quotaRes.value.body) || undefined;
+      try {
+        const quotaRes = await withSyncTimeout(museNative.quotaAction(accountId), 12_000, 'quota timeout');
+        if (quotaRes.status >= 200 && quotaRes.status < 300) {
+          quota = parseMuseQuota(quotaRes.body) || undefined;
+        }
+      } catch {
+        // Leave quota fallback below.
       }
       if (!quota) {
         quota = accounts.find(row => row.accountId === accountId)?.quota;
@@ -419,7 +420,9 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       await ensureNativeBindingForAccount('muse', next, { force: true }).catch(() => undefined);
       await reloadNativeBindings();
       syncSucceeded = true;
-      navigation.popTo('NativeAccounts');
+      const hasAccountsInStack = Boolean(navigation.getState?.()?.routes?.some((r: { name?: string }) => r.name === 'NativeAccounts'));
+      if (hasAccountsInStack) navigation.popTo('NativeAccounts');
+      else navigation.navigate('NativeAccounts');
       return true;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -665,7 +668,11 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         </View> : null}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => void sync()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text, opacity: busy ? 0.5 : pressed ? 0.72 : 1 })}><Text style={{ color: C.bg, fontSize: 12, fontWeight: '600' }}>{busy ? t('正在同步…') : t('同步 Muse 账号')}</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => navigation.popTo('NativeAccounts')} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => {
+            const hasAccountsInStack = Boolean(navigation.getState?.()?.routes?.some((r: { name?: string }) => r.name === 'NativeAccounts'));
+            if (hasAccountsInStack) navigation.popTo('NativeAccounts');
+            else navigation.navigate('NativeAccounts');
+          }} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
           <Pressable testID="muse-add-account" accessibilityRole="button" disabled={busy} onPress={() => void addAnotherAccount()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>+ {t('添加 {0} 账号', { '0': 'Muse' })}</Text></Pressable>
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => void signOut()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: C.red, fontSize: 12, fontWeight: '600' }}>{t('退出 Muse 授权')}</Text></Pressable>
         </View>

@@ -40,6 +40,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
   private let lock = NSLock()
   private let queue = DispatchQueue(label: "hermes.muse.space.loopback", qos: .userInitiated)
   private var listener: NWListener?
+  private var startingListenerTask: Task<UInt16, Error>?
   private var port: UInt16 = 0
   private var sessions: [String: SpaceSession] = [:]
   private var sessionOrder: [String] = []
@@ -199,77 +200,120 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
       lock.unlock()
       return currentPort
     }
-    lock.unlock()
+    if let inFlight = startingListenerTask {
+      lock.unlock()
+      return try await inFlight.value
+    }
+    let startup = Task<UInt16, Error> { [weak self] in
+      guard let self else {
+        throw NSError(domain: "MuseSpaceLocalServer", code: 500, userInfo: [NSLocalizedDescriptionKey: "Server released"])
+      }
+      let params = NWParameters.tcp
+      params.allowLocalEndpointReuse = true
+      params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+      let nwListener = try NWListener(using: params)
 
-    let params = NWParameters.tcp
-    params.allowLocalEndpointReuse = true
-    params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-    let nwListener = try NWListener(using: params)
-
-    let readyPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
-      let stateLock = NSLock()
-      var resumed = false
-      let finish: (Result<UInt16, Error>) -> Void = { result in
-        stateLock.lock()
-        guard !resumed else {
+      return try await withCheckedThrowingContinuation { continuation in
+        let stateLock = NSLock()
+        var resumed = false
+        let finish: (Result<UInt16, Error>) -> Void = { result in
+          stateLock.lock()
+          guard !resumed else {
+            stateLock.unlock()
+            return
+          }
+          resumed = true
           stateLock.unlock()
-          return
+          switch result {
+          case .success(let value): continuation.resume(returning: value)
+          case .failure(let err): continuation.resume(throwing: err)
+          }
         }
-        resumed = true
-        stateLock.unlock()
-        switch result {
-        case .success(let value): continuation.resume(returning: value)
-        case .failure(let err): continuation.resume(throwing: err)
-        }
-      }
 
-      nwListener.stateUpdateHandler = { [weak self, weak nwListener] state in
-        guard let self else { return }
-        switch state {
-        case .ready:
-          if let assigned = nwListener?.port?.rawValue, assigned > 0 {
+        nwListener.stateUpdateHandler = { [weak self, weak nwListener] state in
+          guard let self else { return }
+          switch state {
+          case .ready:
+            if let assigned = nwListener?.port?.rawValue, assigned > 0 {
+              self.lock.lock()
+              self.listener = nwListener
+              self.port = assigned
+              self.lock.unlock()
+              finish(.success(assigned))
+            } else {
+              nwListener?.cancel()
+              finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 500, userInfo: [NSLocalizedDescriptionKey: "Loopback port unavailable"])))
+            }
+          case .failed(let err):
             self.lock.lock()
-            self.listener = nwListener
-            self.port = assigned
+            if self.listener === nwListener {
+              self.listener = nil
+              self.port = 0
+            }
             self.lock.unlock()
-            finish(.success(assigned))
-          } else {
-            finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 500, userInfo: [NSLocalizedDescriptionKey: "Loopback port unavailable"])))
+            nwListener?.cancel()
+            finish(.failure(err))
+          case .cancelled:
+            finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 499, userInfo: [NSLocalizedDescriptionKey: "Loopback listener cancelled"])))
+          default:
+            break
           }
-        case .failed(let err):
-          self.lock.lock()
-          if self.listener === nwListener {
-            self.listener = nil
-            self.port = 0
-          }
-          self.lock.unlock()
-          finish(.failure(err))
-        case .cancelled:
-          finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 499, userInfo: [NSLocalizedDescriptionKey: "Loopback listener cancelled"])))
-        default:
-          break
         }
-      }
 
-      nwListener.newConnectionHandler = { [weak self] connection in
-        self?.handleConnection(connection)
-      }
+        nwListener.newConnectionHandler = { [weak self] connection in
+          self?.handleConnection(connection)
+        }
 
-      nwListener.start(queue: self.queue)
+        nwListener.start(queue: self.queue)
 
-      DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5.0) {
-        finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 504, userInfo: [NSLocalizedDescriptionKey: "Loopback listener timed out"])))
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5.0) {
+          nwListener.cancel()
+          finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 504, userInfo: [NSLocalizedDescriptionKey: "Loopback listener timed out"])))
+        }
       }
     }
+    startingListenerTask = startup
+    lock.unlock()
 
-    return readyPort
+    do {
+      let readyPort = try await startup.value
+      lock.lock()
+      startingListenerTask = nil
+      lock.unlock()
+      return readyPort
+    } catch {
+      lock.lock()
+      startingListenerTask = nil
+      lock.unlock()
+      throw error
+    }
   }
 
   // MARK: - HTTP/1.1 Connection Handling
 
   private func handleConnection(_ connection: NWConnection) {
     connection.start(queue: queue)
+    let doneLock = NSLock()
+    var finished = false
+    let watchdog = DispatchWorkItem { [weak connection] in
+      doneLock.lock()
+      let shouldCancel = !finished
+      finished = true
+      doneLock.unlock()
+      if shouldCancel { connection?.cancel() }
+    }
+    queue.asyncAfter(deadline: .now() + 15.0, execute: watchdog)
+
     readHttpRequest(on: connection, buffer: Data()) { [weak self] request in
+      watchdog.cancel()
+      doneLock.lock()
+      guard !finished else {
+        doneLock.unlock()
+        return
+      }
+      finished = true
+      doneLock.unlock()
+
       guard let self else {
         connection.cancel()
         return

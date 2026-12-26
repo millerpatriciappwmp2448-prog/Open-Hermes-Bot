@@ -457,7 +457,9 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         await ensureNativeBindingForAccount('cue', next, { force: true }).catch(() => undefined);
         await reloadNativeBindings();
         syncSucceeded = true;
-        navigation.popTo('NativeAccounts');
+        const hasAccountsInStack = Boolean(navigation.getState?.()?.routes?.some((r: { name?: string }) => r.name === 'NativeAccounts'));
+        if (hasAccountsInStack) navigation.popTo('NativeAccounts');
+        else navigation.navigate('NativeAccounts');
         return true;
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure);
@@ -755,7 +757,11 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         </View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
           <Pressable accessibilityRole="button" disabled={checking} onPress={probeAccount} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text, opacity: checking ? 0.5 : pressed ? 0.72 : 1 })}><Text style={{ color: C.bg, fontSize: 12, fontWeight: '600' }}>{checking ? t('正在同步…') : t('同步 Cue 账号')}</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => navigation.popTo('NativeAccounts')} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => {
+            const hasAccountsInStack = Boolean(navigation.getState?.()?.routes?.some((r: { name?: string }) => r.name === 'NativeAccounts'));
+            if (hasAccountsInStack) navigation.popTo('NativeAccounts');
+            else navigation.navigate('NativeAccounts');
+          }} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: bluePillBg, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('打开账号管理')}</Text></Pressable>
           {accounts.length === 0 ? (
             <Pressable testID="cue-add-account" accessibilityRole="button" disabled={checking} onPress={() => void addAnotherAccount()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, opacity: pressed ? 0.72 : 1 })}><Text style={{ color: C.text, fontSize: 12, fontWeight: '600' }}>+ {t('添加 {0} 账号', { '0': 'Cue' })}</Text></Pressable>
           ) : null}

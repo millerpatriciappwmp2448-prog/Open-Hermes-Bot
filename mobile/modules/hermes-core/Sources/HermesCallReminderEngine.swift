@@ -11,9 +11,9 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
   public static let shared = HermesCallReminderEngine()
 
   private let lock = NSLock()
-  private let provider: CXProvider
-  private let callController = CXCallController()
-  private let synthesizer = AVSpeechSynthesizer()
+  private var _provider: CXProvider?
+  private var _callController: CXCallController?
+  private var _synthesizer: AVSpeechSynthesizer?
 
   private var activeCallUUID: UUID?
   private var activeCallId: String = ""
@@ -25,16 +25,36 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
   private var pendingSpeakOnActivate = false
 
   private override init() {
+    super.init()
+  }
+
+  private func ensureProviderOnMain() -> CXProvider {
+    if let existing = _provider { return existing }
     let config = CXProviderConfiguration()
     config.supportsVideo = false
     config.maximumCallGroups = 1
     config.maximumCallsPerCallGroup = 1
     config.includesCallsInRecents = false
     config.supportedHandleTypes = [.generic]
-    self.provider = CXProvider(configuration: config)
-    super.init()
-    self.provider.setDelegate(self, queue: .main)
-    self.synthesizer.delegate = self
+    let created = CXProvider(configuration: config)
+    created.setDelegate(self, queue: .main)
+    _provider = created
+    return created
+  }
+
+  private func ensureCallControllerOnMain() -> CXCallController {
+    if let existing = _callController { return existing }
+    let created = CXCallController()
+    _callController = created
+    return created
+  }
+
+  private func ensureSynthesizerOnMain() -> AVSpeechSynthesizer {
+    if let existing = _synthesizer { return existing }
+    let created = AVSpeechSynthesizer()
+    created.delegate = self
+    _synthesizer = created
+    return created
   }
 
   public func setEventHandler(_ handler: (([String: Any]) -> Void)?) {
@@ -84,10 +104,11 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.cancelTimeoutLocked()
+      let provider = self.ensureProviderOnMain()
       if let old = previousUUID {
-        self.provider.reportCall(with: old, endedAt: Date(), reason: .remoteEnded)
+        provider.reportCall(with: old, endedAt: Date(), reason: .remoteEnded)
       }
-      self.provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+      provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
         guard let self else { return }
         if let error {
           self.clearIfMatching(uuid: uuid)
@@ -97,14 +118,15 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
         self.emit(event: "ringing", callId: safeCallId, callerName: safeCaller, reason: "reported")
         let work = DispatchWorkItem { [weak self] in
           guard let self else { return }
+          let speaking = self._synthesizer?.isSpeaking ?? false
           var shouldTimeout = false
           self.lock.lock()
-          if self.activeCallUUID == uuid && !self.synthesizer.isSpeaking && !self.pendingSpeakOnActivate {
+          if self.activeCallUUID == uuid && !speaking && !self.pendingSpeakOnActivate {
             shouldTimeout = true
           }
           self.lock.unlock()
           if shouldTimeout {
-            self.provider.reportCall(with: uuid, endedAt: Date(), reason: .unanswered)
+            self.ensureProviderOnMain().reportCall(with: uuid, endedAt: Date(), reason: .unanswered)
             self.clearIfMatching(uuid: uuid)
             self.emit(event: "ended", callId: safeCallId, callerName: safeCaller, reason: "unanswered_timeout")
           }
@@ -140,9 +162,12 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
       if let uuid = targetUUID {
         let endAction = CXEndCallAction(call: uuid)
         let transaction = CXTransaction(action: endAction)
-        self.callController.request(transaction) { [weak self] error in
+        let controller = self.ensureCallControllerOnMain()
+        controller.request(transaction) { [weak self] error in
           if error != nil {
-            self?.provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+            DispatchQueue.main.async { [weak self] in
+              self?.ensureProviderOnMain().reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+            }
           }
         }
         self.clearIfMatching(uuid: uuid)
@@ -284,7 +309,7 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
         stillActive = (self.activeCallUUID == activeUUID)
         self.lock.unlock()
         if stillActive {
-          self.provider.reportCall(with: activeUUID, endedAt: Date(), reason: .remoteEnded)
+          self.ensureProviderOnMain().reportCall(with: activeUUID, endedAt: Date(), reason: .remoteEnded)
           self.clearIfMatching(uuid: activeUUID)
           self.emit(event: "ended", callId: callId, callerName: caller, reason: "completed")
         }
@@ -301,6 +326,12 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
   }
 
   private func speakNextReminderUtterance() {
+    if !Thread.isMainThread {
+      DispatchQueue.main.async { [weak self] in
+        self?.speakNextReminderUtterance()
+      }
+      return
+    }
     let text: String
     let isRepeat: Bool
     lock.lock()
@@ -321,7 +352,7 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
     utterance.voice = AVSpeechSynthesisVoice(language: languageCode)
     utterance.rate = containsCJK(text) ? 0.49 : 0.48
     utterance.volume = 1.0
-    synthesizer.speak(utterance)
+    ensureSynthesizerOnMain().speak(utterance)
   }
 
   private func containsCJK(_ text: String) -> Bool {
@@ -333,8 +364,15 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
   }
 
   private func stopSpeaking() {
-    if synthesizer.isSpeaking || synthesizer.isPaused {
-      synthesizer.stopSpeaking(at: .immediate)
+    if !Thread.isMainThread {
+      DispatchQueue.main.async { [weak self] in
+        self?.stopSpeaking()
+      }
+      return
+    }
+    guard let synth = _synthesizer else { return }
+    if synth.isSpeaking || synth.isPaused {
+      synth.stopSpeaking(at: .immediate)
     }
   }
 

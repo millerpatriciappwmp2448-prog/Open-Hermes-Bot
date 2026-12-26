@@ -305,9 +305,12 @@ enum MuseMapSnapshotService {
       }
     }
 
-    let userKey = showUserOnMap && userLoc != nil
-      ? String(format: "%.3f,%.3f", userLoc!.coordinate.latitude, userLoc!.coordinate.longitude)
-      : "nouser"
+    let userKey: String
+    if let userLoc, showUserOnMap {
+      userKey = String(format: "%.3f,%.3f", userLoc.coordinate.latitude, userLoc.coordinate.longitude)
+    } else {
+      userKey = "nouser"
+    }
     let keyStr = String(format: "%.4f,%.4f|%@", dest.latitude, dest.longitude, userKey)
     let digest = SHA256.hash(data: Data(keyStr.utf8)).map { String(format: "%02x", $0) }.joined()
     guard let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
@@ -729,7 +732,8 @@ final class MuseLiveMapView: ExpoView, MKMapViewDelegate, CLLocationManagerDeleg
       guard let self else { return }
       let firstFix = self.currentUserLocation == nil
       self.currentUserLocation = last
-      if self.lastGeocodeLoc == nil || last.distance(from: self.lastGeocodeLoc!) > 80 {
+      let shouldGeocode = self.lastGeocodeLoc.map { last.distance(from: $0) > 80 } ?? true
+      if shouldGeocode {
         self.lastGeocodeLoc = last
         Task { @MainActor [weak self] in
           if let addr = await MuseLocationCompassManager.reverseGeocode(last) {

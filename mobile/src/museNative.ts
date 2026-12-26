@@ -1191,6 +1191,9 @@ export type MuseIdeaPackItem = {
   kind?: string;
   status?: string;
   description?: string;
+  previewImageUrl?: string;
+  selectable?: boolean;
+  isSelected?: boolean;
 };
 
 export type MuseIdeaCard = {
@@ -1201,6 +1204,7 @@ export type MuseIdeaCard = {
   category?: string;
   section?: string;
   iconUrl?: string;
+  previewImageUrl?: string;
   hasColorIcon?: boolean;
   howItWorks?: string;
   packItems?: MuseIdeaPackItem[];
@@ -1624,13 +1628,18 @@ export function normalizeMuseMediaPathForNoise(rawUrl: string): string | null {
   if (/^https?:\/\//i.test(working)) {
     try {
       const u = new URL(working);
+      const ideaMediaIdx = u.pathname.toLowerCase().indexOf('/idea-cards/media/');
+      if (ideaMediaIdx !== -1) {
+        const suffix = u.pathname.slice(ideaMediaIdx);
+        return `/api${suffix}${u.search || ''}`;
+      }
       const host = u.hostname.toLowerCase();
       if (host === 'muse.ai' || host.endsWith('.muse.ai') || host.endsWith('.metaaivm.com')) {
         if (u.pathname.startsWith('/api/session/fileserver-read')) {
           const qp = u.searchParams.get('path') || '';
           return encodeFsRawPath(qp);
         }
-        if (/^\/(?:fs\/raw|media\/raw|api\/|artifacts\/|spaces\/cvm\/|peer-spaces\/|feed\/)/i.test(u.pathname)) {
+        if (/^\/(?:fs\/raw|media\/raw|api\/|artifacts\/|spaces\/cvm\/|peer-spaces\/|feed\/|idea-cards\/|podcasts\/)/i.test(u.pathname)) {
           return `${u.pathname}${u.search || ''}`;
         }
       }
@@ -2446,44 +2455,89 @@ export function parseMuseIdentity(raw: unknown): MuseIdentityInfo | null {
   return { name, emoji, tagline, accentColor, hasCustomAvatar };
 }
 
+function extractMuseMediaVariantUrl(media: unknown, preferredRole = 'original'): string {
+  if (typeof media === 'string') return media.trim();
+  if (!media || typeof media !== 'object') return '';
+  const obj = media as Record<string, any>;
+  if (Array.isArray(obj.variants)) {
+    for (const v of obj.variants) {
+      if (v && typeof v === 'object' && String(v.role || '').trim() === preferredRole) {
+        const u = String(v.url || '').trim();
+        if (u) return u;
+      }
+    }
+    for (const v of obj.variants) {
+      if (v && typeof v === 'object') {
+        const u = String(v.url || '').trim();
+        if (u) return u;
+      }
+    }
+  }
+  return String(obj.color_url || obj.colorUrl || obj.url || obj.icon_url || obj.src || '').trim();
+}
+
 function parseMuseIdeaPackItems(raw: unknown): MuseIdeaPackItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const items = raw
     .filter((x: any) => x && typeof x === 'object')
-    .map((x: any, i: number) => ({
-      id: String(x.id || x.item_id || x.itemId || `item-${i}`).trim(),
-      title: String(x.title || x.name || x.label || '').trim(),
-      ...(typeof (x.kind || x.type) === 'string' && String(x.kind || x.type).trim()
-        ? { kind: String(x.kind || x.type).trim() }
-        : {}),
-      ...(typeof x.status === 'string' && x.status.trim() ? { status: x.status.trim() } : {}),
-      ...(typeof (x.description || x.summary) === 'string' && String(x.description || x.summary).trim()
-        ? { description: String(x.description || x.summary).trim() }
-        : {}),
-    }))
+    .map((x: any, i: number) => {
+      const content = x.content && typeof x.content === 'object' ? x.content as Record<string, any> : {};
+      const pres = x.presentation && typeof x.presentation === 'object' ? x.presentation as Record<string, any> : {};
+      const kind = String(x.kind || x.type || '').trim();
+      const desc = String(x.description || x.summary || content.summary || content.buildSummary || content.build_summary || '').trim();
+      const rawPreview = extractMuseMediaVariantUrl(pres.previewImage ?? pres.preview_image ?? x.previewImage ?? x.preview_image, 'original');
+      const previewImageUrl = rawPreview && isRenderableMuseImageUrl(rawPreview) ? rawPreview : undefined;
+      return {
+        id: String(x.id || x.item_id || x.itemId || `item-${i}`).trim(),
+        title: String(x.title || content.title || x.name || x.label || '').trim(),
+        ...(kind ? { kind } : {}),
+        ...(typeof x.status === 'string' && x.status.trim() ? { status: x.status.trim() } : {}),
+        ...(desc ? { description: desc } : {}),
+        ...(previewImageUrl ? { previewImageUrl } : {}),
+        ...(typeof x.selectable === 'boolean' ? { selectable: x.selectable } : {}),
+        ...(typeof x.isSelected === 'boolean' ? { isSelected: x.isSelected } : {}),
+      };
+    })
     .filter(item => item.title.length > 0);
   return items.length > 0 ? items : undefined;
 }
 
 function mapMuseIdeaRow(row: Record<string, any>, idx: number, fallbackSection?: string): MuseIdeaCard | null {
-  const title = String(row.title || row.headline || row.label || row.name || '').trim();
+  const content = row.content && typeof row.content === 'object' ? row.content as Record<string, any> : {};
+  const pres = row.presentation && typeof row.presentation === 'object' ? row.presentation as Record<string, any> : {};
+  const title = String(row.title || content.title || row.headline || row.label || row.name || '').trim();
   const prompt = String(row.prompt || row.instruction || row.starter_prompt || row.text || title).trim();
   if (!title && !prompt) return null;
-  const summary = String(row.summary || row.subtitle || row.description || '').trim() || undefined;
-  const category = String(row.category_label || row.category || row.tag || row.kind || '').trim() || undefined;
+  const summary = String(row.summary || content.summary || row.subtitle || row.description || '').trim() || undefined;
+  let category = String(row.category_label || row.category || row.tag || row.kind || '').trim();
+  if (!category && Array.isArray(pres.labels)) {
+    const primaryLabel = pres.labels.find((l: any) => l && typeof l === 'object' && String(l.role || '').trim() === 'primary' && String(l.text || '').trim());
+    const anyLabel = primaryLabel || pres.labels.find((l: any) => l && typeof l === 'object' && String(l.text || '').trim());
+    if (anyLabel) category = String(anyLabel.text).trim();
+  }
+  if (!category && Array.isArray(pres.badges)) {
+    const firstBadge = pres.badges.find((b: any) => (typeof b === 'string' && b.trim()) || (b && typeof b === 'object' && String(b.text || '').trim()));
+    if (firstBadge) category = String(typeof firstBadge === 'string' ? firstBadge : firstBadge.text).trim();
+  }
   const section = String(row.section || row.section_title || fallbackSection || '').trim() || undefined;
-  const iconObj = row.icon && typeof row.icon === 'object' ? row.icon as Record<string, any> : null;
+  const presIcon = extractMuseMediaVariantUrl(pres.icon, 'original');
+  const rowIcon = extractMuseMediaVariantUrl(row.icon, 'original');
+  const presPreview = extractMuseMediaVariantUrl(pres.previewImage ?? pres.preview_image ?? row.previewImage ?? row.preview_image, 'original');
   const rawColorIcon = String(
-    row.color_icon_url || row.colorIconUrl || (iconObj ? (iconObj.color_url || iconObj.colorUrl || iconObj.url || iconObj.icon_url || iconObj.src) : '') || '',
+    presIcon || row.color_icon_url || row.colorIconUrl || rowIcon || '',
   ).trim();
-  const rawMedia = String(rawColorIcon || row.icon_url || row.iconUrl || row.image_url || row.imageUrl || '').trim();
+  const rawMedia = String(rawColorIcon || row.icon_url || row.iconUrl || presPreview || row.image_url || row.imageUrl || '').trim();
   const colorIconHandle = String(row.color_icon_handle || row.colorIconHandle || '').trim();
   const mediaHandle = String(colorIconHandle || row.media_handle || row.mediaHandle || row.icon_handle || row.iconHandle || '').trim();
   const iconUrl = (rawMedia && isRenderableMuseImageUrl(rawMedia))
     ? rawMedia
     : (mediaHandle ? `/api/idea-cards/media/${encodeURIComponent(mediaHandle)}` : undefined);
+  const rawPreviewCandidate = String(presPreview || row.image_url || row.imageUrl || '').trim();
+  const previewImageUrl = rawPreviewCandidate && isRenderableMuseImageUrl(rawPreviewCandidate) ? rawPreviewCandidate : undefined;
   const hasColorIcon = Boolean(rawColorIcon || colorIconHandle || (iconUrl && /\/(?:api\/)?idea-cards\/media\//i.test(iconUrl)));
-  const howItWorks = String(row.how_it_works || row.howItWorks || row.explanation || '').trim() || undefined;
+  const howItWorks = String(
+    row.how_it_works || row.howItWorks || row.explanation || content.fitReason || content.fit_reason || content.buildSummary || content.build_summary || '',
+  ).trim() || undefined;
   const packItems = parseMuseIdeaPackItems(row.pack_items || row.packItems || row.items || row.included_items);
   return {
     id: String(row.id || row.card_id || row.idea_card_id || row.idea_id || idx),
@@ -2493,6 +2547,7 @@ function mapMuseIdeaRow(row: Record<string, any>, idx: number, fallbackSection?:
     ...(category ? { category } : {}),
     ...(section ? { section } : {}),
     ...(iconUrl ? { iconUrl } : {}),
+    ...(previewImageUrl ? { previewImageUrl } : {}),
     ...(hasColorIcon ? { hasColorIcon: true } : {}),
     ...(howItWorks ? { howItWorks } : {}),
     ...(packItems ? { packItems } : {}),
@@ -2970,12 +3025,13 @@ export async function listMuseIdeas(
 ): Promise<MuseIdeaCard[]> {
   const routes: Array<{ service?: string; path: string; method: 'GET' | 'POST'; body: string | null }> = opts?.colorIcons
     ? [
-        { path: '/api/idea-cards?colorIcons=true&pageSize=30', method: 'GET', body: null },
+        { path: '/api/idea-cards?iconPalette=color&pageSize=30', method: 'GET', body: null },
+        { path: '/api/idea-cards?iconPalette=color', method: 'GET', body: null },
         { path: '/api/idea-cards', method: 'GET', body: null },
       ]
     : [
         { path: '/api/idea-cards', method: 'GET', body: null },
-        { path: '/api/idea-cards?colorIcons=true&pageSize=30', method: 'GET', body: null },
+        { path: '/api/idea-cards?iconPalette=color&pageSize=30', method: 'GET', body: null },
       ];
   routes.push(
     { path: '/api/idea-cards/list', method: 'GET', body: null },
@@ -2998,7 +3054,7 @@ export async function getMuseIdeaDetail(
   const res = await museServiceGatewayRequest(
     accountId,
     'daemon',
-    `/api/idea-cards/${encodeURIComponent(cleanId)}?colorIcons=true`,
+    `/api/idea-cards/${encodeURIComponent(cleanId)}?iconPalette=color`,
     'GET',
     null,
     gatewayRequest,
@@ -3006,7 +3062,8 @@ export async function getMuseIdeaDetail(
   if (res.status < 200 || res.status >= 300) return null;
   const obj = unwrapMuseObject(res.body);
   if (!obj) return null;
-  const row = (obj.card && typeof obj.card === 'object' ? obj.card : obj.idea && typeof obj.idea === 'object' ? obj.idea : obj) as Record<string, any>;
+  const root = obj.result && typeof obj.result === 'object' ? obj.result as Record<string, any> : obj;
+  const row = (root.card && typeof root.card === 'object' ? root.card : root.idea && typeof root.idea === 'object' ? root.idea : root) as Record<string, any>;
   return mapMuseIdeaRow({ ...row, id: row.id || cleanId }, 0);
 }
 
@@ -3132,7 +3189,7 @@ async function acquireFeedMediaSlot(): Promise<void> {
       mediaPauseWaiters.push(done);
     });
   }
-  if (activeFeedMediaFetches < 3) {
+  if (activeFeedMediaFetches < 4) {
     activeFeedMediaFetches += 1;
     return;
   }
@@ -3161,6 +3218,11 @@ export function normalizeMuseFeedMediaPaths(rawUrl: string): string[] {
   }
   if (/^\/feed\/social-source-icon\//i.test(clean)) {
     return [`/api${clean}`, clean];
+  }
+  const ideaMediaIdx = clean.toLowerCase().indexOf('/idea-cards/media/');
+  if (ideaMediaIdx !== -1) {
+    const tail = clean.slice(ideaMediaIdx);
+    return [`/api${tail}`, tail];
   }
   if (/^\/idea-cards\//i.test(clean)) {
     return [`/api${clean}`, clean];
@@ -3248,8 +3310,8 @@ export async function fetchMuseFeedMediaUri(
           const res = await binaryFn(accountId, reqPath, 'GET', null, 'daemon');
           if (res && res.status >= 200 && res.status < 300 && res.dataBase64) {
             const mime = sniffImageMimeFromBase64(res.dataBase64, res.mimeType);
-            // Offload larger images to native disk cache file:// URI on iOS to keep JS heap & scrolling smooth
-            if (isDefaultNative && res.dataBase64.length > 16000 && typeof museNative.cacheChatDocument === 'function') {
+            // Offload larger raster images to native disk cache file:// URI on iOS to keep JS heap & scrolling smooth
+            if (isDefaultNative && mime !== 'image/svg+xml' && res.dataBase64.length > 16000 && typeof museNative.cacheChatDocument === 'function') {
               try {
                 const cachedDoc = await museNative.cacheChatDocument(
                   accountId,

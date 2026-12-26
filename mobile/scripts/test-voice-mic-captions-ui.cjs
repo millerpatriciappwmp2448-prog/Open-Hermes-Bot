@@ -8,12 +8,13 @@ const NodeModule = require('node:module');
 const harness = require('./helpers/native-screen-harness.cjs');
 const { readSwiftFile } = require('./swift-module-reader.cjs');
 
-function loadIsolatedVoiceModal() {
+function loadIsolatedVoiceModal(options = {}) {
   const voiceModalPath = require.resolve('../src/components/VoiceCallModal.tsx');
   const museNativePath = require.resolve('../src/museNative.ts');
   const origVoiceCache = require.cache[voiceModalPath];
   const prevLoad = NodeModule._load;
   let listener = null;
+  let gatewayListener = null;
 
   const mockMuseModule = {
     museNative: {
@@ -30,6 +31,26 @@ function loadIsolatedVoiceModal() {
         },
       };
     },
+    ...(options.withGateway
+      ? {
+          addMuseGatewayListener: cb => {
+            gatewayListener = cb;
+            return {
+              remove: () => {
+                if (gatewayListener === cb) gatewayListener = null;
+              },
+            };
+          },
+          museJson: raw => {
+            try {
+              const parsed = JSON.parse(raw);
+              return parsed && typeof parsed === 'object' ? parsed : {};
+            } catch {
+              return {};
+            }
+          },
+        }
+      : {}),
   };
 
   delete require.cache[voiceModalPath];
@@ -54,6 +75,7 @@ function loadIsolatedVoiceModal() {
   return {
     VoiceCallModal: IsolatedVoiceCallModal,
     getListener: () => listener,
+    getGatewayListener: () => gatewayListener,
   };
 }
 
@@ -405,5 +427,196 @@ test('VoiceCallModal UI polish: MicOffIcon, square orbital rings, compact assist
     assert.equal(tree.root.findAllByProps({ testID: 'voice-assistant-caption' }).length, 1);
   } finally {
     if (tree) await act(async () => tree.unmount());
+  }
+});
+
+test('VoiceCallModal keeps AI captions visible across WebRTC user speech, live gateway streaming, and late Turn-1 history', async () => {
+  const textOf = node => node.findAllByType('Text').map(n => String(n.props.children ?? '')).join(' ');
+  const makeFixture = suffix => {
+    const bot = {
+      id: `muse-reg-${suffix}`,
+      name: `Muse Reg ${suffix}`,
+      shape: 'cercle',
+      color: '#2563eb',
+      avatarStyle: 'muse-live',
+      role: 'Muse',
+      session: `sess-reg-${suffix}`,
+      nativeBinding: {
+        id: `muse-reg-${suffix}`,
+        provider: 'muse',
+        accountId: `acc-reg-${suffix}`,
+        agentId: `sess-reg-${suffix}`,
+        sessionId: `sess-reg-${suffix}`,
+        name: `Muse Reg ${suffix}`,
+      },
+    };
+    const thread = {
+      id: `bot:muse-reg-${suffix}`,
+      kind: 'bot',
+      botId: bot.id,
+      name: bot.name,
+      preview: '',
+      time: '',
+      threadModel: '',
+      sessionId: `sess-reg-${suffix}`,
+      typing: false,
+    };
+    return { bot, thread };
+  };
+
+  // Scenario 1: WebRTC user speech followed immediately (< 8000ms) by assistant reply in messages
+  {
+    const { VoiceCallModal, getListener } = loadIsolatedVoiceModal();
+    const { bot, thread } = makeFixture('s1');
+    const makeEl = msgs => React.createElement(VoiceCallModal, {
+      visible: true,
+      onClose: () => {},
+      thread,
+      bot,
+      messages: msgs,
+      onSend: () => {},
+      onStop: () => {},
+    });
+    let tree;
+    await act(async () => {
+      tree = create(makeEl([]), { createNodeMock: harness.createNodeMock });
+    });
+    try {
+      await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+      const listener = getListener();
+      assert.ok(listener);
+      await act(async () => {
+        listener({ type: 'state', state: 'connected' });
+        listener({ type: 'transcript', role: 'user', text: '今天天气怎么样？', isFinal: true });
+      });
+      assert.ok(textOf(tree.root.findByProps({ testID: 'voice-user-caption' })).includes('今天天气怎么样？'));
+
+      await act(async () => {
+        tree.update(makeEl([
+          { id: 'msg-ai-1', from: bot.id, text: '今天晴朗，最高气温 22 度。', createdAt: Date.now() },
+        ]));
+      });
+      assert.ok(tree.root.findByProps({ testID: 'voice-dual-caption-stage' }));
+      const userBubbleText = textOf(tree.root.findByProps({ testID: 'voice-user-caption' }));
+      const assistantBubbleText = textOf(tree.root.findByProps({ testID: 'voice-assistant-caption' }));
+      assert.ok(userBubbleText.includes('今天天气怎么样？'));
+      assert.equal(userBubbleText.includes('今天晴朗'), false);
+      assert.ok(assistantBubbleText.includes('今天晴朗，最高气温 22 度。'));
+      assert.equal(assistantBubbleText.includes('今天天气怎么样？'), false);
+    } finally {
+      if (tree) await act(async () => tree.unmount());
+    }
+  }
+
+  // Scenario 2: Live Muse Gateway delta.text_append streaming fallback when WebRTC omits assistant caption
+  {
+    const { VoiceCallModal, getListener, getGatewayListener } = loadIsolatedVoiceModal({ withGateway: true });
+    const { bot, thread } = makeFixture('s2');
+    let tree;
+    await act(async () => {
+      tree = create(React.createElement(VoiceCallModal, {
+        visible: true,
+        onClose: () => {},
+        thread,
+        bot,
+        messages: [],
+        onSend: () => {},
+        onStop: () => {},
+      }), { createNodeMock: harness.createNodeMock });
+    });
+    try {
+      await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+      const listener = getListener();
+      const gwListener = getGatewayListener();
+      assert.ok(listener);
+      assert.ok(gwListener);
+      await act(async () => {
+        listener({ type: 'state', state: 'connected' });
+        listener({ type: 'transcript', role: 'user', text: '你在吗？', isFinal: true });
+        gwListener({
+          accountId: bot.nativeBinding.accountId,
+          requestId: 'sub-voice-1',
+          line: JSON.stringify({
+            type: 'event',
+            event: 'delta.text_append',
+            payload: { session_id: thread.sessionId, message_id: 'live-a1', text: '你好，' },
+          }),
+        });
+      });
+      assert.ok(textOf(tree.root.findByProps({ testID: 'voice-assistant-caption' })).includes('你好，'));
+
+      await act(async () => {
+        gwListener({
+          accountId: bot.nativeBinding.accountId,
+          requestId: 'sub-voice-1',
+          line: JSON.stringify({
+            type: 'event',
+            event: 'delta.text_append',
+            payload: { session_id: thread.sessionId, message_id: 'live-a1', text: '我在听。' },
+          }),
+        });
+      });
+      assert.ok(textOf(tree.root.findByProps({ testID: 'voice-assistant-caption' })).includes('你好，我在听。'));
+
+      await act(async () => {
+        gwListener({
+          accountId: bot.nativeBinding.accountId,
+          requestId: 'sub-voice-1',
+          line: JSON.stringify({
+            type: 'event',
+            event: 'delta.message_done',
+            payload: { session_id: thread.sessionId, message_id: 'live-a1', text: '你好，我在听。' },
+          }),
+        });
+      });
+      assert.ok(textOf(tree.root.findByProps({ testID: 'voice-assistant-caption' })).includes('你好，我在听。'));
+    } finally {
+      if (tree) await act(async () => tree.unmount());
+    }
+  }
+
+  // Scenario 3: Late Turn-1 history arriving after Turn-2 live user speech must not overwrite Turn-2
+  {
+    const { VoiceCallModal, getListener } = loadIsolatedVoiceModal();
+    const { bot, thread } = makeFixture('s3');
+    const makeEl = msgs => React.createElement(VoiceCallModal, {
+      visible: true,
+      onClose: () => {},
+      thread,
+      bot,
+      messages: msgs,
+      onSend: () => {},
+      onStop: () => {},
+    });
+    let tree;
+    await act(async () => {
+      tree = create(makeEl([]), { createNodeMock: harness.createNodeMock });
+    });
+    try {
+      await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+      const listener = getListener();
+      assert.ok(listener);
+      await act(async () => {
+        listener({ type: 'state', state: 'connected' });
+        listener({ type: 'transcript', role: 'user', text: '第一问', isFinal: true });
+      });
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 15));
+        listener({ type: 'transcript', role: 'assistant', text: '第一答', isFinal: true });
+      });
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 15));
+        listener({ type: 'transcript', role: 'user', text: '第二问', isFinal: true });
+      });
+      await act(async () => {
+        tree.update(makeEl([
+          { id: 'msg-t1-a', from: bot.id, text: '第一答', createdAt: Date.now() },
+        ]));
+      });
+      assert.equal(tree.root.findAllByProps({ testID: 'voice-assistant-caption' }).length, 0);
+      assert.ok(textOf(tree.root.findByProps({ testID: 'voice-user-caption' })).includes('第二问'));
+    } finally {
+      if (tree) await act(async () => tree.unmount());
+    }
   }
 });

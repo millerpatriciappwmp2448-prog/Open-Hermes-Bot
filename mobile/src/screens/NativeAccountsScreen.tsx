@@ -301,88 +301,98 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
     }
   }, [focused, refresh]);
 
+  const accountsRef = useRef<AccountRow[]>(accounts);
+  accountsRef.current = accounts;
+  const connectedAccountsSignature = useMemo(
+    () => accounts
+      .filter(isNativeAccountConnected)
+      .map(row => `${row.provider}:${row.accountId}`)
+      .sort()
+      .join('|'),
+    [accounts],
+  );
+
   useEffect(() => {
-    if (!focused || Platform.OS !== 'ios' || !accounts.length || typeof refreshNativeAccountQuota !== 'function') return;
-    const targets = accounts.filter(row => {
-      const key = `${row.provider}:${row.accountId}`;
-      return isNativeAccountConnected(row) && !quotaRefreshAttemptedRef.current.has(key);
-    });
-    if (!targets.length) return;
+    if (!focused || Platform.OS !== 'ios' || !connectedAccountsSignature) return;
     let active = true;
-    const timers: Array<ReturnType<typeof setTimeout>> = [];
-    const tasks = targets.map((row, idx) => new Promise<boolean>(resolve => {
-      quotaRefreshAttemptedRef.current.add(`${row.provider}:${row.accountId}`);
-      const timer = setTimeout(() => {
-        if (!active) { resolve(false); return; }
-        void refreshNativeAccountQuota(row.provider, row.accountId).then(resolve, () => resolve(false));
-      }, idx * 250);
-      timers.push(timer);
-    }));
-    void Promise.all(tasks).then(results => {
-      if (active && results.some(Boolean)) {
-        void readNativeAccountDirectory().then(next => {
-          if (active) setAccounts(next);
-        }).catch(() => undefined);
+    const sleep = (ms: number) => new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, ms);
+      pendingTimers.push(timer);
+    });
+    const pendingTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+    void (async () => {
+      // Wait briefly for navigation & screen settle before starting background refreshes.
+      await sleep(400);
+      if (!active) return;
+
+      const snapshot = accountsRef.current;
+      let quotaChanged = false;
+      let directoryChanged = false;
+
+      // 1) Sequential quota refresh (concurrency = 1) to avoid memory & IPC storms.
+      if (typeof refreshNativeAccountQuota === 'function') {
+        for (const row of snapshot) {
+          if (!active) return;
+          if (!isNativeAccountConnected(row)) continue;
+          const key = `${row.provider}:${row.accountId}`;
+          if (quotaRefreshAttemptedRef.current.has(key)) continue;
+          quotaRefreshAttemptedRef.current.add(key);
+          const changed = await refreshNativeAccountQuota(row.provider, row.accountId).catch(() => false);
+          if (changed) {
+            quotaChanged = true;
+            directoryChanged = true;
+          }
+          if (!active) return;
+          await sleep(350);
+        }
+      }
+
+      // 2) Voice capability refresh ONLY for Muse accounts lacking a cached boolean capability.
+      if (typeof refreshMuseAccountVoiceCapability === 'function') {
+        for (const row of snapshot) {
+          if (!active) return;
+          if (row.provider !== 'muse' || !isNativeAccountConnected(row)) continue;
+          if (typeof row.voiceCallEnabled === 'boolean') continue;
+          if (voiceCapRefreshAttemptedRef.current.has(row.accountId)) continue;
+          voiceCapRefreshAttemptedRef.current.add(row.accountId);
+          const changed = await refreshMuseAccountVoiceCapability(row.accountId).catch(() => false);
+          if (changed) directoryChanged = true;
+          if (!active) return;
+          await sleep(350);
+        }
+      }
+
+      // 3) Email backfill for at most 2 Muse accounts per visit, sequentially.
+      let backfilled = 0;
+      for (const row of snapshot) {
+        if (!active || backfilled >= 2) break;
+        if (row.provider !== 'muse' || !isNativeAccountConnected(row)) continue;
+        if (row.email || row.linkedBots?.some(b => b.accountEmail)) continue;
+        if (museEmailBackfillAttemptedRef.current.has(row.accountId)) continue;
+        museEmailBackfillAttemptedRef.current.add(row.accountId);
+        backfilled += 1;
+        const result = await backfillMuseAccountEmail(row.accountId).catch(() => undefined);
+        if (result) directoryChanged = true;
+        if (!active) return;
+        await sleep(350);
+      }
+
+      if (!active) return;
+      if (directoryChanged) {
+        const next = await readNativeAccountDirectory().catch(() => null);
+        if (active && next) setAccounts(next);
+      }
+      if (active && quotaChanged) {
         void reloadNativeBindings().catch(() => undefined);
       }
-    });
+    })();
+
     return () => {
       active = false;
-      timers.forEach(timer => clearTimeout(timer));
+      pendingTimers.forEach(timer => clearTimeout(timer));
     };
-  }, [accounts, focused, reloadNativeBindings]);
-
-  useEffect(() => {
-    if (!focused || Platform.OS !== 'ios' || !accounts.length) return;
-    const missing = accounts.filter(row =>
-      row.provider === 'muse'
-      && isNativeAccountConnected(row)
-      && !row.email
-      && !row.linkedBots?.some(b => b.accountEmail)
-      && !museEmailBackfillAttemptedRef.current.has(row.accountId),
-    );
-    if (!missing.length) return;
-    let active = true;
-    missing.forEach(row => museEmailBackfillAttemptedRef.current.add(row.accountId));
-    void Promise.all(missing.map(row => backfillMuseAccountEmail(row.accountId).catch(() => undefined)))
-      .then(results => {
-        if (active && results.some(Boolean)) {
-          void readNativeAccountDirectory().then(setAccounts).catch(() => undefined);
-        }
-      });
-    return () => { active = false; };
-  }, [accounts, focused]);
-
-  useEffect(() => {
-    if (!focused || Platform.OS !== 'ios' || !accounts.length || typeof refreshMuseAccountVoiceCapability !== 'function') return;
-    const targets = accounts.filter(row =>
-      row.provider === 'muse'
-      && isNativeAccountConnected(row)
-      && !voiceCapRefreshAttemptedRef.current.has(row.accountId),
-    );
-    if (!targets.length) return;
-    let active = true;
-    const timers: Array<ReturnType<typeof setTimeout>> = [];
-    const tasks = targets.map((row, idx) => new Promise<boolean>(resolve => {
-      voiceCapRefreshAttemptedRef.current.add(row.accountId);
-      const timer = setTimeout(() => {
-        if (!active) { resolve(false); return; }
-        void refreshMuseAccountVoiceCapability(row.accountId).then(resolve, () => resolve(false));
-      }, idx * 300);
-      timers.push(timer);
-    }));
-    void Promise.all(tasks).then(results => {
-      if (active && results.some(Boolean)) {
-        void readNativeAccountDirectory().then(next => {
-          if (active) setAccounts(next);
-        }).catch(() => undefined);
-      }
-    });
-    return () => {
-      active = false;
-      timers.forEach(timer => clearTimeout(timer));
-    };
-  }, [accounts, focused]);
+  }, [connectedAccountsSignature, focused, reloadNativeBindings]);
 
   const refreshCodexChats = useCallback(async (cursor?: string) => {
     if (!codexScope.active || liveCodexScope.current !== codexScope || codexChatsPending.current || typeof loadCodexChats !== 'function') return;
@@ -1658,7 +1668,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         accountId={account.accountId}
                         avatarStyle={museBotAvatarStyle}
                         size={34}
-                        animated={museBotAvatarStyle === 'muse-live'}
+                        animated={false}
+                        deferCloudResolve
                         ringColor={subtlePillBg}
                       />
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>

@@ -77,6 +77,7 @@ final class MuseSharedAvatarPlayerPool {
     var lastFrame: CGImage?
     var pumpTask: Task<Void, Never>?
     var cleanupTask: Task<Void, Never>?
+    var lastUsedAt: Date = Date()
 
     init(key: String, url: URL) {
       self.key = key
@@ -91,6 +92,7 @@ final class MuseSharedAvatarPlayerPool {
   }
 
   private var entries: [String: Entry] = [:]
+  private let maxConcurrentPumps = 2
   private var appObservers: [NSObjectProtocol] = []
 
   private init() {
@@ -153,6 +155,7 @@ final class MuseSharedAvatarPlayerPool {
       entry = Entry(key: key, url: url)
       entries[key] = entry
     }
+    entry.lastUsedAt = Date()
     entry.frameHandlers[ownerId] = onFrame
     if let cachedFrame = entry.lastFrame {
       onFrame(cachedFrame)
@@ -215,8 +218,22 @@ final class MuseSharedAvatarPlayerPool {
     }
   }
 
+  private func enforcePumpCapLocked(keeping activeKey: String) {
+    let running = entries.values
+      .filter { $0.key != activeKey && $0.pumpTask != nil }
+      .sorted { $0.lastUsedAt < $1.lastUsedAt }
+    var excess = running.count - (maxConcurrentPumps - 1)
+    for victim in running where excess > 0 {
+      victim.pumpTask?.cancel()
+      victim.pumpTask = nil
+      excess -= 1
+    }
+  }
+
   private func startPumpIfNeeded(_ entry: Entry) {
     guard entry.pumpTask == nil else { return }
+    entry.lastUsedAt = Date()
+    enforcePumpCapLocked(keeping: entry.key)
     let url = entry.url
     entry.pumpTask = Task.detached(priority: .userInitiated) { [weak self, weak entry] in
       let asset = AVURLAsset(url: url)
@@ -245,12 +262,17 @@ final class MuseSharedAvatarPlayerPool {
         let loopStart = CACurrentMediaTime()
         var decodedInPass = 0
         var lastPts = 0.0
+        var lastEmittedAt = 0.0
+        let minFrameInterval = 0.048
 
         while !Task.isCancelled {
           let step: FrameStep = autoreleasepool {
             guard let sampleBuffer = output.copyNextSampleBuffer() else { return .end }
             let cmTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             let ptsSec = (cmTime.isValid && cmTime.isNumeric) ? cmTime.seconds : (lastPts + (1.0 / 24.0))
+            if lastEmittedAt > 0, (ptsSec - lastEmittedAt) < minFrameInterval {
+              return .skip(ptsSec)
+            }
             guard let cgImage = Self.makeCGImage(from: sampleBuffer, transform: preferredTransform) else {
               return .skip(ptsSec)
             }
@@ -264,6 +286,7 @@ final class MuseSharedAvatarPlayerPool {
             continue
           case .frame(let image, let ptsSec):
             lastPts = ptsSec
+            lastEmittedAt = ptsSec
             decodedInPass += 1
             let targetTime = loopStart + max(0, ptsSec)
             let wait = min(0.25, targetTime - CACurrentMediaTime())

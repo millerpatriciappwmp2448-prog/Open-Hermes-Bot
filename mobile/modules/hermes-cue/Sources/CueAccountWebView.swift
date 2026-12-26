@@ -30,6 +30,46 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   private var lastForwardSignal = 0
   private var lastReloadSignal = 0
   private var lastClosePopupSignal = 0
+  private var processTerminateCount = 0
+  private var lastProcessTerminateAt: Date = .distantPast
+
+  deinit {
+    progressObservation?.invalidate()
+    loadingObservation?.invalidate()
+    urlObservation?.invalidate()
+    let wv = webView
+    let popups = Array(popupViews.values)
+    if wv != nil || !popups.isEmpty {
+      DispatchQueue.main.async {
+        for popup in popups {
+          popup.navigationDelegate = nil
+          popup.uiDelegate = nil
+          popup.stopLoading()
+          popup.removeFromSuperview()
+        }
+        if let wv {
+          wv.navigationDelegate = nil
+          wv.uiDelegate = nil
+          wv.stopLoading()
+          wv.removeFromSuperview()
+        }
+      }
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      progressObservation?.invalidate()
+      loadingObservation?.invalidate()
+      urlObservation?.invalidate()
+      progressObservation = nil
+      loadingObservation = nil
+      urlObservation = nil
+    } else if let fg = foregroundWebView {
+      observe(fg)
+    }
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -70,6 +110,8 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     guard !storeId.isEmpty, UUID(uuidString: storeId) != nil, !sourceUrl.isEmpty else { return }
     if webView == nil || loadedStoreId != storeId {
       for popup in popupViews.values {
+        popup.navigationDelegate = nil
+        popup.uiDelegate = nil
         popup.stopLoading()
         popup.removeFromSuperview()
       }
@@ -77,6 +119,8 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       progressObservation?.invalidate()
       loadingObservation?.invalidate()
       urlObservation?.invalidate()
+      webView?.navigationDelegate = nil
+      webView?.uiDelegate = nil
       webView?.stopLoading()
       webView?.removeFromSuperview()
       let configuration = WKWebViewConfiguration()
@@ -194,6 +238,8 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   func webViewDidClose(_ webView: WKWebView) {
     popupViews.removeValue(forKey: ObjectIdentifier(webView))
     if activePopup === webView { activePopup = popupViews.values.first }
+    webView.navigationDelegate = nil
+    webView.uiDelegate = nil
     webView.stopLoading()
     webView.removeFromSuperview()
     if let foregroundWebView {
@@ -212,14 +258,26 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-    guard let presenter = topViewController() else { completionHandler(); return }
+    guard let presenter = topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          presenter.viewIfLoaded?.window != nil else {
+      completionHandler()
+      return
+    }
     let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
     presenter.present(alert, animated: true)
   }
 
   func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-    guard let presenter = topViewController() else { completionHandler(false); return }
+    guard let presenter = topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          presenter.viewIfLoaded?.window != nil else {
+      completionHandler(false)
+      return
+    }
     let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
     alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
@@ -227,7 +285,13 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
-    guard let presenter = topViewController() else { completionHandler(nil); return }
+    guard let presenter = topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          presenter.viewIfLoaded?.window != nil else {
+      completionHandler(nil)
+      return
+    }
     let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
     alert.addTextField { $0.text = defaultText }
     alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
@@ -241,13 +305,24 @@ final class CueAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    processTerminateCount = 0
     if popupViews[ObjectIdentifier(webView)] != nil { activePopup = webView }
     emitNavigation(for: webView)
     onLoadEnd([:])
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    webView.reload()
+    let now = Date()
+    if now.timeIntervalSince(lastProcessTerminateAt) > 30 {
+      processTerminateCount = 0
+    }
+    lastProcessTerminateAt = now
+    processTerminateCount += 1
+    if processTerminateCount <= 2 {
+      webView.reload()
+    } else {
+      onError(["message": "Web content process terminated repeatedly. Please retry or use Safari login."])
+    }
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

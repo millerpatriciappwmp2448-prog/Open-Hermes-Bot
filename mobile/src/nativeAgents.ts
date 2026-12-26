@@ -917,7 +917,7 @@ export async function refreshNativeAccountQuota(provider: NativeProvider, accoun
   const key = `${provider}:${accountId}`;
   const inFlight = quotaRefreshes.get(key);
   if (inFlight) return inFlight;
-  if (!opts.force && Date.now() - (quotaRefreshAt.get(key) || 0) < 30_000) return false;
+  if (!opts.force && Date.now() - (quotaRefreshAt.get(key) || 0) < 120_000) return false;
   quotaRefreshAt.set(key, Date.now());
   const refresh = (async () => {
     const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
@@ -994,7 +994,7 @@ export async function refreshMuseAccountVoiceCapability(
   if (!cleanId) return false;
   const inFlight = voiceCapRefreshes.get(cleanId);
   if (inFlight) return inFlight;
-  if (!opts.force && Date.now() - (voiceCapRefreshAt.get(cleanId) || 0) < 60_000) return false;
+  if (!opts.force && Date.now() - (voiceCapRefreshAt.get(cleanId) || 0) < 300_000) return false;
   voiceCapRefreshAt.set(cleanId, Date.now());
   const task = (async () => {
     const accounts = await readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);

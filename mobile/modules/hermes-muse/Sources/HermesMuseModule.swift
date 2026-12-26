@@ -63,6 +63,8 @@ public final class HermesMuseModule: Module {
   var cookieCache: [String: (cookies: [HTTPCookie], fetchedAt: Date)] = [:]
   var lastSavedCookieSignature: [String: String] = [:]
   var cachedQuotaActionId: String?
+  let quotaDiscoveryGate = HermesAsyncMutex()
+  var lastQuotaDiscoveryFailureAt: Date?
   var accountSessions: [String: URLSession] = [:]
   var quotaSessions: [String: URLSession] = [:]
   var clientProfileIndices: [String: Int] = [:]
@@ -368,41 +370,34 @@ public final class HermesMuseModule: Module {
 
     AsyncFunction("selectLoginSession") { (storeId: String, accountId: String) async throws -> Void in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Muse login store", 400) }
-      await self.cookieMutationGate.acquire()
-      self.activeLoginStoreId = storeId
-      self.activeAccountId = accountId.isEmpty ? nil : accountId
-      if !accountId.isEmpty, let saved = self.loadCookieData(accountId), UserDefaults.standard.string(forKey: self.accountStoreKey(accountId)) != storeId {
-        let existing = await self.cookies(storeId: storeId)
-        let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-        if existing.isEmpty || identity == .rejected {
-          await self.restore(saved, storeId: storeId, clearExisting: true)
-          let restoredIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-          guard restoredIdentity == .matching else {
-            self.activeLoginStoreId = nil
-            self.activeAccountId = nil
-            await self.cookieMutationGate.release()
-            throw self.error("Unable to verify the saved Muse session. Please retry or sign in again.", restoredIdentity == .mismatched ? 409 : 503)
+      try await self.cookieMutationGate.withLock {
+        self.setActiveLoginState(accountId: accountId.isEmpty ? nil : accountId, storeId: storeId)
+        if !accountId.isEmpty, let saved = self.loadCookieData(accountId), UserDefaults.standard.string(forKey: self.accountStoreKey(accountId)) != storeId {
+          let existing = await self.cookies(storeId: storeId)
+          let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+          if existing.isEmpty || identity == .rejected {
+            await self.restore(saved, storeId: storeId, clearExisting: true)
+            let restoredIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+            guard restoredIdentity == .matching else {
+              self.setActiveLoginState(accountId: nil, storeId: nil)
+              throw self.error("Unable to verify the saved Muse session. Please retry or sign in again.", restoredIdentity == .mismatched ? 409 : 503)
+            }
+            UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+            try? self.save(accountId, await self.cookies(storeId: storeId), staged: false)
+          } else if identity == .matching {
+            UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+            try? self.save(accountId, existing, staged: false)
+          } else if identity == .mismatched {
+            self.setActiveLoginState(accountId: nil, storeId: nil)
+            throw self.error("This Muse login store belongs to a different account.", 409)
+          } else {
+            self.setActiveLoginState(accountId: nil, storeId: nil)
+            throw self.error("Unable to verify this Muse login store. Existing cookies were preserved; retry when the service is available.", 503)
           }
+        } else if !accountId.isEmpty {
           UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-          try? self.save(accountId, await self.cookies(storeId: storeId), staged: false)
-        } else if identity == .matching {
-          UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-          try? self.save(accountId, existing, staged: false)
-        } else if identity == .mismatched {
-          self.activeLoginStoreId = nil
-          self.activeAccountId = nil
-          await self.cookieMutationGate.release()
-          throw self.error("This Muse login store belongs to a different account.", 409)
-        } else {
-          self.activeLoginStoreId = nil
-          self.activeAccountId = nil
-          await self.cookieMutationGate.release()
-          throw self.error("Unable to verify this Muse login store. Existing cookies were preserved; retry when the service is available.", 503)
         }
-      } else if !accountId.isEmpty {
-        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
       }
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("request") { (accountId: String, path: String, method: String, body: String?) async throws -> [String: Any] in
@@ -446,7 +441,7 @@ public final class HermesMuseModule: Module {
       }
       guard !cookiesToSet.isEmpty else { throw self.error("No valid Muse session cookie found.", 400) }
       await self.cookieMutationGate.withLock {
-        self.activeLoginStoreId = storeId
+        self.setActiveLoginStoreId(storeId)
         for cookie in cookiesToSet {
           await self.setCookie(cookie, storeId: storeId)
         }
@@ -989,8 +984,7 @@ public final class HermesMuseModule: Module {
           if let spaceStoreId = UserDefaults.standard.string(forKey: self.spaceStoreKey(accountId)) { MuseSpaceWebPool.shared.evict(storeId: spaceStoreId) }
         }
         await self.gatewayPool.reset(accountId: accountId)
-        self.activeAccountId = accountId
-        self.activeLoginStoreId = storeId
+        self.setActiveLoginState(accountId: accountId, storeId: storeId)
         for (existingKey, existingValue) in UserDefaults.standard.dictionaryRepresentation()
           where existingKey.hasPrefix("hermes.muse.account-store.") && existingKey != self.accountStoreKey(accountId) {
           if (existingValue as? String) == storeId {
@@ -1013,50 +1007,41 @@ public final class HermesMuseModule: Module {
     AsyncFunction("activateAccount") { (accountId: String, storeId: String) async throws -> Void in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Muse login store", 400) }
       guard let header = self.loadCookieData(accountId) else { throw self.error("Saved Muse account session not found. Sign in again.", 404) }
-      await self.cookieMutationGate.acquire()
-      self.activeLoginStoreId = storeId
-      self.activeAccountId = accountId
-      let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
-      let existingCookies = await self.cookies(storeId: storeId)
-      if !existingCookies.isEmpty {
-        let currentIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-        if currentIdentity == .matching {
-          UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-          try? self.save(accountId, existingCookies, staged: false)
-          await self.cookieMutationGate.release()
-          return
+      try await self.cookieMutationGate.withLock {
+        self.setActiveLoginState(accountId: accountId, storeId: storeId)
+        let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
+        let existingCookies = await self.cookies(storeId: storeId)
+        if !existingCookies.isEmpty {
+          let currentIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+          if currentIdentity == .matching {
+            UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+            try? self.save(accountId, existingCookies, staged: false)
+            return
+          }
+          if currentIdentity != .rejected {
+            self.setActiveLoginState(accountId: nil, storeId: nil)
+            throw self.error(currentIdentity == .mismatched ? "This login store belongs to a different Muse account." : "Unable to verify the Muse account in this login store. Existing cookies were preserved; retry when the service is available.", currentIdentity == .mismatched ? 409 : 503)
+          }
         }
-        if currentIdentity != .rejected {
-          self.activeLoginStoreId = nil
-          self.activeAccountId = nil
-          await self.cookieMutationGate.release()
-          throw self.error(currentIdentity == .mismatched ? "This login store belongs to a different Muse account." : "Unable to verify the Muse account in this login store. Existing cookies were preserved; retry when the service is available.", currentIdentity == .mismatched ? 409 : 503)
+        await self.restore(header, storeId: storeId, clearExisting: true)
+        let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+        guard identity == .matching else {
+          if let previousStoreId {
+            UserDefaults.standard.set(previousStoreId, forKey: self.accountStoreKey(accountId))
+          } else {
+            UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
+          }
+          self.setActiveLoginState(accountId: nil, storeId: nil)
+          throw self.error(identity == .mismatched ? "The saved Muse session belongs to a different account." : "Unable to verify the restored Muse account session.", identity == .mismatched ? 409 : 503)
         }
+        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+        try? self.save(accountId, await self.cookies(storeId: storeId), staged: false)
       }
-      await self.restore(header, storeId: storeId, clearExisting: true)
-      let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-      guard identity == .matching else {
-        if let previousStoreId {
-          UserDefaults.standard.set(previousStoreId, forKey: self.accountStoreKey(accountId))
-        } else {
-          UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
-        }
-        self.activeLoginStoreId = nil
-        self.activeAccountId = nil
-        await self.cookieMutationGate.release()
-        throw self.error(identity == .mismatched ? "The saved Muse session belongs to a different account." : "Unable to verify the restored Muse account session.", identity == .mismatched ? 409 : 503)
-      }
-      UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-      try? self.save(accountId, await self.cookies(storeId: storeId), staged: false)
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("clearLoginSession") { (storeId: String) async -> Void in
       await self.cookieMutationGate.withLock {
-        if self.activeLoginStoreId == storeId {
-          self.activeLoginStoreId = nil
-          self.activeAccountId = nil
-        }
+        self.clearActiveLoginIfStoreMatches(storeId)
       }
     }
 
@@ -1084,10 +1069,7 @@ public final class HermesMuseModule: Module {
         await self.gatewayPool.reset(accountId: accountId)
         self.delete(accountId)
         UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
-        if self.activeAccountId == accountId {
-          self.activeAccountId = nil
-          if self.activeLoginStoreId == storeId { self.activeLoginStoreId = nil }
-        }
+        self.clearActiveLoginIfAccountMatches(accountId, storeId: storeId)
         if let storeId, UUID(uuidString: storeId) != nil {
           await self.clearCurrentCookies(storeId: storeId)
         }

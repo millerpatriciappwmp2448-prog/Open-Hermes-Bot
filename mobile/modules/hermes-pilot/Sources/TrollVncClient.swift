@@ -395,7 +395,7 @@ private final class VncSession {
     let nameBytes = nameLen > 0 ? try readExact(nameLen) : []
     desktopName = String(bytes: nameBytes, encoding: .utf8) ?? "TrollVNC"
 
-    guard fbWidth > 0, fbHeight > 0 else {
+    guard fbWidth > 0, fbHeight > 0, fbWidth <= 4096, fbHeight <= 4096, fbWidth * fbHeight <= 16_777_216 else {
       throw TrollVncError.protocolError("Invalid TrollVNC framebuffer size \(fbWidth)x\(fbHeight).")
     }
 
@@ -487,13 +487,17 @@ private final class VncSession {
             let encoding = try readInt32BE()
 
             if encoding == -223 { // DesktopSize pseudo-encoding
-              if rw > 0, rh > 0 {
+              if rw > 0, rh > 0, rw <= 4096, rh <= 4096, rw * rh <= 16_777_216 {
                 fbWidth = rw
                 fbHeight = rh
                 pixelBuffer = [UInt8](repeating: 0, count: fbWidth * fbHeight * 4)
                 resizeRequested = true
               }
               continue
+            }
+
+            guard rw >= 0, rh >= 0, rw <= 4096, rh <= 4096, rw * rh <= 16_777_216 else {
+              throw TrollVncError.frameFailed("Invalid VNC rectangle size \(rw)x\(rh).")
             }
 
             if encoding == 0 { // Raw
@@ -621,9 +625,12 @@ private final class VncSession {
       if Thread.isMainThread {
         UIPasteboard.general.string = text
       } else {
-        DispatchQueue.main.sync {
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
           UIPasteboard.general.string = text
+          sem.signal()
         }
+        _ = sem.wait(timeout: .now() + 0.35)
       }
       if !text.isEmpty {
         try sendClientCutText(text)

@@ -7,13 +7,23 @@ const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
 // 1. MuseOfficialVoiceEngine.swift caption separation & watchdog hardening
 const voiceSwift = read('mobile/modules/hermes-muse/Sources/MuseOfficialVoiceEngine.swift');
-assert.ok(voiceSwift.includes('var hasReceivedDataCaption = false;'), 'hasReceivedDataCaption flag missing');
+assert.ok(voiceSwift.includes('var hasReceivedUserDataCaption = false;'), 'hasReceivedUserDataCaption flag missing');
+assert.ok(voiceSwift.includes('var hasReceivedBotDataCaption = false;'), 'hasReceivedBotDataCaption flag missing');
+assert.ok(voiceSwift.includes('var allowDomUser = '), 'per-role allowDomUser flag missing');
+assert.ok(voiceSwift.includes('var allowDomBot = '), 'per-role allowDomBot flag missing');
+assert.ok(voiceSwift.includes('function extractCaptionString('), 'extractCaptionString helper missing');
 assert.ok(!/if \((?:phase|mappedPhase) === 'speaking'\) \{\s*lastUserText = '';/.test(voiceSwift), 'must not wipe lastUserText when switching to speaking');
 assert.ok(voiceSwift.includes('!(code === 4 && bt)'), 'must guard stale st[2] during active bot speaking');
-assert.ok(voiceSwift.includes("var domSuppressMs = hasReceivedDataCaption ? 15000 : 1800;"), 'DOM suppress window should extend after DataChannel captions');
 assert.ok(voiceSwift.includes("nodeRole === 'alert' || nodeRole === 'timer' || nodeRole === 'log'"), 'must skip [role="log"] outer transcript container');
 assert.ok(!voiceSwift.includes("querySelectorAll('[data-testid*=\"transcript\"], [data-testid*=\"caption\"], [aria-live=\"polite\"], [aria-live=\"assertive\"], [role=\"log\"]"), 'must remove [role="log"] from DOM caption querySelectorAll');
+assert.ok(!voiceSwift.includes('[class*="message" i], p, li\').length > 1'), 'must not drop multi-paragraph/list AI captions');
+assert.ok(!voiceSwift.includes('txt.indexOf(lastUserText) !== -1'), 'must not drop AI replies echoing short user words');
 assert.ok(voiceSwift.includes('sinceConnectedMs >= 7000 && !dtxPaused'), 'must suppress premature zeroAtStart during initial connect / quiet listening');
+
+const cueVoiceSwift = read('mobile/modules/hermes-cue/Sources/CueOfficialVoiceEngine.swift');
+assert.ok(cueVoiceSwift.includes('function emitCueCaption(isUser, rawText, isFinal)'), 'Cue emitCueCaption missing');
+assert.ok(/if \(isUser\) \{\s*if \(text !== lastUserText \|\| isFinal\) \{\s*lastUserText = text;\s*lastBotText = '';/.test(cueVoiceSwift), 'Cue must reset lastBotText on new user turn');
+assert.ok(cueVoiceSwift.includes("room.registerTextStreamHandler('lk.transcription'"), 'Cue should register lk.transcription text stream handler');
 
 // Swift safety contracts
 const hermesMuseMod = read('mobile/modules/hermes-muse/Sources/HermesMuseModule.swift');
@@ -24,11 +34,17 @@ for (const swiftFile of fs.readdirSync(path.join(repoRoot, 'mobile/modules/herme
   assert.ok(!src.includes('try!'), `${swiftFile} must contain zero try!`);
 }
 
-// 2. VoiceCallModal.tsx chat-stream caption mirror mutual exclusion
+// 2. VoiceCallModal.tsx per-role caption suppression, dual-bubble layout & live gateway streaming fallback
 const voiceModal = read('mobile/src/components/VoiceCallModal.tsx');
 assert.ok(voiceModal.includes('userCaptionTextRef'), 'userCaptionTextRef missing');
-assert.ok(voiceModal.includes('Date.now() - lastWebRtcCaptionAtRef.current < 8000'), 'WebRTC suppression should be 8000ms');
+assert.ok(voiceModal.includes('lastWebRtcUserCaptionAtRef'), 'lastWebRtcUserCaptionAtRef missing');
+assert.ok(voiceModal.includes('lastWebRtcAssistantCaptionAtRef'), 'lastWebRtcAssistantCaptionAtRef missing');
+assert.ok(voiceModal.includes('addMuseGatewayListener'), 'addMuseGatewayListener streaming fallback missing');
+assert.ok(!voiceModal.includes('if (recentWebRtc) return;'), 'must not use shared recentWebRtc blackout across roles');
 assert.ok(!voiceModal.includes('[visible, voiceMode, officialConnected, messages, userCaptionText, assistantCaptionText, recordTranscriptTurn]'), 'caption state must not be in mirror effect deps');
+assert.ok(voiceModal.includes('testID="voice-dual-caption-stage"'), 'dual-bubble caption stage missing');
+assert.match(voiceModal, /userBubbleRow:\s*\{[\s\S]*?justifyContent:\s*'flex-end'/, 'user bubble row must align right');
+assert.match(voiceModal, /assistantBubbleRow:\s*\{[\s\S]*?justifyContent:\s*'flex-start'/, 'assistant bubble row must align left');
 
 // 3. MuseLibraryScreen.tsx playback listener, cache invalidation, and list-view Space actions
 const libScreen = read('mobile/src/screens/MuseLibraryScreen.tsx');
@@ -149,7 +165,7 @@ assert.ok(speakerSwift.includes('enableRate = true'), 'MuseVoiceSpeaker must ena
 assert.ok(hermesMuseMod.includes('AsyncFunction("controlAudioFile")'), 'HermesMuseModule must expose controlAudioFile');
 
 const museNativeSrc = read('mobile/src/museNative.ts');
-assert.ok(museNativeSrc.includes("'/api/idea-cards?colorIcons=true&pageSize=30'"), 'museNative must request colorIcons=true for ideas');
+assert.ok(museNativeSrc.includes("'/api/idea-cards?iconPalette=color&pageSize=30'"), 'museNative must request iconPalette=color for ideas');
 assert.ok(museNativeSrc.includes('export async function fetchMusePodcastFeed'), 'museNative must export fetchMusePodcastFeed');
 assert.ok(museNativeSrc.includes('/^\\/idea-cards\\//i.test(clean)'), 'normalizeMuseFeedMediaPaths must handle /idea-cards/ paths');
 assert.ok(museNativeSrc.includes('/^\\/podcasts\\//i.test(clean)'), 'normalizeMuseFeedMediaPaths must handle /podcasts/ paths');
@@ -258,7 +274,13 @@ assert.ok(opsSwift.includes('let volatileVmCookies: Set<String> = ["hatch_gw", "
 assert.ok(opsSwift.includes('MuseSpaceWebPool.shared.evict(storeId: spaceStoreId)'), 'prepareSpaceAccountStore must evict pooled WebView when Space cookies mutate');
 assert.ok(hermesMuseMod.includes('MuseSpaceWebPool.shared.evictAll()'), 'setProxyConfig must evict all pooled Space WebViews');
 
-assert.ok(spaceWv.includes('webView.loadHTMLString("", baseURL: nil)'), 'MuseSpaceWebPool.teardown must destroy live WebView JS and WebSockets');
+assert.ok(
+  spaceWv.includes('webView.navigationDelegate = nil')
+    && spaceWv.includes('webView.uiDelegate = nil')
+    && spaceWv.includes('webView.stopLoading()')
+    && spaceWv.includes('webView.removeFromSuperview()'),
+  'MuseSpaceWebPool.teardown must safely detach delegates, stop loading, and remove the WebView without spawning a blank WebContent process',
+);
 assert.ok(spaceWv.includes('override func didMoveToWindow()'), 'MuseAccountWebView must defer subview teardown out of willMove(toWindow:)');
 assert.ok(spaceWv.includes('var renderedReady: Bool'), 'MuseSpaceWebPool.Entry must track renderedReady');
 assert.ok(spaceWv.includes('window.__hermesSpaceReapply ? window.__hermesSpaceReapply() : false'), 'pooled warm-hit must verify __hermesSpaceReapply returns true');
@@ -459,4 +481,123 @@ assert.ok(spaceWebModalSrc.includes("renderMode === 'local'"), 'MuseSpaceWebModa
 assert.ok(spaceWebModalSrc.includes('space_local_needs_compat'), 'MuseSpaceWebModal must auto-fallback on space_local_needs_compat');
 assert.ok(spaceWebModalSrc.includes('testID="muse-space-mode-toggle"'), 'MuseSpaceWebModal must offer 1-tap mode toggle pill');
 
-console.log('PASS: test-muse-hive-polish.cjs (all assertions passed)');
+// 18. Muse Ideas v2 nested schema, iconPalette=color query param, /idea-cards/media/ normalization & SvgXml icon rendering
+assert.ok(museNativeSrc.includes('function extractMuseMediaVariantUrl'), 'museNative must extract media variants from Muse v2 icon/previewImage objects');
+assert.ok(museNativeSrc.includes("`/api/idea-cards/${encodeURIComponent(cleanId)}?iconPalette=color`"), 'getMuseIdeaDetail must use iconPalette=color');
+assert.ok(libScreen.includes('<SvgXml xml={svgXml}') && wsSheet.includes('<SvgXml xml={svgXml}'), 'MuseIdeaIcon and MuseWsIdeaIcon must render SVG data URIs via SvgXml');
+assert.ok(museNativeSrc.includes("mime !== 'image/svg+xml'"), 'fetchMuseFeedMediaUri must keep SVG icons inline instead of caching as .png');
+
+{
+  const Module = require('node:module');
+  const ts = require('typescript');
+  const origLoad = Module._load;
+  const origTsExt = require.extensions['.ts'];
+  require.extensions['.ts'] = (mod, filename) => mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, filename);
+  Module._load = function (req, parent, isMain) {
+    if (req === 'react-native') return { Platform: { OS: 'ios' } };
+    if (req === 'expo-modules-core') return { EventEmitter: class {}, requireNativeModule: () => ({}) };
+    if (req === 'expo-localization') return { getLocales: () => [{ languageTag: 'zh-CN' }] };
+    if (req === 'expo-secure-store') return { getItemAsync: async () => null, setItemAsync: async () => {} };
+    return origLoad.call(this, req, parent, isMain);
+  };
+  let museNativeMod;
+  try {
+    museNativeMod = require('../src/museNative.ts');
+  } finally {
+    Module._load = origLoad;
+    require.extensions['.ts'] = origTsExt;
+  }
+  const v2Ideas = museNativeMod.parseMuseIdeas({
+    result: {
+      sections: [{
+        id: 'sec-1',
+        title: '为你推荐',
+        cards: [{
+          id: 'card-v2-1',
+          content: { title: '追踪假期申请', summary: '自动整理申请进度。', fitReason: '匹配你的日程' },
+          presentation: {
+            labels: [{ role: 'primary', text: '效率' }],
+            icon: {
+              variants: [
+                { role: 'thumb', url: '/idea-cards/media/h-thumb?v=1' },
+                { role: 'original', url: '/idea-cards/media/h-orig?v=2' },
+              ],
+            },
+            previewImage: {
+              variants: [{ role: 'original', url: '/idea-cards/media/h-prev?v=3' }],
+            },
+          },
+          items: [{
+            id: 'it-1',
+            type: 'reminder',
+            selectable: true,
+            isSelected: false,
+            content: { title: '每日提醒', summary: '上午 9 点汇总' },
+            presentation: { previewImage: { variants: [{ role: 'original', url: '/idea-cards/media/it-prev' }] } },
+          }],
+        }],
+      }],
+    },
+  });
+  assert.equal(v2Ideas.length, 1);
+  assert.equal(v2Ideas[0].title, '追踪假期申请');
+  assert.equal(v2Ideas[0].summary, '自动整理申请进度。');
+  assert.equal(v2Ideas[0].category, '效率');
+  assert.equal(v2Ideas[0].howItWorks, '匹配你的日程');
+  assert.equal(v2Ideas[0].iconUrl, '/idea-cards/media/h-orig?v=2');
+  assert.equal(v2Ideas[0].previewImageUrl, '/idea-cards/media/h-prev?v=3');
+  assert.equal(v2Ideas[0].hasColorIcon, true);
+  assert.equal(v2Ideas[0].packItems?.[0]?.title, '每日提醒');
+  assert.equal(v2Ideas[0].packItems?.[0]?.isSelected, false);
+  assert.equal(v2Ideas[0].packItems?.[0]?.previewImageUrl, '/idea-cards/media/it-prev');
+
+  assert.deepEqual(
+    museNativeMod.normalizeMuseFeedMediaPaths('/idea-cards/media/h-abc?v=1'),
+    ['/api/idea-cards/media/h-abc?v=1', '/idea-cards/media/h-abc?v=1'],
+  );
+  assert.deepEqual(
+    museNativeMod.normalizeMuseFeedMediaPaths('/api/idea-cards/media/h-abc?v=1'),
+    ['/api/idea-cards/media/h-abc?v=1', '/idea-cards/media/h-abc?v=1'],
+  );
+  assert.deepEqual(
+    museNativeMod.normalizeMuseFeedMediaPaths('https://vm.metaaivm.com/idea-cards/media/h-abc?v=1'),
+    ['/api/idea-cards/media/h-abc?v=1', '/idea-cards/media/h-abc?v=1'],
+  );
+  assert.equal(
+    museNativeMod.normalizeMuseMediaPathForNoise('https://vm.metaaivm.com/idea-cards/media/h-abc?v=1'),
+    '/api/idea-cards/media/h-abc?v=1',
+  );
+
+  (async () => {
+    const calledListPaths = [];
+    const fetched = await museNativeMod.listMuseIdeas('acc-v2', async (_acc, reqPath) => {
+      calledListPaths.push(reqPath);
+      if (reqPath === '/api/idea-cards?iconPalette=color&pageSize=30') {
+        return {
+          status: 200,
+          body: JSON.stringify({ sections: [{ title: '精选', cards: [{ id: 'c1', content: { title: 'Test' }, presentation: { icon: { variants: [{ role: 'original', url: '/idea-cards/media/icon1' }] } } }] }] }),
+        };
+      }
+      return { status: 404, body: '{}' };
+    }, { colorIcons: true });
+    assert.equal(calledListPaths[0], '/api/idea-cards?iconPalette=color&pageSize=30');
+    assert.equal(fetched[0]?.iconUrl, '/idea-cards/media/icon1');
+
+    const calledDetailPaths = [];
+    const detail = await museNativeMod.getMuseIdeaDetail('acc-v2', 'c1', async (_acc, reqPath) => {
+      calledDetailPaths.push(reqPath);
+      return {
+        status: 200,
+        body: JSON.stringify({ result: { card: { id: 'c1', content: { title: 'Test' }, presentation: { icon: { variants: [{ role: 'original', url: '/idea-cards/media/icon1' }] } } } } }),
+      };
+    });
+    assert.equal(calledDetailPaths[0], '/api/idea-cards/c1?iconPalette=color');
+    assert.equal(detail?.iconUrl, '/idea-cards/media/icon1');
+    console.log('PASS: test-muse-hive-polish.cjs (all assertions passed)');
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
+}

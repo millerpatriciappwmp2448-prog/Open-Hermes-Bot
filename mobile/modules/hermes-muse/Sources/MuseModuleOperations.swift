@@ -59,6 +59,43 @@ struct MuseClientProfile: Sendable {
 
 extension HermesMuseModule {
   func error(_ message: String, _ code: Int) -> NSError { NSError(domain: "HermesMuse", code: code, userInfo: [NSLocalizedDescriptionKey: message]) }
+  func getActiveAccountId() -> String? {
+    ticketLock.lock()
+    defer { ticketLock.unlock() }
+    return activeAccountId
+  }
+  func getActiveLoginStoreId() -> String? {
+    ticketLock.lock()
+    defer { ticketLock.unlock() }
+    return activeLoginStoreId
+  }
+  func setActiveLoginState(accountId: String?, storeId: String?) {
+    ticketLock.lock()
+    activeAccountId = accountId
+    activeLoginStoreId = storeId
+    ticketLock.unlock()
+  }
+  func setActiveLoginStoreId(_ storeId: String?) {
+    ticketLock.lock()
+    activeLoginStoreId = storeId
+    ticketLock.unlock()
+  }
+  func clearActiveLoginIfStoreMatches(_ storeId: String) {
+    ticketLock.lock()
+    if activeLoginStoreId == storeId {
+      activeLoginStoreId = nil
+      activeAccountId = nil
+    }
+    ticketLock.unlock()
+  }
+  func clearActiveLoginIfAccountMatches(_ accountId: String, storeId: String?) {
+    ticketLock.lock()
+    if activeAccountId == accountId {
+      activeAccountId = nil
+      if activeLoginStoreId == storeId { activeLoginStoreId = nil }
+    }
+    ticketLock.unlock()
+  }
   func stopAllSubscriptions() {
     Task { await self.subscriptionRegistry.removeAll() }
   }
@@ -209,7 +246,7 @@ extension HermesMuseModule {
     let requestPath = URLComponents(string: path)?.path ?? "/"
     guard let cookieHeader = Self.cookieHeader(await cookies(), host: "muse.ai", path: requestPath) else { throw error("No active Muse login session found. Sign in first.", 401) }
     guard let url = URL(string: "https://muse.ai\(path)") else { throw error("Invalid Muse request URL", 400) }
-    let sessionScope = activeLoginStoreId ?? activeAccountId ?? "_login"
+    let sessionScope = getActiveLoginStoreId() ?? getActiveAccountId() ?? "_login"
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
     applyMuseRequestHeaders(&request, accountId: sessionScope, cookieHeader: cookieHeader)
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
@@ -354,101 +391,80 @@ extension HermesMuseModule {
         return fast
       }
     }
-    let scriptRegex = try NSRegularExpression(pattern: #"<script[^>]+src=[\"']([^\"']+\.js[^\"']*)[\"']"#, options: [.caseInsensitive])
-    let deploymentRegex = try NSRegularExpression(pattern: #"dpl_[A-Za-z0-9]+"#, options: [])
-    let actionPatterns = try [
-      #"(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"'][\s\S]{0,280}?[\"']fetchSubscriptionAction[\"']"#,
-      #"[\"']fetchSubscriptionAction[\"'][\s\S]{0,280}?(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"']"#,
-      #"fetchSubscriptionAction[\s\S]{0,220}?([a-f0-9]{40,44})|([a-f0-9]{40,44})[\s\S]{0,220}?fetchSubscriptionAction"#
-    ].map { try NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
-    var sourceUrls: [URL] = []
-    var seenSources = Set<String>()
-    var directActionId: String?
-    var deploymentId: String?
-    for pagePath in ["/settings", "/chat", "/"] {
-      guard let pageUrl = URL(string: pagePath, relativeTo: base) else { continue }
-      var pageRequest = URLRequest(url: pageUrl); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
-      if #available(iOS 14.5, *) { pageRequest.assumesHTTP3Capable = false }
-      pageRequest.setValue("text/html", forHTTPHeaderField: "Accept")
-      pageRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
-      pageRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
-      pageRequest.timeoutInterval = 12
-      guard let (page, response) = try? await quotaClientSession.data(for: pageRequest), (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
-      let html = String(decoding: page, as: UTF8.self); let range = NSRange(html.startIndex..., in: html)
-      if deploymentId == nil, let dplMatch = deploymentRegex.firstMatch(in: html, range: range), let r = Range(dplMatch.range, in: html) {
-        deploymentId = String(html[r])
-      }
-      if directActionId == nil, let matchedId = Self.extractQuotaActionId(from: html, patterns: actionPatterns) {
-        directActionId = matchedId
-        break
-      }
-      for match in scriptRegex.matches(in: html, range: range) {
-        guard let r = Range(match.range(at: 1), in: html), let url = URL(string: String(html[r]), relativeTo: base)?.absoluteURL else { continue }
-        if (url.host == "muse.ai" || url.host == "www.muse.ai"), seenSources.insert(url.absoluteString).inserted { sourceUrls.append(url) }
-      }
-      for url in Self.extractMuseChunkUrls(from: html, base: base) {
-        if seenSources.insert(url.absoluteString).inserted { sourceUrls.append(url) }
-      }
+    // Try lightweight REST endpoints before downloading any HTML/JS bundles.
+    if let rest = await tryRestQuotaEndpoints(accountId: accountId, cookie: cookie, base: base) {
+      return rest
     }
-    var actionId: String?
-    var priorityLazyChunks: [URL] = []
-    var secondaryLazyChunks: [URL] = []
-    var seenLazy = Set<String>()
-    let sourcesToCheck = Array(sourceUrls.prefix(96))
-    for start in stride(from: 0, to: sourcesToCheck.count, by: 8) where directActionId == nil && actionId == nil {
-      let batch = Array(sourcesToCheck[start..<min(start + 8, sourcesToCheck.count)])
-      let batchResults = await withTaskGroup(of: (String?, [(URL, Bool)]).self, returning: [(String?, [(URL, Bool)])].self) { group in
-        for source in batch {
-          group.addTask {
-            var scriptRequest = URLRequest(url: source)
-            if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
-            scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
-            scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
-            scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
-            scriptRequest.timeoutInterval = 8
-            guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest) else { return (nil, []) }
-            let script = String(decoding: data, as: UTF8.self)
-            if let found = Self.extractQuotaActionId(from: script, patterns: actionPatterns) {
-              return (found, [])
-            }
-            let isPriority = script.contains("subscription")
-              || script.contains("useSubscription")
-              || script.contains("settings_subscription_status")
-              || script.contains("usageRowValueLabel")
-              || script.contains("Settings")
-            let refs = Self.extractMuseChunkUrls(from: script, base: base).map { ($0, isPriority) }
-            return (nil, refs)
-          }
-        }
-        var collected: [(String?, [(URL, Bool)])] = []
-        for await item in group {
-          if let found = item.0 {
-            group.cancelAll()
-            return [(found, [])]
-          }
-          collected.append(item)
-        }
-        return collected
+    return try await quotaDiscoveryGate.withLock {
+      // Re-check cached action ID inside global discovery gate (another account may have just found it).
+      if let newlyCached = getCachedQuotaActionId(),
+         let fast = try? await invokeQuotaAction(accountId: accountId, actionId: newlyCached, cookie: cookie, base: base, timeout: 10) {
+        let status = (fast["status"] as? Int) ?? 0
+        if status == 401 || status == 403 { return fast }
+        return fast
       }
-      for (found, refs) in batchResults {
-        if let found {
-          actionId = found
+      ticketLock.lock()
+      let lastFailure = lastQuotaDiscoveryFailureAt
+      ticketLock.unlock()
+      if let lastFailure, Date().timeIntervalSince(lastFailure) < 300 {
+        throw error("Muse quota Server Action is temporarily unavailable", 404)
+      }
+      let scriptRegex = try NSRegularExpression(pattern: #"<script[^>]+src=[\"']([^\"']+\.js[^\"']*)[\"']"#, options: [.caseInsensitive])
+      let deploymentRegex = try NSRegularExpression(pattern: #"dpl_[A-Za-z0-9]+"#, options: [])
+      let actionPatterns = try [
+        #"(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"'][\s\S]{0,280}?[\"']fetchSubscriptionAction[\"']"#,
+        #"[\"']fetchSubscriptionAction[\"'][\s\S]{0,280}?(?:createServerReference|\.\w+)\(\s*[\"']([a-f0-9]{40,44})[\"']"#,
+        #"fetchSubscriptionAction[\s\S]{0,220}?([a-f0-9]{40,44})|([a-f0-9]{40,44})[\s\S]{0,220}?fetchSubscriptionAction"#
+      ].map { try NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+      var sourceUrls: [URL] = []
+      var seenSources = Set<String>()
+      var directActionId: String?
+      var deploymentId: String?
+      for pagePath in ["/settings", "/chat", "/"] {
+        guard let pageUrl = URL(string: pagePath, relativeTo: base) else { continue }
+        var pageRequest = URLRequest(url: pageUrl); pageRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+        if #available(iOS 14.5, *) { pageRequest.assumesHTTP3Capable = false }
+        pageRequest.setValue("text/html", forHTTPHeaderField: "Accept")
+        pageRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+        pageRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+        pageRequest.timeoutInterval = 12
+        guard let (page, response) = try? await quotaClientSession.data(for: pageRequest),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              page.count <= 2_500_000 else { continue }
+        let matched: (String?, String?, [URL]) = autoreleasepool {
+          let html = String(decoding: page, as: UTF8.self); let range = NSRange(html.startIndex..., in: html)
+          var foundDeployment: String?
+          if deploymentId == nil, let dplMatch = deploymentRegex.firstMatch(in: html, range: range), let r = Range(dplMatch.range, in: html) {
+            foundDeployment = String(html[r])
+          }
+          if html.contains("fetchSubscriptionAction"), let matchedId = Self.extractQuotaActionId(from: html, patterns: actionPatterns) {
+            return (foundDeployment, matchedId, [])
+          }
+          var urls: [URL] = []
+          for match in scriptRegex.matches(in: html, range: range) {
+            guard let r = Range(match.range(at: 1), in: html), let url = URL(string: String(html[r]), relativeTo: base)?.absoluteURL else { continue }
+            if url.host == "muse.ai" || url.host == "www.muse.ai" { urls.append(url) }
+          }
+          urls.append(contentsOf: Self.extractMuseChunkUrls(from: html, base: base))
+          return (foundDeployment, nil, urls)
+        }
+        if deploymentId == nil { deploymentId = matched.0 }
+        if let foundDirect = matched.1 {
+          directActionId = foundDirect
           break
         }
-        for (url, isPriority) in refs where !seenSources.contains(url.absoluteString) && seenLazy.insert(url.absoluteString).inserted {
-          if isPriority {
-            priorityLazyChunks.append(url)
-          } else {
-            secondaryLazyChunks.append(url)
-          }
+        for url in matched.2 where seenSources.insert(url.absoluteString).inserted {
+          sourceUrls.append(url)
         }
       }
-    }
-    if directActionId == nil && actionId == nil {
-      let lazyTargets = Array((priorityLazyChunks + secondaryLazyChunks).prefix(64))
-      for start in stride(from: 0, to: lazyTargets.count, by: 8) where actionId == nil {
-        let batch = Array(lazyTargets[start..<min(start + 8, lazyTargets.count)])
-        actionId = await withTaskGroup(of: String?.self, returning: String?.self) { group in
+      var actionId: String?
+      var priorityLazyChunks: [URL] = []
+      var secondaryLazyChunks: [URL] = []
+      var seenLazy = Set<String>()
+      let sourcesToCheck = Array(sourceUrls.prefix(24))
+      for start in stride(from: 0, to: sourcesToCheck.count, by: 2) where directActionId == nil && actionId == nil {
+        let batch = Array(sourcesToCheck[start..<min(start + 2, sourcesToCheck.count)])
+        let batchResults = await withTaskGroup(of: (String?, [(URL, Bool)]).self, returning: [(String?, [(URL, Bool)])].self) { group in
           for source in batch {
             group.addTask {
               var scriptRequest = URLRequest(url: source)
@@ -457,30 +473,93 @@ extension HermesMuseModule {
               scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
               scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
               scriptRequest.timeoutInterval = 8
-              guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest) else { return nil }
-              let script = String(decoding: data, as: UTF8.self)
-              return Self.extractQuotaActionId(from: script, patterns: actionPatterns)
+              guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest),
+                    data.count <= 1_500_000 else { return (nil, []) }
+              return autoreleasepool {
+                let script = String(decoding: data, as: UTF8.self)
+                if script.contains("fetchSubscriptionAction"),
+                   let found = Self.extractQuotaActionId(from: script, patterns: actionPatterns) {
+                  return (found, [])
+                }
+                let isPriority = script.contains("subscription")
+                  || script.contains("useSubscription")
+                  || script.contains("settings_subscription_status")
+                  || script.contains("usageRowValueLabel")
+                  || script.contains("Settings")
+                let refs = Self.extractMuseChunkUrls(from: script, base: base).map { ($0, isPriority) }
+                return (nil, refs)
+              }
             }
           }
-          for await found in group {
-            if let found { group.cancelAll(); return found }
+          var collected: [(String?, [(URL, Bool)])] = []
+          for await item in group {
+            if let found = item.0 {
+              group.cancelAll()
+              return [(found, [])]
+            }
+            collected.append(item)
           }
-          return nil
+          return collected
+        }
+        for (found, refs) in batchResults {
+          if let found {
+            actionId = found
+            break
+          }
+          for (url, isPriority) in refs where !seenSources.contains(url.absoluteString) && seenLazy.insert(url.absoluteString).inserted {
+            if isPriority {
+              priorityLazyChunks.append(url)
+            } else {
+              secondaryLazyChunks.append(url)
+            }
+          }
         }
       }
-    }
-    if let resolvedId = directActionId ?? actionId,
-       let res = try await invokeQuotaAction(accountId: accountId, actionId: resolvedId, cookie: cookie, base: base, deploymentId: deploymentId, timeout: 12) {
-      let status = (res["status"] as? Int) ?? 0
-      if status >= 200 && status < 300 {
-        setCachedQuotaActionId(resolvedId)
+      if directActionId == nil && actionId == nil {
+        let lazyTargets = Array((priorityLazyChunks + secondaryLazyChunks).prefix(12))
+        for start in stride(from: 0, to: lazyTargets.count, by: 2) where actionId == nil {
+          let batch = Array(lazyTargets[start..<min(start + 2, lazyTargets.count)])
+          actionId = await withTaskGroup(of: String?.self, returning: String?.self) { group in
+            for source in batch {
+              group.addTask {
+                var scriptRequest = URLRequest(url: source)
+                if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
+                scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+                scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+                scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+                scriptRequest.timeoutInterval = 8
+                guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest),
+                      data.count <= 1_500_000 else { return nil }
+                return autoreleasepool {
+                  let script = String(decoding: data, as: UTF8.self)
+                  guard script.contains("fetchSubscriptionAction") else { return nil }
+                  return Self.extractQuotaActionId(from: script, patterns: actionPatterns)
+                }
+              }
+            }
+            for await found in group {
+              if let found { group.cancelAll(); return found }
+            }
+            return nil
+          }
+        }
       }
-      return res
+      if let resolvedId = directActionId ?? actionId,
+         let res = try await invokeQuotaAction(accountId: accountId, actionId: resolvedId, cookie: cookie, base: base, deploymentId: deploymentId, timeout: 12) {
+        let status = (res["status"] as? Int) ?? 0
+        if status >= 200 && status < 300 {
+          ticketLock.lock()
+          lastQuotaDiscoveryFailureAt = nil
+          ticketLock.unlock()
+          setCachedQuotaActionId(resolvedId)
+        }
+        return res
+      }
+      ticketLock.lock()
+      lastQuotaDiscoveryFailureAt = Date()
+      ticketLock.unlock()
+      throw error("Muse quota Server Action is unavailable on this page", 404)
     }
-    if let rest = await tryRestQuotaEndpoints(accountId: accountId, cookie: cookie, base: base) {
-      return rest
-    }
-    throw error("Muse quota Server Action is unavailable on this page", 404)
   }
   func inviteAction(accountId: String, generate: Bool = false) async throws -> [String: Any] {
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
@@ -1668,12 +1747,18 @@ extension HermesMuseModule {
     async let manifestRawTask = gatewayRaw(accountId: cleanId, path: "/avatar/assets", method: "GET", body: nil, timeoutSeconds: 20, maxBodyBytes: 2 * 1024 * 1024)
     let identityRaw = try? await identityRawTask
     let manifestRaw = try? await manifestRawTask
-    let manifest: ParsedAvatarManifest? = (manifestRaw != nil && manifestRaw!.status >= 200 && manifestRaw!.status < 300)
-      ? Self.parseAvatarAssetsManifest(manifestRaw!.data)
-      : nil
-    let obj: [String: Any]? = (identityRaw != nil && identityRaw!.status >= 200 && identityRaw!.status < 300)
-      ? (try? JSONSerialization.jsonObject(with: identityRaw!.data) as? [String: Any])
-      : nil
+    let manifest: ParsedAvatarManifest?
+    if let manifestRaw, manifestRaw.status >= 200, manifestRaw.status < 300 {
+      manifest = Self.parseAvatarAssetsManifest(manifestRaw.data)
+    } else {
+      manifest = nil
+    }
+    let obj: [String: Any]?
+    if let identityRaw, identityRaw.status >= 200, identityRaw.status < 300 {
+      obj = try? JSONSerialization.jsonObject(with: identityRaw.data) as? [String: Any]
+    } else {
+      obj = nil
+    }
     let overrideStem = (UserDefaults.standard.string(forKey: accountAvatarOverrideKey(cleanId)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let cloudResponded = (obj != nil || manifest != nil)
     if !cloudResponded {
@@ -1871,9 +1956,12 @@ extension HermesMuseModule {
       let avatar = root["avatar"] as? [String: Any]
       canonical = (avatar?["canonical_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
-    let manifest = (manifestRaw != nil && manifestRaw!.status >= 200 && manifestRaw!.status < 300)
-      ? Self.parseAvatarAssetsManifest(manifestRaw!.data)
-      : nil
+    let manifest: ParsedAvatarManifest?
+    if let manifestRaw, manifestRaw.status >= 200, manifestRaw.status < 300 {
+      manifest = Self.parseAvatarAssetsManifest(manifestRaw.data)
+    } else {
+      manifest = nil
+    }
     let activeId = (manifest?.activeId.isEmpty == false ? manifest?.activeId : nil) ?? canonical
     let overrideStem = (UserDefaults.standard.string(forKey: accountAvatarOverrideKey(cleanId)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -3060,7 +3148,7 @@ extension HermesMuseModule {
     }
   }
   func cookies(storeId: String? = nil) async -> [HTTPCookie] {
-    guard let selectedStoreId = storeId ?? activeLoginStoreId else { return [] }
+    guard let selectedStoreId = storeId ?? getActiveLoginStoreId() else { return [] }
     return await cookiesOnMainActor(storeId: selectedStoreId)
   }
 
@@ -3101,7 +3189,7 @@ extension HermesMuseModule {
   }
 
   func clearCurrentCookies(storeId: String? = nil) async {
-    guard let selectedStoreId = storeId ?? activeLoginStoreId else { return }
+    guard let selectedStoreId = storeId ?? getActiveLoginStoreId() else { return }
     invalidateCookieCache(storeId: selectedStoreId)
     for cookie in await cookies(storeId: selectedStoreId) {
       await deleteCookie(cookie, storeId: selectedStoreId)
@@ -3142,7 +3230,7 @@ extension HermesMuseModule {
   }
   func deleteStaged(_ id: String) { HermesKeychainVault.delete(service: service(id, staged: true), account: id) }
   func restore(_ header: String, storeId: String? = nil, clearExisting: Bool = true) async {
-    guard let selectedStoreId = storeId ?? activeLoginStoreId else { return }
+    guard let selectedStoreId = storeId ?? getActiveLoginStoreId() else { return }
     invalidateCookieCache(storeId: selectedStoreId)
     if clearExisting {
       for cookie in await cookies(storeId: selectedStoreId) { await deleteCookie(cookie, storeId: selectedStoreId) }

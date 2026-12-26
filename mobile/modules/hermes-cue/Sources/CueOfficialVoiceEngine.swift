@@ -361,21 +361,64 @@ final class CueOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegate
       room.on(RoomEvent.ActiveSpeakersChanged || 'activeSpeakersChanged', updateAgentPhase);
       room.on(RoomEvent.ParticipantAttributesChanged || 'participantAttributesChanged', updateAgentPhase);
 
+      function emitCueCaption(isUser, rawText, isFinal) {
+        var text = String(rawText || '').trim();
+        if (!text) return;
+        if (isUser) {
+          if (text !== lastUserText || isFinal) {
+            lastUserText = text;
+            lastBotText = '';
+            post({ type: 'caption', role: 'user', text: text, isFinal: Boolean(isFinal) });
+          }
+        } else if (text !== lastBotText || isFinal) {
+          lastBotText = text;
+          post({ type: 'caption', role: 'assistant', text: text, isFinal: Boolean(isFinal) });
+        }
+      }
+
       room.on(RoomEvent.TranscriptionReceived || 'transcriptionReceived', function(segments, participant) {
         if (closed || !Array.isArray(segments)) return;
         var text = segments.map(function(s) { return (s && s.text) ? String(s.text) : ''; }).join(' ').trim();
         if (!text) return;
         var isUser = !!(participant && participant.isLocal);
-        if (isUser) {
-          if (text !== lastUserText) {
-            lastUserText = text;
-            post({ type: 'caption', role: 'user', text: text });
-          }
-        } else if (text !== lastBotText) {
-          lastBotText = text;
-          post({ type: 'caption', role: 'assistant', text: text });
-        }
+        var isFinal = segments.every(function(s) { return Boolean(s && (s.final || s.isFinal)); });
+        emitCueCaption(isUser, text, isFinal);
       });
+
+      if (typeof room.registerTextStreamHandler === 'function') {
+        try {
+          room.registerTextStreamHandler('lk.transcription', function(reader, participantInfo) {
+            if (closed || !reader) return;
+            var localId = room.localParticipant && room.localParticipant.identity ? String(room.localParticipant.identity) : '';
+            var senderId = participantInfo && participantInfo.identity ? String(participantInfo.identity) : '';
+            var isUser = Boolean(localId && senderId && localId === senderId);
+            var accumulated = '';
+            var handleFull = function(full) {
+              if (!closed && full) emitCueCaption(isUser, full, true);
+            };
+            if (typeof Symbol !== 'undefined' && Symbol.asyncIterator && typeof reader[Symbol.asyncIterator] === 'function') {
+              (async function() {
+                try {
+                  for await (var chunk of reader) {
+                    if (closed) return;
+                    if (chunk) {
+                      accumulated += String(chunk);
+                      emitCueCaption(isUser, accumulated, false);
+                    }
+                  }
+                  if (!closed && accumulated.trim()) emitCueCaption(isUser, accumulated, true);
+                } catch (_) {
+                  if (typeof reader.readAll === 'function') {
+                    Promise.resolve(reader.readAll()).then(handleFull).catch(function() {});
+                  }
+                }
+              })();
+            } else if (typeof reader.readAll === 'function') {
+              Promise.resolve(reader.readAll()).then(handleFull).catch(function() {});
+            }
+          });
+        } catch (_) {}
+      }
 
       room.on(RoomEvent.ParticipantDisconnected || 'participantDisconnected', function(participant) {
         if (closed) return;

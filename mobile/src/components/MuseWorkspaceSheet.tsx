@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { SvgXml } from 'react-native-svg';
 import { ImeTextInput } from './ImeTextInput';
 import type { Bot, Message, MessageArtifact, Thread } from '../data';
 import { t, useTranslation } from '../i18n';
@@ -255,9 +256,30 @@ async function copyTextSafely(value: string): Promise<boolean> {
   return false;
 }
 
+function decodeIdeaSvgDataUri(uri: string): string | null {
+  const s = String(uri || '').trim();
+  const match = /^data:image\/svg\+xml([^,]*),(.*)$/i.exec(s);
+  if (!match) return null;
+  const meta = match[1].toLowerCase();
+  const payload = match[2];
+  try {
+    if (meta.includes(';base64')) {
+      if (typeof atob !== 'function') return null;
+      const bin = atob(payload);
+      const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+      if (typeof TextDecoder === 'function') return new TextDecoder('utf-8').decode(bytes);
+      return bin;
+    }
+    return decodeURIComponent(payload);
+  } catch {
+    return null;
+  }
+}
+
 function MuseWsIdeaIcon({ accountId, rawUrl, size = 44 }: { accountId: string; rawUrl?: string; size?: number }) {
   const clean = String(rawUrl || '').trim();
   const [uri, setUri] = useState<string | null>(null);
+  const [loading, setLoading] = useState(Boolean(clean));
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -265,15 +287,25 @@ function MuseWsIdeaIcon({ accountId, rawUrl, size = 44 }: { accountId: string; r
     setFailed(false);
     if (!accountId || !clean) {
       setUri(null);
+      setLoading(false);
       return;
     }
+    setLoading(true);
     void fetchMuseFeedMediaUri(accountId, clean, undefined, { preferThumbnail: false })
-      .then(res => { if (alive) setUri(res); })
-      .catch(() => { if (alive) setUri(null); });
+      .then(res => { if (alive) { setUri(res); setLoading(false); } })
+      .catch(() => { if (alive) { setUri(null); setLoading(false); } });
     return () => { alive = false; };
   }, [accountId, clean]);
 
   if (uri && !failed) {
+    const svgXml = decodeIdeaSvgDataUri(uri);
+    if (svgXml && (typeof SvgXml === 'function' || typeof SvgXml === 'string')) {
+      return (
+        <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+          <SvgXml xml={svgXml} width={size} height={size} />
+        </View>
+      );
+    }
     return (
       <Image
         source={{ uri }}
@@ -281,6 +313,11 @@ function MuseWsIdeaIcon({ accountId, rawUrl, size = 44 }: { accountId: string; r
         resizeMode="contain"
         onError={() => setFailed(true)}
       />
+    );
+  }
+  if (clean && loading) {
+    return (
+      <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.28), backgroundColor: 'rgba(128,128,128,0.12)' }} />
     );
   }
   return (

@@ -19,7 +19,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import Svg, { Path, Rect } from 'react-native-svg';
+import Svg, { Path, Rect, SvgXml } from 'react-native-svg';
 import { Page } from '../components/Page';
 import { MuseFeedCard } from '../components/MuseFeedCard';
 import { MuseGoalsPanel } from '../components/MuseGoalsPanel';
@@ -222,6 +222,26 @@ function PauseGlyph({ size = 18, color }: { size?: number; color: string }) {
 
 const PODCAST_RATES = [1, 1.25, 1.5, 2, 0.75] as const;
 
+function decodeSvgDataUri(uri: string): string | null {
+  const s = String(uri || '').trim();
+  const match = /^data:image\/svg\+xml([^,]*),(.*)$/i.exec(s);
+  if (!match) return null;
+  const meta = match[1].toLowerCase();
+  const payload = match[2];
+  try {
+    if (meta.includes(';base64')) {
+      if (typeof atob !== 'function') return null;
+      const bin = atob(payload);
+      const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+      if (typeof TextDecoder === 'function') return new TextDecoder('utf-8').decode(bytes);
+      return bin;
+    }
+    return decodeURIComponent(payload);
+  } catch {
+    return null;
+  }
+}
+
 const MuseIdeaIcon = memo(function MuseIdeaIcon({
   accountId,
   rawUrl,
@@ -231,8 +251,10 @@ const MuseIdeaIcon = memo(function MuseIdeaIcon({
   rawUrl?: string;
   size?: number;
 }) {
+  const { C } = useStyles();
   const clean = String(rawUrl || '').trim();
   const [uri, setUri] = useState<string | null>(null);
+  const [loading, setLoading] = useState(Boolean(clean));
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -240,15 +262,25 @@ const MuseIdeaIcon = memo(function MuseIdeaIcon({
     setFailed(false);
     if (!accountId || !clean) {
       setUri(null);
+      setLoading(false);
       return;
     }
+    setLoading(true);
     void fetchMuseFeedMediaUri(accountId, clean, undefined, { preferThumbnail: false })
-      .then(res => { if (alive) setUri(res); })
-      .catch(() => { if (alive) setUri(null); });
+      .then(res => { if (alive) { setUri(res); setLoading(false); } })
+      .catch(() => { if (alive) { setUri(null); setLoading(false); } });
     return () => { alive = false; };
   }, [accountId, clean]);
 
   if (uri && !failed) {
+    const svgXml = decodeSvgDataUri(uri);
+    if (svgXml && (typeof SvgXml === 'function' || typeof SvgXml === 'string')) {
+      return (
+        <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+          <SvgXml xml={svgXml} width={size} height={size} />
+        </View>
+      );
+    }
     return (
       <Image
         source={{ uri }}
@@ -256,6 +288,11 @@ const MuseIdeaIcon = memo(function MuseIdeaIcon({
         resizeMode="contain"
         onError={() => setFailed(true)}
       />
+    );
+  }
+  if (clean && loading) {
+    return (
+      <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.28), backgroundColor: C.bg, opacity: 0.7 }} />
     );
   }
   return (
@@ -983,15 +1020,25 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     void Haptics.selectionAsync?.().catch(() => undefined);
     setIdeaDetail(card);
     const initialSel: Record<string, boolean> = {};
-    (card.packItems || []).forEach(it => { initialSel[it.id] = true; });
+    (card.packItems || []).forEach(it => { initialSel[it.id] = it.isSelected !== false; });
     setSelectedPackItemIds(initialSel);
     setIdeaDetailLoading(true);
     try {
       const full = await getMuseIdeaDetail(accountId, card.id);
       if (full) {
-        setIdeaDetail(full);
+        const merged: MuseIdeaCard = {
+          ...card,
+          ...full,
+          title: full.title || card.title,
+          summary: full.summary || card.summary,
+          section: full.section || card.section,
+          category: full.category || card.category,
+          iconUrl: full.iconUrl || card.iconUrl,
+          previewImageUrl: full.previewImageUrl || card.previewImageUrl,
+        };
+        setIdeaDetail(merged);
         const nextSel: Record<string, boolean> = {};
-        (full.packItems || []).forEach(it => { nextSel[it.id] = true; });
+        (merged.packItems || []).forEach(it => { nextSel[it.id] = it.isSelected !== false; });
         setSelectedPackItemIds(nextSel);
       }
     } finally {

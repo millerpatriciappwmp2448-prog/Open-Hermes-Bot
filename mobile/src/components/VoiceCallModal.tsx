@@ -22,7 +22,15 @@ import { createDictation, type DictationError, type DictationStartOptions, type 
 import { getDictationRecognizer } from '../dictationDevice';
 import { localeTag, t, useTranslation } from '../i18n';
 import { addCueOfficialVoiceListener, cueNative } from '../cueNative';
-import { addMuseOfficialVoiceListener, museNative } from '../museNative';
+import { addMuseGatewayListener, addMuseOfficialVoiceListener, museJson, museNative } from '../museNative';
+import {
+  museEventMessageId,
+  museEventName,
+  museEventPayload,
+  museEventSessionId,
+  museEventText,
+  museEventTimestampMs,
+} from '../museEvents';
 import { getProviderForBot, resolveOfficialVoiceForBot } from '../providers';
 import {
   extractSpeakableSentences,
@@ -69,6 +77,14 @@ function isNonSpeechCallCaption(raw: string): boolean {
     return true;
   }
   return false;
+}
+
+function normalizeCallCaptionCompare(raw: string): string {
+  return String(raw || '')
+    .replace(/\s+/g, '')
+    .replace(/[，。！？、,.!?;；:："'“”‘’()（）]/g, '')
+    .trim()
+    .toLowerCase();
 }
 
 function cleanForSpeech(raw: string): string {
@@ -257,8 +273,13 @@ export function VoiceCallModal({
     assistantId: '',
     assistantLen: 0,
   });
-  const lastWebRtcCaptionAtRef = useRef(0);
+  const lastWebRtcUserCaptionAtRef = useRef(0);
+  const lastWebRtcAssistantCaptionAtRef = useRef(0);
+  const captionRoleRef = useRef<'user' | 'assistant' | null>(null);
+  captionRoleRef.current = captionRole;
+  const officialStreamBufRef = useRef<Record<string, string>>({});
   const captionScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const userCaptionScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const elapsedSecRef = useRef(0);
   elapsedSecRef.current = elapsedSec;
   const callStartedAtRef = useRef(0);
@@ -724,7 +745,9 @@ export function VoiceCallModal({
       setErrorText('');
       setOfficialAudioLevel({ input: 0, output: 0 });
       setMicRecovering(false);
-      lastWebRtcCaptionAtRef.current = 0;
+      lastWebRtcUserCaptionAtRef.current = 0;
+      lastWebRtcAssistantCaptionAtRef.current = 0;
+      officialStreamBufRef.current = {};
       officialBaselineIdsRef.current = new Set();
       officialMirroredTextRef.current = { userId: '', userLen: 0, assistantId: '', assistantLen: 0 };
       return;
@@ -736,7 +759,9 @@ export function VoiceCallModal({
     }
     officialBaselineIdsRef.current = baseIds;
     officialMirroredTextRef.current = { userId: '', userLen: 0, assistantId: '', assistantLen: 0 };
-    lastWebRtcCaptionAtRef.current = 0;
+    lastWebRtcUserCaptionAtRef.current = 0;
+    lastWebRtcAssistantCaptionAtRef.current = 0;
+    officialStreamBufRef.current = {};
     officialClosedByUserRef.current = false;
     officialHadConnectedRef.current = false;
     officialConnectedRef.current = false;
@@ -1207,8 +1232,8 @@ export function VoiceCallModal({
         if (isNonSpeechCallCaption(cleanTranscript)) {
           return;
         }
-        lastWebRtcCaptionAtRef.current = Date.now();
         if (event.role === 'user') {
+          lastWebRtcUserCaptionAtRef.current = Date.now();
           setCaptionRole('user');
           setCaptionText(cleanTranscript);
           setUserCaptionText(cleanTranscript);
@@ -1216,10 +1241,10 @@ export function VoiceCallModal({
           setAssistantCaptionText('');
           recordTranscriptTurn('user', cleanTranscript, Boolean(event.isFinal));
         } else {
+          lastWebRtcAssistantCaptionAtRef.current = Date.now();
           setCaptionRole('assistant');
           setCaptionText(cleanTranscript);
           setAssistantCaptionText(cleanTranscript);
-          setUserCaptionText('');
           recordTranscriptTurn('assistant', cleanTranscript, Boolean(event.isFinal));
         }
         return;
@@ -1278,39 +1303,115 @@ export function VoiceCallModal({
     };
   }, [visible, voiceMode, isOfficialCloudBot, officialAccountId, hasOfficialSession, thread.id, officialRetryNonce]);
 
+  // Live Muse Gateway streaming fallback during official voice calls when WebRTC omits assistant captions
+  useEffect(() => {
+    if (!visible || voiceMode !== 'official' || !isMuse || !officialAccountId) return;
+    if (typeof addMuseGatewayListener !== 'function') return;
+    const subscription = addMuseGatewayListener(event => {
+      if (!visibleRef.current || voiceModeRef.current !== 'official' || awaitingReplyRef.current) return;
+      if (String(event.requestId || '').startsWith('pilot-')) return;
+      let row: Record<string, any> = {};
+      if (typeof museJson === 'function') {
+        row = museJson(event.line);
+      } else {
+        try {
+          const parsed = JSON.parse(event.line);
+          row = parsed && typeof parsed === 'object' ? parsed : {};
+        } catch {
+          row = {};
+        }
+      }
+      if (String(row.type || '') !== 'event') return;
+      const eventAcc = String(event.accountId || '').trim();
+      if (eventAcc && eventAcc !== officialAccountId) return;
+      const sessionId = museEventSessionId(row);
+      const currentSid = officialSessionIdRef.current;
+      if (sessionId && currentSid && !currentSid.startsWith('muse:') && sessionId !== currentSid) return;
+      const eventTs = museEventTimestampMs(row);
+      if (eventTs && callStartedAtRef.current > 0 && eventTs < callStartedAtRef.current - 5000) return;
+
+      const name = museEventName(row);
+      const payload = museEventPayload(row);
+      const msgId = museEventMessageId(row) || '__voice_live__';
+      const buf = officialStreamBufRef.current;
+      if (name === 'delta.message_start') {
+        buf[msgId] = '';
+        return;
+      }
+      if (name === 'delta.text_append') {
+        const chunk = museEventText(name, { ...row, ...payload });
+        if (!chunk) return;
+        buf[msgId] = `${buf[msgId] || ''}${chunk}`;
+      } else if (name === 'delta.message_done' || name === 'message.assistant') {
+        const fullText = museEventText(name, { ...row, ...payload });
+        if (fullText && (!buf[msgId] || fullText.length >= buf[msgId].length)) {
+          buf[msgId] = fullText;
+        }
+      } else {
+        return;
+      }
+
+      const nextText = (buf[msgId] || '').trim();
+      if (!nextText || isNonSpeechCallCaption(nextText)) return;
+      if (!assistantCaptionTextRef.current || Date.now() - lastWebRtcAssistantCaptionAtRef.current >= 2500) {
+        setAssistantCaptionText(nextText);
+        setCaptionRole('assistant');
+        setCaptionText(nextText);
+        recordTranscriptTurn('assistant', nextText, name !== 'delta.text_append');
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [visible, voiceMode, isMuse, officialAccountId, recordTranscriptTurn]);
+
   // Mirror newly arriving chat-stream transcripts during official voice calls when WebRTC data channel omits or lags captions
   useEffect(() => {
     if (!visible || voiceMode !== 'official' || awaitingReplyRef.current) return;
     const baseIds = officialBaselineIdsRef.current;
     let newestUser: Message | undefined;
+    let newestUserIdx = -1;
     let newestAssistant: Message | undefined;
+    let newestAssistantIdx = -1;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (!m || m.notice) continue;
       if (m.id && baseIds.has(m.id)) continue;
+      if (typeof m.createdAt === 'number' && m.createdAt > 0 && callStartedAtRef.current > 0 && m.createdAt < callStartedAtRef.current - 10_000) {
+        continue;
+      }
       const clean = (m.text || '').trim();
       if (!clean) continue;
       if (m.from === 'user') {
-        if (!newestUser) newestUser = m;
+        if (!newestUser) {
+          newestUser = m;
+          newestUserIdx = i;
+        }
       } else if (!newestAssistant) {
         newestAssistant = m;
+        newestAssistantIdx = i;
       }
       if (newestUser && newestAssistant) break;
     }
 
     const mirrored = officialMirroredTextRef.current;
-    const recentWebRtc = Date.now() - lastWebRtcCaptionAtRef.current < 8000;
-    if (recentWebRtc) return;
+    const now = Date.now();
+    const recentWebRtcUser = now - lastWebRtcUserCaptionAtRef.current < 8000;
+    const recentWebRtcAssistant = now - lastWebRtcAssistantCaptionAtRef.current < 8000;
+    const assistantIsLatestInMessages = Boolean(newestAssistant) && newestAssistantIdx > newestUserIdx;
+
     if (newestUser) {
       const uText = newestUser.text.trim();
       if (newestUser.id !== mirrored.userId || uText.length > mirrored.userLen) {
         mirrored.userId = newestUser.id;
         mirrored.userLen = uText.length;
-        if (!userCaptionTextRef.current && !isNonSpeechCallCaption(uText)) {
+        if (!recentWebRtcUser && !isNonSpeechCallCaption(uText)) {
+          const isSameAsCurrentUser = Boolean(userCaptionTextRef.current)
+            && normalizeCallCaptionCompare(uText) === normalizeCallCaptionCompare(userCaptionTextRef.current);
           setUserCaptionText(uText);
           setUserCaptionFinal(true);
           recordTranscriptTurn('user', uText, true);
-          if (!newestAssistant) {
+          if (!assistantIsLatestInMessages && !isSameAsCurrentUser) {
             setAssistantCaptionText('');
             setCaptionRole('user');
             setCaptionText(uText);
@@ -1323,8 +1424,36 @@ export function VoiceCallModal({
       if (newestAssistant.id !== mirrored.assistantId || aText.length > mirrored.assistantLen) {
         mirrored.assistantId = newestAssistant.id;
         mirrored.assistantLen = aText.length;
-        if (!isNonSpeechCallCaption(aText)) {
-          setUserCaptionText('');
+        if (newestUser && newestAssistantIdx < newestUserIdx) {
+          return;
+        }
+        let isRecordedBeforeLatestUser = false;
+        if (captionRoleRef.current === 'user' && lastWebRtcUserCaptionAtRef.current > lastWebRtcAssistantCaptionAtRef.current) {
+          const turns = callTranscriptRef.current;
+          let lastUserTurnIdx = -1;
+          for (let tIdx = turns.length - 1; tIdx >= 0; tIdx -= 1) {
+            if (turns[tIdx].role === 'user') {
+              lastUserTurnIdx = tIdx;
+              break;
+            }
+          }
+          const normAssistant = normalizeCallCaptionCompare(aText);
+          if (lastUserTurnIdx > 0 && normAssistant) {
+            for (let tIdx = 0; tIdx < lastUserTurnIdx; tIdx += 1) {
+              if (turns[tIdx].role !== 'assistant') continue;
+              const normPrev = normalizeCallCaptionCompare(turns[tIdx].text);
+              if (!normPrev) continue;
+              if (
+                normPrev === normAssistant ||
+                (normAssistant.length >= 6 && normPrev.length >= 6 && (normPrev.includes(normAssistant) || normAssistant.includes(normPrev)))
+              ) {
+                isRecordedBeforeLatestUser = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!isRecordedBeforeLatestUser && (!recentWebRtcAssistant || !assistantCaptionTextRef.current) && !isNonSpeechCallCaption(aText)) {
           setAssistantCaptionText(aText);
           setCaptionRole('assistant');
           setCaptionText(aText);
@@ -1393,6 +1522,7 @@ export function VoiceCallModal({
           setCaptionText(cleanSpeech);
           setUserCaptionText(cleanSpeech);
           setUserCaptionFinal(false);
+          setAssistantCaptionText('');
           clearTimer(silenceTimerRef);
           const commitDelayMs = vadDecision?.event === 'speech_end'
             ? 520
@@ -1618,14 +1748,15 @@ export function VoiceCallModal({
   }, [visible, voiceMode, thread.typing, messages, beginListening, enqueueSpeechChunks, recordTranscriptTurn, stopSpeechSafely]);
 
   function handleReplayReply() {
-    if (!captionText.trim() || !speakerRef.current) return;
+    const replayText = (assistantCaptionText || captionText).trim();
+    if (!replayText || !speakerRef.current) return;
     void Haptics.selectionAsync?.().catch(() => undefined);
     clearTimer(silenceTimerRef);
     clearTimer(retryTimerRef);
     stopSpeechSafely();
     if (isMuse) {
       speakCallReply(
-        captionText.trim(),
+        replayText,
         {
           onDone: () => undefined,
           onStopped: () => undefined,
@@ -1636,7 +1767,7 @@ export function VoiceCallModal({
       return;
     }
     replyFinishedRef.current = true;
-    const { sentences } = extractSpeakableSentences(captionText, 0, true);
+    const { sentences } = extractSpeakableSentences(replayText, 0, true);
     enqueueSpeechChunks(sentences);
   }
 
@@ -1927,6 +2058,10 @@ export function VoiceCallModal({
         : (officialConnected || voiceMode === 'local')
           ? 'rgba(52,211,153,0.34)'
           : 'rgba(255,255,255,0.16)';
+
+  const displayUserCaption = userCaptionText || (captionRole === 'user' ? captionText : '');
+  const displayAssistantCaption = assistantCaptionText || (captionRole === 'assistant' ? captionText : '');
+  const hasAnyCaption = Boolean(displayUserCaption || displayAssistantCaption);
 
   return (
     <>
@@ -2467,7 +2602,7 @@ export function VoiceCallModal({
                 styles.captionZone,
                 keyboardOpen && styles.captionZoneCompact,
                 {
-                  opacity: captionEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.2, 1] }),
+                  opacity: captionEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] }),
                   transform: [{ translateY: captionEntryAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
                 },
               ]}
@@ -2504,53 +2639,72 @@ export function VoiceCallModal({
                     </Pressable>
                   </View>
                 </View>
-              ) : captionText ? (
-                captionRole === 'user' ? (
-                  <View style={[styles.captionCard, styles.userCaptionCard]} testID="voice-user-caption">
-                    <View style={styles.userCaptionHeader}>
-                      <View style={[styles.userSpeakerDot, { backgroundColor: userCaptionFinal ? '#6ee7b7' : '#34d399' }]} />
-                      <Text style={styles.userSpeakerLabel}>{t('我')}</Text>
-                    </View>
-                    <ScrollView
-                      ref={captionScrollRef}
-                      style={styles.captionScroll}
-                      contentContainerStyle={styles.userCaptionContent}
-                      showsVerticalScrollIndicator={false}
-                      onContentSizeChange={() => captionScrollRef.current?.scrollToEnd?.({ animated: true })}
-                    >
-                      <Text style={styles.userCaptionText}>{userCaptionText || captionText}</Text>
-                    </ScrollView>
-                  </View>
-                ) : (
-                  <View style={styles.transcriptStack}>
-                    <View style={[styles.captionCard, styles.assistantCaptionCard]} testID="voice-assistant-caption">
-                      <View style={styles.userCaptionHeader}>
-                        <View style={[styles.userSpeakerDot, { backgroundColor: '#7dd3fc' }]} />
-                        <Text style={styles.assistantSpeakerLabel}>{displayNameRef.current}</Text>
-                      </View>
-                      <ScrollView
-                        ref={captionScrollRef}
-                        style={styles.captionScroll}
-                        contentContainerStyle={styles.assistantCaptionContent}
-                        showsVerticalScrollIndicator={false}
-                        onContentSizeChange={() => captionScrollRef.current?.scrollToEnd?.({ animated: true })}
+              ) : hasAnyCaption ? (
+                <View style={styles.dualCaptionStack} testID="voice-dual-caption-stage">
+                  {displayUserCaption ? (
+                    <View style={styles.userBubbleRow}>
+                      <View
+                        style={[
+                          styles.captionCard,
+                          styles.userCaptionCard,
+                          Boolean(displayAssistantCaption) && captionRole === 'assistant' && styles.captionCardInactive,
+                        ]}
+                        testID="voice-user-caption"
                       >
-                        <Text style={styles.captionText}>{assistantCaptionText || captionText}</Text>
-                      </ScrollView>
-                      {voiceMode === 'local' && phase !== 'speaking' && phase !== 'thinking' && speakerEnabled ? (
-                        <Pressable
-                          testID="voice-replay-btn"
-                          accessibilityRole="button"
-                          onPress={handleReplayReply}
-                          style={({ pressed }) => [styles.replayBtn, pressed && styles.pressed]}
+                        <View style={styles.userCaptionHeader}>
+                          <Text style={styles.userSpeakerLabel}>{t('我')}</Text>
+                          <View style={[styles.userSpeakerDot, { backgroundColor: userCaptionFinal ? '#6ee7b7' : '#34d399' }]} />
+                        </View>
+                        <ScrollView
+                          ref={userCaptionScrollRef}
+                          style={[styles.captionScroll, styles.userCaptionScroll, keyboardOpen && styles.userCaptionScrollCompact]}
+                          contentContainerStyle={styles.userCaptionContent}
+                          showsVerticalScrollIndicator={false}
+                          onContentSizeChange={() => userCaptionScrollRef.current?.scrollToEnd?.({ animated: true })}
                         >
-                          <VolumeIcon size={12} color="#93c5fd" />
-                          <Text style={styles.replayBtnText}>{t('重新朗读')}</Text>
-                        </Pressable>
-                      ) : null}
+                          <Text style={styles.userCaptionText}>{displayUserCaption}</Text>
+                        </ScrollView>
+                      </View>
                     </View>
-                  </View>
-                )
+                  ) : null}
+                  {displayAssistantCaption ? (
+                    <View style={styles.assistantBubbleRow}>
+                      <View
+                        style={[
+                          styles.captionCard,
+                          styles.assistantCaptionCard,
+                          Boolean(displayUserCaption) && captionRole === 'user' && styles.captionCardInactive,
+                        ]}
+                        testID="voice-assistant-caption"
+                      >
+                        <View style={styles.assistantBubbleHeader}>
+                          <View style={[styles.userSpeakerDot, { backgroundColor: '#7dd3fc' }]} />
+                          <Text style={styles.assistantSpeakerLabel} numberOfLines={1}>{displayNameRef.current}</Text>
+                        </View>
+                        <ScrollView
+                          ref={captionScrollRef}
+                          style={[styles.captionScroll, styles.assistantCaptionScroll, keyboardOpen && styles.assistantCaptionScrollCompact]}
+                          contentContainerStyle={styles.assistantCaptionContent}
+                          showsVerticalScrollIndicator={false}
+                          onContentSizeChange={() => captionScrollRef.current?.scrollToEnd?.({ animated: true })}
+                        >
+                          <Text style={styles.captionText}>{displayAssistantCaption}</Text>
+                        </ScrollView>
+                        {voiceMode === 'local' && phase !== 'speaking' && phase !== 'thinking' && speakerEnabled ? (
+                          <Pressable
+                            testID="voice-replay-btn"
+                            accessibilityRole="button"
+                            onPress={handleReplayReply}
+                            style={({ pressed }) => [styles.replayBtn, pressed && styles.pressed]}
+                          >
+                            <VolumeIcon size={12} color="#93c5fd" />
+                            <Text style={styles.replayBtnText}>{t('重新朗读')}</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ) : null}
+                </View>
               ) : voiceMode === 'official' ? (
                 officialConnected && !muted ? (
                   <View style={styles.officialIdleCaptionPill}>
@@ -3071,9 +3225,9 @@ const styles = StyleSheet.create({
   },
   captionZone: {
     width: '100%',
-    minHeight: 148,
+    minHeight: 152,
     justifyContent: 'flex-end',
-    alignItems: 'center',
+    alignItems: 'stretch',
     paddingBottom: 6,
   },
   captionZoneCompact: {
@@ -3212,26 +3366,51 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     flexShrink: 1,
   },
-  captionCard: {
+  dualCaptionStack: {
     width: '100%',
-    maxHeight: 168,
+    gap: 10,
+  },
+  userBubbleRow: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  assistantBubbleRow: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'flex-start',
+  },
+  captionCardInactive: {
+    opacity: 0.72,
+  },
+  captionCard: {
+    flexShrink: 1,
+    minWidth: 108,
     borderRadius: 18,
-    backgroundColor: 'rgba(12,9,22,0.44)',
+    backgroundColor: 'rgba(12,9,22,0.52)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: 'rgba(255,255,255,0.10)',
     paddingHorizontal: 14,
     paddingVertical: 9,
   },
   userCaptionCard: {
+    maxWidth: '82%',
     gap: 4,
-    backgroundColor: 'rgba(12,9,22,0.36)',
-    borderWidth: 1,
-    borderColor: 'rgba(110,231,183,0.10)',
+    borderBottomRightRadius: 6,
+    backgroundColor: 'rgba(10,28,25,0.56)',
+    borderColor: 'rgba(52,211,153,0.28)',
+    alignItems: 'flex-end',
   },
   userCaptionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  assistantBubbleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
     gap: 6,
   },
   userSpeakerDot: {
@@ -3255,47 +3434,61 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 6,
   },
+  userCaptionScroll: {
+    maxHeight: 68,
+  },
+  userCaptionScrollCompact: {
+    maxHeight: 42,
+  },
+  assistantCaptionScroll: {
+    maxHeight: 112,
+  },
+  assistantCaptionScrollCompact: {
+    maxHeight: 62,
+  },
   userCaptionContent: {
     paddingBottom: 2,
-    alignItems: 'center',
+    alignItems: 'flex-start',
   },
   userCaptionText: {
+    color: '#ecfdf5',
+    fontSize: 15,
+    lineHeight: 22,
+    fontWeight: '500',
+    letterSpacing: -0.15,
+    textAlign: 'left',
+    textShadowColor: 'rgba(0,0,0,0.68)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 8,
+  },
+  assistantCaptionCard: {
+    maxWidth: '86%',
+    gap: 5,
+    borderBottomLeftRadius: 6,
+    backgroundColor: 'rgba(11,18,36,0.58)',
+    borderColor: 'rgba(125,211,252,0.28)',
+    alignItems: 'flex-start',
+  },
+  assistantCaptionContent: {
+    alignItems: 'flex-start',
+    paddingBottom: 2,
+  },
+  captionScroll: {
+    flexGrow: 0,
+  },
+  captionText: {
     color: '#f8fafc',
     fontSize: 16,
     lineHeight: 24,
     fontWeight: '500',
-    letterSpacing: -0.15,
-    textAlign: 'center',
-    textShadowColor: 'rgba(0,0,0,0.72)',
+    letterSpacing: -0.2,
+    textAlign: 'left',
+    textShadowColor: 'rgba(0,0,0,0.74)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 10,
   },
-  assistantCaptionCard: {
-    gap: 6,
-    backgroundColor: 'rgba(12,9,22,0.44)',
-    borderWidth: 1,
-    borderColor: 'rgba(125,211,252,0.11)',
-    alignItems: 'center',
-  },
-  assistantCaptionContent: {
-    alignItems: 'center',
-    paddingBottom: 2,
-  },
-  captionScroll: {
-    width: '100%',
-  },
-  captionText: {
-    color: '#ffffff',
-    fontSize: 17,
-    lineHeight: 26,
-    fontWeight: '500',
-    letterSpacing: -0.2,
-    textAlign: 'center',
-    textShadowColor: 'rgba(0,0,0,0.78)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 12,
-  },
   officialIdleCaptionPill: {
+    alignSelf: 'center',
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 999,
@@ -3310,6 +3503,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   officialMutedCaptionPill: {
+    alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
@@ -3344,6 +3538,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   captionHint: {
+    alignSelf: 'center',
     color: 'rgba(203, 213, 225, 0.76)',
     fontSize: 13.5,
     lineHeight: 20,

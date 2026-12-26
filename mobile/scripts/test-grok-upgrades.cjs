@@ -626,7 +626,8 @@ test('Muse live /api/session VM discovery, quota rediscovery, side-chat create/d
   assert.match(museSwift, /let isInvalidVmType = snippetStr\.lowercased\(\)\.contains\("invalid vmtype"\)/, 'Muse lease-vm fallback must not let Invalid vmType overwrite earlier real errors');
   assert.match(museSwift, /looksLikeSubscriptionPayload/, 'Muse quotaAction must validate subscription payload before returning fast-path 200');
   assert.match(museSwift, /for pagePath in \["\/settings", "\/chat", "\/"\]/, 'Muse quotaAction must scan / in addition to /settings and /chat');
-  assert.match(museSwift, /sourceUrls\.prefix\(96\)/, 'Muse quotaAction must scan up to 96 Next.js chunks to locate fetchSubscriptionAction');
+  assert.match(museSwift, /quotaDiscoveryGate\.withLock/, 'Muse quotaAction must serialize chunk discovery globally');
+  assert.match(museSwift, /sourceUrls\.prefix\(24\)/, 'Muse quotaAction must bound chunk scanning to 24 Next.js chunks for iOS memory safety');
   assert.match(museSwift, /tryRestQuotaEndpoints/, 'Muse quotaAction must include REST subscription fallback endpoints');
 
   const { deleteMuseAccountSession, museSessions } = require('../src/museNative.ts');

@@ -25,6 +25,18 @@ public enum HermesProxySettings {
     defaults.set(password, forKey: passwordKey)
   }
 
+  public static func signature() -> String {
+    let defaults = UserDefaults.standard
+    guard defaults.bool(forKey: enabledKey) else { return "" }
+    let host = (defaults.string(forKey: hostKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let port = defaults.integer(forKey: portKey)
+    guard !host.isEmpty, port >= 1, port <= 65535 else { return "" }
+    let scheme = (defaults.string(forKey: schemeKey) ?? "http").lowercased()
+    let username = defaults.string(forKey: usernameKey) ?? ""
+    let password = defaults.string(forKey: passwordKey) ?? ""
+    return "\(scheme)|\(host)|\(port)|\(username)|\(password)"
+  }
+
   @available(iOS 17.0, *)
   public static func configurations() -> [ProxyConfiguration] {
     let defaults = UserDefaults.standard

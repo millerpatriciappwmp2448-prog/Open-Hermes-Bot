@@ -223,7 +223,7 @@ export async function refreshMuseLiveAvatarAsset(accountId?: string): Promise<Mu
   return resolveMuseLiveAvatarAsset(accountId, { forceRefresh: true });
 }
 
-export function useMuseLiveAvatarAsset(accountId?: string): MuseLiveAvatarAsset {
+export function useMuseLiveAvatarAsset(accountId?: string, deferCloudResolve = false): MuseLiveAvatarAsset {
   const cleanId = (accountId || '').trim();
   const [state, setState] = useState<{ accountId: string; asset: MuseLiveAvatarAsset }>(() => ({
     accountId: cleanId,
@@ -248,7 +248,7 @@ export function useMuseLiveAvatarAsset(accountId?: string): MuseLiveAvatarAsset 
 
     const cached = avatarCache.get(cleanId);
     setState({ accountId: cleanId, asset: cached || DEFAULT_MUSE_AVATAR_ASSET });
-    if (!cached || !cloudSyncedAccounts.has(cleanId)) {
+    if (!deferCloudResolve && (!cached || !cloudSyncedAccounts.has(cleanId))) {
       void resolveMuseLiveAvatarAsset(cleanId).then(resolved => {
         if (!cancelled) setState({ accountId: cleanId, asset: resolved });
       });
@@ -260,7 +260,7 @@ export function useMuseLiveAvatarAsset(accountId?: string): MuseLiveAvatarAsset 
         avatarListeners.delete(cleanId);
       }
     };
-  }, [cleanId]);
+  }, [cleanId, deferCloudResolve]);
 
   return state.accountId === cleanId
     ? state.asset
@@ -280,6 +280,7 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   active = false,
   ringColor,
   surface = 'auto',
+  deferCloudResolve = false,
 }: {
   accountId?: string;
   size?: number;
@@ -287,12 +288,13 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   active?: boolean;
   ringColor?: string;
   surface?: 'auto' | 'dark' | 'light';
+  deferCloudResolve?: boolean;
 }) {
   const allowed = useAvatarMotion();
   const focused = useSafeIsFocused();
   const moving = animated && allowed && focused;
   const cleanAccountId = (accountId || '').trim();
-  const asset = useMuseLiveAvatarAsset(cleanAccountId);
+  const asset = useMuseLiveAvatarAsset(cleanAccountId, deferCloudResolve);
   const { scheme } = useTheme();
   const isDark = surface === 'dark' ? true : surface === 'light' ? false : scheme === 'dark';
   const selectedVideoUri = isDark

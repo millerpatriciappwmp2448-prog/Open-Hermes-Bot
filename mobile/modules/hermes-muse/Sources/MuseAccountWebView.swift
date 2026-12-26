@@ -128,7 +128,6 @@ final class MuseSpaceWebPool {
     webView.uiDelegate = nil
     webView.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
     webView.stopLoading()
-    webView.loadHTMLString("", baseURL: nil)
     webView.removeFromSuperview()
   }
 }
@@ -191,7 +190,6 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
           popup.navigationDelegate = nil
           popup.uiDelegate = nil
           popup.stopLoading()
-          popup.loadHTMLString("", baseURL: nil)
           popup.removeFromSuperview()
         }
         if let wv {
@@ -201,7 +199,6 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
           }
           wv.stopLoading()
-          wv.loadHTMLString("", baseURL: nil)
           wv.removeFromSuperview()
         }
       }
@@ -246,6 +243,8 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       }
     } else if spaceMode && webView == nil && !storeId.isEmpty && !sourceUrl.isEmpty {
       update()
+    } else if let fg = foregroundWebView {
+      observe(fg)
     }
   }
 
@@ -359,6 +358,8 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
         releaseSpaceWebViewToPoolIfNeeded()
       } else {
         for popup in popupViews.values {
+          popup.navigationDelegate = nil
+          popup.uiDelegate = nil
           popup.stopLoading()
           popup.removeFromSuperview()
         }
@@ -370,6 +371,8 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
           webView?.configuration.userContentController.removeScriptMessageHandler(forName: "museBrowserBridge")
           browserScriptRegistered = false
         }
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
         webView?.stopLoading()
         webView?.removeFromSuperview()
         webView = nil
@@ -1144,6 +1147,8 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   func webViewDidClose(_ webView: WKWebView) {
     popupViews.removeValue(forKey: ObjectIdentifier(webView))
     if activePopup === webView { activePopup = popupViews.values.first }
+    webView.navigationDelegate = nil
+    webView.uiDelegate = nil
     webView.stopLoading()
     webView.removeFromSuperview()
     if let foregroundWebView {
@@ -1162,14 +1167,26 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-    guard let presenter = topViewController() else { completionHandler(); return }
+    guard let presenter = topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          presenter.viewIfLoaded?.window != nil else {
+      completionHandler()
+      return
+    }
     let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
     presenter.present(alert, animated: true)
   }
 
   func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-    guard let presenter = topViewController() else { completionHandler(false); return }
+    guard let presenter = topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          presenter.viewIfLoaded?.window != nil else {
+      completionHandler(false)
+      return
+    }
     let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
     alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
@@ -1177,7 +1194,13 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
-    guard let presenter = topViewController() else { completionHandler(nil); return }
+    guard let presenter = topViewController(),
+          presenter.presentedViewController == nil,
+          !presenter.isBeingDismissed,
+          presenter.viewIfLoaded?.window != nil else {
+      completionHandler(nil)
+      return
+    }
     let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
     alert.addTextField { $0.text = defaultText }
     alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })

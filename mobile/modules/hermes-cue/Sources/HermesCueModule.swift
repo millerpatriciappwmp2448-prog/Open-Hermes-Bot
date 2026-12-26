@@ -41,29 +41,52 @@ public final class HermesCueModule: Module {
     }
     networkWatcher.stop()
   }
-  private lazy var socketDelegate: CueWebSocketDelegate = {
-    let delegate = CueWebSocketDelegate()
-    delegate.onOpen = { [weak self] task in self?.handleSocketDidOpen(task) }
-    delegate.onClose = { [weak self] task, closeCode in self?.handleSocketDidClose(task, closeCode: closeCode) }
-    return delegate
-  }()
+  private var _socketDelegate: CueWebSocketDelegate?
+  private var _accountSession: URLSession?
+  private var _socketSession: URLSession?
+
   private static func configureEphemeralTransport(_ configuration: URLSessionConfiguration) {
     HermesNetworkTransport.configureEphemeral(configuration)
   }
-  private lazy var accountSession: URLSession = {
+
+  private func makeEphemeralAccountSession() -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
     Self.configureEphemeralTransport(configuration)
     return URLSession(configuration: configuration)
-  }()
-  private lazy var socketSession: URLSession = {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.httpCookieStorage = nil
-    configuration.httpShouldSetCookies = false
-    Self.configureEphemeralTransport(configuration)
-    return URLSession(configuration: configuration, delegate: socketDelegate, delegateQueue: nil)
-  }()
+  }
+
+  private func currentSocketDelegateLocked() -> CueWebSocketDelegate {
+    if let existing = _socketDelegate { return existing }
+    let delegate = CueWebSocketDelegate()
+    delegate.onOpen = { [weak self] task in self?.handleSocketDidOpen(task) }
+    delegate.onClose = { [weak self] task, closeCode in self?.handleSocketDidClose(task, closeCode: closeCode) }
+    _socketDelegate = delegate
+    return delegate
+  }
+
+  private var accountSession: URLSession {
+    lock.withLock {
+      if let existing = _accountSession { return existing }
+      let created = makeEphemeralAccountSession()
+      _accountSession = created
+      return created
+    }
+  }
+
+  private var socketSession: URLSession {
+    lock.withLock {
+      if let existing = _socketSession { return existing }
+      let configuration = URLSessionConfiguration.ephemeral
+      configuration.httpCookieStorage = nil
+      configuration.httpShouldSetCookies = false
+      Self.configureEphemeralTransport(configuration)
+      let created = URLSession(configuration: configuration, delegate: currentSocketDelegateLocked(), delegateQueue: nil)
+      _socketSession = created
+      return created
+    }
+  }
 
   private func rebuildNetworkSessions() {
     stopAllSockets()
@@ -71,17 +94,22 @@ public final class HermesCueModule: Module {
     accountConfig.httpCookieStorage = nil
     accountConfig.httpShouldSetCookies = false
     Self.configureEphemeralTransport(accountConfig)
-    let oldAccount = accountSession
-    accountSession = URLSession(configuration: accountConfig)
-    oldAccount.finishTasksAndInvalidate()
+    let newAccount = URLSession(configuration: accountConfig)
 
     let socketConfig = URLSessionConfiguration.ephemeral
     socketConfig.httpCookieStorage = nil
     socketConfig.httpShouldSetCookies = false
     Self.configureEphemeralTransport(socketConfig)
-    let oldSocket = socketSession
-    socketSession = URLSession(configuration: socketConfig, delegate: socketDelegate, delegateQueue: nil)
-    oldSocket.finishTasksAndInvalidate()
+
+    let (oldAccount, oldSocket) = lock.withLock { () -> (URLSession?, URLSession?) in
+      let prevAccount = _accountSession
+      let prevSocket = _socketSession
+      _accountSession = newAccount
+      _socketSession = URLSession(configuration: socketConfig, delegate: currentSocketDelegateLocked(), delegateQueue: nil)
+      return (prevAccount, prevSocket)
+    }
+    oldAccount?.finishTasksAndInvalidate()
+    oldSocket?.finishTasksAndInvalidate()
   }
 
   private func startNetworkPathMonitor() {
@@ -150,56 +178,52 @@ public final class HermesCueModule: Module {
 
     AsyncFunction("selectLoginSession") { (storeId: String, accountId: String) async throws -> Void in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Cue login store", code: 400) }
-      await self.cookieMutationGate.acquire()
-      self.lock.withLock {
-        self.activeLoginStoreId = storeId
-        self.activeAccountId = accountId.isEmpty ? nil : accountId
-      }
-      if !accountId.isEmpty, let saved = self.loadCookieData(accountId: accountId), UserDefaults.standard.string(forKey: self.accountStoreKey(accountId)) != storeId {
-        let existing = await self.cookies(storeId: storeId)
-        let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-        if existing.isEmpty || identity == .rejected {
-          await self.restoreCookieHeader(saved, storeId: storeId, clearExisting: true)
-          let restoredIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-          guard restoredIdentity == .matching else {
+      try await self.cookieMutationGate.withLock {
+        self.lock.withLock {
+          self.activeLoginStoreId = storeId
+          self.activeAccountId = accountId.isEmpty ? nil : accountId
+        }
+        if !accountId.isEmpty, let saved = self.loadCookieData(accountId: accountId), UserDefaults.standard.string(forKey: self.accountStoreKey(accountId)) != storeId {
+          let existing = await self.cookies(storeId: storeId)
+          let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+          if existing.isEmpty || identity == .rejected {
+            await self.restoreCookieHeader(saved, storeId: storeId, clearExisting: true)
+            let restoredIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+            guard restoredIdentity == .matching else {
+              self.lock.withLock {
+                self.activeLoginStoreId = nil
+                self.activeAccountId = nil
+              }
+              throw self.error("Unable to verify the saved Cue session. Please retry or sign in again.", code: restoredIdentity == .mismatched ? 409 : 503)
+            }
+            UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+            try? self.saveCookieHeader(accountId: accountId, cookies: await self.cookies(storeId: storeId))
+          } else if identity == .matching {
+            UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+            try? self.saveCookieHeader(accountId: accountId, cookies: existing)
+          } else if identity == .mismatched {
             self.lock.withLock {
               self.activeLoginStoreId = nil
               self.activeAccountId = nil
             }
-            await self.cookieMutationGate.release()
-            throw self.error("Unable to verify the saved Cue session. Please retry or sign in again.", code: restoredIdentity == .mismatched ? 409 : 503)
+            throw self.error("This Cue login store belongs to a different account.", code: 409)
+          } else {
+            self.lock.withLock {
+              self.activeLoginStoreId = nil
+              self.activeAccountId = nil
+            }
+            throw self.error("Unable to verify this Cue login store. Existing cookies were preserved; retry when the service is available.", code: 503)
           }
+        } else if !accountId.isEmpty {
           UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-          try? self.saveCookieHeader(accountId: accountId, cookies: await self.cookies(storeId: storeId))
-        } else if identity == .matching {
-          UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-          try? self.saveCookieHeader(accountId: accountId, cookies: existing)
-        } else if identity == .mismatched {
-          self.lock.withLock {
-            self.activeLoginStoreId = nil
-            self.activeAccountId = nil
-          }
-          await self.cookieMutationGate.release()
-          throw self.error("This Cue login store belongs to a different account.", code: 409)
-        } else {
-          self.lock.withLock {
-            self.activeLoginStoreId = nil
-            self.activeAccountId = nil
-          }
-          await self.cookieMutationGate.release()
-          throw self.error("Unable to verify this Cue login store. Existing cookies were preserved; retry when the service is available.", code: 503)
         }
-      } else if !accountId.isEmpty {
-        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
       }
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("captureAccount") { (accountId: String, storeId: String) async throws -> Void in
       guard !accountId.isEmpty else { throw self.error("Missing Cue account id", code: 400) }
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Cue login store", code: 400) }
-      await self.cookieMutationGate.acquire()
-      do {
+      try await self.cookieMutationGate.withLock {
         var cookies: [HTTPCookie] = []
         for attempt in 0..<6 {
           cookies = await self.cookies(storeId: storeId)
@@ -209,10 +233,6 @@ public final class HermesCueModule: Module {
         guard !cookies.isEmpty else { throw self.error("No Cue website session found. Sign in first.", code: 401) }
         try self.saveCookieHeader(accountId: accountId, cookies: cookies, staged: true)
         self.invalidateCookieCache(storeId: storeId, accountId: accountId)
-        await self.cookieMutationGate.release()
-      } catch {
-        await self.cookieMutationGate.release()
-        throw error
       }
     }
 
@@ -222,12 +242,10 @@ public final class HermesCueModule: Module {
 
     AsyncFunction("commitStagedAccount") { (accountId: String, storeId: String) async throws -> Void in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Cue login store", code: 400) }
-      await self.cookieMutationGate.acquire()
-      guard let staged = self.loadCookieData(accountId: accountId, staged: true) else {
-        await self.cookieMutationGate.release()
-        throw self.error("Staged Cue account session not found. Sign in again.", code: 404)
-      }
-      do {
+      try await self.cookieMutationGate.withLock {
+        guard let staged = self.loadCookieData(accountId: accountId, staged: true) else {
+          throw self.error("Staged Cue account session not found. Sign in again.", code: 404)
+        }
         let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
         try self.saveCookieData(accountId: accountId, value: staged, staged: false)
         self.deleteCookieHeader(accountId: accountId, staged: true)
@@ -241,71 +259,64 @@ public final class HermesCueModule: Module {
         if liveCookies.isEmpty || previousStoreId != storeId && Self.sessionToken(in: liveCookies) == nil {
           await self.restoreCookieHeader(staged, storeId: storeId, clearExisting: true)
         }
-        await self.cookieMutationGate.release()
-      } catch {
-        await self.cookieMutationGate.release()
-        throw error
       }
     }
 
     AsyncFunction("discardStagedAccount") { (accountId: String) async -> Void in
-      await self.cookieMutationGate.acquire()
-      self.deleteCookieHeader(accountId: accountId, staged: true)
-      await self.cookieMutationGate.release()
+      await self.cookieMutationGate.withLock {
+        self.deleteCookieHeader(accountId: accountId, staged: true)
+      }
     }
 
     AsyncFunction("activateAccount") { (accountId: String, storeId: String) async throws -> Void in
       guard !accountId.isEmpty else { throw self.error("Missing Cue account id", code: 400) }
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Cue login store", code: 400) }
       guard let header = self.loadCookieData(accountId: accountId) else { throw self.error("Saved Cue account session not found. Sign in again.", code: 404) }
-      await self.cookieMutationGate.acquire()
-      self.lock.withLock {
-        self.activeLoginStoreId = storeId
-        self.activeAccountId = accountId
-      }
-      let existingCookies = await self.cookies(storeId: storeId)
-      if !existingCookies.isEmpty {
-        let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-        if identity == .matching {
-          UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-          try? self.saveCookieHeader(accountId: accountId, cookies: existingCookies)
-          await self.cookieMutationGate.release()
-          return
+      try await self.cookieMutationGate.withLock {
+        self.lock.withLock {
+          self.activeLoginStoreId = storeId
+          self.activeAccountId = accountId
         }
-        if identity != .rejected {
+        let existingCookies = await self.cookies(storeId: storeId)
+        if !existingCookies.isEmpty {
+          let identity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+          if identity == .matching {
+            UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+            try? self.saveCookieHeader(accountId: accountId, cookies: existingCookies)
+            return
+          }
+          if identity != .rejected {
+            self.lock.withLock {
+              self.activeLoginStoreId = nil
+              self.activeAccountId = nil
+            }
+            throw self.error(identity == .mismatched ? "This login store belongs to a different Cue account." : "Unable to verify the Cue account in this login store. Existing cookies were preserved; retry when the service is available.", code: identity == .mismatched ? 409 : 503)
+          }
+        }
+        await self.restoreCookieHeader(header, storeId: storeId, clearExisting: true)
+        let restoredIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
+        guard restoredIdentity == .matching else {
           self.lock.withLock {
             self.activeLoginStoreId = nil
             self.activeAccountId = nil
           }
-          await self.cookieMutationGate.release()
-          throw self.error(identity == .mismatched ? "This login store belongs to a different Cue account." : "Unable to verify the Cue account in this login store. Existing cookies were preserved; retry when the service is available.", code: identity == .mismatched ? 409 : 503)
+          throw self.error(restoredIdentity == .mismatched ? "The saved Cue session belongs to a different account." : "Unable to verify the restored Cue account session.", code: restoredIdentity == .mismatched ? 409 : 503)
         }
+        UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
+        try? self.saveCookieHeader(accountId: accountId, cookies: await self.cookies(storeId: storeId))
       }
-      await self.restoreCookieHeader(header, storeId: storeId, clearExisting: true)
-      let restoredIdentity = await self.verifyAccountIdentity(accountId: accountId, storeId: storeId)
-      guard restoredIdentity == .matching else {
-        self.lock.withLock {
-          self.activeLoginStoreId = nil
-          self.activeAccountId = nil
-        }
-        await self.cookieMutationGate.release()
-        throw self.error(restoredIdentity == .mismatched ? "The saved Cue session belongs to a different account." : "Unable to verify the restored Cue account session.", code: restoredIdentity == .mismatched ? 409 : 503)
-      }
-      UserDefaults.standard.set(storeId, forKey: self.accountStoreKey(accountId))
-      try? self.saveCookieHeader(accountId: accountId, cookies: await self.cookies(storeId: storeId))
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("clearLoginSession") { (storeId: String) async -> Void in
-      await self.cookieMutationGate.acquire()
-      self.lock.withLock {
-        self.directSessionTokens.removeValue(forKey: storeId)
-        if self.activeLoginStoreId == storeId {
-          self.activeAccountId = nil
-          self.activeLoginStoreId = nil
+      await self.cookieMutationGate.withLock {
+        self.lock.withLock {
+          self.directSessionTokens.removeValue(forKey: storeId)
+          if self.activeLoginStoreId == storeId {
+            self.activeAccountId = nil
+            self.activeLoginStoreId = nil
+          }
         }
       }
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("removeLoginStore") { (storeId: String) async -> Void in
@@ -392,30 +403,30 @@ public final class HermesCueModule: Module {
     AsyncFunction("startSystemBrowserLogin") { (storeId: String, preferEphemeral: Bool) async throws -> [String: Any] in
       guard UUID(uuidString: storeId) != nil else { throw self.error("Invalid Cue login store", code: 400) }
       let token = try await Self.runSystemBrowserLogin(preferEphemeral: preferEphemeral)
-      await self.cookieMutationGate.acquire()
-      self.lock.withLock {
-        self.activeLoginStoreId = storeId
-        self.directSessionTokens[storeId] = token
-      }
-      let cookieExpiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
-      let sessionCookies: [(name: String, domain: String)] = [
-        ("cue_session_id", ".cue.im"),
-        ("session_id", ".manus.im")
-      ]
-      for entry in sessionCookies {
-        let props: [HTTPCookiePropertyKey: Any] = [
-          .domain: entry.domain,
-          .path: "/",
-          .name: entry.name,
-          .value: token,
-          .secure: "TRUE",
-          .expires: cookieExpiry
+      await self.cookieMutationGate.withLock {
+        self.lock.withLock {
+          self.activeLoginStoreId = storeId
+          self.directSessionTokens[storeId] = token
+        }
+        let cookieExpiry = Date().addingTimeInterval(60 * 60 * 24 * 30)
+        let sessionCookies: [(name: String, domain: String)] = [
+          ("cue_session_id", ".cue.im"),
+          ("session_id", ".manus.im")
         ]
-        if let cookie = HTTPCookie(properties: props) {
-          await self.setCookie(cookie, storeId: storeId)
+        for entry in sessionCookies {
+          let props: [HTTPCookiePropertyKey: Any] = [
+            .domain: entry.domain,
+            .path: "/",
+            .name: entry.name,
+            .value: token,
+            .secure: "TRUE",
+            .expires: cookieExpiry
+          ]
+          if let cookie = HTTPCookie(properties: props) {
+            await self.setCookie(cookie, storeId: storeId)
+          }
         }
       }
-      await self.cookieMutationGate.release()
       return ["ok": true]
     }
 
@@ -452,18 +463,18 @@ public final class HermesCueModule: Module {
           cookiesToSet.append(cookie)
         }
       }
-      await self.cookieMutationGate.acquire()
-      self.lock.withLock {
-        self.activeLoginStoreId = storeId
-        if let token = primaryToken {
-          self.directSessionTokens[storeId] = token
+      await self.cookieMutationGate.withLock {
+        self.lock.withLock {
+          self.activeLoginStoreId = storeId
+          if let token = primaryToken {
+            self.directSessionTokens[storeId] = token
+          }
         }
+        for cookie in cookiesToSet {
+          await self.setCookie(cookie, storeId: storeId)
+        }
+        self.invalidateCookieCache(storeId: storeId)
       }
-      for cookie in cookiesToSet {
-        await self.setCookie(cookie, storeId: storeId)
-      }
-      self.invalidateCookieCache(storeId: storeId)
-      await self.cookieMutationGate.release()
     }
 
     AsyncFunction("exportSessionCookies") { (accountId: String) async throws -> [[String: Any]] in
@@ -605,17 +616,17 @@ public final class HermesCueModule: Module {
     AsyncFunction("signOut") { (accountId: String, storeId: String?) async -> Void in
       self.stopSockets(for: accountId)
       self.invalidateCookieCache(storeId: storeId, accountId: accountId)
-      await self.cookieMutationGate.acquire()
-      self.lock.withLock {
-        if let storeId { self.directSessionTokens.removeValue(forKey: storeId) }
-        let isActive = self.activeAccountId == accountId
-        if isActive {
-          self.activeAccountId = nil
-          if self.activeLoginStoreId == storeId { self.activeLoginStoreId = nil }
+      await self.cookieMutationGate.withLock {
+        self.lock.withLock {
+          if let storeId { self.directSessionTokens.removeValue(forKey: storeId) }
+          let isActive = self.activeAccountId == accountId
+          if isActive {
+            self.activeAccountId = nil
+            if self.activeLoginStoreId == storeId { self.activeLoginStoreId = nil }
+          }
         }
+        UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
       }
-      UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
-      await self.cookieMutationGate.release()
       self.deleteCookieHeader(accountId: accountId)
     }
 
@@ -785,16 +796,21 @@ public final class HermesCueModule: Module {
         self.foregroundObserver = nil
       }
       self.stopNetworkPathMonitor()
-      let tasks = self.lock.withLock {
+      let (tasks, oldAccount, oldSocket) = self.lock.withLock { () -> ([URLSessionWebSocketTask], URLSession?, URLSession?) in
         let tasks = Array(self.sockets.values)
         self.sockets.removeAll()
         self.socketSessions.removeAll()
         self.socketTokens.removeAll()
         self.socketReady.removeAll()
-        return tasks
+        let prevAccount = self._accountSession
+        let prevSocket = self._socketSession
+        self._accountSession = nil
+        self._socketSession = nil
+        return (tasks, prevAccount, prevSocket)
       }
       tasks.forEach { $0.cancel(with: .goingAway, reason: nil) }
-      self.socketSession.invalidateAndCancel()
+      oldAccount?.finishTasksAndInvalidate()
+      oldSocket?.invalidateAndCancel()
     }
   }
 
@@ -926,15 +942,16 @@ public final class HermesCueModule: Module {
   }
 
   private func currentCredentials(host: String, path: String) async -> (cookieHeader: String, sessionToken: String?, accountId: String)? {
-    await cookieMutationGate.acquire()
-    let values = await cookies()
-    let accountId = currentAccount()
-    if !accountId.isEmpty, !values.isEmpty { try? saveCookieHeader(accountId: accountId, cookies: values) }
-    let header = Self.apiCookieHeader(values, host: host, path: path)
-    let token = Self.sessionToken(in: values) ?? Self.sessionToken(in: header ?? "")
-    await cookieMutationGate.release()
-    guard let header else { return nil }
-    return (header, token, accountId)
+    let result = await cookieMutationGate.withLock { () -> (String, String?, String)? in
+      let values = await cookies()
+      let accountId = currentAccount()
+      if !accountId.isEmpty, !values.isEmpty { try? saveCookieHeader(accountId: accountId, cookies: values) }
+      let header = Self.apiCookieHeader(values, host: host, path: path)
+      let token = Self.sessionToken(in: values) ?? Self.sessionToken(in: header ?? "")
+      guard let header else { return nil }
+      return (header, token, accountId)
+    }
+    return result
   }
 
   private func accountStoreKey(_ accountId: String) -> String { "hermes.cue.account-store.\(accountId)" }
@@ -1052,109 +1069,92 @@ public final class HermesCueModule: Module {
 
   private func persistResponseCookies(_ response: HTTPURLResponse, accountId: String, staged: Bool = false) async {
     guard !accountId.isEmpty else { return }
-    await cookieMutationGate.acquire()
-    let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId))
-    if staged {
-      guard loadCookieData(accountId: accountId, staged: true) != nil else {
-        await cookieMutationGate.release()
+    await cookieMutationGate.withLock {
+      let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId))
+      if staged {
+        guard loadCookieData(accountId: accountId, staged: true) != nil else { return }
+      } else {
+        guard storeId != nil else { return }
+      }
+      guard let url = response.url, let host = url.host?.lowercased(), host == "api.manus.im" || host == "manus.im" || host.hasSuffix(".manus.im") else {
         return
       }
-    } else {
-      guard storeId != nil else {
-        await cookieMutationGate.release()
-        return
+      let accountHost = host == "api.manus.im" ? "cue.im" : host
+      let accountPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "/"
+      var fields: [String: String] = [:]
+      for (key, value) in response.allHeaderFields {
+        fields[String(describing: key)] = String(describing: value)
       }
-    }
-    guard let url = response.url, let host = url.host?.lowercased(), host == "api.manus.im" || host == "manus.im" || host.hasSuffix(".manus.im") else {
-      await cookieMutationGate.release()
-      return
-    }
-    let accountHost = host == "api.manus.im" ? "cue.im" : host
-    let accountPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "/"
-    var fields: [String: String] = [:]
-    for (key, value) in response.allHeaderFields {
-      fields[String(describing: key)] = String(describing: value)
-    }
-    let updates = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).filter { cookie in
-      let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-      return domain == "manus.im" || domain.hasSuffix(".manus.im") || domain == "cue.im" || domain.hasSuffix(".cue.im")
-    }
-    guard !updates.isEmpty else {
-      await cookieMutationGate.release()
-      return
-    }
-    if staged {
-      guard loadCookieData(accountId: accountId, staged: true) != nil else {
-        await cookieMutationGate.release()
-        return
+      let updates = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).filter { cookie in
+        let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return domain == "manus.im" || domain.hasSuffix(".manus.im") || domain == "cue.im" || domain.hasSuffix(".cue.im")
       }
-    } else {
-      guard UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId else {
-        await cookieMutationGate.release()
-        return
+      guard !updates.isEmpty else { return }
+      if staged {
+        guard loadCookieData(accountId: accountId, staged: true) != nil else { return }
+      } else {
+        guard UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId else { return }
       }
-    }
-    if !staged, let storeId {
-      let currentCookies = await cookies(storeId: storeId)
-      for cookie in updates {
-        let existing = currentCookies.first { $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path }
-        if cookie.expiresDate.map({ $0 <= Date() }) != true && existing?.value != cookie.value {
-          await setCookie(cookie, storeId: storeId)
-        } else if cookie.expiresDate.map({ $0 <= Date() }) == true && existing != nil {
-          await deleteCookie(cookie, storeId: storeId)
+      if !staged, let storeId {
+        let currentCookies = await cookies(storeId: storeId)
+        for cookie in updates {
+          let existing = currentCookies.first { $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path }
+          if cookie.expiresDate.map({ $0 <= Date() }) != true && existing?.value != cookie.value {
+            await setCookie(cookie, storeId: storeId)
+          } else if cookie.expiresDate.map({ $0 <= Date() }) == true && existing != nil {
+            await deleteCookie(cookie, storeId: storeId)
+          }
         }
       }
-    }
-    let currentRows = loadCookieData(accountId: accountId, staged: staged)
-    let rowHost = staged ? "api.manus.im" : accountHost
-    let path = staged ? "/" : accountPath
-    let currentHeader = currentRows.flatMap { stored -> String? in
-      if let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-        return Self.cookieHeader(saved.compactMap { row -> HTTPCookie? in
+      let currentRows = loadCookieData(accountId: accountId, staged: staged)
+      let rowHost = staged ? "api.manus.im" : accountHost
+      let path = staged ? "/" : accountPath
+      let currentHeader = currentRows.flatMap { stored -> String? in
+        if let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+          return Self.cookieHeader(saved.compactMap { row -> HTTPCookie? in
+            guard let name = row["name"] as? String, let value = row["value"] as? String, let domain = row["domain"] as? String else { return nil }
+            var properties: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: row["path"] as? String ?? "/", .name: name, .value: value]
+            if let secure = row["secure"] as? Bool, secure { properties[.secure] = "TRUE" }
+            if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
+            return HTTPCookie(properties: properties)
+          }, host: rowHost, path: path)
+        }
+        return stored
+      }
+      guard staged || UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId,
+            loadCookieData(accountId: accountId, staged: staged) != nil else {
+        return
+      }
+      var rows: [[String: Any]] = []
+      if let stored = currentRows, let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        rows = saved
+      }
+      for cookie in updates {
+        rows.removeAll { ($0["name"] as? String) == cookie.name && ($0["domain"] as? String) == cookie.domain && ($0["path"] as? String ?? "/") == cookie.path }
+        if cookie.expiresDate.map({ $0 > Date() }) ?? true, cookie.domain.lowercased().contains("manus.im") || cookie.domain.lowercased().contains("cue.im") {
+          var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure]
+          if let expires = cookie.expiresDate { row["expires"] = expires.timeIntervalSince1970 }
+          rows.append(row)
+        }
+      }
+      let headerBefore = currentHeader
+      let encoded = try? JSONSerialization.data(withJSONObject: rows)
+      let nextHeader = encoded.flatMap { data -> String? in
+        guard let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        let cookies = saved.compactMap { row -> HTTPCookie? in
           guard let name = row["name"] as? String, let value = row["value"] as? String, let domain = row["domain"] as? String else { return nil }
           var properties: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: row["path"] as? String ?? "/", .name: name, .value: value]
           if let secure = row["secure"] as? Bool, secure { properties[.secure] = "TRUE" }
           if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
           return HTTPCookie(properties: properties)
-        }, host: rowHost, path: path)
+        }
+        return Self.cookieHeader(cookies, host: rowHost, path: path)
       }
-      return stored
-    }
-    guard staged || UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId,
-          loadCookieData(accountId: accountId, staged: staged) != nil else {
-      await cookieMutationGate.release()
-      return
-    }
-    var rows: [[String: Any]] = []
-    if let stored = currentRows, let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-      rows = saved
-    }
-    for cookie in updates {
-      rows.removeAll { ($0["name"] as? String) == cookie.name && ($0["domain"] as? String) == cookie.domain && ($0["path"] as? String ?? "/") == cookie.path }
-      if cookie.expiresDate.map({ $0 > Date() }) ?? true, cookie.domain.lowercased().contains("manus.im") || cookie.domain.lowercased().contains("cue.im") {
-        var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure]
-        if let expires = cookie.expiresDate { row["expires"] = expires.timeIntervalSince1970 }
-        rows.append(row)
+      if let data = encoded, let value = String(data: data, encoding: .utf8), staged || nextHeader != nil || headerBefore == nil {
+        try? saveCookieData(accountId: accountId, value: value, staged: staged)
       }
+      invalidateCookieCache(storeId: storeId, accountId: accountId)
     }
-    let headerBefore = currentHeader
-    let encoded = try? JSONSerialization.data(withJSONObject: rows)
-    let nextHeader = encoded.flatMap { data -> String? in
-      guard let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
-      let cookies = saved.compactMap { row -> HTTPCookie? in
-        guard let name = row["name"] as? String, let value = row["value"] as? String, let domain = row["domain"] as? String else { return nil }
-        var properties: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: row["path"] as? String ?? "/", .name: name, .value: value]
-        if let secure = row["secure"] as? Bool, secure { properties[.secure] = "TRUE" }
-        if let expires = row["expires"] as? Double { properties[.expires] = Date(timeIntervalSince1970: expires) }
-        return HTTPCookie(properties: properties)
-      }
-      return Self.cookieHeader(cookies, host: rowHost, path: path)
-    }
-    if let data = encoded, let value = String(data: data, encoding: .utf8), staged || nextHeader != nil || headerBefore == nil {
-      try? saveCookieData(accountId: accountId, value: value, staged: staged)
-    }
-    invalidateCookieCache(storeId: storeId, accountId: accountId)
-    await cookieMutationGate.release()
   }
 
   private func stagedHttp(accountId: String, path: String, method: String, body: String?) async throws -> [String: Any] {
