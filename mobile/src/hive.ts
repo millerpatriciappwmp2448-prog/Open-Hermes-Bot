@@ -7,8 +7,11 @@ import type {
   CreateDesktopHiveRoomInput,
   DesktopHiveRoom,
   DesktopHiveRoomSummary,
+  HiveFileReadResult,
   HivePermissionMode,
+  HiveReasoningEffort,
   HiveWorkspace,
+  HiveWorkspaceEntry,
   HostAgentsResponse,
   SecondLookResult,
 } from './codexSupervisor';
@@ -434,6 +437,33 @@ export async function uploadDirectHiveFile(input: {
   }, 60000);
 }
 
+export async function listDirectHiveFiles(input: { cwd: string; relPath?: string }): Promise<{ cwd: string; relPath: string; parentRelPath: string; entries: HiveWorkspaceEntry[] }> {
+  const config = await requireConfig();
+  return request(config, '/hive/files/list', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function readDirectHiveFile(input: { cwd: string; relPath: string }): Promise<HiveFileReadResult> {
+  const config = await requireConfig();
+  return request(config, '/hive/files/read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function revertDirectHiveFile(input: { cwd: string; relPath: string }): Promise<{ ok: boolean; cwd: string; relPath: string }> {
+  const config = await requireConfig();
+  return request(config, '/hive/files/revert', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
 export async function sendDirectAgentMessage(input: {
   agent: string;
   threadId?: string;
@@ -441,6 +471,7 @@ export async function sendDirectAgentMessage(input: {
   model?: string;
   cwd?: string;
   permissionMode?: HivePermissionMode;
+  reasoningEffort?: HiveReasoningEffort | '';
   attachments?: Array<{ name: string; mime?: string; path: string }>;
 }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> {
   const clean = input.prompt.trim();
@@ -457,6 +488,7 @@ export async function sendDirectAgentMessage(input: {
       ...(input.model && input.model !== 'default' ? { model: input.model } : {}),
       ...(input.cwd ? { cwd: input.cwd } : {}),
       ...(input.permissionMode && input.permissionMode !== 'default' ? { permissionMode: input.permissionMode } : {}),
+      ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
       ...(hasAtt ? { attachments: input.attachments } : {}),
     }),
   }, 60000);
@@ -599,8 +631,12 @@ export async function stopDirectDesktopHiveRoom(roomId: string): Promise<{ room:
 export async function updateDirectDesktopHiveSeat(input: {
   roomId: string;
   seatId: string;
-  action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+  action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
   permissionMode?: HivePermissionMode;
+  reasoningEffort?: HiveReasoningEffort | '';
+  workspaceCwd?: string;
+  useWorktree?: boolean;
+  reset?: boolean;
   agentId?: string;
   label?: string;
   model?: string;

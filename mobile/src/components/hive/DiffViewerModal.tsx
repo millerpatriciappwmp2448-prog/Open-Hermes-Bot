@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -25,15 +25,18 @@ export function DiffViewerModal({
   changes,
   initialIndex = 0,
   onClose,
+  onRevertFile,
 }: {
   visible: boolean;
   changes: CodexFileChange[];
   initialIndex?: number;
   onClose: () => void;
+  onRevertFile?: (filePath: string) => Promise<void>;
 }) {
   const { styles, C, scheme } = useStyles();
   const [activeIndex, setActiveIndex] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [reverting, setReverting] = useState(false);
 
   useEffect(() => {
     if (visible) {
@@ -53,6 +56,33 @@ export function DiffViewerModal({
     void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
+  }
+
+  function confirmRevert() {
+    if (!current || !onRevertFile || reverting) return;
+    Alert.alert(
+      t('回退此文件'),
+      t('确定要将 {0} 恢复到 Git 上次提交状态吗？未提交改动将丢失。', { '0': baseName(current.path) }),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('确认回退'),
+          style: 'destructive',
+          onPress: () => {
+            setReverting(true);
+            void onRevertFile(current.path)
+              .then(() => {
+                void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+                Alert.alert(t('已回退'), t('文件已恢复为 Git 最新提交版本。'));
+              })
+              .catch(err => {
+                Alert.alert(t('回退失败'), err instanceof Error ? err.message : t('无法回退此文件。'));
+              })
+              .finally(() => setReverting(false));
+          },
+        },
+      ],
+    );
   }
 
   return (
@@ -124,16 +154,28 @@ export function DiffViewerModal({
                   {current.path}
                 </Text>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void copyDiff()}
-                style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
-              >
-                {copied ? <CheckIcon size={13} color={C.green} /> : <CopyIcon size={13} color={C.text2} />}
-                <Text style={[styles.copyText, copied && { color: C.green }]}>
-                  {copied ? t('已复制') : t('复制')}
-                </Text>
-              </Pressable>
+              <View style={styles.pathActions}>
+                {onRevertFile ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={reverting}
+                    onPress={confirmRevert}
+                    style={({ pressed }) => [styles.revertBtn, pressed && styles.pressed, reverting && { opacity: 0.5 }]}
+                  >
+                    <Text style={styles.revertText}>{reverting ? t('回退中…') : t('回退此文件')}</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void copyDiff()}
+                  style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
+                >
+                  {copied ? <CheckIcon size={13} color={C.green} /> : <CopyIcon size={13} color={C.text2} />}
+                  <Text style={[styles.copyText, copied && { color: C.green }]}>
+                    {copied ? t('已复制') : t('复制')}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
             <ScrollView style={styles.diffScroll} contentContainerStyle={styles.diffContent}>
@@ -326,6 +368,24 @@ const useStyles = themedStyles(({ C }) => ({
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.border,
+  },
+  pathActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  revertBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.red,
+  },
+  revertText: {
+    color: C.red,
+    fontSize: 11.5,
+    fontWeight: '600',
   },
   copyText: {
     color: C.text2,

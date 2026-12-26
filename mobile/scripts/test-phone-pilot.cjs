@@ -180,7 +180,7 @@ test('runPhonePilotTask completes multi-step loop and cleans up keep-alive', asy
   ];
 
   const controller = new AbortController();
-  const cfg = sanitizePhonePilotConfig({ engineMode: 'trollvnc', maxSteps: 8, stepDelayMs: 400 });
+  const cfg = sanitizePhonePilotConfig({ engineMode: 'trollvnc', maxSteps: 8, stepDelayMs: 400, autoReturnToHermes: false });
   const res = await runPhonePilotTask({
     accountId: 'acc-pilot-1',
     task: 'Check Wi-Fi',
@@ -237,7 +237,7 @@ test('runPhonePilotTask pauses on sensitive screen, notifies user, and resumes a
   const res = await runPhonePilotTask({
     accountId: 'acc-pilot-2',
     task: 'Check order',
-    config: sanitizePhonePilotConfig({ engineMode: 'auto', maxSteps: 5, requireConfirmSensitive: true }),
+    config: sanitizePhonePilotConfig({ engineMode: 'auto', maxSteps: 5, requireConfirmSensitive: true, autoReturnToHermes: false }),
     signal: new AbortController().signal,
     callbacks: {
       waitForUserDecision: async info => {
@@ -444,7 +444,7 @@ test('PhonePilot v2 native Swift Vision OCR, ActionSettle, and PiP bubble follow
     assert.equal(/\btry!/.test(src), false, `${name} must not use try!`);
   }
 
-  assert.match(modSwift, /Events\("onPilotPiPStopRequested"\)/);
+  assert.match(modSwift, /Events\([^)]*"onPilotPiPStopRequested"/);
   assert.match(modSwift, /AsyncFunction\("waitForScreenSettle"\)/);
   assert.match(modSwift, /AsyncFunction\("startFloatingBubble"\)/);
   assert.match(modSwift, /AsyncFunction\("updateFloatingBubble"\)/);
@@ -494,6 +494,7 @@ test('tap_text parses, matches OCR alternatives, enforces safety guards, auto-sc
       enableOcr: true,
       smartSettle: true,
       floatingPiPBubble: true,
+      autoReturnToHermes: false,
     }),
     signal: new AbortController().signal,
     deps: {
@@ -575,4 +576,46 @@ test('tap_text parses, matches OCR alternatives, enforces safety guards, auto-sc
   assert.equal(bubbleStarts, 1);
   assert.ok(bubbleUpdates >= 2);
   assert.equal(bubbleStops, 1);
+});
+
+test('autoReturnToHermes returns to Hermes Bot on done and stuckHint fires on repeated unchanged frames', async () => {
+  clearPhonePilotSessionCache();
+  const executed = [];
+  const prompts = [];
+  let askIdx = 0;
+  const res = await runPhonePilotTask({
+    accountId: 'acc-pilot-v3',
+    task: 'Resume YouTube and return',
+    config: sanitizePhonePilotConfig({ engineMode: 'trollvnc', maxSteps: 6, stepDelayMs: 400 }),
+    signal: new AbortController().signal,
+    deps: {
+      createSession: async () => 'pilot-sess-v3',
+      startKeepAlive: async () => true,
+      stopKeepAlive: async () => true,
+      notifyEvent: async () => true,
+      sleep: async () => undefined,
+      captureScreen: async () => ({
+        ok: true,
+        engine: 'trollvnc',
+        width: 1179,
+        height: 2556,
+        jpegBase64: 'ZmFrZQ==',
+        frameGrid: 'SAMEGRID',
+      }),
+      executeAction: async (_cfg, action) => {
+        executed.push(action);
+        return { ok: true, engine: 'trollvnc', detail: 'ok' };
+      },
+      askMuse: async opts => {
+        prompts.push(opts.prompt);
+        askIdx += 1;
+        if (askIdx <= 3) return '{"thought":"tap","action":{"type":"tap","x":500,"y":500}}';
+        return '{"thought":"finished","action":{"type":"done","summary":"Resumed video"}}';
+      },
+    },
+  });
+  assert.equal(res.status, 'done');
+  assert.match(prompts[2], /STUCK RECOVERY ALERT/, '3rd unchanged frame must inject stuckHint');
+  assert.equal(executed[executed.length - 1].type, 'open_app');
+  assert.equal(executed[executed.length - 1].app, 'com.hermesbot.mobile');
 });

@@ -349,4 +349,71 @@ assert.ok(chatScreenSrc.includes('bannerPromptCtx.contextText'), 'ChatScreen pro
 assert.ok(chatScreenSrc.includes('@${senderBot.name} ${choice}'), 'ChatScreen group inline options must @mention owning Muse bot');
 assert.ok(chatScreenSrc.includes('@${openPromptCtx.botName} ${promptText}'), 'ChatScreen group modal options must @mention owning Muse bot');
 
+// 15. CallKit/hark-call reminders, Hive DSH Go 2.3.x parity, chat display prefs, and Phone Pilot upgrades
+const corePodspec = read('mobile/modules/hermes-core/HermesCore.podspec');
+assert.ok(corePodspec.includes("'CallKit'"), 'HermesCore.podspec must link CallKit framework');
+
+const callEngineSwift = read('mobile/modules/hermes-core/Sources/HermesCallReminderEngine.swift');
+assert.ok(callEngineSwift.includes('CXProviderDelegate'), 'HermesCallReminderEngine must implement CXProviderDelegate');
+assert.ok(callEngineSwift.includes('AVSpeechSynthesizerDelegate'), 'HermesCallReminderEngine must implement AVSpeechSynthesizerDelegate');
+assert.ok(!/\btry!|\bas!|\bunowned\b/.test(callEngineSwift), 'HermesCallReminderEngine must not use force-try, force-cast, or unowned');
+
+const pilotModuleSwift = read('mobile/modules/hermes-pilot/Sources/HermesPilotModule.swift');
+assert.ok(pilotModuleSwift.includes('"onCallReminderEvent"'), 'HermesPilotModule must emit onCallReminderEvent');
+assert.ok(pilotModuleSwift.includes('triggerIncomingCallReminder'), 'HermesPilotModule must expose triggerIncomingCallReminder');
+assert.ok(pilotModuleSwift.includes('endIncomingCallReminder'), 'HermesPilotModule must expose endIncomingCallReminder');
+
+const callReminderSrc = read('mobile/src/callReminder.ts');
+const callReminderScreenSrc = read('mobile/src/screens/CallReminderScreen.tsx');
+const navSrc = read('mobile/src/nav.ts');
+const appSrc = read('mobile/App.tsx');
+const settingsScreenSrc15 = read('mobile/src/screens/SettingsScreen.tsx');
+assert.ok(callReminderSrc.includes('buildHarkCallAppsScript'), 'callReminder.ts must export buildHarkCallAppsScript');
+assert.ok(callReminderSrc.includes('triggerHiveJobCallReminder'), 'callReminder.ts must export triggerHiveJobCallReminder');
+assert.ok(callReminderScreenSrc.includes('call-reminder-test-btn'), 'CallReminderScreen must expose test call button');
+assert.ok(navSrc.includes('CallReminders: undefined'), 'nav.ts must declare CallReminders route');
+assert.ok(appSrc.includes('startCallReminderScheduler()'), 'App.tsx must start call reminder scheduler');
+assert.ok(settingsScreenSrc15.includes('settings-call-reminders-row'), 'SettingsScreen must link to CallReminders');
+assert.ok(settingsScreenSrc15.includes('settings-chat-layout-row'), 'SettingsScreen must include chat layout toggle');
+assert.ok(settingsScreenSrc15.includes('settings-collapse-thinking-row'), 'SettingsScreen must include collapse thinking toggle');
+
+const wsFilesModalSrc = read('mobile/src/components/hive/WorkspaceFilesModal.tsx');
+const diffViewerSrc = read('mobile/src/components/hive/DiffViewerModal.tsx');
+const roomDetailsSrc = read('mobile/src/components/hive/RoomDetailsModal.tsx');
+const hiveScreenSrc = read('mobile/src/screens/HiveScreen.tsx');
+assert.ok(wsFilesModalSrc.includes('onReadFile'), 'WorkspaceFilesModal must support inline file reading');
+assert.ok(diffViewerSrc.includes('onRevertFile'), 'DiffViewerModal must support single-file git revert');
+assert.ok(roomDetailsSrc.includes('useWorktree: true'), 'RoomDetailsModal must support isolated git worktree creation');
+assert.ok(roomDetailsSrc.includes("action: 'effort'"), 'RoomDetailsModal must support per-seat reasoning effort');
+assert.ok(hiveScreenSrc.includes('testID="hive-queue-bar"'), 'HiveScreen must render 1-on-1 message queue bar');
+assert.ok(hiveScreenSrc.includes('testID="hive-slash-menu"'), 'HiveScreen must render / slash command picker');
+assert.ok(hiveScreenSrc.includes('triggerHiveJobCallReminder'), 'HiveScreen must trigger auto-call on job completion');
+
+const bridgeCodexPy = read('bridge/hermes_bridge/codex.py');
+const bridgeServerPy = read('bridge/hermes_bridge/server.py');
+for (const op of ['hive/files/list', 'hive/files/read', 'hive/files/revert']) {
+  assert.ok(bridgeCodexPy.includes(`'/${op}'`), `bridge codex.py must allow /${op}`);
+  assert.ok(bridgeServerPy.includes(op), `bridge server.py must route ${op}`);
+}
+
+const chatDisplayPrefsSrc = read('mobile/src/chatDisplayPrefsStore.ts');
+assert.ok(chatDisplayPrefsSrc.includes('collapseThinkingByDefault'), 'chatDisplayPrefsStore must declare collapseThinkingByDefault');
+assert.ok(chatDisplayPrefsSrc.includes('chatLayoutMode'), 'chatDisplayPrefsStore must declare chatLayoutMode');
+assert.ok(chatScreenSrc.includes('useChatDisplayPrefs'), 'ChatScreen must consume useChatDisplayPrefs');
+assert.ok(chatScreenSrc.includes('bubblePlainBot'), 'ChatScreen must define plain document layout style');
+
+const phonePilotSrc = read('mobile/src/phonePilot.ts');
+const phonePilotRunnerSrc = read('mobile/src/phonePilotRunner.ts');
+const phonePilotScreenSrc = read('mobile/src/screens/PhonePilotScreen.tsx');
+assert.ok(phonePilotSrc.includes('autoReturnToHermes'), 'phonePilot.ts must declare autoReturnToHermes');
+assert.ok(phonePilotSrc.includes('com.google.ios.youtube'), 'phonePilot.ts must map YouTube alias');
+assert.ok(phonePilotSrc.includes('stuckHint'), 'phonePilot.ts must support stuckHint');
+assert.ok(phonePilotRunnerSrc.includes('unchangedFrameStreak'), 'phonePilotRunner.ts must detect unchanged frame streaks');
+assert.ok(phonePilotScreenSrc.includes('autoReturnToHermes'), 'PhonePilotScreen must expose autoReturnToHermes toggle');
+
+const storeLineCount = read('mobile/src/store.tsx').split(/\r?\n/).length;
+const museModuleLineCount = read('mobile/modules/hermes-muse/Sources/HermesMuseModule.swift').split(/\r?\n/).length;
+assert.ok(storeLineCount < 4200, `store.tsx must stay under 4200 lines (got ${storeLineCount})`);
+assert.ok(museModuleLineCount < 1200, `HermesMuseModule.swift must stay under 1200 lines (got ${museModuleLineCount})`);
+
 console.log('PASS: test-muse-hive-polish.cjs (all assertions passed)');

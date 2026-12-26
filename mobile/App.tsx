@@ -38,6 +38,7 @@ import { MuseLibraryScreen } from './src/screens/MuseLibraryScreen';
 import { DepartmentsScreen } from './src/screens/DepartmentsScreen';
 import { ToolsScreen } from './src/screens/ToolsScreen';
 import { AutomationsScreen } from './src/screens/AutomationsScreen';
+import { CallReminderScreen } from './src/screens/CallReminderScreen';
 import { ComputerViewerScreen } from './src/screens/ComputerViewerScreen';
 import { PhonePilotScreen } from './src/screens/PhonePilotScreen';
 import type { RootStackParamList } from './src/nav';
@@ -53,6 +54,7 @@ import { VoiceCallOverlay } from './src/components/VoiceCallOverlay';
 import { ShareLinkRouter } from './src/components/ShareLinkRouter';
 import { CrashGuard } from './src/components/CrashGuard';
 import { readSoundEffectsEnabled } from './src/soundEffects';
+import { startCallReminderScheduler } from './src/callReminder';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -72,6 +74,7 @@ function AppRoot() {
   const [navigationReady, setNavigationReady] = useState(false);
   useEffect(() => {
     void readSoundEffectsEnabled();
+    return startCallReminderScheduler();
   }, []);
   const theme = useMemo<Theme>(() => {
     const base = scheme === 'dark' ? DarkTheme : DefaultTheme;
@@ -129,6 +132,7 @@ function AppRoot() {
               <Stack.Screen name="Departments" component={DepartmentsScreen} />
               <Stack.Screen name="Tools" component={ToolsScreen} />
               <Stack.Screen name="Automations" component={AutomationsScreen} />
+              <Stack.Screen name="CallReminders" component={CallReminderScreen} />
               <Stack.Screen name="ComputerViewer" component={ComputerViewerScreen} />
               <Stack.Screen name="PhonePilot" component={PhonePilotScreen} />
             </Stack.Navigator>

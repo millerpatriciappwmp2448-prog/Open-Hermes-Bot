@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   FlatList,
   Image,
@@ -36,6 +37,7 @@ import {
   type DesktopHiveRoom,
   type DesktopHiveRoomSummary,
   type HivePermissionMode,
+  type HiveReasoningEffort,
   type HiveRoomMember,
   type HiveWorkspace,
   type HostAgentInfo,
@@ -57,7 +59,9 @@ import {
 } from '../components/hive/HiveVisuals';
 import { SecondLookModal } from '../components/hive/SecondLookModal';
 import { SessionOverviewModal } from '../components/hive/SessionOverviewModal';
+import { WorkspaceFilesModal } from '../components/hive/WorkspaceFilesModal';
 import { WorkspacePickerModal, type WorkspaceBrowseResult } from '../components/hive/WorkspacePickerModal';
+import { triggerHiveJobCallReminder } from '../callReminder';
 import {
   ArrowUpIcon,
   AttachIcon,
@@ -101,14 +105,17 @@ import {
   listDirectAgentThreads,
   listDirectDesktopHiveRooms,
   listDirectHiveAgents,
+  listDirectHiveFiles,
   listDirectHiveWorkspaces,
   listHiveThreads,
   pollDirectAgentJob,
   readCustomHiveWorkspaces,
   readDirectAgentMessages,
+  readDirectHiveFile,
   readDirectHiveMessages,
   readHiveConfig,
   removeDirectHiveWorkspace,
+  revertDirectHiveFile,
   runDirectSecondLook,
   saveCustomHiveWorkspaces,
   sayDirectDesktopHiveRoom,
@@ -228,6 +235,9 @@ export function HiveScreen() {
     deleteCodexAgentThread,
     deleteDesktopHiveRoom,
     uploadDesktopHiveFile,
+    listDesktopHiveFiles,
+    readDesktopHiveFile,
+    revertDesktopHiveFile,
     sendCodexMessage,
   } = useStore();
 
@@ -242,6 +252,10 @@ export function HiveScreen() {
   const [activeAgentId, setActiveAgentId] = useState('codex');
   const [selectedModels, setSelectedModels] = useState<Record<string, string>>({});
   const [permissionMode, setPermissionMode] = useState<HivePermissionMode>('default');
+  const [reasoningEffort, setReasoningEffort] = useState<HiveReasoningEffort | ''>('');
+  const [effortPickerOpen, setEffortPickerOpen] = useState(false);
+  const [filesModalOpen, setFilesModalOpen] = useState(false);
+  const [queuedBySession, setQueuedBySession] = useState<Record<string, Array<{ id: string; text: string }>>>({});
 
   // Workspaces (real PC companion workspaces + auto-discovered session cwds + local fallback)
   const [hostWorkspaces, setHostWorkspaces] = useState<HiveWorkspace[]>([]);
@@ -325,12 +339,13 @@ export function HiveScreen() {
   const selectedSessionRef = useRef<CodexChat | null>(selectedSession);
   selectedSessionRef.current = selectedSession;
   const activeJobTokenRef = useRef(0);
+  const handleSendPromptRef = useRef<((rawText: string, clearDraft?: boolean) => Promise<void>) | null>(null);
   useEffect(() => () => {
     activeJobTokenRef.current += 1;
   }, []);
   modalActiveRef.current = Boolean(
     drawerOpen || connectionOpen || roomsOpen || secondLookOpen || workspacePickerOpen ||
-    overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || diffModal.visible,
+    overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || effortPickerOpen || filesModalOpen || diffModal.visible,
   );
 
   const scheduleScrollToBottom = useCallback((animated = false) => {
@@ -958,10 +973,100 @@ export function HiveScreen() {
     setPendingAttachments(prev => prev.filter(item => item.id !== id));
   }, []);
 
+  const sessionQueueKey = `${activeAgentId}:${selectedSession?.id || '__new__'}`;
+  const currentQueue = queuedBySession[sessionQueueKey] || [];
+  const activeWorkspaceCwd = selectedSession?.cwd || selectedWorkspacePath || '';
+  const effortLabelMap: Record<HiveReasoningEffort | '', string> = {
+    '': t('默认'),
+    low: t('低'),
+    medium: t('中'),
+    high: t('高'),
+    xhigh: t('极深'),
+  };
+  const slashCommands = useMemo(
+    () => [
+      { command: '/stop', desc: t('停止当前运行中的任务') },
+      { command: '/diff', desc: t('查看本次会话的文件改动') },
+      { command: '/files', desc: t('浏览当前工作区目录与源码') },
+      { command: '/model', desc: t('切换当前 Agent 模型') },
+      { command: '/effort', desc: t('调整思考强度（低/中/高/极深）') },
+      { command: '/clear', desc: t('开启新会话并清空上下文') },
+      { command: '/call', desc: t('打开 AI 来电提醒设置') },
+    ],
+    [],
+  );
+  const showSlashMenu = draft.startsWith('/') && !draft.includes(' ') && !draft.includes('\n');
+  const matchingSlashCommands = useMemo(() => {
+    if (!showSlashMenu) return [];
+    const q = draft.trim().toLowerCase();
+    return slashCommands.filter(item => item.command.startsWith(q));
+  }, [showSlashMenu, draft, slashCommands]);
+
   async function handleSendPrompt(rawText: string, clearDraft = true) {
     const prompt = rawText.trim();
     const attachmentsToSend = clearDraft ? pendingAttachments.slice() : [];
-    if ((!prompt && attachmentsToSend.length === 0) || isReadOnly || transport === 'none' || sendLockRef.current) return;
+    if ((!prompt && attachmentsToSend.length === 0) || isReadOnly || transport === 'none') return;
+
+    if (prompt.startsWith('/') && attachmentsToSend.length === 0) {
+      const cmd = prompt.split(/\s+/)[0].toLowerCase();
+      if (cmd === '/stop') {
+        if (clearDraft) setDraft('');
+        void handleStopActiveJob();
+        return;
+      }
+      if (cmd === '/diff') {
+        if (clearDraft) setDraft('');
+        if (sessionFileChanges.length > 0) openDiffViewer(sessionFileChanges, 0);
+        else setNotice(t('当前会话暂无文件改动。'));
+        return;
+      }
+      if (cmd === '/files') {
+        if (clearDraft) setDraft('');
+        setFilesModalOpen(true);
+        return;
+      }
+      if (cmd === '/model') {
+        if (clearDraft) setDraft('');
+        setModelPickerOpen(true);
+        return;
+      }
+      if (cmd === '/effort') {
+        if (clearDraft) setDraft('');
+        setEffortPickerOpen(true);
+        return;
+      }
+      if (cmd === '/clear') {
+        if (clearDraft) setDraft('');
+        setSelectedSession(null);
+        setMessages([]);
+        setSessionFileChanges([]);
+        setSessionTools([]);
+        setTurnStatus(null);
+        setNotice(t('已开启新会话。'));
+        return;
+      }
+      if (cmd === '/call') {
+        if (clearDraft) setDraft('');
+        navigation.navigate('CallReminders');
+        return;
+      }
+    }
+
+    if (isActiveJobForCurrentSession && attachmentsToSend.length === 0) {
+      const qId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setQueuedBySession(prev => {
+        const existing = prev[sessionQueueKey] || [];
+        return {
+          ...prev,
+          [sessionQueueKey]: [...existing.slice(-7), { id: qId, text: prompt }],
+        };
+      });
+      if (clearDraft) setDraft('');
+      setNotice(t('已加入待发队列，当前任务完成后自动发送'));
+      return;
+    }
+
+    if (sendLockRef.current) return;
     sendLockRef.current = true;
     setSending(true);
     setLiveJobDoing('');
@@ -1064,6 +1169,11 @@ export function HiveScreen() {
 
               if (polled.status === 'done') {
                 setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+                void triggerHiveJobCallReminder({
+                  agentName: targetAgentId,
+                  status: 'done',
+                  summary: (polled.reply || '').slice(0, 120),
+                });
                 if (isViewingTracked()) {
                   setLiveJobDoing('');
                   if (polled.reply) {
@@ -1088,6 +1198,31 @@ export function HiveScreen() {
                     await loadMessagesFor(resolvedSess, mode, true);
                   }
                   scheduleScrollToBottom(true);
+                }
+                const candidateKeys = [
+                  `${targetAgentId}:${finalId || trackedSessionId}`,
+                  `${targetAgentId}:${targetSession.id}`,
+                ];
+                let nextQueued: { id: string; text: string } | null = null;
+                setQueuedBySession(prev => {
+                  const next = { ...prev };
+                  for (const k of candidateKeys) {
+                    const list = next[k];
+                    if (list && list.length > 0) {
+                      nextQueued = list[0];
+                      const rest = list.slice(1);
+                      if (rest.length > 0) next[k] = rest;
+                      else delete next[k];
+                      break;
+                    }
+                  }
+                  return next;
+                });
+                if (nextQueued) {
+                  const toSend = (nextQueued as { id: string; text: string }).text;
+                  setTimeout(() => {
+                    void handleSendPromptRef.current?.(toSend, false);
+                  }, 350);
                 }
                 return;
               }
@@ -1119,9 +1254,15 @@ export function HiveScreen() {
         } catch (bgErr) {
           if (activeJobTokenRef.current !== watchToken) return;
           setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+          const errMsg = bgErr instanceof Error ? bgErr.message : t('任务状态同步中断，请下拉刷新确认。');
+          void triggerHiveJobCallReminder({
+            agentName: targetAgentId,
+            status: 'failed',
+            summary: errMsg.slice(0, 120),
+          });
           if (isViewingTracked()) {
             setLiveJobDoing('');
-            setError(bgErr instanceof Error ? bgErr.message : t('任务状态同步中断，请下拉刷新确认。'));
+            setError(errMsg);
           }
         }
       })();
@@ -1140,7 +1281,7 @@ export function HiveScreen() {
       const optimisticUserText = `${prompt}${attachmentSummary}`.trim();
       const titleSeed = prompt || uploaded[0]?.name || t('新对话');
 
-      if (agentId === 'codex' && selectedSession && selectedSession.id !== '__new__' && uploaded.length === 0) {
+      if (agentId === 'codex' && selectedSession && selectedSession.id !== '__new__' && uploaded.length === 0 && !reasoningEffort && permissionMode === 'default') {
         const targetSession = selectedSession;
         const prevCount = messages.length;
         appendOptimisticUser(optimisticUserText);
@@ -1218,6 +1359,7 @@ export function HiveScreen() {
           ...(currentModel && currentModel !== 'default' ? { model: currentModel } : {}),
           ...(activeSess.cwd || selectedWorkspacePath ? { cwd: activeSess.cwd || selectedWorkspacePath } : {}),
           ...(permissionMode !== 'default' ? { permissionMode } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
           ...(uploaded.length
             ? { attachments: uploaded.map(({ name, mime, path }) => ({ name, mime, path })) }
             : {}),
@@ -1289,6 +1431,7 @@ export function HiveScreen() {
       setSending(false);
     }
   }
+  handleSendPromptRef.current = handleSendPrompt;
 
   const handleStopActiveJob = useCallback(async () => {
     if (!activeJob || stoppingJob || transport === 'none') return;
@@ -1434,8 +1577,12 @@ export function HiveScreen() {
     async (input: {
       roomId: string;
       seatId: string;
-      action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+      action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
       permissionMode?: HivePermissionMode;
+      reasoningEffort?: HiveReasoningEffort | '';
+      workspaceCwd?: string;
+      useWorktree?: boolean;
+      reset?: boolean;
       agentId?: string;
       label?: string;
       model?: string;
@@ -2207,6 +2354,29 @@ export function HiveScreen() {
                   <Text style={styles.permFloatChevron}>›</Text>
                 </Pressable>
 
+                <Pressable
+                  testID="hive-composer-effort-pill"
+                  accessibilityRole="button"
+                  onPress={() => setEffortPickerOpen(true)}
+                  style={({ pressed }) => [styles.permFloatPill, pressed && styles.pressed]}
+                >
+                  <Text style={styles.permFloatText}>
+                    {t('思考：{0}', { '0': effortLabelMap[reasoningEffort] })}
+                  </Text>
+                  <Text style={styles.permFloatChevron}>›</Text>
+                </Pressable>
+
+                {activeWorkspaceCwd ? (
+                  <Pressable
+                    testID="hive-composer-files-pill"
+                    accessibilityRole="button"
+                    onPress={() => setFilesModalOpen(true)}
+                    style={({ pressed }) => [styles.quickChip, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.quickChipText}>{t('工作区文件')}</Text>
+                  </Pressable>
+                ) : null}
+
                 {!isWelcomeView && messages.length > 0 ? (
                   <Pressable
                     testID="hive-second-look-pill"
@@ -2310,6 +2480,77 @@ export function HiveScreen() {
                     </Pressable>
                   ))}
                 </ScrollView>
+              ) : null}
+
+              {currentQueue.length > 0 ? (
+                <View testID="hive-queue-bar" style={styles.queueBar}>
+                  <Text style={styles.queueTitle}>
+                    {t('待发队列 ({0})', { '0': String(currentQueue.length) })}
+                  </Text>
+                  {currentQueue.map(item => (
+                    <View key={item.id} style={styles.queueRow}>
+                      <Text numberOfLines={1} style={styles.queueItemText}>{item.text}</Text>
+                      <Pressable
+                        onPress={() => {
+                          setDraft(item.text);
+                          setQueuedBySession(prev => ({
+                            ...prev,
+                            [sessionQueueKey]: (prev[sessionQueueKey] || []).filter(q => q.id !== item.id),
+                          }));
+                        }}
+                        style={styles.queueActionBtn}
+                      >
+                        <Text style={styles.queueActionText}>{t('编辑')}</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          setQueuedBySession(prev => ({
+                            ...prev,
+                            [sessionQueueKey]: (prev[sessionQueueKey] || []).filter(q => q.id !== item.id),
+                          }));
+                          if (!isActiveJobForCurrentSession) {
+                            void handleSendPrompt(item.text, false);
+                          } else {
+                            void handleStopActiveJob().then(() => {
+                              setTimeout(() => void handleSendPromptRef.current?.(item.text, false), 350);
+                            });
+                          }
+                        }}
+                        style={styles.queueActionBtn}
+                      >
+                        <Text style={styles.queueActionText}>{t('插队')}</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityLabel={t('删除')}
+                        onPress={() => {
+                          setQueuedBySession(prev => ({
+                            ...prev,
+                            [sessionQueueKey]: (prev[sessionQueueKey] || []).filter(q => q.id !== item.id),
+                          }));
+                        }}
+                        style={styles.queueActionBtn}
+                      >
+                        <CloseIcon size={11} color={C.text2} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+
+              {matchingSlashCommands.length > 0 ? (
+                <View testID="hive-slash-menu" style={styles.slashMenu}>
+                  {matchingSlashCommands.map(item => (
+                    <Pressable
+                      key={item.command}
+                      accessibilityRole="button"
+                      onPress={() => void handleSendPrompt(item.command, true)}
+                      style={({ pressed }) => [styles.slashRow, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.slashCmd}>{item.command}</Text>
+                      <Text numberOfLines={1} style={styles.slashDesc}>{item.desc}</Text>
+                    </Pressable>
+                  ))}
+                </View>
               ) : null}
 
               <View style={styles.composerPill}>
@@ -2716,6 +2957,72 @@ export function HiveScreen() {
         </Modal>
       ) : null}
 
+      {/* Reasoning Effort Picker Sheet */}
+      {effortPickerOpen ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setEffortPickerOpen(false)}
+        >
+          <View style={styles.sheetScrim}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setEffortPickerOpen(false)} />
+            <View style={styles.modelSheet}>
+              <View style={styles.sheetHandle} />
+              <Text style={styles.modelSheetTitle}>{t('思考强度')}</Text>
+              <View style={styles.modelList}>
+                {([
+                  { id: '' as const, label: t('默认'), desc: t('跟随模型默认推理强度') },
+                  { id: 'low' as const, label: t('低'), desc: t('响应最快，适合简单问答与微调') },
+                  { id: 'medium' as const, label: t('中'), desc: t('平衡速度与推理深度') },
+                  { id: 'high' as const, label: t('高'), desc: t('深入分析复杂逻辑与架构改动') },
+                  { id: 'xhigh' as const, label: t('极深'), desc: t('最高推理预算（Claude 自动映射为高）') },
+                ]).map(opt => {
+                  const selected = opt.id === reasoningEffort;
+                  return (
+                    <Pressable
+                      key={opt.id || 'default'}
+                      onPress={() => {
+                        setReasoningEffort(opt.id);
+                        setEffortPickerOpen(false);
+                      }}
+                      style={({ pressed }) => [styles.modelOption, selected && styles.modelOptionSelected, pressed && styles.pressed]}
+                    >
+                      <View style={styles.permOptionCopy}>
+                        <Text style={[styles.modelOptionText, selected && { fontWeight: '700' }]}>
+                          {opt.label}
+                        </Text>
+                        <Text style={styles.modelOptionSub}>{opt.desc}</Text>
+                      </View>
+                      {selected ? <CheckIcon size={16} color={statusPalette.online} /> : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
+
+      {/* Workspace Files Browser Sheet */}
+      {filesModalOpen ? (
+        <WorkspaceFilesModal
+          visible={filesModalOpen}
+          cwd={activeWorkspaceCwd}
+          onClose={() => setFilesModalOpen(false)}
+          onListDir={(cwd, relPath) =>
+            transport === 'bridge'
+              ? listDesktopHiveFiles({ cwd, relPath })
+              : listDirectHiveFiles({ cwd, relPath })
+          }
+          onReadFile={(cwd, relPath) =>
+            transport === 'bridge'
+              ? readDesktopHiveFile({ cwd, relPath })
+              : readDirectHiveFile({ cwd, relPath })
+          }
+        />
+      ) : null}
+
       {/* File Diff Viewer Sheet */}
       {diffModal.visible ? (
         <DiffViewerModal
@@ -2723,6 +3030,21 @@ export function HiveScreen() {
           changes={diffModal.changes}
           initialIndex={diffModal.index}
           onClose={() => setDiffModal(prev => ({ ...prev, visible: false }))}
+          onRevertFile={activeWorkspaceCwd ? async (filePath: string) => {
+            const normRoot = activeWorkspaceCwd.replace(/\\/g, '/').replace(/\/+$/, '');
+            let rel = filePath.replace(/\\/g, '/');
+            if (normRoot && rel.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) {
+              rel = rel.slice(normRoot.length + 1);
+            }
+            if (transport === 'bridge') {
+              await revertDesktopHiveFile({ cwd: activeWorkspaceCwd, relPath: rel });
+            } else {
+              await revertDirectHiveFile({ cwd: activeWorkspaceCwd, relPath: rel });
+            }
+            if (selectedSession && selectedSession.id !== '__new__' && transport !== 'none') {
+              await loadMessagesFor(selectedSession, transport, true);
+            }
+          } : undefined}
         />
       ) : null}
     </View>
@@ -3638,6 +3960,72 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
   },
   permOptionCopy: {
     flex: 1,
+  },
+  queueBar: {
+    marginHorizontal: 12,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 5,
+  },
+  queueTitle: {
+    color: C.text2,
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  queueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  queueItemText: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12,
+  },
+  queueActionBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: C.field,
+  },
+  queueActionText: {
+    color: C.text2,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  slashMenu: {
+    marginHorizontal: 12,
+    marginBottom: 6,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+    overflow: 'hidden',
+  },
+  slashRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: C.hairline,
+  },
+  slashCmd: {
+    color: C.blue,
+    fontSize: 12.5,
+    fontWeight: '700',
+    minWidth: 56,
+  },
+  slashDesc: {
+    flex: 1,
+    color: C.text2,
+    fontSize: 11.5,
   },
   pressed: {
     opacity: 0.68,

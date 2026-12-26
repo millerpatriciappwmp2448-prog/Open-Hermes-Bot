@@ -76,6 +76,7 @@ export type RootStackParamList = {
   Departments: undefined;
   Tools: { botId?: string } | undefined;
   Automations: undefined;
+  CallReminders: undefined;
   ComputerViewer: { threadId: string };
   PhonePilot: { accountId?: string; botName?: string } | undefined;
   Chat: { threadId: string };

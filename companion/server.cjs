@@ -24,7 +24,12 @@ const {
   sendAgentMessage,
 } = require('./localAgents.cjs');
 const { HiveRoomStore } = require('./hiveRooms.cjs');
-const { WorkspaceStore } = require('./workspaces.cjs');
+const {
+  WorkspaceStore,
+  listWorkspaceDirectory,
+  readWorkspaceTextFile,
+  revertWorkspaceGitFile,
+} = require('./workspaces.cjs');
 
 const MAX_BODY = 64 * 1024;
 const MAX_UPLOAD_BODY = 16 * 1024 * 1024;
@@ -443,6 +448,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task',
         'POST /hive/room/task-action', 'POST /hive/room/stop', 'POST /hive/room/seat', 'POST /hive/room/ask',
         'POST /hive/room/delete', 'POST /hive/workspaces', 'POST /hive/upload',
+        'POST /hive/files/list', 'POST /hive/files/read', 'POST /hive/files/revert',
       ].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
       const bodyLimit = route === 'POST /hive/upload' ? MAX_UPLOAD_BODY : MAX_BODY;
       let raw = '';
@@ -549,19 +555,20 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         const model = typeof body.model === 'string' ? body.model.trim() : '';
         const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
         const permissionMode = typeof body.permissionMode === 'string' ? body.permissionMode.trim() : '';
+        const reasoningEffort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort.trim() : '';
         const attachments = Array.isArray(body.attachments) ? body.attachments : [];
         const attachNote = formatHiveAttachmentsForPrompt(attachments);
         const prompt = (rawPrompt || (attachNote ? '请查看附件' : '')) + attachNote;
         if (!SENDABLE_AGENTS.has(body.agent) || !prompt || prompt.length > MAX_PROMPT + 2500 ||
             (threadId && threadId !== '__new__' && !THREAD_ID.test(threadId)) ||
-            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode', 'attachments'].includes(key))) {
+            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode', 'reasoningEffort', 'attachments'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
         }
         const hasImageAttachments = attachments.some(a =>
           /^image\//i.test(String(a?.mime || a?.mimeType || ''))
           || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(String(a?.name || a?.path || '')),
         );
-        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && (!permissionMode || permissionMode === 'default') && !hasImageAttachments) {
+        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && !reasoningEffort && (!permissionMode || permissionMode === 'default') && !hasImageAttachments) {
           try {
             await desktop.send(threadId, prompt, 'local');
             json(200, { status: 'sent' });
@@ -570,7 +577,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             if (deskErr?.ambiguous) { json(200, { status: 'ambiguous' }); return; }
           }
         }
-        const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode, attachments });
+        const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode, reasoningEffort, attachments });
         json(200, result);
         return;
       }
@@ -658,6 +665,18 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           base64: body.base64,
         }, uploadRoot);
         json(200, savedFile);
+        return;
+      }
+      if (route === 'POST /hive/files/list') {
+        json(200, listWorkspaceDirectory({ cwd: body.cwd, relPath: body.relPath }));
+        return;
+      }
+      if (route === 'POST /hive/files/read') {
+        json(200, readWorkspaceTextFile({ cwd: body.cwd, relPath: body.relPath }));
+        return;
+      }
+      if (route === 'POST /hive/files/revert') {
+        json(200, revertWorkspaceGitFile({ cwd: body.cwd, relPath: body.relPath }));
         return;
       }
       if (route === 'POST /hive/rooms') {

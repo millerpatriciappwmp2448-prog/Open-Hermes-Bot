@@ -418,6 +418,11 @@ export async function runPhonePilotTask(opts: {
 
   let prefetchedFrame: PhonePilotCaptureResult | null = null;
 
+  let lastFrameGrid = '';
+  let unchangedFrameStreak = 0;
+  let lastActionType = '';
+  let lastOpenAppTarget = '';
+
   try {
     for (let step = 1; step <= opts.config.maxSteps; step += 1) {
       if (opts.signal.aborted) {
@@ -451,6 +456,17 @@ export async function runPhonePilotTask(opts: {
         return { status: 'error', summary: errMsg, steps: history };
       }
 
+      const currentGrid = frame.frameGrid || '';
+      if (currentGrid && lastFrameGrid && currentGrid === lastFrameGrid && lastActionType && lastActionType !== 'wait') {
+        unchangedFrameStreak += 1;
+      } else {
+        unchangedFrameStreak = 0;
+      }
+      lastFrameGrid = currentGrid;
+      const stuckHint = unchangedFrameStreak >= 2
+        ? `The screen did not change across the last ${unchangedFrameStreak} consecutive actions. You MUST try a different strategy now (close/dismiss overlay or bottom sheet, swipe down/back, tap a different control, or press_key {"key":"home"}) instead of repeating the same tap.`
+        : undefined;
+
       const activeEngine: PhonePilotResolvedEngine = frame.engine || opts.config.engineMode;
       const prompt = buildPhonePilotStepPrompt({
         task: opts.task,
@@ -460,6 +476,7 @@ export async function runPhonePilotTask(opts: {
         screenHeight: frame.height,
         ocrElements: frame.ocrElements,
         history,
+        stuckHint,
       });
 
       callbacks.onPhase?.(t('第 {0}/{1} 步 · 正在等待 Muse 看图决策…', { '0': String(step), '1': String(opts.config.maxSteps) }));
@@ -487,7 +504,12 @@ export async function runPhonePilotTask(opts: {
       let askSucceeded = false;
       let lastAskErr: unknown = null;
       for (let askAttempt = 0; askAttempt < 3; askAttempt += 1) {
-        try {
+        let lastFrameGrid = '';
+  let unchangedFrameStreak = 0;
+  let lastActionType = '';
+  let lastOpenAppTarget = '';
+
+  try {
           rawReply = await runStepAsk();
           askSucceeded = true;
           break;
@@ -529,7 +551,12 @@ export async function runPhonePilotTask(opts: {
       let parsed = parseMusePilotAction(rawReply);
       // Auto-retry once when Muse replies with prose instead of strict JSON so we don't stall on benign screens (e.g. YouTube comments).
       if (parsed.parseWarning === 'unstructured_reply' && !opts.signal.aborted) {
-        try {
+        let lastFrameGrid = '';
+  let unchangedFrameStreak = 0;
+  let lastActionType = '';
+  let lastOpenAppTarget = '';
+
+  try {
           const retryPrompt = `${prompt}\n\nIMPORTANT: Your previous reply was NOT valid JSON (${rawReply.slice(0, 120)}). Reply NOW with ONE single valid JSON object only: {"thought":"...","action":{"type":"..."}}.`;
           const retryReply = await askMuseFn({
             accountId: opts.accountId,
@@ -557,6 +584,13 @@ export async function runPhonePilotTask(opts: {
       const safety = classifySensitivePilotAction(action, parsed.thought);
 
       if (action.type === 'done') {
+        if (
+          opts.config.autoReturnToHermes &&
+          !opts.signal.aborted &&
+          !(lastActionType === 'open_app' && /com\.hermesbot\.mobile/i.test(lastOpenAppTarget))
+        ) {
+          await execFn(opts.config, { type: 'open_app', app: 'com.hermesbot.mobile' }).catch(() => undefined);
+        }
         const record: PhonePilotStepRecord = {
           step,
           at: Date.now(),
@@ -779,6 +813,8 @@ export async function runPhonePilotTask(opts: {
         error: execRes.error,
         durationMs: Date.now() - stepStart,
       };
+      lastActionType = action.type;
+      lastOpenAppTarget = action.type === 'open_app' ? action.app : '';
       history.push(record);
       callbacks.onStepRecorded?.(record);
     }

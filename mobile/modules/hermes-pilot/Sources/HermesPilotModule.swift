@@ -44,7 +44,17 @@ public final class HermesPilotModule: Module {
   public func definition() -> ModuleDefinition {
     Name("HermesPilot")
 
-    Events("onPilotPiPStopRequested")
+    Events("onPilotPiPStopRequested", "onCallReminderEvent")
+
+    OnCreate {
+      HermesCallReminderEngine.shared.setEventHandler { [weak self] payload in
+        self?.sendEvent("onCallReminderEvent", payload)
+      }
+    }
+
+    OnDestroy {
+      HermesCallReminderEngine.shared.setEventHandler(nil)
+    }
 
     AsyncFunction("probeEngines") { (rawConfig: [String: Any]) -> [String: Any] in
       let config = VncServerConfig(from: rawConfig)
@@ -222,6 +232,20 @@ public final class HermesPilotModule: Module {
         PhonePilotPiPBubble.shared.stop()
       }
       return true
+    }
+
+    AsyncFunction("triggerIncomingCallReminder") { (callId: String, callerName: String, message: String, repeatCount: Int, timeoutSeconds: Double) -> [String: Any] in
+      return HermesCallReminderEngine.shared.triggerIncomingCall(
+        callId: callId,
+        callerName: callerName,
+        message: message,
+        repeatCount: repeatCount,
+        timeoutSeconds: timeoutSeconds
+      )
+    }
+
+    AsyncFunction("endIncomingCallReminder") { (reason: String) -> Bool in
+      return HermesCallReminderEngine.shared.endActiveCall(reason: reason)
     }
 
     AsyncFunction("evaluateVoiceVad") { (level: Double, timestampMs: Double, isBotSpeaking: Bool) -> [String: Any] in

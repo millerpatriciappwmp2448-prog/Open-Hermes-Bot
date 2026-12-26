@@ -163,8 +163,12 @@ export function HiveRoomsModal({
   onUpdateSeat: (input: {
     roomId: string;
     seatId: string;
-    action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+    action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
+    reasoningEffort?: import('../../codexSupervisor').HiveReasoningEffort | '';
+    workspaceCwd?: string;
+    useWorktree?: boolean;
+    reset?: boolean;
     agentId?: string;
     label?: string;
     model?: string;
@@ -631,8 +635,12 @@ export function HiveRoomsModal({
 
   async function handleUpdateSeat(input: {
     seatId: string;
-    action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+    action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
+    reasoningEffort?: import('../../codexSupervisor').HiveReasoningEffort | '';
+    workspaceCwd?: string;
+    useWorktree?: boolean;
+    reset?: boolean;
     agentId?: string;
     label?: string;
     model?: string;

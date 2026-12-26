@@ -509,10 +509,16 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/agent/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
     codexAgentDelete: (agent: string, threadId: string): Promise<{ deleted: boolean; removedCount?: number }> =>
       request('/v1/codex/agent/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
-    codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('./codexSupervisor').HivePermissionMode; attachments?: Array<{ name: string; mime?: string; path: string }> }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> =>
+    codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('./codexSupervisor').HivePermissionMode; reasoningEffort?: import('./codexSupervisor').HiveReasoningEffort | ''; attachments?: Array<{ name: string; mime?: string; path: string }> }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> =>
       request('/v1/codex/agent/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
     codexHiveUpload: (input: { name: string; mimeType: string; base64: string }): Promise<{ ok: boolean; name: string; mime: string; path: string; size: number }> =>
       request('/v1/codex/hive/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
+    codexHiveFilesList: (input: { cwd: string; relPath?: string }): Promise<{ cwd: string; relPath: string; parentRelPath: string; entries: import('./codexSupervisor').HiveWorkspaceEntry[] }> =>
+      request('/v1/codex/hive/files/list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+    codexHiveFilesRead: (input: { cwd: string; relPath: string }): Promise<import('./codexSupervisor').HiveFileReadResult> =>
+      request('/v1/codex/hive/files/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+    codexHiveFilesRevert: (input: { cwd: string; relPath: string }): Promise<{ ok: boolean; cwd: string; relPath: string }> =>
+      request('/v1/codex/hive/files/revert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
     codexAgentJob: (jobId: string): Promise<{ jobId: string; status: 'running' | 'done' | 'error' | 'aborted'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string }> =>
       request('/v1/codex/agent/job', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId }) }, 20000),
     codexAgentStop: (input: { jobId?: string; agent?: string; threadId?: string }): Promise<{ ok: boolean; stopped: boolean; stoppedJobIds?: string[]; status?: string }> =>
@@ -541,7 +547,19 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/hive/room/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId, title, ...(assigneeSeatId ? { assigneeSeatId } : {}), ...(details ? { details } : {}) }) }),
     codexHiveRoomStop: (roomId: string): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) }),
-    codexHiveRoomSeat: (input: { roomId: string; seatId: string; action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename'; permissionMode?: import('./codexSupervisor').HivePermissionMode; agentId?: string; label?: string; model?: string }): Promise<{ room: DesktopHiveRoom }> =>
+    codexHiveRoomSeat: (input: {
+      roomId: string;
+      seatId: string;
+      action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+      permissionMode?: import('./codexSupervisor').HivePermissionMode;
+      reasoningEffort?: import('./codexSupervisor').HiveReasoningEffort | '';
+      workspaceCwd?: string;
+      useWorktree?: boolean;
+      reset?: boolean;
+      agentId?: string;
+      label?: string;
+      model?: string;
+    }): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/seat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
     codexHiveRoomTaskAction: (input: { roomId: string; taskId: string; action: 'reassign' | 'note'; assigneeSeatId?: string; note?: string }): Promise<{ room: DesktopHiveRoom }> =>
       request('/v1/codex/hive/room/task-action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),

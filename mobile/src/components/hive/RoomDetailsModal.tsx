@@ -5,6 +5,7 @@ import type {
   CodexFileChange,
   DesktopHiveRoom,
   HivePermissionMode,
+  HiveReasoningEffort,
   HiveRoomMember,
   HostAgentInfo,
 } from '../../codexSupervisor';
@@ -47,8 +48,12 @@ export function RoomDetailsModal({
   busy: boolean;
   onUpdateSeat: (input: {
     seatId: string;
-    action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+    action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
     permissionMode?: HivePermissionMode;
+    reasoningEffort?: HiveReasoningEffort | '';
+    workspaceCwd?: string;
+    useWorktree?: boolean;
+    reset?: boolean;
     agentId?: string;
     label?: string;
     model?: string;
@@ -335,6 +340,57 @@ export function RoomDetailsModal({
                             </>
                           );
                         })()}
+
+                        <Text style={styles.drawerSubTitle}>{t('思考强度')}</Text>
+                        <View style={styles.permChips}>
+                          {([
+                            { id: '' as const, label: t('默认') },
+                            { id: 'low' as const, label: t('低') },
+                            { id: 'medium' as const, label: t('中') },
+                            { id: 'high' as const, label: t('高') },
+                            { id: 'xhigh' as const, label: t('极深') },
+                          ]).map(opt => {
+                            const selected = (member.reasoningEffort || '') === opt.id;
+                            return (
+                              <Pressable
+                                key={opt.id || 'default'}
+                                disabled={busy}
+                                onPress={() => void onUpdateSeat({ seatId: member.seatId, action: 'effort', reasoningEffort: opt.id })}
+                                style={[styles.miniChip, selected && styles.miniChipOn]}
+                              >
+                                <Text style={[styles.miniChipText, selected && styles.miniChipTextOn]}>
+                                  {opt.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+
+                        <Text style={styles.drawerSubTitle}>{t('工作目录隔离 (Git Worktree)')}</Text>
+                        <View style={styles.seatActionRow}>
+                          {member.workspaceCwd && member.workspaceCwd !== room.cwd ? (
+                            <Pressable
+                              disabled={busy}
+                              onPress={() => void onUpdateSeat({ seatId: member.seatId, action: 'workspace', reset: true })}
+                              style={({ pressed }) => [styles.seatBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.seatBtnText}>{t('恢复共享目录')}</Text>
+                            </Pressable>
+                          ) : (
+                            <Pressable
+                              disabled={busy || !room.cwd}
+                              onPress={() => void onUpdateSeat({ seatId: member.seatId, action: 'workspace', useWorktree: true })}
+                              style={({ pressed }) => [styles.seatBtn, !room.cwd && { opacity: 0.45 }, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.seatBtnText}>{t('创建独立 Worktree')}</Text>
+                            </Pressable>
+                          )}
+                          {member.workspaceCwd ? (
+                            <Text numberOfLines={1} style={[styles.memberMeta, { flex: 1 }]}>
+                              {member.workspaceCwd.split(/[\\/]+/).filter(Boolean).pop() || member.workspaceCwd}
+                            </Text>
+                          ) : null}
+                        </View>
 
                         <View style={styles.seatActionRow}>
                           <Pressable

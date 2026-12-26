@@ -695,6 +695,18 @@ export function PhonePilotScreen() {
                     label={t('画中画悬浮状态窗')}
                   />
                 </View>
+
+                <View style={styles.switchRow}>
+                  <View style={styles.switchCopy}>
+                    <Text style={styles.switchTitle}>{t('任务完成后自动切回 Hermes Bot')}</Text>
+                    <Text style={styles.switchSub}>{t('在第三方 App 执行完成后自动返回本应用查看汇总结果')}</Text>
+                  </View>
+                  <Toggle
+                    on={pilot.config.autoReturnToHermes}
+                    onChange={() => void updatePhonePilotConfig({ autoReturnToHermes: !pilot.config.autoReturnToHermes })}
+                    label={t('任务完成后自动切回 Hermes Bot')}
+                  />
+                </View>
               </View>
             ) : null}
           </View>

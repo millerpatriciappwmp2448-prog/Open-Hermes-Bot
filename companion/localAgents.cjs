@@ -895,7 +895,15 @@ function extractAttachmentContext(attachments) {
   return { imagePaths, extraDirs: Array.from(dirSet) };
 }
 
-async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, claudeDir = defaultClaudeDir(), claudeCli } = {}) {
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+
+function normalizeEffort(raw) {
+  if (typeof raw !== 'string') return '';
+  const clean = raw.trim().toLowerCase();
+  return VALID_EFFORTS.has(clean) ? clean : '';
+}
+
+async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode, reasoningEffort, attachments, signal, onProgress, claudeDir = defaultClaudeDir(), claudeCli } = {}) {
   const bin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
   if (!bin) throw Object.assign(new Error('Claude Code CLI is not installed on this computer.'), { status: 409 });
   const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
@@ -916,6 +924,10 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
   }
   if (model && model !== 'default' && MODEL_NAME.test(model)) {
     args.push('--model', model);
+  }
+  const effort = normalizeEffort(reasoningEffort);
+  if (effort) {
+    args.push('--effort', effort === 'xhigh' ? 'high' : effort);
   }
   if (permissionMode === 'autoEdit') {
     args.push('--permission-mode', 'acceptEdits');
@@ -1325,12 +1337,16 @@ function isCodexThreadSourceChanged(err) {
   return /thread source changed during resume|thread\/resume failed|retry with the current thread id or path/i.test(text);
 }
 
-function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, permissionMode, imagePaths = [], extraDirs = [] }) {
+function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, permissionMode, reasoningEffort, imagePaths = [], extraDirs = [] }) {
+  const effort = normalizeEffort(reasoningEffort);
   let args;
   if (existingSessionId) {
     args = ['exec', 'resume', '--all', '--skip-git-repo-check', '-o', outFile];
     if (model && model !== 'default' && MODEL_NAME.test(model)) {
       args.push('-m', model);
+    }
+    if (effort) {
+      args.push('-c', `model_reasoning_effort="${effort}"`);
     }
     if (permissionMode === 'plan') {
       args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"');
@@ -1356,6 +1372,9 @@ function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, pe
     if (model && model !== 'default' && MODEL_NAME.test(model)) {
       args.push('-m', model);
     }
+    if (effort) {
+      args.push('-c', `model_reasoning_effort="${effort}"`);
+    }
     if (permissionMode === 'plan') {
       args.push('-s', 'read-only', '-c', 'approval_policy="never"');
     } else if (permissionMode === 'autoEdit') {
@@ -1373,7 +1392,7 @@ function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, pe
   return args;
 }
 
-async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, codexCli, codexSessionsDir = defaultCodexSessionsDir() } = {}) {
+async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMode, reasoningEffort, attachments, signal, onProgress, codexCli, codexSessionsDir = defaultCodexSessionsDir() } = {}) {
   const bin = codexCli === undefined ? resolveCliBinary('codex') : codexCli;
   if (!bin) throw Object.assign(new Error('Codex CLI is not installed on this computer.'), { status: 409 });
   const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
@@ -1473,7 +1492,7 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
   const runOnce = async (targetSessionId, inputPrompt) => {
     const beforeMap = targetSessionId ? null : snapshotSessionFiles(codexSessionsDir, pred);
     const outFile = path.join(os.tmpdir(), `hermes-codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
-    const args = buildCodexExecArgs({ existingSessionId: targetSessionId, outFile, resolvedCwd, model, permissionMode, imagePaths, extraDirs });
+    const args = buildCodexExecArgs({ existingSessionId: targetSessionId, outFile, resolvedCwd, model, permissionMode, reasoningEffort, imagePaths, extraDirs });
     let stdout = '';
     let stderr = '';
     let lastMessage = '';
@@ -3099,6 +3118,7 @@ module.exports = {
   buildCodexDiskSidebar,
   readCodexDiskSession,
   sendCodexCliMessage,
+  buildCodexExecArgs,
   runSecondLook,
   listDshSessions,
   readDshSession,

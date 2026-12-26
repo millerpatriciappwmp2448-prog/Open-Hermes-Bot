@@ -86,6 +86,25 @@ export type HostAgentsResponse = {
 
 export type HivePermissionMode = 'default' | 'autoEdit' | 'ask' | 'fullAuto' | 'plan';
 
+export type HiveReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
+
+export type HiveWorkspaceEntry = {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  size: number;
+  mtime: number;
+};
+
+export type HiveFileReadResult = {
+  cwd: string;
+  relPath: string;
+  name: string;
+  size: number;
+  truncated: boolean;
+  content: string;
+};
+
 export type HiveWorkspace = {
   id: string;
   name: string;
@@ -102,6 +121,8 @@ export type HiveRoomMember = {
   sessionId: string;
   sessionTitle?: string;
   model?: string;
+  reasoningEffort?: HiveReasoningEffort | '';
+  workspaceCwd?: string;
   permissionMode?: HivePermissionMode;
   role: string;
   status: 'idle' | 'working' | 'waiting' | 'done' | 'error';

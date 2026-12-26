@@ -152,7 +152,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("POST", re.compile(r"^/v1/codex/agent$"), "_codex_agent", False),
     ("POST", re.compile(r"^/v1/codex/agent/tool$"), "_codex_agent_tool", False),
     ("POST", re.compile(r"^/v1/codex/(?P<operation>watch|pause)$"), "_codex_write", False),
-    ("POST", re.compile(r"^/v1/codex/(?P<operation>threads|messages|send|agent/threads|agent/messages|agent/send|agent/delete|agent/job|agent/stop|agent/second-look|hive/rooms|hive/room/get|hive/room/say|hive/room/task|hive/room/task-action|hive/room/stop|hive/room/seat|hive/room/ask|hive/room/delete|hive/workspaces|hive/upload)$"), "_codex_chat", False),
+    ("POST", re.compile(r"^/v1/codex/(?P<operation>threads|messages|send|agent/threads|agent/messages|agent/send|agent/delete|agent/job|agent/stop|agent/second-look|hive/rooms|hive/room/get|hive/room/say|hive/room/task|hive/room/task-action|hive/room/stop|hive/room/seat|hive/room/ask|hive/room/delete|hive/workspaces|hive/upload|hive/files/list|hive/files/read|hive/files/revert)$"), "_codex_chat", False),
     ("POST", re.compile(r"^/v1/codex/review$"), "_codex_review", False),
     ("GET", re.compile(r"^/v1/jobs$"), "_jobs", False),
     ("POST", re.compile(r"^/v1/jobs$"), "_job_create", False),

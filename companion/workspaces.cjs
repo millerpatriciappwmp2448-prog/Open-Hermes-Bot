@@ -1,5 +1,6 @@
 'use strict';
 
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -196,4 +197,153 @@ class WorkspaceStore {
   }
 }
 
-module.exports = { WorkspaceStore, normalizeDir, isRealDirectory };
+const MAX_TEXT_FILE_BYTES = 256 * 1024;
+const SKIP_DIRS = new Set(['node_modules', '.git', '.hive-worktrees', '$RECYCLE.BIN', 'System Volume Information']);
+
+function resolveSafeWorkspaceTarget(rawCwd, rawRelPath = '') {
+  const root = normalizeDir(rawCwd);
+  if (!root || !isRealDirectory(root)) {
+    throw Object.assign(new Error('工作目录不存在或无法访问。'), { status: 400 });
+  }
+  let realRoot;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    realRoot = path.resolve(root);
+  }
+  const rel = typeof rawRelPath === 'string' ? rawRelPath.replace(/\\/g, '/').trim() : '';
+  if (rel.includes('\0')) {
+    throw Object.assign(new Error('非法的路径字符。'), { status: 400 });
+  }
+  if (rel && (path.isAbsolute(rel) || rel.split('/').some(seg => seg === '..'))) {
+    throw Object.assign(new Error('不允许访问工作目录之外的路径。'), { status: 400 });
+  }
+  const joined = rel ? path.resolve(realRoot, rel) : realRoot;
+  const relCheck = path.relative(realRoot, joined);
+  if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    throw Object.assign(new Error('不允许访问工作目录之外的路径。'), { status: 400 });
+  }
+  if (fs.existsSync(joined)) {
+    const realTarget = fs.realpathSync(joined);
+    const realRel = path.relative(realRoot, realTarget);
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      throw Object.assign(new Error('不允许通过符号链接访问工作目录之外的路径。'), { status: 400 });
+    }
+    return { root: realRoot, target: realTarget, relPath: realRel.replace(/\\/g, '/') };
+  }
+  return { root: realRoot, target: joined, relPath: relCheck.replace(/\\/g, '/') };
+}
+
+function listWorkspaceDirectory({ cwd, relPath = '' } = {}) {
+  const { root, target, relPath: cleanRel } = resolveSafeWorkspaceTarget(cwd, relPath);
+  if (!isRealDirectory(target)) {
+    throw Object.assign(new Error('找不到指定的目录。'), { status: 404 });
+  }
+  let dirents = [];
+  try {
+    dirents = fs.readdirSync(target, { withFileTypes: true });
+  } catch (err) {
+    throw Object.assign(new Error(`无法读取目录内容：${err instanceof Error ? err.message : cleanRel}`), { status: 403 });
+  }
+  const entries = [];
+  for (const d of dirents) {
+    if (d.name === '$RECYCLE.BIN' || d.name === 'System Volume Information') continue;
+    if (d.isDirectory() && SKIP_DIRS.has(d.name)) continue;
+    const full = path.join(target, d.name);
+    let stat = null;
+    try { stat = fs.statSync(full); } catch { continue; }
+    const isDir = stat.isDirectory();
+    const entryRel = cleanRel ? `${cleanRel}/${d.name}` : d.name;
+    entries.push({
+      name: d.name,
+      relPath: entryRel,
+      isDir,
+      size: isDir ? 0 : stat.size,
+      mtime: Math.round(stat.mtimeMs || 0),
+    });
+  }
+  entries.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  const parentRel = cleanRel && cleanRel.includes('/')
+    ? cleanRel.slice(0, cleanRel.lastIndexOf('/'))
+    : '';
+  return {
+    cwd: root,
+    relPath: cleanRel,
+    parentRelPath: parentRel,
+    entries: entries.slice(0, 400),
+  };
+}
+
+function readWorkspaceTextFile({ cwd, relPath } = {}) {
+  if (!relPath || typeof relPath !== 'string' || !relPath.trim()) {
+    throw Object.assign(new Error('请指定要读取的文件路径。'), { status: 400 });
+  }
+  const { root, target, relPath: cleanRel } = resolveSafeWorkspaceTarget(cwd, relPath);
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    throw Object.assign(new Error('找不到指定的文件。'), { status: 404 });
+  }
+  const stat = fs.statSync(target);
+  const readBytes = Math.min(stat.size, MAX_TEXT_FILE_BYTES);
+  const fd = fs.openSync(target, 'r');
+  const buf = Buffer.alloc(readBytes);
+  try {
+    fs.readSync(fd, buf, 0, readBytes, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const probeLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < probeLen; i += 1) {
+    if (buf[i] === 0) {
+      throw Object.assign(new Error('该文件是二进制文件，不支持文本预览。'), { status: 400 });
+    }
+  }
+  return {
+    cwd: root,
+    relPath: cleanRel,
+    name: path.basename(target),
+    size: stat.size,
+    truncated: stat.size > MAX_TEXT_FILE_BYTES,
+    content: buf.toString('utf8'),
+  };
+}
+
+function revertWorkspaceGitFile({ cwd, relPath } = {}) {
+  if (!relPath || typeof relPath !== 'string' || !relPath.trim()) {
+    throw Object.assign(new Error('请指定要回退的文件路径。'), { status: 400 });
+  }
+  const { root, relPath: cleanRel } = resolveSafeWorkspaceTarget(cwd, relPath);
+  if (!cleanRel) {
+    throw Object.assign(new Error('请指定具体文件路径。'), { status: 400 });
+  }
+  try {
+    execFileSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', cleanRel], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 5000,
+    });
+  } catch {
+    throw Object.assign(new Error('该文件未被 Git 跟踪，无法通过 Git 回退。'), { status: 400 });
+  }
+  try {
+    execFileSync('git', ['-C', root, 'checkout', '--', cleanRel], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10000,
+    });
+  } catch (err) {
+    const msg = err?.stderr ? String(err.stderr).trim() : (err instanceof Error ? err.message : 'git checkout failed');
+    throw Object.assign(new Error(`回退文件失败：${msg.slice(0, 200)}`), { status: 400 });
+  }
+  return { ok: true, cwd: root, relPath: cleanRel };
+}
+
+module.exports = {
+  WorkspaceStore,
+  normalizeDir,
+  isRealDirectory,
+  listWorkspaceDirectory,
+  readWorkspaceTextFile,
+  revertWorkspaceGitFile,
+};

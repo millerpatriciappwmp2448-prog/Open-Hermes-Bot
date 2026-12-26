@@ -188,6 +188,19 @@ export function AutomationsScreen() {
           </View>
         </View>
 
+        <Pressable
+          testID="automations-call-reminders-btn"
+          accessibilityRole="button"
+          onPress={() => navigation.navigate('CallReminders')}
+          style={({ pressed }) => [styles.summaryCard, pressed && styles.pressed, { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 12 }]}
+        >
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.rowTitle}>{t('AI 来电提醒')}</Text>
+            <Text style={styles.rowMeta}>{t('CallKit 原生来电 · hark-call 电话兜底 · 任务完成呼叫')}</Text>
+          </View>
+          <ChevronIcon size={12} />
+        </Pressable>
+
         <View style={styles.sectionHeaderRow}>
           <SectionLabel>{t('全部智能体定时任务')}</SectionLabel>
           <View style={styles.headerActionGroup}>

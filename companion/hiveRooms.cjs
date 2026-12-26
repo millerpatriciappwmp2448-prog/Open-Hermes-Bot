@@ -1,5 +1,6 @@
 'use strict';
 
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -10,6 +11,75 @@ const { readAgentMessages, sendAgentMessage } = require('./localAgents.cjs');
 const ROOM_ID = /^[a-zA-Z0-9_-]{1,120}$/;
 const SEAT_AGENTS = new Set(['codex', 'claude', 'dsh', 'antigravity']);
 const PERMISSION_MODES = new Set(['default', 'autoEdit', 'ask', 'fullAuto', 'plan']);
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+const EFFORT_LABELS = {
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极深',
+};
+
+function sanitizeSeatEffort(raw) {
+  if (typeof raw !== 'string') return '';
+  const clean = raw.trim().toLowerCase();
+  return VALID_EFFORTS.has(clean) ? clean : '';
+}
+
+function getGitRepoRoot(cwd) {
+  if (!cwd || typeof cwd !== 'string') return '';
+  try {
+    const out = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+    }).trim();
+    return out ? path.resolve(out) : '';
+  } catch {
+    return '';
+  }
+}
+
+function createSeatGitWorktree(repoCwd, roomId, seatLabel) {
+  const root = getGitRepoRoot(repoCwd);
+  if (!root) {
+    throw Object.assign(new Error('当前工作目录不是 Git 仓库，无法创建独立 Worktree。'), { status: 400 });
+  }
+  const slug = String(seatLabel || 'seat')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 20) || 'seat';
+  const safeRoom = String(roomId || 'room').replace(/[^a-zA-Z0-9_-]+/g, '').slice(0, 28) || 'room';
+  const baseDir = path.join(root, '.hive-worktrees');
+  fs.mkdirSync(baseDir, { recursive: true });
+  const targetDir = path.join(baseDir, `${safeRoom}-${slug}-${randomUUID().slice(0, 4)}`);
+  const branchName = `hive/${safeRoom}-${slug}-${randomUUID().slice(0, 4)}`;
+  try {
+    execFileSync('git', ['-C', root, 'worktree', 'add', '-b', branchName, targetDir, 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 15000,
+    });
+  } catch (err) {
+    const msg = err?.stderr ? String(err.stderr).trim() : (err instanceof Error ? err.message : 'git worktree failed');
+    throw Object.assign(new Error(`创建 Worktree 失败：${msg.slice(0, 200)}`), { status: 400 });
+  }
+  return targetDir;
+}
+
+function removeSeatGitWorktree(repoCwd, worktreePath) {
+  if (!worktreePath || !repoCwd) return;
+  const root = getGitRepoRoot(repoCwd);
+  if (!root) return;
+  try {
+    execFileSync('git', ['-C', root, 'worktree', 'remove', '--force', worktreePath], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 10000,
+    });
+  } catch {
+    // Best-effort cleanup; ignore already-removed worktrees.
+  }
+}
 const MAX_ROOMS = 40;
 const MAX_MESSAGES = 140;
 const MAX_TASKS = 60;
@@ -377,6 +447,14 @@ class HiveRoomStore {
       this.activeControllers.delete(roomId);
     }
     this._clearSeatQueue(roomId);
+    const roomToDelete = this.rooms.find(r => r.id === roomId);
+    if (roomToDelete && roomToDelete.cwd) {
+      for (const m of roomToDelete.members || []) {
+        if (m.workspaceCwd && m.workspaceCwd !== roomToDelete.cwd) {
+          removeSeatGitWorktree(roomToDelete.cwd, m.workspaceCwd);
+        }
+      }
+    }
     const before = this.rooms.length;
     this.rooms = this.rooms.filter(r => r.id !== roomId);
     if (this.rooms.length !== before) this.save();
@@ -431,8 +509,8 @@ class HiveRoomStore {
     return structuredClone(room);
   }
 
-  /** Dynamic seat management inside an active room: mode / model / add / rebind / swap / remove / rename. */
-  updateSeat(roomId, { seatId, action, permissionMode, agentId, label, model } = {}) {
+  /** Dynamic seat management inside an active room: mode / model / effort / workspace / add / rebind / swap / remove / rename. */
+  updateSeat(roomId, { seatId, action, permissionMode, agentId, label, model, reasoningEffort, workspaceCwd, useWorktree, reset } = {}) {
     const room = this._requireRoom(roomId);
     const now = Date.now();
     if (action === 'add') {
@@ -453,6 +531,8 @@ class HiveRoomStore {
         role: '协作执行',
         permissionMode: PERMISSION_MODES.has(permissionMode) ? permissionMode : 'ask',
         model: typeof model === 'string' ? model.trim().slice(0, 120) : '',
+        reasoningEffort: sanitizeSeatEffort(reasoningEffort),
+        workspaceCwd: '',
         sessionId: '',
         sessionTitle: '',
         sessionSource: 'cli',
@@ -500,6 +580,60 @@ class HiveRoomStore {
         text: `已将 ${member.label} 的模型切换为「${member.model || '默认模型'}」。`,
         createdAt: now,
       });
+    } else if (action === 'effort') {
+      const nextEffort = sanitizeSeatEffort(reasoningEffort);
+      member.reasoningEffort = nextEffort;
+      room.messages.push({
+        id: `seat-${now}-${randomUUID().slice(0, 4)}`,
+        senderType: 'system',
+        senderName: '蜂巢',
+        text: `已将 ${member.label} 的思考强度调整为「${EFFORT_LABELS[nextEffort] || '默认'}」。`,
+        createdAt: now,
+      });
+    } else if (action === 'workspace') {
+      if (reset) {
+        if (member.workspaceCwd && member.workspaceCwd !== room.cwd) {
+          removeSeatGitWorktree(room.cwd, member.workspaceCwd);
+        }
+        member.workspaceCwd = '';
+        room.messages.push({
+          id: `seat-${now}-${randomUUID().slice(0, 4)}`,
+          senderType: 'system',
+          senderName: '蜂巢',
+          text: `已将 ${member.label} 恢复为共享群工作目录。`,
+          createdAt: now,
+        });
+      } else if (useWorktree) {
+        const baseCwd = room.cwd || (typeof workspaceCwd === 'string' ? workspaceCwd.trim() : '');
+        if (!baseCwd) {
+          throw Object.assign(new Error('请先为本群设置工作目录后再创建独立 Worktree。'), { status: 400 });
+        }
+        if (member.workspaceCwd && member.workspaceCwd !== baseCwd) {
+          removeSeatGitWorktree(baseCwd, member.workspaceCwd);
+        }
+        const wtPath = createSeatGitWorktree(baseCwd, room.id, member.label);
+        member.workspaceCwd = wtPath;
+        room.messages.push({
+          id: `seat-${now}-${randomUUID().slice(0, 4)}`,
+          senderType: 'system',
+          senderName: '蜂巢',
+          text: `已为 ${member.label} 创建独立 Git Worktree：${path.basename(wtPath)}。`,
+          createdAt: now,
+        });
+      } else if (typeof workspaceCwd === 'string' && workspaceCwd.trim()) {
+        const target = path.resolve(workspaceCwd.trim());
+        if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+          throw Object.assign(new Error('指定的目录不存在。'), { status: 400 });
+        }
+        member.workspaceCwd = target;
+        room.messages.push({
+          id: `seat-${now}-${randomUUID().slice(0, 4)}`,
+          senderType: 'system',
+          senderName: '蜂巢',
+          text: `已将 ${member.label} 的工作目录切换为 ${target}。`,
+          createdAt: now,
+        });
+      }
     } else if (action === 'rebind') {
       member.sessionId = '';
       member.sessionTitle = '';
@@ -824,6 +958,8 @@ class HiveRoomStore {
         sessionTitle: typeof m.sessionTitle === 'string' ? m.sessionTitle.trim().slice(0, 120) : '',
         sessionSource: m.agentId === 'codex' && initSessionId ? 'desktop' : 'cli',
         model: typeof m.model === 'string' ? m.model.trim().slice(0, 120) : '',
+        reasoningEffort: sanitizeSeatEffort(m.reasoningEffort),
+        workspaceCwd: typeof m.workspaceCwd === 'string' ? m.workspaceCwd.trim() : '',
         permissionMode,
         role: typeof m.role === 'string' && m.role.trim()
           ? m.role.trim().slice(0, 80)
@@ -1016,7 +1152,8 @@ class HiveRoomStore {
   _buildPrompt(room, member, userPrompt, task, { allowDelegate = false, isSynthesis = false, isFinalReview = false, fromPeerName = '', peerHop = 0 } = {}) {
     const peers = room.members.filter(m => m.seatId !== member.seatId);
     const peerNames = peers.map(m => `${m.label}(${m.role})`).join('、');
-    const cwdLine = room.cwd ? `工作目录：${room.cwd}\n` : '';
+    const effectiveCwd = member.workspaceCwd || room.cwd;
+    const cwdLine = effectiveCwd ? `工作目录：${effectiveCwd}\n` : '';
     const askProtocol = member.permissionMode === 'ask'
       ? '【权限提示】你当前处于「每次询问」模式，如果必须执行高风险改动或需要用户拍板，请单独起行写「【等你决定】具体问题或待批准操作」。\n'
       : '';
@@ -1228,6 +1365,8 @@ class HiveRoomStore {
           Boolean(member.sessionId) &&
           member.sessionSource !== 'cli' &&
           !requiresCliSandbox &&
+          !member.reasoningEffort &&
+          !member.workspaceCwd &&
           turnAttachments.length === 0;
 
         let usedDesktopPipe = false;
@@ -1319,8 +1458,9 @@ class HiveRoomStore {
               threadId: member.sessionId || '__new__',
               prompt: fullPrompt,
               model: member.model || '',
-              cwd: room.cwd || '',
+              cwd: member.workspaceCwd || room.cwd || '',
               permissionMode: effectivePermission,
+              ...(member.reasoningEffort ? { reasoningEffort: member.reasoningEffort } : {}),
               ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
               signal: ctrl.signal,
               onProgress: handleMemberProgress,
@@ -1372,8 +1512,9 @@ class HiveRoomStore {
               threadId: '__new__',
               prompt: fullPrompt,
               model: member.model || '',
-              cwd: room.cwd || '',
+              cwd: member.workspaceCwd || room.cwd || '',
               permissionMode: effectivePermission,
+              ...(member.reasoningEffort ? { reasoningEffort: member.reasoningEffort } : {}),
               ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
               signal: ctrl.signal,
               onProgress: createMemberProgressHandler(),

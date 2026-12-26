@@ -24,13 +24,28 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     [bridgeCall],
   );
   const sendCodexAgentMessage = useCallback(
-    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode; attachments?: Array<{ name: string; mime?: string; path: string }> }) =>
+    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode; reasoningEffort?: import('../codexSupervisor').HiveReasoningEffort | ''; attachments?: Array<{ name: string; mime?: string; path: string }> }) =>
       bridgeCall(active => active.codexAgentSend(input)),
     [bridgeCall],
   );
   const uploadDesktopHiveFile = useCallback(
     (input: { name: string; mimeType: string; base64: string }) =>
       bridgeCall(active => active.codexHiveUpload(input)),
+    [bridgeCall],
+  );
+  const listDesktopHiveFiles = useCallback(
+    (input: { cwd: string; relPath?: string }) =>
+      bridgeCall(active => active.codexHiveFilesList(input)),
+    [bridgeCall],
+  );
+  const readDesktopHiveFile = useCallback(
+    (input: { cwd: string; relPath: string }) =>
+      bridgeCall(active => active.codexHiveFilesRead(input)),
+    [bridgeCall],
+  );
+  const revertDesktopHiveFile = useCallback(
+    (input: { cwd: string; relPath: string }) =>
+      bridgeCall(active => active.codexHiveFilesRevert(input)),
     [bridgeCall],
   );
   const pollCodexAgentJob = useCallback(
@@ -67,7 +82,19 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
   );
   const stopDesktopHiveRoom = useCallback((roomId: string) => bridgeCall(active => active.codexHiveRoomStop(roomId)), [bridgeCall]);
   const updateDesktopHiveSeat = useCallback(
-    (input: { roomId: string; seatId: string; action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename'; permissionMode?: import('../codexSupervisor').HivePermissionMode; agentId?: string; label?: string; model?: string }) =>
+    (input: {
+      roomId: string;
+      seatId: string;
+      action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+      permissionMode?: import('../codexSupervisor').HivePermissionMode;
+      reasoningEffort?: import('../codexSupervisor').HiveReasoningEffort | '';
+      workspaceCwd?: string;
+      useWorktree?: boolean;
+      reset?: boolean;
+      agentId?: string;
+      label?: string;
+      model?: string;
+    }) =>
       bridgeCall(active => active.codexHiveRoomSeat(input)),
     [bridgeCall],
   );
@@ -111,6 +138,9 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentMessages,
     sendCodexAgentMessage,
     uploadDesktopHiveFile,
+    listDesktopHiveFiles,
+    readDesktopHiveFile,
+    revertDesktopHiveFile,
     pollCodexAgentJob,
     stopCodexAgentJob,
     loadDesktopHiveRooms,
@@ -140,6 +170,9 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexAgentMessages,
     sendCodexAgentMessage,
     uploadDesktopHiveFile,
+    listDesktopHiveFiles,
+    readDesktopHiveFile,
+    revertDesktopHiveFile,
     pollCodexAgentJob,
     stopCodexAgentJob,
     loadDesktopHiveRooms,

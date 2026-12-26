@@ -1,0 +1,368 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import type { HiveFileReadResult, HiveWorkspaceEntry } from '../../codexSupervisor';
+import { t } from '../../i18n';
+import { themedStyles } from '../../theme';
+import { BackIcon, CheckIcon, CloseIcon, CopyIcon } from '../Icons';
+
+const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function WorkspaceFilesModal({
+  visible,
+  cwd,
+  onClose,
+  onListDir,
+  onReadFile,
+}: {
+  visible: boolean;
+  cwd: string;
+  onClose: () => void;
+  onListDir: (cwd: string, relPath?: string) => Promise<{ cwd: string; relPath: string; parentRelPath: string; entries: HiveWorkspaceEntry[] }>;
+  onReadFile: (cwd: string, relPath: string) => Promise<HiveFileReadResult>;
+}) {
+  const { styles, C } = useStyles();
+  const [relPath, setRelPath] = useState('');
+  const [parentRelPath, setParentRelPath] = useState('');
+  const [entries, setEntries] = useState<HiveWorkspaceEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState('');
+  const [activeFile, setActiveFile] = useState<HiveFileReadResult | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const loadDir = useCallback(async (nextRel = '') => {
+    if (!cwd) {
+      setError(t('当前会话没有绑定工作目录。'));
+      setEntries([]);
+      return;
+    }
+    setLoading(true);
+    setError('');
+    setActiveFile(null);
+    try {
+      const res = await onListDir(cwd, nextRel);
+      setRelPath(res.relPath || '');
+      setParentRelPath(res.parentRelPath || '');
+      setEntries(Array.isArray(res.entries) ? res.entries : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('读取目录失败。'));
+    } finally {
+      setLoading(false);
+    }
+  }, [cwd, onListDir]);
+
+  useEffect(() => {
+    if (visible) {
+      setFilter('');
+      setActiveFile(null);
+      setCopied(false);
+      void loadDir('');
+    }
+  }, [visible, loadDir]);
+
+  const filteredEntries = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter(e => e.name.toLowerCase().includes(q));
+  }, [entries, filter]);
+
+  const breadcrumbs = useMemo(() => {
+    if (!relPath) return [];
+    const parts = relPath.split('/').filter(Boolean);
+    return parts.map((name, idx) => ({
+      name,
+      relPath: parts.slice(0, idx + 1).join('/'),
+    }));
+  }, [relPath]);
+
+  const fileLines = useMemo(() => {
+    if (!activeFile) return [];
+    return activeFile.content.replace(/\r\n/g, '\n').split('\n').slice(0, 1200);
+  }, [activeFile]);
+
+  async function openEntry(entry: HiveWorkspaceEntry) {
+    void Haptics.selectionAsync?.().catch(() => undefined);
+    if (entry.isDir) {
+      setFilter('');
+      await loadDir(entry.relPath);
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const file = await onReadFile(cwd, entry.relPath);
+      setActiveFile(file);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('读取文件失败。'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleCopyFile() {
+    if (!activeFile) return;
+    await Clipboard.setStringAsync(activeFile.content);
+    void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  }
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      onRequestClose={onClose}
+    >
+      <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+        <View style={styles.header}>
+          {activeFile ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('返回')}
+              onPress={() => setActiveFile(null)}
+              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+            >
+              <BackIcon size={16} />
+            </Pressable>
+          ) : null}
+          <View style={styles.headerCopy}>
+            <Text numberOfLines={1} style={styles.headerTitle}>
+              {activeFile ? activeFile.name : t('工作区文件')}
+            </Text>
+            <Text numberOfLines={1} style={styles.headerSub}>
+              {activeFile ? activeFile.relPath : (cwd || t('未设置目录'))}
+            </Text>
+          </View>
+          {activeFile ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('复制')}
+              onPress={() => { void handleCopyFile(); }}
+              style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
+            >
+              {copied ? <CheckIcon size={13} color={C.green} /> : <CopyIcon size={13} color={C.text2} />}
+              <Text style={[styles.copyText, copied && { color: C.green }]}>
+                {copied ? t('已复制') : t('复制')}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
+            onPress={onClose}
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+          >
+            <CloseIcon size={14} color={C.text} />
+          </Pressable>
+        </View>
+
+        {!activeFile ? (
+          <>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.crumbBar}
+              contentContainerStyle={styles.crumbContent}
+            >
+              <Pressable onPress={() => { void loadDir(''); }} style={styles.crumbChip}>
+                <Text style={styles.crumbText}>{t('根目录')}</Text>
+              </Pressable>
+              {breadcrumbs.map(crumb => (
+                <Pressable key={crumb.relPath} onPress={() => { void loadDir(crumb.relPath); }} style={styles.crumbChip}>
+                  <Text style={styles.crumbText}>{`/ ${crumb.name}`}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <View style={styles.filterWrap}>
+              <TextInput
+                value={filter}
+                onChangeText={setFilter}
+                placeholder={t('筛选文件名…')}
+                placeholderTextColor={C.text3}
+                style={styles.filterInput}
+              />
+            </View>
+          </>
+        ) : null}
+
+        {error ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        ) : null}
+
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator color={C.text2} />
+          </View>
+        ) : activeFile ? (
+          <ScrollView style={styles.flex} contentContainerStyle={styles.codeWrap}>
+            {activeFile.truncated ? (
+              <Text style={styles.truncHint}>{t('文件较大，已仅显示前 256 KB 内容。')}</Text>
+            ) : null}
+            <ScrollView horizontal showsHorizontalScrollIndicator={true}>
+              <View>
+                {fileLines.map((line, i) => (
+                  <View key={i} style={styles.codeRow}>
+                    <Text style={styles.lineNo}>{i + 1}</Text>
+                    <Text selectable style={styles.codeLine}>{line || ' '}</Text>
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          </ScrollView>
+        ) : (
+          <ScrollView style={styles.flex} contentContainerStyle={styles.listContent}>
+            {relPath ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => { void loadDir(parentRelPath); }}
+                style={({ pressed }) => [styles.entryRow, pressed && styles.pressed]}
+              >
+                <Text style={styles.entryIcon}>↩</Text>
+                <Text style={styles.entryName}>{t('返回上一级')}</Text>
+              </Pressable>
+            ) : null}
+            {filteredEntries.length === 0 ? (
+              <View style={styles.center}>
+                <Text style={styles.emptyText}>{t('目录为空或没有匹配项。')}</Text>
+              </View>
+            ) : (
+              filteredEntries.map(entry => (
+                <Pressable
+                  key={entry.relPath}
+                  accessibilityRole="button"
+                  onPress={() => { void openEntry(entry); }}
+                  style={({ pressed }) => [styles.entryRow, pressed && styles.pressed]}
+                >
+                  <Text style={styles.entryIcon}>{entry.isDir ? '📁' : '📄'}</Text>
+                  <Text numberOfLines={1} style={styles.entryName}>{entry.name}</Text>
+                  {!entry.isDir ? <Text style={styles.entrySize}>{formatBytes(entry.size)}</Text> : null}
+                </Pressable>
+              ))
+            )}
+          </ScrollView>
+        )}
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+const useStyles = themedStyles(({ C }) => ({
+  root: { flex: 1, backgroundColor: C.bg },
+  flex: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+  },
+  headerCopy: { flex: 1, gap: 2 },
+  headerTitle: { color: C.text, fontSize: 15, fontWeight: '700' },
+  headerSub: { color: C.text3, fontSize: 10.5, fontFamily: MONO },
+  iconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  copyText: { color: C.text2, fontSize: 11.5, fontWeight: '600' },
+  crumbBar: {
+    maxHeight: 42,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+  },
+  crumbContent: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    gap: 6,
+    alignItems: 'center',
+  },
+  crumbChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: C.field,
+  },
+  crumbText: { color: C.text2, fontSize: 11, fontWeight: '600' },
+  filterWrap: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+  },
+  filterInput: {
+    height: 36,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    backgroundColor: C.field,
+    color: C.text,
+    fontSize: 12.5,
+  },
+  listContent: { paddingBottom: 24 },
+  entryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+  },
+  entryIcon: { fontSize: 14, width: 20, textAlign: 'center' },
+  entryName: { flex: 1, color: C.text, fontSize: 13 },
+  entrySize: { color: C.text3, fontSize: 11 },
+  codeWrap: { paddingVertical: 8, paddingHorizontal: 8 },
+  codeRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 1 },
+  lineNo: {
+    width: 40,
+    color: C.text3,
+    fontSize: 10.5,
+    fontFamily: MONO,
+    textAlign: 'right',
+    paddingRight: 10,
+  },
+  codeLine: { color: C.text, fontSize: 11.5, lineHeight: 16, fontFamily: MONO },
+  truncHint: { color: C.text2, fontSize: 11, paddingHorizontal: 8, paddingBottom: 8 },
+  errorBox: { margin: 12, padding: 10, borderRadius: 10, backgroundColor: C.field },
+  errorText: { color: C.red, fontSize: 12 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 },
+  emptyText: { color: C.text2, fontSize: 12.5 },
+  pressed: { opacity: 0.65 },
+}));

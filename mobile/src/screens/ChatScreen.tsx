@@ -81,6 +81,7 @@ import { musePromptDismissAliases } from '../store/useMusePrompts';
 import type { RootStackParamList } from '../nav';
 import { themedStyles } from '../theme';
 import { resolveBubbleTheme, useBubbleStyle } from '../bubbleStyleStore';
+import { useChatDisplayPrefs } from '../chatDisplayPrefsStore';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
@@ -140,6 +141,7 @@ function BubbleEntrance({ animate, children }: { animate: boolean; children: Rea
 export function ChatScreen({ route, navigation }: Props) {
   const { styles, C, INK, T, atmosphere, scheme } = useStyles();
   const { bubbleStyle } = useBubbleStyle();
+  const chatDisplayPrefs = useChatDisplayPrefs();
   useTranslation();
   const insets = useSafeAreaInsets();
   const {
@@ -244,6 +246,7 @@ export function ChatScreen({ route, navigation }: Props) {
   const prevTypingRef = useRef(false);
   const [toolSteps, setToolSteps] = useState<{ name: string; status: 'running' | 'done' }[]>([]);
   const [toolsExpanded, setToolsExpanded] = useState(false);
+  const userToggledToolsRef = useRef(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -422,7 +425,11 @@ export function ChatScreen({ route, navigation }: Props) {
     if (!thread?.typing) {
       setToolSteps([]);
       setToolsExpanded(false);
+      userToggledToolsRef.current = false;
       return;
+    }
+    if (!userToggledToolsRef.current) {
+      setToolsExpanded(!chatDisplayPrefs.collapseThinkingByDefault && Boolean(thread.toolHistory?.length || thread.tool?.trim()));
     }
     if (thread.toolHistory && thread.toolHistory.length > 0) {
       setToolSteps(thread.toolHistory);
@@ -439,7 +446,7 @@ export function ChatScreen({ route, navigation }: Props) {
       const marked = prev.map(step => (step.status === 'running' ? { ...step, status: 'done' as const } : step));
       return [...marked, { name: activeTool, status: 'running' as const }];
     });
-  }, [thread?.typing, thread?.tool, thread?.toolHistory]);
+  }, [thread?.typing, thread?.tool, thread?.toolHistory, chatDisplayPrefs.collapseThinkingByDefault]);
 
   const activeTurns = thread ? (messages[thread.id] ?? []) : [];
   const rawThread = thread;
@@ -1261,11 +1268,14 @@ export function ChatScreen({ route, navigation }: Props) {
       scheme,
     );
     const activeSurface = mine ? bubbleTheme.user : bubbleTheme.bot;
+    const usePlainBotTextColor = !mine && !failed && chatDisplayPrefs.chatLayoutMode === 'plain' && message.kind !== 'voice';
     const ink = mine
       ? [styles.bubbleUserText, { color: bubbleTheme.user.textColor }]
       : failed
         ? styles.bubbleFailedText
-        : [styles.bubbleBotText, { color: bubbleTheme.bot.textColor }];
+        : usePlainBotTextColor
+          ? [styles.bubbleBotText, { color: C.text }]
+          : [styles.bubbleBotText, { color: bubbleTheme.bot.textColor }];
     const userIconColor = bubbleTheme.user.textColor;
     const userSubStyle = [styles.onPaperQuiet, { color: bubbleTheme.user.mutedTextColor }];
     const NativeImage = Image;
@@ -1630,7 +1640,8 @@ export function ChatScreen({ route, navigation }: Props) {
       </>
     );
 
-    const useDecoratedBubble = !failed && !attachmentIsImage;
+    const usePlainBotLayout = !mine && chatDisplayPrefs.chatLayoutMode === 'plain' && !failed && !attachmentIsImage && message.kind !== 'voice';
+    const useDecoratedBubble = !failed && !attachmentIsImage && !usePlainBotLayout;
     const bubblePressHandler =
       message.kind === 'voice' && message.attachment?.uri && typeof museNative.togglePlayAudioFile === 'function'
         ? () => {
@@ -1670,12 +1681,18 @@ export function ChatScreen({ route, navigation }: Props) {
           onPress={bubblePressHandler}
           style={({ pressed }) => [
             styles.bubble,
-            mine ? styles.bubbleUser : styles.bubbleBot,
+            mine
+              ? styles.bubbleUser
+              : usePlainBotLayout
+                ? styles.bubblePlainBot
+                : styles.bubbleBot,
             mine
               ? [samePrev && styles.bubbleUserContTop, sameNext && styles.bubbleUserContBottom]
-              : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
+              : usePlainBotLayout
+                ? null
+                : [samePrev && styles.bubbleBotContTop, sameNext && styles.bubbleBotContBottom],
             isGroup && styles.bubbleGroup,
-            isGroup && !mine && styles.bubbleGroupBot,
+            isGroup && !mine && !usePlainBotLayout && styles.bubbleGroupBot,
             failed && styles.bubbleFailed,
             attachmentIsImage && styles.bubbleImage,
             pressed && styles.bubblePressed,
@@ -2747,6 +2764,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
                     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                   }
+                  userToggledToolsRef.current = true;
                   setToolsExpanded(value => !value);
                 }}
                 accessibilityRole="button"
@@ -3699,6 +3717,13 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     backgroundColor: C.bubble,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: C.hairline,
+  },
+  bubblePlainBot: {
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    paddingHorizontal: 2,
+    paddingVertical: 4,
+    maxWidth: '100%',
   },
   bubbleBotContTop: { borderTopLeftRadius: 8 },
   bubbleBotContBottom: { borderBottomLeftRadius: 8 },

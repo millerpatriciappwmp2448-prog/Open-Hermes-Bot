@@ -164,8 +164,11 @@ export type Store = {
   loadCodexAgents: () => Promise<HostAgentsResponse>;
   loadCodexAgentThreads: (agent: string) => Promise<{ agent: string; hostName: string; readOnly: boolean; threads: CodexChat[] }>;
   loadCodexAgentMessages: (agent: string, threadId: string) => Promise<CodexMessagesResponse>;
-  sendCodexAgentMessage: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode; attachments?: Array<{ name: string; mime?: string; path: string }> }) => Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }>;
+  sendCodexAgentMessage: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode; reasoningEffort?: import('../codexSupervisor').HiveReasoningEffort | ''; attachments?: Array<{ name: string; mime?: string; path: string }> }) => Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }>;
   uploadDesktopHiveFile: (input: { name: string; mimeType: string; base64: string }) => Promise<{ ok: boolean; name: string; mime: string; path: string; size: number }>;
+  listDesktopHiveFiles: (input: { cwd: string; relPath?: string }) => Promise<{ cwd: string; relPath: string; parentRelPath: string; entries: import('../codexSupervisor').HiveWorkspaceEntry[] }>;
+  readDesktopHiveFile: (input: { cwd: string; relPath: string }) => Promise<import('../codexSupervisor').HiveFileReadResult>;
+  revertDesktopHiveFile: (input: { cwd: string; relPath: string }) => Promise<{ ok: boolean; cwd: string; relPath: string }>;
   pollCodexAgentJob: (jobId: string) => Promise<{ jobId: string; status: 'running' | 'done' | 'error' | 'aborted'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string }>;
   stopCodexAgentJob: (input: { jobId?: string; agent?: string; threadId?: string }) => Promise<{ ok: boolean; stopped: boolean; stoppedJobIds?: string[]; status?: string }>;
   loadDesktopHiveRooms: () => Promise<{ hostName: string; rooms: DesktopHiveRoomSummary[] }>;
@@ -184,7 +187,19 @@ export type Store = {
   sayDesktopHiveRoom: (roomId: string, text: string, toSeatIds?: string[], attachments?: Array<{ name: string; mime?: string; path: string }>) => Promise<{ room: DesktopHiveRoom }>;
   addDesktopHiveRoomTask: (roomId: string, title: string, assigneeSeatId?: string, details?: string) => Promise<{ room: DesktopHiveRoom }>;
   stopDesktopHiveRoom: (roomId: string) => Promise<{ room: DesktopHiveRoom }>;
-  updateDesktopHiveSeat: (input: { roomId: string; seatId: string; action: 'mode' | 'model' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename'; permissionMode?: import('../codexSupervisor').HivePermissionMode; agentId?: string; label?: string; model?: string }) => Promise<{ room: DesktopHiveRoom }>;
+  updateDesktopHiveSeat: (input: {
+    roomId: string;
+    seatId: string;
+    action: 'mode' | 'model' | 'effort' | 'workspace' | 'add' | 'rebind' | 'swap' | 'remove' | 'rename';
+    permissionMode?: import('../codexSupervisor').HivePermissionMode;
+    reasoningEffort?: import('../codexSupervisor').HiveReasoningEffort | '';
+    workspaceCwd?: string;
+    useWorktree?: boolean;
+    reset?: boolean;
+    agentId?: string;
+    label?: string;
+    model?: string;
+  }) => Promise<{ room: DesktopHiveRoom }>;
   taskActionDesktopHiveRoom: (input: { roomId: string; taskId: string; action: 'reassign' | 'note'; assigneeSeatId?: string; note?: string }) => Promise<{ room: DesktopHiveRoom }>;
   answerAskDesktopHiveRoom: (input: { roomId: string; askId?: string; decision: 'allow' | 'allow_room' | 'deny' | 'answer' | 'allow_all'; text?: string }) => Promise<{ room: DesktopHiveRoom }>;
   runDesktopSecondLook: (input: { selfAgent: string; reviewers: string[]; contextSummary: string; focus?: string; cwd?: string }) => Promise<import('../codexSupervisor').SecondLookResult>;

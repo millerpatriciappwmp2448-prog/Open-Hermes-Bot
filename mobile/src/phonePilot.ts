@@ -20,6 +20,7 @@ export type PhonePilotConfig = {
   enableOcr: boolean;
   smartSettle: boolean;
   floatingPiPBubble: boolean;
+  autoReturnToHermes: boolean;
 };
 
 export const DEFAULT_PHONE_PILOT_CONFIG: PhonePilotConfig = {
@@ -36,6 +37,7 @@ export const DEFAULT_PHONE_PILOT_CONFIG: PhonePilotConfig = {
   enableOcr: true,
   smartSettle: true,
   floatingPiPBubble: true,
+  autoReturnToHermes: true,
 };
 
 export type PhonePilotProbeResult = {
@@ -414,6 +416,7 @@ export function sanitizePhonePilotConfig(raw?: Partial<PhonePilotConfig> | null)
     enableOcr: raw?.enableOcr !== false,
     smartSettle: raw?.smartSettle !== false,
     floatingPiPBubble: raw?.floatingPiPBubble !== false,
+    autoReturnToHermes: raw?.autoReturnToHermes !== false,
   };
 }
 
@@ -462,6 +465,18 @@ const APP_ALIAS_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/电话|電話/i, 'com.apple.mobilephone'],
   [/trollstore/i, 'com.opa334.TrollStore'],
   [/trollvnc/i, 'com.82flex.TrollVNC'],
+  [/youtube|油管|油管视频/i, 'com.google.ios.youtube'],
+  [/hermes(\s*bot)?|赫尔墨斯/i, 'com.hermesbot.mobile'],
+  [/telegram|\btg\b|电报|電報/i, 'ph.telegra.Telegraph'],
+  [/\bx\b|twitter|推特/i, 'com.atebits.Tweetie2'],
+  [/spotify|声田/i, 'com.spotify.client'],
+  [/instagram|\bins\b|\big\b/i, 'com.burbn.instagram'],
+  [/whatsapp/i, 'net.whatsapp.WhatsApp'],
+  [/tiktok/i, 'com.zhiliaoapp.musically'],
+  [/chrome|谷歌浏览器/i, 'com.google.chrome.ios'],
+  [/netflix|奈飞|網飛/i, 'com.netflix.Netflix'],
+  [/chatgpt/i, 'com.openai.chat'],
+  [/apple\s*music|苹果音乐|音樂/i, 'com.apple.Music'],
 ];
 
 export function resolveAppTarget(rawTarget: string): string {
@@ -534,6 +549,7 @@ export function buildPhonePilotStepPrompt(opts: {
   screenHeight?: number;
   ocrElements?: PhonePilotOcrElement[];
   history: PhonePilotStepRecord[];
+  stuckHint?: string;
 }): string {
   const recentHistory = opts.history.slice(-6).map(item => (
     `- Step ${item.step}: action=${JSON.stringify(item.action)} | result=${item.execOk ? (item.execDetail || 'ok') : `failed(${item.error || 'unknown'})`}`
@@ -555,6 +571,7 @@ export function buildPhonePilotStepPrompt(opts: {
     `User goal: ${opts.task}`,
     `Progress: step ${opts.step} of ${opts.maxSteps}. Screen pixel size: ${sizeInfo}.`,
     recentHistory ? `Recent actions:\n${recentHistory}` : 'Recent actions: none yet.',
+    ...(opts.stuckHint ? ['', `STUCK RECOVERY ALERT: ${opts.stuckHint}`] : []),
     ...(ocrLines ? ['', 'On-screen OCR text elements (0-1000 center coords):', ocrLines] : []),
     '',
     'Coordinate system:',

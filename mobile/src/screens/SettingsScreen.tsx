@@ -21,6 +21,7 @@ import { usePhonePilot } from '../phonePilotStore';
 import { formatCacheSize, getLocalCacheBytes, KEEP_RECENT_THREADS_ON_CLEAN } from '../hermesCache';
 import { notificationAccess, presentTestNotification, type NotificationAccess } from '../notificationDevice';
 import { useBubbleStyle } from '../bubbleStyleStore';
+import { useChatDisplayPrefs } from '../chatDisplayPrefsStore';
 import { bubbleStyleDisplayName } from './BubbleStyleScreen';
 
 /**
@@ -30,6 +31,7 @@ import { bubbleStyleDisplayName } from './BubbleStyleScreen';
 export function SettingsScreen() {
   const { styles, C, preference: appearance } = useStyles();
   const { bubbleStyle } = useBubbleStyle();
+  const chatDisplayPrefs = useChatDisplayPrefs();
   const { language, setPreference, saveError } = useTranslation();
   const [languageOpen, setLanguageOpen] = useState(false);
   const languageOptions: { id: Exclude<LanguagePreference, 'system'>; label: string }[] = [
@@ -200,6 +202,13 @@ export function SettingsScreen() {
             onPress={() => navigation.navigate('PhonePilot')}
           />
           <Row name={t('定时任务与自动化')} value={t('定时任务与运行记录')} line onPress={() => navigation.navigate('Automations')} />
+          <Row
+            testID="settings-call-reminders-row"
+            name={t('AI 来电提醒')}
+            value={t('CallKit · hark-call')}
+            line
+            onPress={() => navigation.navigate('CallReminders')}
+          />
         </View>
 
         <Text style={styles.groupLabel}>{t('连接与能力')}</Text>
@@ -410,6 +419,30 @@ export function SettingsScreen() {
             line
             onPress={() => navigation.navigate('BubbleStyle')}
           />
+          <Row
+            testID="settings-chat-layout-row"
+            name={t('对话排版')}
+            value={chatDisplayPrefs.chatLayoutMode === 'plain' ? t('文档平铺') : t('气泡模式')}
+            line
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => undefined);
+              chatDisplayPrefs.setChatLayoutMode(
+                chatDisplayPrefs.chatLayoutMode === 'plain' ? 'bubble' : 'plain',
+              );
+            }}
+          />
+          <View testID="settings-collapse-thinking-row" style={[styles.row, styles.line]}>
+            <Text style={styles.rowName}>{t('默认折叠思考与工具')}</Text>
+            <View style={styles.spacer} />
+            <Toggle
+              on={chatDisplayPrefs.collapseThinkingByDefault}
+              onChange={() => {
+                if (toggles.haptics) void Haptics.selectionAsync().catch(() => undefined);
+                chatDisplayPrefs.setCollapseThinkingByDefault(!chatDisplayPrefs.collapseThinkingByDefault);
+              }}
+              label={t('默认折叠思考与工具')}
+            />
+          </View>
           <Row
             testID="settings-home-topbar-row"
             name={t("顶栏快捷按钮")}
