@@ -488,7 +488,7 @@ export function ConversationsScreen() {
         accountId={bot?.nativeBinding?.accountId}
         avatarStyle={effectiveAvatarStyle}
         size={size}
-        animated={false}
+        animated={effectiveAvatarStyle === 'muse-live' ? true : undefined}
         active={thread.typing}
         ringColor={C.bg}
       />

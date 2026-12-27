@@ -1668,7 +1668,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
                         accountId={account.accountId}
                         avatarStyle={museBotAvatarStyle}
                         size={34}
-                        animated={false}
+                        animated={museBotAvatarStyle === 'muse-live'}
                         deferCloudResolve
                         ringColor={subtlePillBg}
                       />

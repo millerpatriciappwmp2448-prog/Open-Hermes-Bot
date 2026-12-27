@@ -1763,7 +1763,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   accountId={author.nativeBinding?.accountId}
                   avatarStyle={author.avatarStyle || author.nativeBinding?.avatarStyle || (author.nativeBinding?.provider === 'muse' ? 'muse-live' : undefined)}
                   size={30}
-                  animated={liveFaces.has(message.id) || (author.nativeBinding?.provider === 'muse' && index === turns.length - 1)}
+                  animated={liveFaces.has(message.id) || (author.nativeBinding?.provider === 'muse' && index >= turns.length - 4)}
                   ringColor={C.bg}
                 />
               </Pressable>
@@ -1780,7 +1780,7 @@ export function ChatScreen({ route, navigation }: Props) {
                   accountId={nativeBinding.accountId}
                   avatarStyle={bot.avatarStyle || nativeBinding.avatarStyle || 'muse-live'}
                   size={28}
-                  animated={false}
+                  animated={index >= turns.length - 4}
                   ringColor={C.bg}
                 />
               </View>

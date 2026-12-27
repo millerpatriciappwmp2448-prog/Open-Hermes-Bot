@@ -71,7 +71,7 @@ assert.match(museVoice, /warm\.navigationDelegate = nil\s*warm\.uiDelegate = nil
 
 // 6. MuseAvatarVideoView: bounded concurrent AVAssetReader pumps
 const avatarVideo = readSwiftFile('hermes-muse', 'MuseAvatarVideoView.swift');
-assert.match(avatarVideo, /maxConcurrentPumps = 2/);
+assert.match(avatarVideo, /maxConcurrentPumps = 6/);
 assert.match(avatarVideo, /enforcePumpCapLocked/);
 assert.match(avatarVideo, /minFrameInterval = 0\.048/);
 
@@ -109,9 +109,8 @@ const museLiveAvatar = read('src/components/MuseLiveAvatar.tsx');
 const botAvatar = read('src/components/BotAvatar.tsx');
 assert.match(museLiveAvatar, /deferCloudResolve/);
 assert.match(botAvatar, /deferCloudResolve/);
-assert.match(accountsScreen, /animated=\{false\}\s*deferCloudResolve/);
+assert.match(accountsScreen, /animated=\{museBotAvatarStyle === 'muse-live'\}\s*deferCloudResolve/);
 assert.match(accountsScreen, /connectedAccountsSignature/);
-assert.doesNotMatch(accountsScreen, /animated=\{museBotAvatarStyle === 'muse-live'\}/);
 
 // 12. Safe popTo('NativeAccounts') fallback in MuseAgentsScreen & CueAgentsScreen
 const museAgents = read('src/screens/MuseAgentsScreen.tsx');
@@ -127,7 +126,7 @@ assert.equal((chatScreen.match(/<CueWorkspaceSheet\b/g) || []).length, 1, 'ChatS
 assert.match(chatScreen, /const CHAT_HISTORY_PAGE_SIZE = 50;/);
 assert.match(chatScreen, /testID="chat-load-earlier-turns"/);
 assert.match(chatScreen, /allowInlineWebView=\{index >= turns\.length - 4\}/);
-assert.match(chatScreen, /provider="muse"[\s\S]{0,220}animated=\{false\}/);
+assert.match(chatScreen, /provider="muse"[\s\S]{0,220}animated=\{index >= turns\.length - 4\}/);
 for (const guard of ['{previewImage ?', '{htmlPreview ?', '{liveMapTarget ?', '{spaceWebPreview ?', '{docPreview ?']) {
   assert.ok(chatScreen.includes(guard), `ChatScreen must conditionally mount ${guard}`);
 }
@@ -216,7 +215,7 @@ for (const guard of ['{spaceWeb.visible ?', '{docViewer.visible ?', '{fileEditor
 }
 
 const convScreen = read('src/screens/ConversationsScreen.tsx');
-assert.match(convScreen, /animated=\{false\}/);
+assert.match(convScreen, /animated=\{effectiveAvatarStyle === 'muse-live' \? true : undefined\}/);
 assert.match(convScreen, /\{menu \? \(\s*<Modal\b/);
 
 const voiceModal = read('src/components/VoiceCallModal.tsx');

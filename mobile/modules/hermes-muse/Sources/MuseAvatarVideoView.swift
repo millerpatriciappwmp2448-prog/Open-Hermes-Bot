@@ -92,7 +92,7 @@ final class MuseSharedAvatarPlayerPool {
   }
 
   private var entries: [String: Entry] = [:]
-  private let maxConcurrentPumps = 2
+  private let maxConcurrentPumps = 6
   private var appObservers: [NSObjectProtocol] = []
 
   private init() {
