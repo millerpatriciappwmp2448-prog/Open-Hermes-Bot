@@ -3,7 +3,6 @@ import {
   Alert,
   AppState,
   KeyboardAvoidingView,
-  LayoutAnimation,
   Linking,
   Platform,
   Pressable,
@@ -61,9 +60,7 @@ function saveError(error: unknown): string {
 }
 
 function animateLayout() {
-  if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-  }
+  // Disabled on iOS 17 Fabric (RN 0.88.1) to prevent native layout-recycling crashes.
 }
 
 export function ChatSettingsScreen({ route, navigation }: Props) {

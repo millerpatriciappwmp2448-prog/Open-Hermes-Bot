@@ -7,7 +7,6 @@ import {
   Image,
   Keyboard,
   KeyboardAvoidingView,
-  LayoutAnimation,
   Linking,
   Modal,
   Platform,
@@ -2790,9 +2789,6 @@ export function ChatScreen({ route, navigation }: Props) {
               <Pressable
                 disabled={toolSteps.length === 0}
                 onPress={() => {
-                  if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
-                    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                  }
                   userToggledToolsRef.current = true;
                   setToolsExpanded(value => !value);
                 }}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Image, Platform, Text, View } from 'react-native';
-import Svg, { Circle, Line, Path, Polygon, Polyline, Rect, SvgUri, SvgXml } from 'react-native-svg';
+import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-svg';
+import { isSafeSvgXml, SafeSvgUri, SafeSvgXml } from './SafeSvgXml';
 import {
   decodeSvgDataUri,
   getMuseConnectorBrandStyle,
@@ -244,14 +245,13 @@ export function MuseConnectorIcon({ connector, accountId, size = 36 }: MuseConne
   const radius = Math.max(8, Math.round(size * 0.28));
   const innerSize = Math.round(size * 0.62);
   const resolvedXml = inlineSvg || dataSvgXml || fetchedSvg;
-  const canRenderSvgXml = Boolean(resolvedXml && (typeof SvgXml === 'function' || typeof SvgXml === 'string'));
+  const canRenderSvgXml = Boolean(isSafeSvgXml(resolvedXml));
   const canRenderSvgUri = Boolean(
     !canRenderSvgXml
     && !remoteFailed
     && iconUrl
     && svgUrl
-    && !isMuseSvg
-    && (typeof SvgUri === 'function' || typeof SvgUri === 'string'),
+    && !isMuseSvg,
   );
   const canRenderRaster = Boolean(!canRenderSvgXml && !svgUrl && iconUrl && !remoteFailed);
 
@@ -290,13 +290,13 @@ export function MuseConnectorIcon({ connector, accountId, size = 36 }: MuseConne
 
       {canRenderSvgXml && resolvedXml ? (
         <View style={[styles.remoteLayer, { borderRadius: radius, backgroundColor: '#ffffff' }]}>
-          <SvgXml xml={resolvedXml} width={innerSize} height={innerSize} />
+          <SafeSvgXml xml={resolvedXml} width={innerSize} height={innerSize} />
         </View>
       ) : null}
 
       {canRenderSvgUri && iconUrl ? (
         <View style={[styles.remoteLayer, { borderRadius: radius, backgroundColor: '#ffffff' }]}>
-          <SvgUri
+          <SafeSvgUri
             uri={iconUrl}
             width={innerSize}
             height={innerSize}

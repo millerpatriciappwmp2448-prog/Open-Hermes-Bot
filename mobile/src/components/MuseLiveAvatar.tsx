@@ -326,14 +326,14 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
       Animated.sequence([
         Animated.timing(breatheAnim, {
           toValue: 1,
-          duration: active ? 850 : 1700,
+          duration: active ? 1600 : 2800,
           ...(easeInOut ? { easing: easeInOut } : {}),
           useNativeDriver: Platform.OS !== 'web',
           isInteraction: false,
         }),
         Animated.timing(breatheAnim, {
           toValue: 0,
-          duration: active ? 850 : 1700,
+          duration: active ? 1600 : 2800,
           ...(easeInOut ? { easing: easeInOut } : {}),
           useNativeDriver: Platform.OS !== 'web',
           isInteraction: false,
@@ -459,7 +459,7 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
                       {
                         rotate: breatheAnim.interpolate({
                           inputRange: [0, 0.5, 1],
-                          outputRange: size >= 96 ? ['-2.4deg', '0deg', '2.4deg'] : ['-1.8deg', '0deg', '1.8deg'],
+                          outputRange: size >= 96 ? ['-1.6deg', '0deg', '1.6deg'] : ['-1.2deg', '0deg', '1.2deg'],
                         }),
                       },
                     ]

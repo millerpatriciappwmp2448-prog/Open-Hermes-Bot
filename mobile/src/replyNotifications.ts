@@ -53,6 +53,16 @@ export function notificationTarget(value: unknown): ReplyNotification | null {
   return row as ReplyNotification;
 }
 
+const replyCompletedListeners = new Set<(notice: ReplyNotice) => void>();
+
+/** Subscribe to newly completed reply notices (used by local incoming-call triggers). */
+export function onReplyCompleted(listener: (notice: ReplyNotice) => void): () => void {
+  replyCompletedListeners.add(listener);
+  return () => {
+    replyCompletedListeners.delete(listener);
+  };
+}
+
 export function createReplyNotifier(device: {
   state(notice: ReplyNotice): NoticeState;
   allowed(): Promise<boolean>;
@@ -73,6 +83,13 @@ export function createReplyNotifier(device: {
       // must not notify twice. This ledger never stores conversation content.
       handled.add(key);
       if (handled.size > 512) handled.delete(handled.values().next().value!);
+      for (const listener of replyCompletedListeners) {
+        try {
+          listener(notice);
+        } catch {
+          // Listener errors must never disrupt reply completion or notifications.
+        }
+      }
       try {
         const state = device.state(notice);
         if ((state.eligible ?? state.enabled) && !(state.foreground && state.viewingThread === notice.threadId)) {

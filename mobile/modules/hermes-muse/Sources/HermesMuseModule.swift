@@ -69,8 +69,8 @@ public final class HermesMuseModule: Module {
   var cachedQuotaActionId: String?
   let quotaDiscoveryGate = HermesAsyncMutex()
   var lastQuotaDiscoveryFailureAt: Date?
-  var accountSessions: [String: URLSession] = [:]
-  var quotaSessions: [String: URLSession] = [:]
+  var accountSessions: [String: HermesManagedSession] = [:]
+  var quotaSessions: [String: HermesManagedSession] = [:]
   var clientProfileIndices: [String: Int] = [:]
   let gatewayPool = MuseGatewayPool()
   let subscriptionRegistry = MuseSubscriptionRegistry()
@@ -91,10 +91,10 @@ public final class HermesMuseModule: Module {
     quotaSessions.removeAll()
     ticketLock.unlock()
     for session in drainedAccountSessions {
-      session.finishTasksAndInvalidate()
+      session.retire()
     }
     for session in drainedQuotaSessions {
-      session.finishTasksAndInvalidate()
+      session.retire()
     }
   }
   private func startNetworkPathMonitor() {
@@ -149,22 +149,22 @@ public final class HermesMuseModule: Module {
     return clean.isEmpty ? "_anonymous" : clean
   }
 
-  func accountSession(for accountId: String) -> URLSession {
+  func accountSession(for accountId: String) -> HermesManagedSession {
     let key = normalizedSessionKey(accountId)
     ticketLock.lock()
     defer { ticketLock.unlock() }
     if let existing = accountSessions[key] { return existing }
-    let created = Self.makeEphemeralSession()
+    let created = HermesManagedSession(session: Self.makeEphemeralSession())
     accountSessions[key] = created
     return created
   }
 
-  func quotaSession(for accountId: String) -> URLSession {
+  func quotaSession(for accountId: String) -> HermesManagedSession {
     let key = normalizedSessionKey(accountId)
     ticketLock.lock()
     defer { ticketLock.unlock() }
     if let existing = quotaSessions[key] { return existing }
-    let created = Self.makeEphemeralSession(maxConnectionsPerHost: 4)
+    let created = HermesManagedSession(session: Self.makeEphemeralSession(maxConnectionsPerHost: 4))
     quotaSessions[key] = created
     return created
   }
@@ -175,8 +175,8 @@ public final class HermesMuseModule: Module {
     let oldAccount = accountSessions.removeValue(forKey: key)
     let oldQuota = quotaSessions.removeValue(forKey: key)
     ticketLock.unlock()
-    oldAccount?.finishTasksAndInvalidate()
-    oldQuota?.finishTasksAndInvalidate()
+    oldAccount?.retire()
+    oldQuota?.retire()
   }
 
   func resetAllAccountSessions() {
@@ -187,10 +187,10 @@ public final class HermesMuseModule: Module {
     quotaSessions.removeAll()
     ticketLock.unlock()
     for session in oldAccounts {
-      session.finishTasksAndInvalidate()
+      session.retire()
     }
     for session in oldQuotas {
-      session.finishTasksAndInvalidate()
+      session.retire()
     }
   }
 
@@ -234,10 +234,10 @@ public final class HermesMuseModule: Module {
     ticketLock.unlock()
     Task { await self.gatewayPool.resetAll() }
     for session in oldAccountSessions {
-      session.finishTasksAndInvalidate()
+      session.retire()
     }
     for session in oldQuotaSessions {
-      session.finishTasksAndInvalidate()
+      session.retire()
     }
   }
 

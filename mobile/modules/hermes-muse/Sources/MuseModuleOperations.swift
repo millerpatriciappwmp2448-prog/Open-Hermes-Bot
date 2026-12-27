@@ -221,9 +221,8 @@ extension HermesMuseModule {
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
     let maxAttempts = Self.isIdempotentMusePath(method: request.httpMethod ?? "GET", path: path) ? 3 : 1
     for attempt in 1...maxAttempts {
-      let clientSession = accountSession(for: accountId)
       do {
-        let (data, response) = try await clientSession.data(for: request)
+        let (data, response) = try await performAccountData(for: accountId, request: request)
         if let response = response as? HTTPURLResponse { await persistResponseCookies(response, accountId: accountId, staged: staged) }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         if attempt < maxAttempts && (statusCode == 502 || statusCode == 503 || statusCode == 504) {
@@ -254,8 +253,30 @@ extension HermesMuseModule {
     var request = URLRequest(url: url); request.httpMethod = method == "GET" ? "GET" : "POST"; request.timeoutInterval = 30
     applyMuseRequestHeaders(&request, accountId: sessionScope, cookieHeader: cookieHeader)
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
-    let (data, response) = try await accountSession(for: sessionScope).data(for: request)
+    let (data, response) = try await performAccountData(for: sessionScope, request: request)
     return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": String(data: data, encoding: .utf8) ?? "{}"]
+  }
+
+  func performAccountData(for accountId: String, request: URLRequest) async throws -> (Data, URLResponse) {
+    for _ in 0..<3 {
+      if let result = try await accountSession(for: accountId).data(for: request) {
+        return result
+      }
+    }
+    let fallback = Self.makeEphemeralSession()
+    defer { fallback.finishTasksAndInvalidate() }
+    return try await fallback.data(for: request)
+  }
+
+  func performQuotaData(for accountId: String, request: URLRequest) async throws -> (Data, URLResponse) {
+    for _ in 0..<3 {
+      if let result = try await quotaSession(for: accountId).data(for: request) {
+        return result
+      }
+    }
+    let fallback = Self.makeEphemeralSession(maxConnectionsPerHost: 4)
+    defer { fallback.finishTasksAndInvalidate() }
+    return try await fallback.data(for: request)
   }
   private static let quotaActionIdDefaultsKey = "hermes.muse.quota-action-id.v1"
   private static let knownQuotaActionIds = [
@@ -297,7 +318,6 @@ extension HermesMuseModule {
   }
 
   func invokeQuotaAction(accountId: String, actionId: String, cookie: String, base: URL, deploymentId: String? = nil, timeout: TimeInterval = 10) async throws -> [String: Any]? {
-    let quotaClientSession = quotaSession(for: accountId)
     for actionPath in ["/", "/settings"] {
       guard let actionUrl = URL(string: actionPath, relativeTo: base) else { continue }
       var request = URLRequest(url: actionUrl); request.httpMethod = "POST"; request.timeoutInterval = timeout
@@ -308,7 +328,7 @@ extension HermesMuseModule {
         request.setValue(deploymentId, forHTTPHeaderField: "x-deployment-id")
       }
       request.httpBody = try JSONSerialization.data(withJSONObject: [["includeAgreement": false]])
-      let (data, response) = try await quotaClientSession.data(for: request)
+      let (data, response) = try await performQuotaData(for: accountId, request: request)
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
       let body = String(decoding: data, as: UTF8.self)
       if status == 401 || status == 403 {
@@ -322,12 +342,11 @@ extension HermesMuseModule {
   }
 
   func tryRestQuotaEndpoints(accountId: String, cookie: String, base: URL) async -> [String: Any]? {
-    let quotaClientSession = quotaSession(for: accountId)
     for endpoint in ["/api/subscription", "/api/hatch/subscription", "/api/billing/subscription"] {
       guard let url = URL(string: endpoint, relativeTo: base) else { continue }
       var request = URLRequest(url: url); request.httpMethod = "GET"; request.timeoutInterval = 8
       applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookie, accept: "application/json", contentType: nil, refererPath: "/")
-      guard let (data, response) = try? await quotaClientSession.data(for: request),
+      guard let (data, response) = try? await performQuotaData(for: accountId, request: request),
             let http = response as? HTTPURLResponse,
             http.statusCode >= 200 && http.statusCode < 300 else { continue }
       let body = String(decoding: data, as: UTF8.self)
@@ -377,7 +396,6 @@ extension HermesMuseModule {
     cookie = saved
     guard let base = URL(string: "https://muse.ai") else { throw error("Muse service URL is invalid", 500) }
     let profile = clientProfile(for: accountId)
-    let quotaClientSession = quotaSession(for: accountId)
     // Fast path: try persisted/cached and known Next-Action hashes first (~0.4s) before scanning HTML/JS bundles.
     // Only accept responses that actually contain subscription data so a stale hash returning HTML/empty 200 triggers rediscovery.
     var fastCandidates: [String] = []
@@ -432,7 +450,7 @@ extension HermesMuseModule {
         pageRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
         pageRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
         pageRequest.timeoutInterval = 12
-        guard let (page, response) = try? await quotaClientSession.data(for: pageRequest),
+        guard let (page, response) = try? await performQuotaData(for: accountId, request: pageRequest),
               (response as? HTTPURLResponse)?.statusCode == 200,
               page.count <= 2_500_000 else { continue }
         let matched: (String?, String?, [URL]) = autoreleasepool {
@@ -477,7 +495,7 @@ extension HermesMuseModule {
               scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
               scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
               scriptRequest.timeoutInterval = 8
-              guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest),
+              guard let (data, _) = try? await self.performQuotaData(for: accountId, request: scriptRequest),
                     data.count <= 1_500_000 else { return (nil, []) }
               return autoreleasepool {
                 let script = String(decoding: data, as: UTF8.self)
@@ -532,7 +550,7 @@ extension HermesMuseModule {
                 scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
                 scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                 scriptRequest.timeoutInterval = 8
-                guard let (data, _) = try? await quotaClientSession.data(for: scriptRequest),
+                guard let (data, _) = try? await self.performQuotaData(for: accountId, request: scriptRequest),
                       data.count <= 1_500_000 else { return nil }
                 return autoreleasepool {
                   let script = String(decoding: data, as: UTF8.self)
@@ -577,7 +595,7 @@ extension HermesMuseModule {
     request.httpMethod = generate ? "POST" : "GET"
     request.timeoutInterval = 20
     applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: saved, accept: "application/json", contentType: nil, refererPath: "/invite")
-    let (data, response) = try await accountSession(for: accountId).data(for: request)
+    let (data, response) = try await performAccountData(for: accountId, request: request)
     if let http = response as? HTTPURLResponse {
       await persistResponseCookies(http, accountId: accountId, staged: false)
     }
@@ -804,7 +822,7 @@ extension HermesMuseModule {
     request.setValue("navigate", forHTTPHeaderField: "Sec-Fetch-Mode")
     request.setValue("document", forHTTPHeaderField: "Sec-Fetch-Dest")
     request.setValue("none", forHTTPHeaderField: "Sec-Fetch-Site")
-    guard let (data, response) = try? await accountSession(for: accountId).data(for: request),
+    guard let (data, response) = try? await performAccountData(for: accountId, request: request),
           let httpRes = response as? HTTPURLResponse,
           httpRes.statusCode >= 200 && httpRes.statusCode < 300 else {
       return nil
@@ -2674,7 +2692,7 @@ extension HermesMuseModule {
          !cookieHeader.isEmpty {
         request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
       }
-      let (data, response) = try await accountSession(for: cleanId).data(for: request)
+      let (data, response) = try await performAccountData(for: cleanId, request: request)
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
       responseMime = ((response as? HTTPURLResponse)?.mimeType ?? "").lowercased()
       guard status >= 200 && status < 300, !data.isEmpty, data.count <= maxBytes else {
@@ -3057,7 +3075,7 @@ extension HermesMuseModule {
     request.timeoutInterval = 20
     applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookieHeader)
     request.httpBody = Data("{}".utf8)
-    guard let (data, response) = try? await accountSession(for: accountId).data(for: request), let http = response as? HTTPURLResponse else { return .inconclusive }
+    guard let (data, response) = try? await performAccountData(for: accountId, request: request), let http = response as? HTTPURLResponse else { return .inconclusive }
     if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
     guard http.statusCode == 200,
           Self.cookieHeader(await cookies(storeId: storeId), host: "muse.ai", path: "/") != nil,

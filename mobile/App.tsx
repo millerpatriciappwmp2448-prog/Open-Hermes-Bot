@@ -51,6 +51,7 @@ import { PhonePilotOverlay } from './src/components/PhonePilotOverlay';
 import { ForegroundReplyBanner } from './src/components/ForegroundReplyBanner';
 import { ReplyNotificationRouter } from './src/components/ReplyNotificationRouter';
 import { VoiceCallOverlay } from './src/components/VoiceCallOverlay';
+import { IncomingCallOverlay } from './src/components/IncomingCallOverlay';
 import { ShareLinkRouter } from './src/components/ShareLinkRouter';
 import { CrashGuard } from './src/components/CrashGuard';
 import { readSoundEffectsEnabled } from './src/soundEffects';
@@ -138,6 +139,7 @@ function AppRoot() {
             </Stack.Navigator>
           </NavigationContainer>
           <VoiceCallOverlay navigation={navigation} ready={navigationReady} />
+          <IncomingCallOverlay navigation={navigation} ready={navigationReady} />
           <PhonePilotOverlay navigation={navigation} ready={navigationReady} />
           <ForegroundReplyBanner navigation={navigation} ready={navigationReady} />
           <ShareLinkRouter navigation={navigation} ready={navigationReady} />

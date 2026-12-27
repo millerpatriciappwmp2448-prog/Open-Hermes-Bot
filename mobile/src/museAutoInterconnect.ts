@@ -261,6 +261,7 @@ export function scheduleMuseAutoInterconnect(
     scheduleTimer = null;
     void runMuseAutoInterconnect(pendingAccounts).catch(() => undefined);
   }, delayMs);
+  (scheduleTimer as { unref?: () => void })?.unref?.();
 }
 
 export function describeMuseAutoInterconnect(result: MuseAutoInterconnectResult | null): string {

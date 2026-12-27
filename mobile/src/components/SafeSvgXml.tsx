@@ -1,5 +1,5 @@
 import { Component, type ReactNode } from 'react';
-import { SvgXml } from 'react-native-svg';
+import { SvgUri, SvgXml } from 'react-native-svg';
 
 const MAX_SVG_XML_BYTES = 250_000;
 
@@ -61,5 +61,68 @@ export class SafeSvgXml extends Component<Props, State> {
       return fallback;
     }
     return <SvgXml xml={xml} width={width} height={height} />;
+  }
+}
+
+type UriProps = {
+  uri?: string | null;
+  width: number;
+  height: number;
+  onError?: () => void;
+  fallback?: ReactNode;
+};
+
+type UriState = {
+  hasError: boolean;
+  lastUri: string | null | undefined;
+};
+
+/**
+ * Error-boundary wrapper around react-native-svg's SvgUri so failed or malformed
+ * remote SVG downloads degrade cleanly instead of crashing the iOS Fabric tree.
+ */
+export class SafeSvgUri extends Component<UriProps, UriState> {
+  state: UriState = {
+    hasError: false,
+    lastUri: this.props.uri,
+  };
+
+  static getDerivedStateFromProps(nextProps: UriProps, prevState: UriState): Partial<UriState> | null {
+    if (nextProps.uri !== prevState.lastUri) {
+      return {
+        hasError: false,
+        lastUri: nextProps.uri,
+      };
+    }
+    return null;
+  }
+
+  static getDerivedStateFromError(): Partial<UriState> {
+    return { hasError: true };
+  }
+
+  componentDidCatch(): void {
+    this.props.onError?.();
+  }
+
+  render() {
+    const { uri, width, height, onError, fallback = null } = this.props;
+    if (this.state.hasError || typeof uri !== 'string' || !/^https?:\/\//i.test(uri.trim())) {
+      return fallback;
+    }
+    if (typeof SvgUri !== 'function' && typeof SvgUri !== 'string') {
+      return fallback;
+    }
+    return (
+      <SvgUri
+        uri={uri}
+        width={width}
+        height={height}
+        onError={() => {
+          this.setState({ hasError: true });
+          onError?.();
+        }}
+      />
+    );
   }
 }

@@ -1,6 +1,6 @@
 import { t, useTranslation } from "../i18n";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, LayoutAnimation, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Animated, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -365,9 +365,6 @@ export function ConversationsScreen() {
     const [moved] = nextIds.splice(currentIndex, 1);
     nextIds.splice(targetIndex, 0, moved);
     void Haptics.selectionAsync?.().catch(() => undefined);
-    if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    }
     void reorderPinned?.(nextIds);
   }
 
@@ -441,9 +438,6 @@ export function ConversationsScreen() {
 
   function toggleSection(name: string) {
     void Haptics.selectionAsync().catch(() => undefined);
-    if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    }
     setCollapsed(prev => {
       const next = { ...prev, [name]: !prev[name] };
       if (!next[name]) delete next[name];
@@ -507,9 +501,6 @@ export function ConversationsScreen() {
   }
 
   function toggleSearch() {
-    if (Platform.OS !== 'web' && LayoutAnimation?.configureNext && LayoutAnimation?.Presets?.easeInEaseOut) {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    }
     if (searchExpanded && query) {
       setQuery('');
     }

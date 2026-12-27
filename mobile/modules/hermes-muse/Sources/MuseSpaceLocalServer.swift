@@ -267,6 +267,10 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
         nwListener.start(queue: self.queue)
 
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5.0) {
+          stateLock.lock()
+          let timedOut = !resumed
+          stateLock.unlock()
+          guard timedOut else { return }
           nwListener.cancel()
           finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 504, userInfo: [NSLocalizedDescriptionKey: "Loopback listener timed out"])))
         }

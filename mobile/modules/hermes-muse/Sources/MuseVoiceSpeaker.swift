@@ -321,9 +321,9 @@ final class MuseVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlay
       forName: .AVPlayerItemDidPlayToEndTime,
       object: item,
       queue: .main
-    ) { [weak self] _ in
-      Task { @MainActor [weak self] in
-        guard let self, self.chatAvPlayer === av else { return }
+    ) { [weak self, weak av] _ in
+      Task { @MainActor [weak self, weak av] in
+        guard let self, let av, self.chatAvPlayer === av else { return }
         let id = self.activeChatClipId
         let durSec = CMTimeGetSeconds(item.duration)
         let durMs = Self.safeMs(durSec)

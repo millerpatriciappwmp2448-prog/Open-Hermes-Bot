@@ -175,6 +175,12 @@ final class MuseSharedAvatarPlayerPool {
     startPumpIfNeeded(entry)
   }
 
+  private func cancelPump(_ entry: Entry) {
+    entry.pumpGeneration &+= 1
+    entry.pumpTask?.cancel()
+    entry.pumpTask = nil
+  }
+
   func release(forKey key: String, ownerId: ObjectIdentifier) {
     guard !key.isEmpty, let entry = entries[key] else { return }
     entry.frameHandlers.removeValue(forKey: ownerId)
@@ -184,8 +190,7 @@ final class MuseSharedAvatarPlayerPool {
         try? await Task.sleep(nanoseconds: 1_200_000_000)
         guard let self, !Task.isCancelled else { return }
         guard let current = self.entries[key], current === entry, current.frameHandlers.isEmpty else { return }
-        current.pumpTask?.cancel()
-        current.pumpTask = nil
+        self.cancelPump(current)
         self.entries.removeValue(forKey: key)
       }
     }
@@ -200,8 +205,7 @@ final class MuseSharedAvatarPlayerPool {
 
   private func pauseAll() {
     for entry in entries.values {
-      entry.pumpTask?.cancel()
-      entry.pumpTask = nil
+      cancelPump(entry)
     }
   }
 
@@ -213,8 +217,7 @@ final class MuseSharedAvatarPlayerPool {
       if entry.frameHandlers.isEmpty {
         entry.cleanupTask?.cancel()
         entry.cleanupTask = nil
-        entry.pumpTask?.cancel()
-        entry.pumpTask = nil
+        cancelPump(entry)
         emptyKeys.append(key)
       } else if entry.pumpTask != nil {
         activeKeys.append((key, entry.lastUsedAt))
@@ -227,8 +230,7 @@ final class MuseSharedAvatarPlayerPool {
       let victims = activeKeys.sorted { $0.1 < $1.1 }.dropLast(1)
       for (key, _) in victims {
         if let entry = entries[key] {
-          entry.pumpTask?.cancel()
-          entry.pumpTask = nil
+          cancelPump(entry)
         }
       }
     }
@@ -240,8 +242,7 @@ final class MuseSharedAvatarPlayerPool {
       .sorted { $0.lastUsedAt < $1.lastUsedAt }
     var excess = running.count - (maxConcurrentPumps - 1)
     for victim in running where excess > 0 {
-      victim.pumpTask?.cancel()
-      victim.pumpTask = nil
+      cancelPump(victim)
       excess -= 1
     }
   }
@@ -277,10 +278,12 @@ final class MuseSharedAvatarPlayerPool {
         reader.add(output)
         guard reader.startReading() else { break }
 
-        let loopStart = CACurrentMediaTime()
+        var loopStart = CACurrentMediaTime()
+        var firstPts: Double?
         var decodedInPass = 0
         var lastPts = 0.0
-        var lastEmittedAt = 0.0
+        var lastEmittedAt = -1.0
+        var lastWallEmit = 0.0
         let minFrameInterval = 0.048
 
         while !Task.isCancelled {
@@ -288,7 +291,7 @@ final class MuseSharedAvatarPlayerPool {
             guard let sampleBuffer = output.copyNextSampleBuffer() else { return .end }
             let cmTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             let ptsSec = (cmTime.isValid && cmTime.isNumeric) ? cmTime.seconds : (lastPts + (1.0 / 24.0))
-            if lastEmittedAt > 0, (ptsSec - lastEmittedAt) < minFrameInterval {
+            if lastEmittedAt >= 0, (ptsSec - lastEmittedAt) < minFrameInterval {
               return .skip(ptsSec)
             }
             guard let cgImage = Self.makeCGImage(from: sampleBuffer, transform: preferredTransform) else {
@@ -305,12 +308,25 @@ final class MuseSharedAvatarPlayerPool {
           case .frame(let image, let ptsSec):
             lastPts = ptsSec
             lastEmittedAt = ptsSec
+            if firstPts == nil {
+              firstPts = ptsSec
+              loopStart = CACurrentMediaTime()
+            }
             decodedInPass += 1
-            let targetTime = loopStart + max(0, ptsSec)
-            let wait = min(0.25, targetTime - CACurrentMediaTime())
+            let relPts = max(0, ptsSec - (firstPts ?? 0))
+            let now = CACurrentMediaTime()
+            var targetTime = loopStart + relPts
+            if now > targetTime + 0.25 {
+              // Resync after UI/CPU stall instead of blasting catch-up frames at high speed.
+              loopStart = now - relPts
+              targetTime = now
+            }
+            let minWallTarget = lastWallEmit > 0 ? (lastWallEmit + minFrameInterval) : now
+            let wait = min(0.25, max(targetTime, minWallTarget) - now)
             if wait > 0.002 {
               try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             }
+            lastWallEmit = CACurrentMediaTime()
             if Task.isCancelled { break }
             await MainActor.run {
               guard let self, let entry,

@@ -156,7 +156,7 @@ function loadKit(): Kit | null {
  * One display-synced clock for every face on screen, capped near 30 fps and
  * running only while a face is mounted.
  */
-const MIN_FRAME_MS = 30;
+const MIN_FRAME_MS = 32;
 const listeners = new Set<(now: number) => void>();
 const hasRaf = typeof requestAnimationFrame === 'function';
 let pending: { cancel: () => void } | null = null;
@@ -167,7 +167,8 @@ function tick() {
   pending = null;
   if (!listeners.size) return;
   const ms = Date.now();
-  if (ms - lastTick >= MIN_FRAME_MS) {
+  const minMs = listeners.size > 3 ? 60 : MIN_FRAME_MS;
+  if (ms - lastTick >= minMs) {
     lastTick = ms;
     const now = ms / 1000;
     listeners.forEach((fn) => fn(now));

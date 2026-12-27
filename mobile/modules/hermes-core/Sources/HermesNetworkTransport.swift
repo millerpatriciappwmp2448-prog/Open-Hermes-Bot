@@ -109,3 +109,69 @@ public final class HermesNetworkPathWatcher: @unchecked Sendable {
     lock.unlock()
   }
 }
+
+public final class HermesManagedSession: @unchecked Sendable {
+  private let lock = NSLock()
+  private let session: URLSession
+  private var activeTasks = 0
+  private var retired = false
+  private var invalidated = false
+
+  public init(session: URLSession) {
+    self.session = session
+  }
+
+  deinit {
+    if !invalidated {
+      session.finishTasksAndInvalidate()
+    }
+  }
+
+  public func data(for request: URLRequest) async throws -> (Data, URLResponse)? {
+    let acquired = lock.withLock { () -> Bool in
+      if retired { return false }
+      activeTasks += 1
+      return true
+    }
+    guard acquired else { return nil }
+    defer {
+      let shouldInvalidate = lock.withLock { () -> Bool in
+        activeTasks -= 1
+        if retired && activeTasks == 0 && !invalidated {
+          invalidated = true
+          return true
+        }
+        return false
+      }
+      if shouldInvalidate {
+        session.finishTasksAndInvalidate()
+      }
+    }
+    return try await session.data(for: request)
+  }
+
+  public func makeWebSocketTask(with request: URLRequest) -> URLSessionWebSocketTask? {
+    lock.withLock {
+      guard !retired else { return nil }
+      return session.webSocketTask(with: request)
+    }
+  }
+
+  public func retire(cancelExisting: Bool = false) {
+    let shouldInvalidate = lock.withLock { () -> Bool in
+      retired = true
+      if activeTasks == 0 && !invalidated {
+        invalidated = true
+        return true
+      }
+      return false
+    }
+    if shouldInvalidate {
+      if cancelExisting {
+        session.invalidateAndCancel()
+      } else {
+        session.finishTasksAndInvalidate()
+      }
+    }
+  }
+}

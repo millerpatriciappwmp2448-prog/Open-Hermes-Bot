@@ -172,7 +172,7 @@ export function CallReminderScreen() {
             <View style={styles.cardPad}>
               <Text style={styles.heroTitle}>{t('让 AI 主动给你打电话')}</Text>
               <Text style={styles.heroMeta}>
-                {t('支持 iOS 原生 CallKit 来电界面（接听后自动中文/英文双遍播报），并兼容 hark-call 风格的 Twilio 真实电话与自定义 Webhook 兜底。')}
+                {t('支持 iOS 原生 CallKit 来电；国行 iPhone 或 CallKit 不可用时自动弹出应用内全屏振铃界面，接听后可播报内容或一键连通 Muse 实时语音。同时兼容 Twilio 真实电话与 Webhook 锁屏兜底。')}
               </Text>
               <View style={styles.btnRow}>
                 <View style={{ flex: 1 }}>
@@ -194,6 +194,24 @@ export function CallReminderScreen() {
                   </Pressable>
                 ) : null}
               </View>
+              <Pressable
+                testID="call-reminder-test-inapp-btn"
+                accessibilityRole="button"
+                onPress={() => {
+                  const testTitle = title.trim() || t('应用内来电测试');
+                  const testMessage = message.trim() || t('你好，这是国行 iPhone 应用内来电兜底测试，接听后可直接播报或转入实时语音。');
+                  void fireCallReminderNow({
+                    title: testTitle,
+                    message: testMessage,
+                    callerName: callerName.trim() || config.callerName || 'Muse',
+                    source: 'manual',
+                    forceInApp: true,
+                  });
+                }}
+                style={({ pressed }) => [styles.copyPill, pressed && styles.pressed]}
+              >
+                <Text style={styles.copyPillText}>{t('测试应用内来电')}</Text>
+              </Pressable>
               {lastEvent ? (
                 <Text style={styles.eventHint}>
                   {t('最近事件：{0} ({1})', { '0': lastEvent.event, '1': lastEvent.reason })}
@@ -257,6 +275,28 @@ export function CallReminderScreen() {
           <SectionLabel>{t('自动化联动')}</SectionLabel>
           <Card>
             <View style={styles.switchRow}>
+              <View style={styles.switchCopy}>
+                <Text style={styles.rowTitle}>{t('Muse 消息指令主动来电')}</Text>
+                <Text style={styles.rowMeta}>{t('Muse 回复或定时任务含 [call]、📞 或「来电提醒」时直接响铃来电')}</Text>
+              </View>
+              <Toggle
+                on={config.museCallTriggerEnabled}
+                onChange={() => { void updateCallReminderConfig({ museCallTriggerEnabled: !config.museCallTriggerEnabled }); }}
+                label={t('Muse 消息指令主动来电')}
+              />
+            </View>
+            <View style={[styles.switchRow, styles.line]}>
+              <View style={styles.switchCopy}>
+                <Text style={styles.rowTitle}>{t('Muse 定时/主动消息全部来电')}</Text>
+                <Text style={styles.rowMeta}>{t('Muse 定时任务主动发来任何新消息时都直接来电提醒')}</Text>
+              </View>
+              <Toggle
+                on={config.museScheduledAutoCall}
+                onChange={() => { void updateCallReminderConfig({ museScheduledAutoCall: !config.museScheduledAutoCall }); }}
+                label={t('Muse 定时/主动消息全部来电')}
+              />
+            </View>
+            <View style={[styles.switchRow, styles.line]}>
               <View style={styles.switchCopy}>
                 <Text style={styles.rowTitle}>{t('蜂巢长任务完成自动来电')}</Text>
                 <Text style={styles.rowMeta}>{t('Codex / Claude 任务完成或失败时自动呼叫提醒')}</Text>

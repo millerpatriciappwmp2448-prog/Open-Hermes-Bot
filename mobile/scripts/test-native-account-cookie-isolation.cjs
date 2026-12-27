@@ -35,10 +35,10 @@ const { parseCueCredentialCookies, parseMuseCredentialCookies } = require('../sr
 
 assert.match(cue, /private func accountCookieHeader\(accountId: String, host: String, path: String\) async -> String\?[\s\S]*?UserDefaults\.standard\.string\(forKey: accountStoreKey\(accountId\)\)[\s\S]*?cookies\(storeId: storeId\)[\s\S]*?loadCookieHeader\(accountId: accountId, host: host, path: path\)/);
 assert.doesNotMatch(cue, /accountId == "cue-primary"\s*\{/);
-assert.match(cue, /private var _accountSession: URLSession\?[\s\S]*?private var accountSession: URLSession[\s\S]*?lock\.withLock[\s\S]*?URLSessionConfiguration\.ephemeral[\s\S]*?httpCookieStorage = nil[\s\S]*?httpShouldSetCookies = false/);
-assert.match(cue, /private var _socketSession: URLSession\?[\s\S]*?private var socketSession: URLSession[\s\S]*?lock\.withLock[\s\S]*?URLSessionConfiguration\.ephemeral[\s\S]*?httpCookieStorage = nil[\s\S]*?httpShouldSetCookies = false/);
+assert.match(cue, /private var _accountSession: HermesManagedSession\?[\s\S]*?private var accountSession: HermesManagedSession[\s\S]*?lock\.withLock[\s\S]*?HermesManagedSession\(session: makeEphemeralAccountSession\(\)\)/);
+assert.match(cue, /private var _socketSession: HermesManagedSession\?[\s\S]*?private var socketSession: HermesManagedSession[\s\S]*?lock\.withLock[\s\S]*?URLSessionConfiguration\.ephemeral[\s\S]*?httpCookieStorage = nil[\s\S]*?httpShouldSetCookies = false[\s\S]*?HermesManagedSession\(session:/);
 assert.doesNotMatch(cue, /lazy var accountSession|lazy var socketSession/);
-assert.match(cue, /self\.accountSession\.data\(for: request\)/);
+assert.match(cue, /self\.performAccountData\(for: request\)/);
 assert.match(cue, /private func persistResponseCookies\(_ response: HTTPURLResponse, accountId: String, staged: Bool = false\)[\s\S]*?loadCookieData\(accountId: accountId, staged: staged\)[\s\S]*?saveCookieData\(accountId: accountId, value: value, staged: staged\)/);
 const cueAccountRequest = cue.slice(cue.indexOf('AsyncFunction("request")'), cue.indexOf('AsyncFunction("currentRequest")'));
 const cueCurrentRequest = cue.slice(cue.indexOf('AsyncFunction("currentRequest")'), cue.indexOf('AsyncFunction("startSocket")'));
@@ -65,11 +65,11 @@ for (const method of ['captureAccount', 'activateAccount', 'clearLoginSession', 
 
 assert.match(muse, /func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?accountStoreKey\(accountId\)[\s\S]*?cookies\(storeId: storeId\)/);
 assert.doesNotMatch(muse, /accountId == "muse-primary"\s*\{/);
-assert.match(muse, /var accountSessions: \[String: URLSession\] = \[:\]/);
-assert.match(muse, /var quotaSessions: \[String: URLSession\] = \[:\]/);
-assert.match(muse, /func accountSession\(for accountId: String\) -> URLSession[\s\S]*?accountSessions\[key\] = created/);
-assert.match(muse, /func quotaSession\(for accountId: String\) -> URLSession[\s\S]*?quotaSessions\[key\] = created/);
-assert.match(muse, /func resetAccountSessions\(for accountId: String\)[\s\S]*?accountSessions\.removeValue\(forKey: key\)[\s\S]*?quotaSessions\.removeValue\(forKey: key\)[\s\S]*?finishTasksAndInvalidate\(\)/);
+assert.match(muse, /var accountSessions: \[String: HermesManagedSession\] = \[:\]/);
+assert.match(muse, /var quotaSessions: \[String: HermesManagedSession\] = \[:\]/);
+assert.match(muse, /func accountSession\(for accountId: String\) -> HermesManagedSession[\s\S]*?accountSessions\[key\] = created/);
+assert.match(muse, /func quotaSession\(for accountId: String\) -> HermesManagedSession[\s\S]*?quotaSessions\[key\] = created/);
+assert.match(muse, /func resetAccountSessions\(for accountId: String\)[\s\S]*?accountSessions\.removeValue\(forKey: key\)[\s\S]*?quotaSessions\.removeValue\(forKey: key\)[\s\S]*?\.retire\(\)/);
 assert.match(muse, /AsyncFunction\("commitStagedAccount"\)[\s\S]*?resetAccountSessions\(for: accountId\)/);
 assert.match(muse, /AsyncFunction\("signOut"\)[\s\S]*?clearClientProfile\(for: accountId\)[\s\S]*?resetAccountSessions\(for: accountId\)/);
 assert.match(muse, /static let museClientProfiles: \[MuseClientProfile\][\s\S]*?func clientProfile\(for accountId: String\) -> MuseClientProfile/);

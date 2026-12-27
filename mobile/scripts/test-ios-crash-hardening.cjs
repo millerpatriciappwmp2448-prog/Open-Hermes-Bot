@@ -23,13 +23,13 @@ const cacheHitBlock = storeForBody.slice(
 assert.doesNotMatch(cacheHitBlock, /proxyConfigurations/, 'store(for:) cache hit must never mutate WKWebsiteDataStore.proxyConfigurations');
 assert.match(storeRegistry, /appliedProxySignature\[identifier\] != sig/, 'applyProxyToCachedStores must only update changed signatures');
 
-// 2. HermesCueModule: thread-safe lock-protected URLSessions (no lazy var race)
+// 2. HermesCueModule: thread-safe lock-protected HermesManagedSessions (no lazy var race)
 const cueModule = readSwiftFile('hermes-cue', 'HermesCueModule.swift');
 assert.doesNotMatch(cueModule, /lazy var accountSession|lazy var socketSession|lazy var socketDelegate/, 'HermesCueModule must not use thread-unsafe lazy var URLSessions');
-assert.match(cueModule, /private var _accountSession: URLSession\?/);
-assert.match(cueModule, /private var _socketSession: URLSession\?/);
-assert.match(cueModule, /private var accountSession: URLSession \{\s*lock\.withLock/);
-assert.match(cueModule, /private var socketSession: URLSession \{\s*lock\.withLock/);
+assert.match(cueModule, /private var _accountSession: HermesManagedSession\?/);
+assert.match(cueModule, /private var _socketSession: HermesManagedSession\?/);
+assert.match(cueModule, /private var accountSession: HermesManagedSession \{\s*lock\.withLock/);
+assert.match(cueModule, /private var socketSession: HermesManagedSession \{\s*lock\.withLock/);
 
 // 3. HermesMuseModule: lock-protected activeAccountId/activeLoginStoreId + line budget
 const museModule = readSwiftFile('hermes-muse', 'HermesMuseModule.swift');
@@ -62,7 +62,7 @@ for (const [name, src] of [['MuseAccountWebView', museWv], ['CueAccountWebView',
   assert.notEqual(deinitStart, -1, `${name} must define deinit for cleanup`);
   const deinitBlock = src.slice(deinitStart, deinitStart + 900);
   assert.doesNotMatch(deinitBlock, /loadHTMLString\(""/, `${name} deinit must not call loadHTMLString during teardown`);
-  assert.match(src, /presenter\.presentedViewController == nil,\s*!presenter\.isBeingDismissed,\s*presenter\.viewIfLoaded\?\.window != nil/, `${name} must guard JS alert/confirm/prompt presenter readiness`);
+  assert.match(src, /presenter\.presentedViewController == nil,\s*!presenter\.isBeingDismissed,\s*!presenter\.isBeingPresented,\s*presenter\.viewIfLoaded\?\.window != nil/, `${name} must guard JS alert/confirm/prompt presenter readiness`);
 }
 const poolTeardown = museWv.slice(museWv.indexOf('private func teardown(_ webView: WKWebView)'), museWv.indexOf('final class MuseAccountWebView:'));
 assert.doesNotMatch(poolTeardown, /loadHTMLString\(""/, 'MuseSpaceWebPool.teardown must not call loadHTMLString');
@@ -235,10 +235,28 @@ assert.match(museOps, /await enforceWarmPool\(protecting: accountId\)/);
 assert.match(mapNav, /mapView\.delegate = nil\s*locationManager\.delegate = nil/);
 assert.match(cloudBrowser, /framebuffer\.count >= fbWidth \* fbHeight \* 4/);
 assert.match(cueModule, /if self\.sockets\[sessionId\] === task/);
+assert.match(cueModule, /finishLogin/);
 assert.match(avatarVideo, /if activeKeys\.count > 1/);
+assert.match(avatarVideo, /private func cancelPump\(/);
+assert.match(avatarVideo, /lastWallEmit/);
+const localSpaceServer = readSwiftFile('hermes-muse', 'MuseSpaceLocalServer.swift');
+assert.match(localSpaceServer, /let timedOut = !resumed/);
+assert.match(orbExpo, /override func willMove\(toWindow/);
+const sheetComp = read('src/components/Sheet.tsx');
+assert.match(sheetComp, /if \(!modalMounted && !visible\) return null;/);
+assert.match(sheetComp, /finished \|\| !latest\.current\.visible/);
+const connIcon = read('src/components/MuseConnectorIcon.tsx');
+assert.match(connIcon, /<SafeSvgXml\b/);
+assert.match(connIcon, /<SafeSvgUri\b/);
+assert.doesNotMatch(connIcon, /<SvgXml\b|<SvgUri\b/);
+assert.doesNotMatch(convScreen, /LayoutAnimation\.configureNext/);
+assert.doesNotMatch(chatScreen, /LayoutAnimation\.configureNext/);
+assert.doesNotMatch(read('src/screens/ChatSettingsScreen.tsx'), /LayoutAnimation\.configureNext/);
 
 const voiceModal = read('src/components/VoiceCallModal.tsx');
 assert.match(voiceModal, /\{visible && !minimized \? \(\s*<Modal\b/);
+const incomingOverlay = read('src/components/IncomingCallOverlay.tsx');
+assert.match(incomingOverlay, /if \(!inAppCall\) return null;/);
 
 const spacesHub = read('src/screens/MuseSpacesHubScreen.tsx');
 for (const guard of ['{spaceWeb.visible ?', '{viewer.visible ?', '{previewImage ?']) {
@@ -264,5 +282,33 @@ for (const file of [
 ]) {
   assert.match(read(`src/components/hive/${file}`), /if \(!visible\) return null;/, `${file} must return null when hidden`);
 }
+
+// 14. HermesManagedSession: ref-counted URLSession retirement (fixes CFNetwork SIGABRT on invalidated session)
+const networkTransport = readSwiftFile('hermes-core', 'HermesNetworkTransport.swift');
+assert.match(networkTransport, /public final class HermesManagedSession\b/);
+assert.match(networkTransport, /private var activeTasks\s*=\s*0/);
+assert.match(networkTransport, /private var retired\s*=\s*false/);
+assert.match(networkTransport, /public func data\(for request: URLRequest\) async throws -> \(Data, URLResponse\)\?/);
+assert.match(networkTransport, /public func makeWebSocketTask\(with request: URLRequest\) -> URLSessionWebSocketTask\?/);
+assert.match(networkTransport, /public func retire\(cancelExisting: Bool = false\)/);
+
+assert.match(museModule, /var accountSessions: \[String: HermesManagedSession\] = \[:\]/);
+assert.match(museModule, /var quotaSessions: \[String: HermesManagedSession\] = \[:\]/);
+assert.match(museModule, /\.retire\(\)/);
+assert.doesNotMatch(museModule, /finishTasksAndInvalidate\(\)/, 'HermesMuseModule must retire HermesManagedSession instead of calling finishTasksAndInvalidate directly');
+
+assert.match(museOps, /func performAccountData\(for accountId: String, request: URLRequest\)/);
+assert.match(museOps, /func performQuotaData\(for accountId: String, request: URLRequest\)/);
+assert.doesNotMatch(museOps, /quotaClientSession\.data\(for:|clientSession\.data\(for:/, 'MuseModuleOperations must not call data(for:) on cached local session variables');
+const museDirectAccountCalls = museOps.match(/accountSession\(for:[^)]*\)\.data\(for:/g) || [];
+const museDirectQuotaCalls = museOps.match(/quotaSession\(for:[^)]*\)\.data\(for:/g) || [];
+assert.equal(museDirectAccountCalls.length, 1, 'Only performAccountData may call accountSession(for:).data(for:)');
+assert.equal(museDirectQuotaCalls.length, 1, 'Only performQuotaData may call quotaSession(for:).data(for:)');
+
+assert.match(cueModule, /private func performAccountData\(for request: URLRequest\)/);
+assert.match(cueModule, /private func makeCueWebSocketTask\(with request: URLRequest\)/);
+assert.match(cueModule, /\.retire\(/);
+const cueDirectAccountCalls = cueModule.match(/accountSession\.data\(for:/g) || [];
+assert.equal(cueDirectAccountCalls.length, 1, 'Only performAccountData may call accountSession.data(for:)');
 
 console.log('test-ios-crash-hardening: OK');

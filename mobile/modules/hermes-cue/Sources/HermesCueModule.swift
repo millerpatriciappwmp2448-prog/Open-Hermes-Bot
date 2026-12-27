@@ -51,8 +51,8 @@ public final class HermesCueModule: Module {
     tasks.forEach { $0.cancel(with: .goingAway, reason: nil) }
   }
   private var _socketDelegate: CueWebSocketDelegate?
-  private var _accountSession: URLSession?
-  private var _socketSession: URLSession?
+  private var _accountSession: HermesManagedSession?
+  private var _socketSession: HermesManagedSession?
 
   private static func configureEphemeralTransport(_ configuration: URLSessionConfiguration) {
     HermesNetworkTransport.configureEphemeral(configuration)
@@ -75,50 +75,74 @@ public final class HermesCueModule: Module {
     return delegate
   }
 
-  private var accountSession: URLSession {
+  private var accountSession: HermesManagedSession {
     lock.withLock {
       if let existing = _accountSession { return existing }
-      let created = makeEphemeralAccountSession()
+      let created = HermesManagedSession(session: makeEphemeralAccountSession())
       _accountSession = created
       return created
     }
   }
 
-  private var socketSession: URLSession {
+  private var socketSession: HermesManagedSession {
     lock.withLock {
       if let existing = _socketSession { return existing }
       let configuration = URLSessionConfiguration.ephemeral
       configuration.httpCookieStorage = nil
       configuration.httpShouldSetCookies = false
       Self.configureEphemeralTransport(configuration)
-      let created = URLSession(configuration: configuration, delegate: currentSocketDelegateLocked(), delegateQueue: nil)
+      let created = HermesManagedSession(session: URLSession(configuration: configuration, delegate: currentSocketDelegateLocked(), delegateQueue: nil))
       _socketSession = created
       return created
     }
   }
 
+  private func performAccountData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    for _ in 0..<3 {
+      if let result = try await self.accountSession.data(for: request) {
+        return result
+      }
+    }
+    let fallback = makeEphemeralAccountSession()
+    defer { fallback.finishTasksAndInvalidate() }
+    return try await fallback.data(for: request)
+  }
+
+  private func makeCueWebSocketTask(with request: URLRequest) -> URLSessionWebSocketTask {
+    for _ in 0..<3 {
+      if let task = self.socketSession.makeWebSocketTask(with: request) {
+        return task
+      }
+    }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    Self.configureEphemeralTransport(configuration)
+    let delegate = lock.withLock { currentSocketDelegateLocked() }
+    let fallback = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    let task = fallback.webSocketTask(with: request)
+    fallback.finishTasksAndInvalidate()
+    return task
+  }
+
   private func rebuildNetworkSessions() {
     stopAllSockets()
-    let accountConfig = URLSessionConfiguration.ephemeral
-    accountConfig.httpCookieStorage = nil
-    accountConfig.httpShouldSetCookies = false
-    Self.configureEphemeralTransport(accountConfig)
-    let newAccount = URLSession(configuration: accountConfig)
+    let newAccount = HermesManagedSession(session: makeEphemeralAccountSession())
 
     let socketConfig = URLSessionConfiguration.ephemeral
     socketConfig.httpCookieStorage = nil
     socketConfig.httpShouldSetCookies = false
     Self.configureEphemeralTransport(socketConfig)
 
-    let (oldAccount, oldSocket) = lock.withLock { () -> (URLSession?, URLSession?) in
+    let (oldAccount, oldSocket) = lock.withLock { () -> (HermesManagedSession?, HermesManagedSession?) in
       let prevAccount = _accountSession
       let prevSocket = _socketSession
       _accountSession = newAccount
-      _socketSession = URLSession(configuration: socketConfig, delegate: currentSocketDelegateLocked(), delegateQueue: nil)
+      _socketSession = HermesManagedSession(session: URLSession(configuration: socketConfig, delegate: currentSocketDelegateLocked(), delegateQueue: nil))
       return (prevAccount, prevSocket)
     }
-    oldAccount?.finishTasksAndInvalidate()
-    oldSocket?.finishTasksAndInvalidate()
+    oldAccount?.retire()
+    oldSocket?.retire()
   }
 
   private func startNetworkPathMonitor() {
@@ -364,7 +388,7 @@ public final class HermesCueModule: Module {
         request.setValue(sessionCookie, forHTTPHeaderField: "X-Api-Key")
       }
       if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
-      let (data, response) = try await self.accountSession.data(for: request)
+      let (data, response) = try await self.performAccountData(for: request)
       if let response = response as? HTTPURLResponse { await self.persistResponseCookies(response, accountId: accountId) }
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
       let text = String(data: data, encoding: .utf8) ?? "{}"
@@ -394,7 +418,7 @@ public final class HermesCueModule: Module {
         request.setValue(sessionCookie, forHTTPHeaderField: "X-Api-Key")
       }
       if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
-      let (data, response) = try await self.accountSession.data(for: request)
+      let (data, response) = try await self.performAccountData(for: request)
       if !credentials.accountId.isEmpty, let response = response as? HTTPURLResponse { await self.persistResponseCookies(response, accountId: credentials.accountId) }
       return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": String(data: data, encoding: .utf8) ?? "{}"]
     }
@@ -563,7 +587,7 @@ public final class HermesCueModule: Module {
       request.setValue("ios", forHTTPHeaderField: "x-client-type")
       request.setValue("1.0.7", forHTTPHeaderField: "x-client-version")
       request.setValue(deviceId, forHTTPHeaderField: "x-client-id")
-      let task = self.socketSession.webSocketTask(with: request)
+      let task = self.makeCueWebSocketTask(with: request)
       task.maximumMessageSize = 16 * 1024 * 1024
       guard let token = Self.sessionToken(in: cookieHeader) else {
         throw NSError(domain: "HermesCue", code: 401, userInfo: [NSLocalizedDescriptionKey: "No Cue session credential found in website cookies."])
@@ -676,7 +700,7 @@ public final class HermesCueModule: Module {
         payload["agentDisplayName"] = displayName
       }
       request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-      let (data, response) = try await self.accountSession.data(for: request)
+      let (data, response) = try await self.performAccountData(for: request)
       if let http = response as? HTTPURLResponse {
         await self.persistResponseCookies(http, accountId: cleanAccountId)
       }
@@ -771,7 +795,7 @@ public final class HermesCueModule: Module {
       let cleanMime = contentType.trimmingCharacters(in: .whitespacesAndNewlines)
       request.setValue(cleanMime.isEmpty ? "application/octet-stream" : cleanMime, forHTTPHeaderField: "Content-Type")
       request.httpBody = fileData
-      let (_, response) = try await self.accountSession.data(for: request)
+      let (_, response) = try await self.performAccountData(for: request)
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
       return ["status": status, "ok": status >= 200 && status < 300]
     }
@@ -805,7 +829,7 @@ public final class HermesCueModule: Module {
         self.foregroundObserver = nil
       }
       self.stopNetworkPathMonitor()
-      let (tasks, oldAccount, oldSocket) = self.lock.withLock { () -> ([URLSessionWebSocketTask], URLSession?, URLSession?) in
+      let (tasks, oldAccount, oldSocket) = self.lock.withLock { () -> ([URLSessionWebSocketTask], HermesManagedSession?, HermesManagedSession?) in
         let tasks = Array(self.sockets.values)
         self.sockets.removeAll()
         self.socketSessions.removeAll()
@@ -818,8 +842,8 @@ public final class HermesCueModule: Module {
         return (tasks, prevAccount, prevSocket)
       }
       tasks.forEach { $0.cancel(with: .goingAway, reason: nil) }
-      oldAccount?.finishTasksAndInvalidate()
-      oldSocket?.invalidateAndCancel()
+      oldAccount?.retire()
+      oldSocket?.retire(cancelExisting: true)
     }
   }
 
@@ -908,6 +932,21 @@ public final class HermesCueModule: Module {
     CueWebAuthPresentationContext.activeSession = nil
     CueWebAuthPresentationContext.activeContext = nil
     return try await withCheckedThrowingContinuation { continuation in
+      let resumeLock = NSLock()
+      var resumed = false
+      let finishLogin: (Result<String, Error>) -> Void = { result in
+        resumeLock.lock()
+        guard !resumed else {
+          resumeLock.unlock()
+          return
+        }
+        resumed = true
+        resumeLock.unlock()
+        switch result {
+        case .success(let value): continuation.resume(returning: value)
+        case .failure(let error): continuation.resume(throwing: error)
+        }
+      }
       let context = CueWebAuthPresentationContext()
       let session = ASWebAuthenticationSession(url: loginUrl, callbackURLScheme: "cuedev") { callbackUrl, authError in
         Task { @MainActor in
@@ -915,28 +954,28 @@ public final class HermesCueModule: Module {
           CueWebAuthPresentationContext.activeContext = nil
         }
         if let authError {
-          continuation.resume(throwing: authError)
+          finishLogin(.failure(authError))
           return
         }
         guard let callbackUrl,
               let components = URLComponents(url: callbackUrl, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "cuedev" else {
-          continuation.resume(throwing: NSError(domain: "HermesCue", code: 400, userInfo: [NSLocalizedDescriptionKey: "Cue Safari login did not return a valid callback."]))
+          finishLogin(.failure(NSError(domain: "HermesCue", code: 400, userInfo: [NSLocalizedDescriptionKey: "Cue Safari login did not return a valid callback."])))
           return
         }
         let route = "\(components.host ?? "")\(components.path)".trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         guard route == "oauth/desktop-callback" else {
-          continuation.resume(throwing: NSError(domain: "HermesCue", code: 400, userInfo: [NSLocalizedDescriptionKey: "Unexpected Cue callback route."]))
+          finishLogin(.failure(NSError(domain: "HermesCue", code: 400, userInfo: [NSLocalizedDescriptionKey: "Unexpected Cue callback route."])))
           return
         }
         let items = components.queryItems ?? []
         let returnedNonce = items.first(where: { $0.name == "nonce" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let token = items.first(where: { $0.name == "token" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard returnedNonce == nonce, !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
-          continuation.resume(throwing: NSError(domain: "HermesCue", code: 401, userInfo: [NSLocalizedDescriptionKey: "Cue Safari callback token verification failed."]))
+          finishLogin(.failure(NSError(domain: "HermesCue", code: 401, userInfo: [NSLocalizedDescriptionKey: "Cue Safari callback token verification failed."])))
           return
         }
-        continuation.resume(returning: token)
+        finishLogin(.success(token))
       }
       session.presentationContextProvider = context
       session.prefersEphemeralWebBrowserSession = preferEphemeral
@@ -945,7 +984,7 @@ public final class HermesCueModule: Module {
       if !session.start() {
         CueWebAuthPresentationContext.activeSession = nil
         CueWebAuthPresentationContext.activeContext = nil
-        continuation.resume(throwing: NSError(domain: "HermesCue", code: 500, userInfo: [NSLocalizedDescriptionKey: "Unable to start Safari authentication session."]))
+        finishLogin(.failure(NSError(domain: "HermesCue", code: 500, userInfo: [NSLocalizedDescriptionKey: "Unable to start Safari authentication session."])))
       }
     }
   }
@@ -1012,7 +1051,7 @@ public final class HermesCueModule: Module {
         request.setValue(token, forHTTPHeaderField: "X-Api-Key")
       }
       if endpoint.method == "POST" { request.httpBody = Data("{}".utf8) }
-      guard let (data, response) = try? await accountSession.data(for: request), let http = response as? HTTPURLResponse else { continue }
+      guard let (data, response) = try? await performAccountData(for: request), let http = response as? HTTPURLResponse else { continue }
       if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
       guard http.statusCode == 200,
             Self.apiCookieHeader(await cookies(storeId: storeId), host: "api.manus.im", path: "/") != nil,
@@ -1191,7 +1230,7 @@ public final class HermesCueModule: Module {
       request.setValue(token, forHTTPHeaderField: "X-Api-Key")
     }
     if request.httpMethod == "POST" { request.httpBody = (body ?? "{}").data(using: .utf8) }
-    let (data, response) = try await accountSession.data(for: request)
+    let (data, response) = try await performAccountData(for: request)
     if let response = response as? HTTPURLResponse { await self.persistResponseCookies(response, accountId: accountId, staged: true) }
     return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": String(data: data, encoding: .utf8) ?? "{}"]
   }
@@ -1493,7 +1532,7 @@ public final class HermesCueModule: Module {
       request.setValue(sessionCookie, forHTTPHeaderField: "X-Api-Key")
     }
     request.httpBody = try? JSONSerialization.data(withJSONObject: ["sessionId": sessionId, "callId": callId])
-    _ = try? await self.accountSession.data(for: request)
+    _ = try? await self.performAccountData(for: request)
   }
 
   private func sendUserMessage(_ task: URLSessionWebSocketTask, accountId: String, sessionId: String, text: String, attachments: [[String: Any]] = []) {

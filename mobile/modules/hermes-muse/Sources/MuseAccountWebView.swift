@@ -1170,6 +1170,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     guard let presenter = topViewController(),
           presenter.presentedViewController == nil,
           !presenter.isBeingDismissed,
+          !presenter.isBeingPresented,
           presenter.viewIfLoaded?.window != nil else {
       completionHandler()
       return
@@ -1183,6 +1184,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     guard let presenter = topViewController(),
           presenter.presentedViewController == nil,
           !presenter.isBeingDismissed,
+          !presenter.isBeingPresented,
           presenter.viewIfLoaded?.window != nil else {
       completionHandler(false)
       return
@@ -1197,6 +1199,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
     guard let presenter = topViewController(),
           presenter.presentedViewController == nil,
           !presenter.isBeingDismissed,
+          !presenter.isBeingPresented,
           presenter.viewIfLoaded?.window != nil else {
       completionHandler(nil)
       return

@@ -50,6 +50,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
   // The modal has to outlive `visible` by the length of the fade out, and so
   // does what it holds: the caller lets go of its content at once.
   const [mounted, setMounted] = useState(visible);
+  const [modalMounted, setModalMounted] = useState(visible);
   const [content, setContent] = useState<ReactNode>(children);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const wasShown = useRef(visible);
@@ -114,6 +115,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
   ).current;
 
   function dismissed() {
+    if (!latest.current.visible) setModalMounted(false);
     if (!wasShown.current || latest.current.visible) return;
     wasShown.current = false;
     latest.current.onDismiss?.();
@@ -122,6 +124,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
   useEffect(() => {
     if (visible) {
       wasShown.current = true;
+      setModalMounted(true);
       setMounted(true);
       translateY.setValue(SLIDE_OFFSET);
       const animation = Animated.parallel([
@@ -170,7 +173,7 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
       }),
     ]);
     animation.start(({ finished }) => {
-      if (finished) setMounted(false);
+      if (finished || !latest.current.visible) setMounted(false);
     });
     return () => animation.stop();
   }, [dim, fade, translateY, visible]);
@@ -181,9 +184,22 @@ export function Sheet({ visible, onClose, onDismiss, children, height = '90%', a
 
   // iOS/web deliver onDismiss. Android removes its native dialog when visible
   // becomes false; notify after that committed render instead of a timer.
+  // On iOS, also schedule a short fallback so a dropped onDismiss never leaves
+  // an invisible Modal stuck mounted over the Fabric screen tree.
   useEffect(() => {
-    if (!mounted && Platform.OS === 'android') dismissed();
-  }, [mounted]);
+    if (mounted || visible || !modalMounted) return;
+    if (Platform.OS === 'android') {
+      dismissed();
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (!latest.current.visible) dismissed();
+    }, 360);
+    (timer as { unref?: () => void })?.unref?.();
+    return () => clearTimeout(timer);
+  }, [modalMounted, mounted, visible]);
+
+  if (!modalMounted && !visible) return null;
 
   return (
     <Modal

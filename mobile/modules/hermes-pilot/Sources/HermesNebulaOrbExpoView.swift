@@ -34,6 +34,22 @@ public final class HermesNebulaOrbExpoView: ExpoView {
     skyWheelView?.frame = bounds
   }
 
+  public override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    if newWindow == nil {
+      tearDownNebula()
+      tearDownFireworks()
+      tearDownSkyWheel()
+    }
+  }
+
+  public override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil {
+      syncStyleVisibility()
+    }
+  }
+
   private func tearDownNebula() {
     guard let view = nebulaView else { return }
     view.setActive(false)
