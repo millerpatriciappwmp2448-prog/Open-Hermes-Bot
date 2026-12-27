@@ -356,7 +356,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       .then(() => Promise.all([readNativeBindings(), readNativeGroupSnapshot(), readLocalBotSections(), readHermesSnapshot()]))
       .then(([rows, snapshot, localSections, hermesSnap]) => {
       const canonicalRows = canonicalNativeBindings(rows);
-      scheduleMuseAutoInterconnect(canonicalRows, 8000);
+      scheduleMuseAutoInterconnect(canonicalRows, 12000);
       const groups = canonicalizeNativeGroupBindings(snapshot.threads.map(clearInterruptedGroupTurns), rows);
       localPinnedRef.current = { ...hermesSnap.localPinned, ...localPinnedRef.current };
       if (!pinnedOrderRef.current.length && hermesSnap.pinnedOrder.length) {

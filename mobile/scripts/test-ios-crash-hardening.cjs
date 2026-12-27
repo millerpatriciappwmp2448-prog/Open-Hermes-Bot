@@ -69,10 +69,12 @@ assert.doesNotMatch(poolTeardown, /loadHTMLString\(""/, 'MuseSpaceWebPool.teardo
 assert.match(cueWv, /processTerminateCount <= 2/, 'CueAccountWebView must cap WebContent termination reload loops');
 assert.match(museVoice, /warm\.navigationDelegate = nil\s*warm\.uiDelegate = nil/);
 
-// 6. MuseAvatarVideoView: bounded concurrent AVAssetReader pumps
+// 6. MuseAvatarVideoView: bounded concurrent AVAssetReader pumps + generation safety + 256px cap
 const avatarVideo = readSwiftFile('hermes-muse', 'MuseAvatarVideoView.swift');
-assert.match(avatarVideo, /maxConcurrentPumps = 6/);
+assert.match(avatarVideo, /maxConcurrentPumps = 2/);
 assert.match(avatarVideo, /enforcePumpCapLocked/);
+assert.match(avatarVideo, /pumpGeneration/);
+assert.match(avatarVideo, /256\.0 \/ maxExtent/);
 assert.match(avatarVideo, /minFrameInterval = 0\.048/);
 
 // 7. HermesCallReminderEngine: lazy CallKit & AVSpeechSynthesizer initialization
@@ -216,7 +218,24 @@ for (const guard of ['{spaceWeb.visible ?', '{docViewer.visible ?', '{fileEditor
 
 const convScreen = read('src/screens/ConversationsScreen.tsx');
 assert.match(convScreen, /animated=\{effectiveAvatarStyle === 'muse-live' \? true : undefined\}/);
+assert.match(convScreen, /deferCloudResolve/);
 assert.match(convScreen, /\{menu \? \(\s*<Modal\b/);
+
+const connPanel = read('src/components/MuseConnectionsPanel.tsx');
+assert.match(connPanel, /<Switch[\s\S]{0,160}testID="muse-auto-interconnect-switch"[\s\S]{0,160}disabled=\{autoBusy\}/);
+assert.match(connPanel, /concurrency:\s*1/);
+
+const autoInterconnect = read('src/museAutoInterconnect.ts');
+assert.match(autoInterconnect, /ATTEMPTS_KEY/);
+assert.match(autoInterconnect, /writeAttempts\(attempts, now\)/);
+assert.match(autoInterconnect, /MAX_FRESH_PER_RUN/);
+
+assert.match(gwTransport, /func isBusyForEviction\(/);
+assert.match(museOps, /await enforceWarmPool\(protecting: accountId\)/);
+assert.match(mapNav, /mapView\.delegate = nil\s*locationManager\.delegate = nil/);
+assert.match(cloudBrowser, /framebuffer\.count >= fbWidth \* fbHeight \* 4/);
+assert.match(cueModule, /if self\.sockets\[sessionId\] === task/);
+assert.match(avatarVideo, /if activeKeys\.count > 1/);
 
 const voiceModal = read('src/components/VoiceCallModal.tsx');
 assert.match(voiceModal, /\{visible && !minimized \? \(\s*<Modal\b/);

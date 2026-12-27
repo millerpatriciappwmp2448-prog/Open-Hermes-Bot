@@ -40,6 +40,15 @@ public final class HermesCueModule: Module {
       foregroundObserver = nil
     }
     networkWatcher.stop()
+    let tasks = lock.withLock { () -> [URLSessionWebSocketTask] in
+      let all = Array(sockets.values)
+      sockets.removeAll()
+      socketSessions.removeAll()
+      socketTokens.removeAll()
+      socketReady.removeAll()
+      return all
+    }
+    tasks.forEach { $0.cancel(with: .goingAway, reason: nil) }
   }
   private var _socketDelegate: CueWebSocketDelegate?
   private var _accountSession: URLSession?
@@ -594,8 +603,8 @@ public final class HermesCueModule: Module {
       let socketKey = self.key(accountId, sessionId)
       let task = self.lock.withLock { self.sockets[socketKey] }
       guard let task else { throw NSError(domain: "HermesCue", code: 404, userInfo: [NSLocalizedDescriptionKey: "Cue socket is not connected"]) }
-      task.send(.string(packet)) { error in
-        if let error { self.sendEvent("onCueSocketEvent", ["accountId": accountId, "sessionId": sessionId, "type": "error", "error": error.localizedDescription]) }
+      task.send(.string(packet)) { [weak self] error in
+        if let error { self?.sendEvent("onCueSocketEvent", ["accountId": accountId, "sessionId": sessionId, "type": "error", "error": error.localizedDescription]) }
       }
     }
 
@@ -1414,9 +1423,9 @@ public final class HermesCueModule: Module {
           let token = self.token(for: task)
           let payload = try? JSONSerialization.data(withJSONObject: ["token": token])
           let json = payload.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-          task.send(.string("40\(json)")) { error in
+          task.send(.string("40\(json)")) { [weak self] error in
             let parts = sessionId.split(separator: "::", maxSplits: 1).map(String.init)
-            if let error { self.sendEvent("onCueSocketEvent", ["accountId": parts.first ?? "", "sessionId": parts.count > 1 ? parts[1] : sessionId, "type": "error", "error": error.localizedDescription]) }
+            if let error { self?.sendEvent("onCueSocketEvent", ["accountId": parts.first ?? "", "sessionId": parts.count > 1 ? parts[1] : sessionId, "type": "error", "error": error.localizedDescription]) }
           }
         } else if value.hasPrefix("40") {
           let parts = sessionId.split(separator: "::", maxSplits: 1).map(String.init)
@@ -1437,10 +1446,12 @@ public final class HermesCueModule: Module {
         let parts = sessionId.split(separator: "::", maxSplits: 1).map(String.init)
         self.sendEvent("onCueSocketEvent", ["accountId": parts.first ?? "", "sessionId": parts.count > 1 ? parts[1] : sessionId, "type": "error", "error": error.localizedDescription])
         self.lock.lock()
-        self.sockets.removeValue(forKey: sessionId)
+        if self.sockets[sessionId] === task {
+          self.sockets.removeValue(forKey: sessionId)
+          self.socketReady.remove(sessionId)
+        }
         self.socketSessions.removeValue(forKey: ObjectIdentifier(task))
         self.socketTokens.removeValue(forKey: ObjectIdentifier(task))
-        self.socketReady.remove(sessionId)
         self.lock.unlock()
       }
     }

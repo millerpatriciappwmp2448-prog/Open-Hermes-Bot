@@ -1596,6 +1596,7 @@ extension HermesMuseModule {
     onSubscribed: @escaping @Sendable () -> Void
   ) async throws {
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
+    await enforceWarmPool(protecting: accountId)
     let gw = await gatewayPool.gateway(for: accountId)
     let profile = clientProfile(for: accountId)
     try await gw.subscribe(
@@ -1625,6 +1626,7 @@ extension HermesMuseModule {
     guard !accountId.isEmpty else { throw error("Missing Muse account id", 400) }
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
+    await enforceWarmPool(protecting: accountId)
     let gw = await gatewayPool.gateway(for: accountId)
     let profile = clientProfile(for: accountId)
     let result = try await gw.streamRequest(
@@ -2797,6 +2799,7 @@ extension HermesMuseModule {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
     let serviceType = Self.serviceTypeCode(service ?? Self.defaultServiceForPath(path))
+    await enforceWarmPool(protecting: accountId)
     let gw = await gatewayPool.gateway(for: accountId)
     let profile = clientProfile(for: accountId)
     var lastError: Error?
@@ -2853,6 +2856,7 @@ extension HermesMuseModule {
     guard path.hasPrefix("/") && !path.hasPrefix("//") else { throw error("Invalid Muse gateway path", 400) }
     guard let gatewaySocketUrl = URL(string: "wss://hatch.metaaivm.com/v1/noise") else { throw error("Muse gateway URL is invalid", 500) }
     let serviceType = Self.serviceTypeCode(service ?? Self.defaultServiceForPath(path))
+    await enforceWarmPool(protecting: accountId)
     let gw = await gatewayPool.gateway(for: accountId)
     let profile = clientProfile(for: accountId)
     var lastError: Error?

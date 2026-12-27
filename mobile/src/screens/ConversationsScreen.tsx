@@ -490,6 +490,7 @@ export function ConversationsScreen() {
         size={size}
         animated={effectiveAvatarStyle === 'muse-live' ? true : undefined}
         active={thread.typing}
+        deferCloudResolve
         ringColor={C.bg}
       />
     );

@@ -35,7 +35,9 @@ type PairFn = (
 const PREF_KEY = 'hermes.mobile.muse-auto-interconnect.enabled.v1';
 const KNOWN_KEY = 'hermes.mobile.muse-auto-interconnect.known.v1';
 const LAST_KEY = 'hermes.mobile.muse-auto-interconnect.last.v1';
+const ATTEMPTS_KEY = 'hermes.mobile.muse-auto-interconnect.attempts.v1';
 const RETRY_COOLDOWN_MS = 10 * 60 * 1000;
+const MAX_FRESH_PER_RUN = 2;
 
 function defaultKv(): KV {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -101,6 +103,60 @@ async function readKnown(): Promise<string[] | null> {
   }
 }
 
+async function readAttempts(now: number): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  const raw = await kv().get(ATTEMPTS_KEY).catch(() => null);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v === 'number' && Number.isFinite(v) && now - v < RETRY_COOLDOWN_MS) {
+            out[k] = v;
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  for (const [k, v] of lastAttemptAt.entries()) {
+    if (now - v < RETRY_COOLDOWN_MS && (!(k in out) || v > out[k])) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+async function writeAttempts(attempts: Record<string, number>, now: number): Promise<void> {
+  const pruned: Record<string, number> = {};
+  for (const [k, v] of Object.entries(attempts)) {
+    if (typeof v === 'number' && Number.isFinite(v) && now - v < RETRY_COOLDOWN_MS) {
+      pruned[k] = v;
+    }
+  }
+  await kv().set(ATTEMPTS_KEY, JSON.stringify(pruned)).catch(() => undefined);
+}
+
+/** Persist recent attempt timestamps so crash/kill during interconnect will not retry-loop on next launch. */
+export async function recordMuseAutoInterconnectAttempts(accountIds: string[], now = Date.now()): Promise<void> {
+  const cleanIds = Array.from(new Set(accountIds.map(id => String(id || '').trim()).filter(Boolean)));
+  if (!cleanIds.length) return;
+  const attempts = await readAttempts(now);
+  for (const id of cleanIds) {
+    lastAttemptAt.set(id, now);
+    attempts[id] = now;
+  }
+  await writeAttempts(attempts, now);
+}
+
+/** Mark Muse accounts as already processed by manual/UI interconnect so startup auto-interconnect skips redundant work. */
+export async function markMuseAutoInterconnectKnown(accountIds: string[]): Promise<void> {
+  const cleanIds = Array.from(new Set(accountIds.map(id => String(id || '').trim()).filter(Boolean)));
+  if (!cleanIds.length) return;
+  const existing = (await readKnown()) ?? [];
+  const merged = Array.from(new Set([...existing, ...cleanIds]));
+  await kv().set(KNOWN_KEY, JSON.stringify(merged)).catch(() => undefined);
+}
+
 function uniqueAccounts(accounts: MuseAutoInterconnectAccount[]): MuseAutoInterconnectAccount[] {
   const seen = new Set<string>();
   const out: MuseAutoInterconnectAccount[] = [];
@@ -131,13 +187,22 @@ export function runMuseAutoInterconnect(
         await kv().set(KNOWN_KEY, JSON.stringify(present.map(a => a.accountId)));
         return { at: now, baseline: true, newAccounts: [], paired: 0, alreadyPaired: 0, pending: 0, errors: [] };
       }
+      const attempts = await readAttempts(now);
       const knownSet = new Set(known);
       const fresh = present.filter(a => !knownSet.has(a.accountId))
         .filter(a => {
-          const last = lastAttemptAt.get(a.accountId);
+          const last = attempts[a.accountId] ?? lastAttemptAt.get(a.accountId);
           return last === undefined || now - last >= RETRY_COOLDOWN_MS;
-        });
+        })
+        .slice(0, MAX_FRESH_PER_RUN);
       if (!fresh.length) return null;
+
+      // Persist cooldown BEFORE pairing so a mid-flight network/process interruption never retry-loops on reopen.
+      for (const acc of fresh) {
+        lastAttemptAt.set(acc.accountId, now);
+        attempts[acc.accountId] = now;
+      }
+      await writeAttempts(attempts, now);
 
       const result: MuseAutoInterconnectResult = {
         at: now,

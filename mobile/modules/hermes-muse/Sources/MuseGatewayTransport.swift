@@ -323,7 +323,7 @@ actor MuseGatewayPool {
     for id in evictable {
       guard remainingWarm > maxWarmAccounts else { break }
       guard let gw = gateways[id] else { continue }
-      if await gw.hasInFlightActivity() { continue }
+      if await gw.isBusyForEviction() { continue }
       gateways.removeValue(forKey: id)
       lastUsedAt.removeValue(forKey: id)
       await gw.disconnect(reason: "pool-hibernate")
@@ -334,7 +334,7 @@ actor MuseGatewayPool {
        let tailId = lastUsedAccountId,
        !protectedIds.contains(tailId),
        let gw = gateways[tailId] {
-      if !(await gw.hasInFlightActivity()) {
+      if !(await gw.isBusyForEviction()) {
         gateways.removeValue(forKey: tailId)
         lastUsedAt.removeValue(forKey: tailId)
         lastUsedAccountId = nil
@@ -466,6 +466,10 @@ actor MusePersistentGateway {
 
   func hasInFlightActivity() -> Bool {
     streams.values.contains { !$0.isSubscription || $0.isBidirectional }
+  }
+
+  func isBusyForEviction() -> Bool {
+    connectTask != nil || hasInFlightActivity() || Date().timeIntervalSince(lastActivityAt) < 6
   }
 
   func isSocketAlive() -> Bool {

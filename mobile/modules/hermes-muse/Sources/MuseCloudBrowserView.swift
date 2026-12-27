@@ -638,7 +638,9 @@ private final class MuseRfbClient: @unchecked Sendable {
   }
 
   private func applyRawRect(_ payload: Data, rx: Int, ry: Int, rw: Int, rh: Int) {
-    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0 else { return }
+    guard rx >= 0, ry >= 0, rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+          framebuffer.count >= fbWidth * fbHeight * 4,
+          payload.count >= rw * rh * 4 else { return }
     framebuffer.withUnsafeMutableBytes { dstRaw in
       payload.withUnsafeBytes { srcRaw in
         guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
@@ -662,7 +664,8 @@ private final class MuseRfbClient: @unchecked Sendable {
   }
 
   private func applyCopyRect(srcX: Int, srcY: Int, rx: Int, ry: Int, rw: Int, rh: Int) {
-    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0 else { return }
+    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+          framebuffer.count >= fbWidth * fbHeight * 4 else { return }
     let copyW = min(rw, min(fbWidth - rx, fbWidth - srcX))
     let copyH = min(rh, min(fbHeight - ry, fbHeight - srcY))
     guard copyW > 0, copyH > 0, rx >= 0, ry >= 0, srcX >= 0, srcY >= 0 else { return }
@@ -679,7 +682,8 @@ private final class MuseRfbClient: @unchecked Sendable {
   }
 
   private func fillRect(rx: Int, ry: Int, rw: Int, rh: Int, r: UInt8, g: UInt8, b: UInt8) {
-    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0 else { return }
+    guard rx >= 0, ry >= 0, rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+          framebuffer.count >= fbWidth * fbHeight * 4 else { return }
     framebuffer.withUnsafeMutableBytes { dstRaw in
       guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
       let maxW = min(rw, fbWidth - rx)
@@ -699,7 +703,9 @@ private final class MuseRfbClient: @unchecked Sendable {
   }
 
   private func applyRgb24Rect(_ rgb: Data, rx: Int, ry: Int, rw: Int, rh: Int) {
-    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0, rgb.count >= rw * rh * 3 else { return }
+    guard rx >= 0, ry >= 0, rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+          framebuffer.count >= fbWidth * fbHeight * 4,
+          rgb.count >= rw * rh * 3 else { return }
     framebuffer.withUnsafeMutableBytes { dstRaw in
       rgb.withUnsafeBytes { srcRaw in
         guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
@@ -724,7 +730,9 @@ private final class MuseRfbClient: @unchecked Sendable {
   }
 
   private func applyPaletteRect(_ indices: Data, palette: Data, numColors: Int, rx: Int, ry: Int, rw: Int, rh: Int) {
-    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0, palette.count >= numColors * 3 else { return }
+    guard rx >= 0, ry >= 0, rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+          framebuffer.count >= fbWidth * fbHeight * 4,
+          palette.count >= numColors * 3 else { return }
     let twoColor = numColors <= 2
     let strideBytes = twoColor ? ((rw + 7) / 8) : rw
     guard indices.count >= strideBytes * rh else { return }
@@ -762,7 +770,9 @@ private final class MuseRfbClient: @unchecked Sendable {
   }
 
   private func applyGradientRect(_ deltas: Data, rx: Int, ry: Int, rw: Int, rh: Int) {
-    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0, deltas.count >= rw * rh * 3 else { return }
+    guard rx >= 0, ry >= 0, rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+          framebuffer.count >= fbWidth * fbHeight * 4,
+          deltas.count >= rw * rh * 3 else { return }
     var prevRow = [Int](repeating: 0, count: rw * 3)
     var currRow = [Int](repeating: 0, count: rw * 3)
     framebuffer.withUnsafeMutableBytes { dstRaw in
@@ -780,8 +790,9 @@ private final class MuseRfbClient: @unchecked Sendable {
               let val = (est + Int(src[(y * rw + x) * 3 + c])) & 0xFF
               currRow[x * 3 + c] = val
             }
-            if dstY < fbHeight, (rx + x) < fbWidth {
-              let dOff = (dstY * fbWidth + (rx + x)) * 4
+            let dstX = rx + x
+            if dstY >= 0, dstY < fbHeight, dstX >= 0, dstX < fbWidth {
+              let dOff = (dstY * fbWidth + dstX) * 4
               dst[dOff] = UInt8(currRow[x * 3])
               dst[dOff + 1] = UInt8(currRow[x * 3 + 1])
               dst[dOff + 2] = UInt8(currRow[x * 3 + 2])
@@ -795,7 +806,8 @@ private final class MuseRfbClient: @unchecked Sendable {
   }
 
   private func applyJpegRect(_ jpegData: Data, rx: Int, ry: Int, rw: Int, rh: Int) {
-    guard rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+    guard rx >= 0, ry >= 0, rw > 0, rh > 0, fbWidth > 0, fbHeight > 0,
+          framebuffer.count >= fbWidth * fbHeight * 4,
           let cgImage = UIImage(data: jpegData)?.cgImage else { return }
     var tile = Data(count: rw * rh * 4)
     let colorSpace = CGColorSpaceCreateDeviceRGB()

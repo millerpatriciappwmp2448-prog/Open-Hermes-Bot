@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -35,7 +35,9 @@ import {
 import {
   describeMuseAutoInterconnect,
   isMuseAutoInterconnectEnabled,
+  markMuseAutoInterconnectKnown,
   readLastMuseAutoInterconnect,
+  recordMuseAutoInterconnectAttempts,
   setMuseAutoInterconnectEnabled,
   subscribeMuseAutoInterconnect,
 } from '../museAutoInterconnect';
@@ -101,6 +103,10 @@ export function MuseConnectionsPanel({
   const [autoEnabled, setAutoEnabled] = useState(true);
   const [autoNote, setAutoNote] = useState('');
   const [autoBusy, setAutoBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -202,18 +208,30 @@ export function MuseConnectionsPanel({
   }
 
   async function handleToggleAuto(next: boolean) {
+    if (autoBusy) return;
     setAutoEnabled(next);
     await setMuseAutoInterconnectEnabled(next).catch(() => undefined);
     void Haptics.selectionAsync?.().catch(() => undefined);
-    if (!next || otherLocalMuseAccounts.length === 0) return;
-    // 刚打开时顺手把本机现有账号补齐（已互连的会自动跳过）
+    const localIds = [accountId, ...otherLocalMuseAccounts.map(acc => acc.accountId)];
+    if (!next || otherLocalMuseAccounts.length === 0) {
+      if (next) await markMuseAutoInterconnectKnown(localIds).catch(() => undefined);
+      return;
+    }
+    // 刚打开时顺手把本机现有账号补齐（已互连的会自动跳过）；先等开关动画与冷却记录落盘，再串行逐对建链。
     setAutoBusy(true);
     setError('');
     try {
+      await recordMuseAutoInterconnectAttempts(localIds).catch(() => undefined);
+      await new Promise(resolve => setTimeout(resolve, 140));
+      if (!mountedRef.current) return;
       const res = await interconnectMuseGroupAccounts(
         [{ accountId, name: accountName || 'Muse' }, ...otherLocalMuseAccounts],
-        { preset: 'trusted' },
+        { preset: 'trusted', concurrency: 1 },
       );
+      if (!mountedRef.current) return;
+      if (res.errors.length === 0) {
+        await markMuseAutoInterconnectKnown(localIds).catch(() => undefined);
+      }
       const parts: string[] = [];
       if (res.paired) parts.push(t('新配对 {0} 组', { 0: String(res.paired) }));
       if (res.alreadyPaired) parts.push(t('已互连 {0} 组', { 0: String(res.alreadyPaired) }));
@@ -223,9 +241,11 @@ export function MuseConnectionsPanel({
       if (res.errors.length && !res.paired && !res.alreadyPaired) setError(res.errors[0]);
       await loadSnapshot();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('自动互连失败，请稍后重试。'));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : t('自动互连失败，请稍后重试。'));
+      }
     } finally {
-      setAutoBusy(false);
+      if (mountedRef.current) setAutoBusy(false);
     }
   }
 
@@ -448,13 +468,15 @@ export function MuseConnectionsPanel({
               : autoNote || t('以后添加的新 Muse 账号会自动与本机已有 Muse 完成安全码核验并互连')}
           </Text>
         </View>
-        {autoBusy ? <ActivityIndicator size="small" color={C.text} /> : (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {autoBusy ? <ActivityIndicator size="small" color={C.text} /> : null}
           <Switch
             testID="muse-auto-interconnect-switch"
             value={autoEnabled}
+            disabled={autoBusy}
             onValueChange={value => void handleToggleAuto(value)}
           />
-        )}
+        </View>
       </View>
 
       {/* One-tap local multi-Muse cloud pairing */}

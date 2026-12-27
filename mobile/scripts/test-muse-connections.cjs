@@ -346,14 +346,17 @@ async function run() {
     assert.deepEqual(JSON.parse(store.get('hermes.mobile.muse-auto-interconnect.known.v1')).sort(), ['a', 'b', 'c']);
     assert.match(auto.describeMuseAutoInterconnect(r3), /C/);
 
-    // failing new account d stays unknown and respects 10-min cooldown
+    // failing new account d stays unknown and respects 10-min cooldown (even across fresh process restarts)
     failFor = 'd';
     const accts = [{ accountId: 'a', name: 'A' }, { accountId: 'b', name: 'B' }, { accountId: 'c', name: 'C' }, { accountId: 'd', name: 'D' }];
     const r4 = await auto.runMuseAutoInterconnect(accts, { now: 10_000 });
     assert.equal(r4.errors.length, 3);
     assert.ok(!JSON.parse(store.get('hermes.mobile.muse-auto-interconnect.known.v1')).includes('d'));
+    assert.equal(JSON.parse(store.get('hermes.mobile.muse-auto-interconnect.attempts.v1')).d, 10_000);
+    // Simulate process restart clearing in-memory Map while keeping persisted KV store
+    auto.__setMuseAutoInterconnectDeps({ kv: kvMock });
     const r5 = await auto.runMuseAutoInterconnect(accts, { now: 20_000 });
-    assert.equal(r5, null, 'cooldown should skip retry');
+    assert.equal(r5, null, 'persisted cooldown should skip retry even after restart');
     failFor = '';
     const r6 = await auto.runMuseAutoInterconnect(accts, { now: 10_000 + 11 * 60 * 1000 });
     assert.equal(r6.paired, 3);

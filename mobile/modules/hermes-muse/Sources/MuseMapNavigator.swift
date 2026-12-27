@@ -480,6 +480,8 @@ final class MuseLiveMapView: ExpoView, MKMapViewDelegate, CLLocationManagerDeleg
   deinit {
     searchTask?.cancel()
     routeTask?.cancel()
+    mapView.delegate = nil
+    locationManager.delegate = nil
     locationManager.stopUpdatingLocation()
     locationManager.stopUpdatingHeading()
   }

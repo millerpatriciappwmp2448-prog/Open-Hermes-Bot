@@ -76,6 +76,7 @@ final class MuseSharedAvatarPlayerPool {
     var frameHandlers: [ObjectIdentifier: (CGImage) -> Void] = [:]
     var lastFrame: CGImage?
     var pumpTask: Task<Void, Never>?
+    var pumpGeneration: UInt64 = 0
     var cleanupTask: Task<Void, Never>?
     var lastUsedAt: Date = Date()
 
@@ -92,7 +93,7 @@ final class MuseSharedAvatarPlayerPool {
   }
 
   private var entries: [String: Entry] = [:]
-  private let maxConcurrentPumps = 6
+  private let maxConcurrentPumps = 2
   private var appObservers: [NSObjectProtocol] = []
 
   private init() {
@@ -168,6 +169,9 @@ final class MuseSharedAvatarPlayerPool {
   func ensureRunning(url: URL) {
     guard UIApplication.shared.applicationState != .background else { return }
     guard let entry = entries[url.absoluteString], !entry.frameHandlers.isEmpty else { return }
+    guard entry.pumpTask == nil else { return }
+    let runningCount = entries.values.reduce(0) { $0 + ($1.pumpTask != nil ? 1 : 0) }
+    guard runningCount < maxConcurrentPumps else { return }
     startPumpIfNeeded(entry)
   }
 
@@ -203,6 +207,7 @@ final class MuseSharedAvatarPlayerPool {
 
   private func handleMemoryWarning() {
     var emptyKeys: [String] = []
+    var activeKeys: [(String, Date)] = []
     for (key, entry) in entries {
       entry.lastFrame = nil
       if entry.frameHandlers.isEmpty {
@@ -211,10 +216,21 @@ final class MuseSharedAvatarPlayerPool {
         entry.pumpTask?.cancel()
         entry.pumpTask = nil
         emptyKeys.append(key)
+      } else if entry.pumpTask != nil {
+        activeKeys.append((key, entry.lastUsedAt))
       }
     }
     for key in emptyKeys {
       entries.removeValue(forKey: key)
+    }
+    if activeKeys.count > 1 {
+      let victims = activeKeys.sorted { $0.1 < $1.1 }.dropLast(1)
+      for (key, _) in victims {
+        if let entry = entries[key] {
+          entry.pumpTask?.cancel()
+          entry.pumpTask = nil
+        }
+      }
     }
   }
 
@@ -234,13 +250,15 @@ final class MuseSharedAvatarPlayerPool {
     guard entry.pumpTask == nil else { return }
     entry.lastUsedAt = Date()
     enforcePumpCapLocked(keeping: entry.key)
+    entry.pumpGeneration &+= 1
+    let pumpGen = entry.pumpGeneration
     let url = entry.url
     entry.pumpTask = Task.detached(priority: .userInitiated) { [weak self, weak entry] in
       let asset = AVURLAsset(url: url)
       guard let tracks = try? await asset.loadTracks(withMediaType: .video),
             let videoTrack = tracks.first else {
         await MainActor.run {
-          if let entry { entry.pumpTask = nil }
+          if let entry, entry.pumpGeneration == pumpGen { entry.pumpTask = nil }
         }
         return
       }
@@ -297,6 +315,7 @@ final class MuseSharedAvatarPlayerPool {
             await MainActor.run {
               guard let self, let entry,
                     self.entries[entry.key] === entry,
+                    entry.pumpGeneration == pumpGen,
                     !entry.frameHandlers.isEmpty else { return }
               entry.lastFrame = image
               for handler in entry.frameHandlers.values {
@@ -315,7 +334,7 @@ final class MuseSharedAvatarPlayerPool {
       }
 
       await MainActor.run {
-        if let entry { entry.pumpTask = nil }
+        if let entry, entry.pumpGeneration == pumpGen { entry.pumpTask = nil }
       }
     }
   }
@@ -357,7 +376,7 @@ final class MuseSharedAvatarPlayerPool {
       return nil
     }
 
-    if width <= 384 && height <= 384 && transform.isIdentity {
+    if width <= 256 && height <= 256 && transform.isIdentity {
       return rawImage
     }
 
@@ -365,7 +384,7 @@ final class MuseSharedAvatarPlayerPool {
     let transformedRect = rawRect.applying(transform)
     guard transformedRect.width.isFinite, transformedRect.height.isFinite else { return rawImage }
     let maxExtent = max(1.0, max(abs(transformedRect.width), abs(transformedRect.height)))
-    let scale = min(1.0, 384.0 / maxExtent)
+    let scale = min(1.0, 256.0 / maxExtent)
     let outWidth = max(1, Int((abs(transformedRect.width) * scale).rounded()))
     let outHeight = max(1, Int((abs(transformedRect.height) * scale).rounded()))
     guard let ctx = CGContext(
