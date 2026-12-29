@@ -134,7 +134,7 @@ function MuseChatImageTile({
           <NativeImage
             source={{ uri: resolvedUri }}
             style={styles.tileImage}
-            resizeMode="cover"
+            resizeMode={single ? 'contain' : 'cover'}
           />
         ) : (
           <View style={styles.tilePlaceholder}>
@@ -685,16 +685,16 @@ const useStyles = themedStyles(({ C, INK }) => ({
   root: { gap: 6, marginTop: 4, alignSelf: 'flex-start', maxWidth: '100%' },
   rootMine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
   singleCard: {
-    borderRadius: 16,
+    borderRadius: 20,
     overflow: 'hidden',
-    backgroundColor: C.cardRaised,
-    borderWidth: 1,
+    backgroundColor: C.field,
+    borderWidth: 0.5,
     borderColor: C.line,
   },
   gridCard: {
-    width: 260,
-    padding: 6,
-    borderRadius: 18,
+    width: 280,
+    padding: 8,
+    borderRadius: 20,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.line,
@@ -702,18 +702,18 @@ const useStyles = themedStyles(({ C, INK }) => ({
   gridWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
   },
   singleImageTile: {
     width: 220,
     height: 220,
-    borderRadius: 14,
+    borderRadius: 20,
     overflow: 'hidden',
     position: 'relative',
   },
   gridImageTile: {
-    width: 118,
-    height: 118,
+    width: 126,
+    height: 126,
     borderRadius: 12,
     overflow: 'hidden',
     backgroundColor: C.field,

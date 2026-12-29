@@ -713,8 +713,8 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   assert.match(chatLayoutSrc, /bubbleWrapGroupStretch:\s*\{\s*flex:\s*1\s*\}/);
   assert.match(chatLayoutSrc, /art\.kind\s*!==\s*'widget'/);
   const mediaGridSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseChatMedia.tsx'), 'utf8');
-  assert.match(mediaGridSrc, /gridCard:\s*\{\s*width:\s*260/);
-  assert.match(mediaGridSrc, /gridImageTile:\s*\{\s*width:\s*118/);
+  assert.match(mediaGridSrc, /gridCard:\s*\{\s*width:\s*280/);
+  assert.match(mediaGridSrc, /gridImageTile:\s*\{\s*width:\s*126/);
 
   const credQuerySpec = parseMuseCredentialLinkUrl(
     'https://muse.ai/connect/browser-credentials?page_url=https%3A%2F%2Fexample.com%2Fsignin&capture=sign_in',
@@ -1176,5 +1176,91 @@ test('All six Muse subsystems: media/doc fallback, multi-place live maps, scroll
   assert.match(cvSrc, /<MuseDocumentViewerModal/);
   assert.match(cvSrc, /testID="muse-browser-mode-toggle"/);
   assert.match(cvSrc, /fetchMuseDocWithHints/);
+});
+
+test('Muse System Files normalizes paths, retries HTTP 403, reads chunked/empty MD files, and keeps Noise socket alive', async () => {
+  const museNativeMod = require('../src/museNative.ts');
+
+  // 1. listMuseWorkspaceFiles('/') sends { path: '' } first and continues past HTTP 403
+  const listCalls = [];
+  const listed = await museNativeMod.listMuseWorkspaceFiles('acc-fs', '/', async (_acc, reqPath, method, body) => {
+    listCalls.push({ reqPath, method, body: body ? JSON.parse(body) : null });
+    if (reqPath === '/fs/list' && method === 'POST') {
+      const parsed = JSON.parse(body || '{}');
+      if (parsed.path === '') return { status: 403, body: JSON.stringify({ error: 'forbidden' }) };
+      if (parsed.path === '.') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            entries: [
+              { name: 'AGENTS.md', path: '/AGENTS.md', type: 'file', size: 120 },
+              { name: 'workspace', path: '/workspace', type: 'directory' },
+            ],
+          }),
+        };
+      }
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(listCalls[0].reqPath, '/fs/list');
+  assert.deepEqual(listCalls[0].body, { path: '' });
+  assert.equal(listCalls[1].reqPath, '/fs/list');
+  assert.deepEqual(listCalls[1].body, { path: '.' });
+  assert.equal(listed.length, 2);
+  assert.equal(listed.some(item => item.name === 'AGENTS.md'), true);
+
+  // 2. readMuseWorkspaceFile('/SOUL.md') sends relative path with offset/len, falls back past 403, and stitches multi-chunk UTF-8
+  const readCalls = [];
+  const fullMd = '# 人格配置\n你好世界，这是完整 Markdown 内容。\n';
+  const fullBytes = Buffer.from(fullMd, 'utf8');
+  const splitAt = 16; // intentionally split inside multi-byte sequence to verify UTF-8 stitching
+  const chunk1 = fullBytes.subarray(0, splitAt).toString('base64');
+  const chunk2 = fullBytes.subarray(splitAt).toString('base64');
+  const mdRes = await museNativeMod.readMuseWorkspaceFile('acc-fs', '/SOUL.md', async (_acc, reqPath, method, body) => {
+    const parsed = body ? JSON.parse(body) : null;
+    readCalls.push({ reqPath, method, body: parsed });
+    if (reqPath === '/fs/read' && method === 'POST' && parsed?.path === 'SOUL.md') {
+      return { status: 403, body: JSON.stringify({ error: 'path denied' }) };
+    }
+    if (reqPath === '/fs/read' && method === 'POST' && parsed?.path === 'workspace/SOUL.md') {
+      if (parsed.offset === 0) {
+        return { status: 200, body: JSON.stringify({ data_base64: chunk1, len: splitAt, eof: false }) };
+      }
+      if (parsed.offset === splitAt) {
+        return { status: 200, body: JSON.stringify({ data_base64: chunk2, len: fullBytes.length - splitAt, eof: true }) };
+      }
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(readCalls[0].reqPath, '/fs/read');
+  assert.deepEqual(readCalls[0].body, { path: 'SOUL.md', offset: 0, len: 1048576 });
+  assert.equal(mdRes.path, 'workspace/SOUL.md');
+  assert.equal(mdRes.text, fullMd);
+
+  // 3. Empty 0-byte .md file returns text: '' instead of throwing
+  const emptyRes = await museNativeMod.readMuseWorkspaceFile('acc-fs', 'workspace/empty.md', async (_acc, reqPath, method) => {
+    if (reqPath === '/fs/read' && method === 'POST') {
+      return { status: 200, body: JSON.stringify({ data_base64: '', len: 0, eof: true }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  assert.equal(emptyRes.text, '');
+  assert.equal(emptyRes.dataBase64, '');
+
+  // 4. Swift gateway does not disconnect Noise socket on /fs/* HTTP 403
+  const swiftOps = fs.readFileSync(
+    path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'),
+    'utf8',
+  );
+  const fsGuardMatches = swiftOps.match(/let isFsPath = path\.hasPrefix\("\/fs\/"\) \|\| path\.hasPrefix\("\/api\/fs\/"\)/g) || [];
+  assert.equal(fsGuardMatches.length, 2, 'Both gatewayRaw and gateway must skip disconnect/retry on /fs/* 403');
+  assert.match(swiftOps, /result\.status == 401 \|\| \(result\.status == 403 && !isFsPath\)/);
+
+  // 5. MuseLibraryScreen defaults dirPath to '/' with 'workspace' fallback and raw-download MD fallback
+  const libSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseLibraryScreen.tsx'), 'utf8');
+  assert.match(libSrc, /const \[dirPath, setDirPath\] = useState\('\/'\)/);
+  assert.match(libSrc, /listMuseWorkspaceFiles\(accountId, 'workspace'\)/);
+  assert.match(libSrc, /fetchMuseChatDocumentFile\(accountId, file\.url \|\| file\.path, file\.name, file\.mimeType\)/);
+  assert.match(libSrc, /decodeBase64ToUtf8/);
 });
 

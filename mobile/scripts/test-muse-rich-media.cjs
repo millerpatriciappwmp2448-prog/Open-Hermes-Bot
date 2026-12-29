@@ -12,6 +12,7 @@ const { clearMuseChatMediaMemoryCache, museNative } = require('../src/museNative
 const { loadMuseThreadHistory } = require('../src/providers/museProvider.ts');
 const { MuseChatMedia } = require('../src/components/MuseChatMedia.tsx');
 const { MuseHtmlWidgetCard, MuseRichCard } = require('../src/components/MuseRichCards.tsx');
+const { MuseInlineOptionsCard, MuseDocumentPreviewCard } = require('../src/components/MuseInlineCards.tsx');
 const { computeChatScrollBottomState } = require('../src/chatScrollState.ts');
 
 test('museEventArtifacts parses video presentations, markdown video links, and variants.original images', () => {
@@ -446,5 +447,160 @@ test('computeChatScrollBottomState prevents false-positive scroll arrow on lates
   assert.match(chatSrc, /onScrollEndDrag=/);
   assert.match(chatSrc, /onMomentumScrollEnd=/);
   assert.match(chatSrc, /onLayout=/);
+});
+
+test('museEventArtifacts and MuseRichCard/MuseInlineOptionsCard support web parity card families', async () => {
+  // 1. Flights card
+  const flightArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-flight-1',
+      kind: 'flights',
+      data: {
+        title: '机票方案',
+        date: '11月7日',
+        travelers: '4位旅客',
+        flights: [{
+          airline: 'Delta',
+          departure_time: '06:00',
+          arrival_time: '08:45',
+          origin: 'SFO',
+          destination: 'JFK',
+          duration: '5h45m',
+          direct: true,
+          total_price: '$320',
+          flight_link: 'https://delta.com/book/123',
+        }],
+      },
+    },
+  });
+  assert.equal(flightArts.length, 1);
+  assert.equal(flightArts[0].cardType, 'flights');
+  assert.equal(flightArts[0].cardData.flights[0].flightInfo.price, '$320');
+
+  // 2. Link preview card
+  const ogArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-og-1',
+      kind: 'link_preview',
+      data: {
+        title: 'Download Muse for Chrome',
+        url: 'https://muse.ai/extension',
+        domain: 'muse.ai',
+        description: 'Official browser extension',
+      },
+    },
+  });
+  assert.equal(ogArts.length, 1);
+  assert.equal(ogArts[0].cardType, 'link_preview');
+
+  // 3. Schedule card
+  const schedArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-sched-1',
+      kind: 'schedule',
+      data: {
+        title: '今日日程',
+        range_label: '周二',
+        events: [{ title: '团队站会', time: '09:30', location: 'Zoom' }],
+      },
+    },
+  });
+  assert.equal(schedArts.length, 1);
+  assert.equal(schedArts[0].cardType, 'schedule');
+
+  // 4. Voice options -> circular audition UI
+  const voiceArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-voice-1',
+      kind: 'voice_options',
+      data: {
+        options: [
+          { label: 'Breeze', value: 'Breeze', voice_id: 'v1' },
+          { label: 'Ember', value: 'Ember', voice_id: 'v2' },
+          { label: 'Cove', value: 'Cove', voice_id: 'v3' },
+        ],
+      },
+    },
+  });
+  assert.equal(voiceArts.length, 1);
+  assert.equal(voiceArts[0].buttonStyle, 'voice_circles');
+  assert.equal(voiceArts[0].options?.[0].voiceId, 'v1');
+
+  // 5. Traveler profile secure action card
+  const travArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-trav-1',
+      kind: 'internal_link_action_card',
+      data: {
+        url: 'https://muse.ai/traveler-profile#abc',
+        title: '旅客详情',
+      },
+    },
+  });
+  assert.equal(travArts.length, 1);
+  assert.equal(travArts[0].kind, 'action_card');
+  assert.equal(travArts[0].actionType, 'traveler_profile');
+  assert.equal(travArts[0].actionLabel, '添加');
+
+  // 6. Render flights, link_preview, schedule, voice_circles, and MD preview card without throwing
+  const noop = () => undefined;
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(MuseRichCard, {
+          artifact: flightArts[0],
+          onOpenUrl: noop,
+          onOpenHtml: noop,
+          onSendMessage: noop,
+        }),
+        React.createElement(MuseRichCard, {
+          artifact: ogArts[0],
+          onOpenUrl: noop,
+          onOpenHtml: noop,
+          onSendMessage: noop,
+        }),
+        React.createElement(MuseRichCard, {
+          artifact: schedArts[0],
+          onOpenUrl: noop,
+          onOpenHtml: noop,
+          onSendMessage: noop,
+        }),
+        React.createElement(MuseInlineOptionsCard, {
+          artifact: voiceArts[0],
+          onSelectOption: noop,
+        }),
+        React.createElement(MuseDocumentPreviewCard, {
+          accountId: '',
+          artifact: {
+            id: 'doc-md-1',
+            name: 'plan.md',
+            kind: 'file',
+            mime: 'text/markdown',
+            previewText: '# 计划\n- [x] 已完成\n| A | B |\n| 1 | 2 |',
+          },
+          onOpen: noop,
+        }),
+      ),
+    );
+  });
+  try {
+    const renderedTexts = tree.root.findAllByType('Text').flatMap(n => (Array.isArray(n.props.children) ? n.props.children : [n.props.children]));
+    const flatText = renderedTexts.filter(x => typeof x === 'string').join(' | ');
+    assert.ok(flatText.includes('Delta') && flatText.includes('$320'));
+    assert.ok(flatText.includes('Download Muse for Chrome'));
+    assert.ok(flatText.includes('团队站会'));
+    assert.ok(flatText.includes('Breeze') && (flatText.includes('使用这个语音') || flatText.includes('Use this voice')));
+    assert.ok(flatText.includes('plan.md'));
+  } finally {
+    await act(async () => tree.unmount());
+  }
 });
 

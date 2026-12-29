@@ -7,7 +7,7 @@ const { DesktopClient } = require('./desktop.cjs');
 const { Supervisor, observation } = require('./supervisor.cjs');
 const { JsonStore } = require('./store.cjs');
 const { createReviewer } = require('./reviewer.cjs');
-const { extractMessages, extractRichMessages } = require('./messages.cjs');
+const { extractMessages, extractRichMessages, projectName } = require('./messages.cjs');
 const {
   buildCodexDiskSidebar,
   deleteAgentSession,
@@ -396,16 +396,29 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       if (!entry || !entry.agentId || !entry.id) return;
       const key = `${entry.agentId}:${entry.id}`;
       const existing = byKey.get(key);
+      const nextCwd = entry.cwd || existing?.cwd || '';
+      const rawProject = (entry.project && entry.project !== 'Antigravity' ? entry.project : '')
+        || (nextCwd ? projectName(nextCwd) : '')
+        || (existing?.project && existing.project !== 'Antigravity' ? existing.project : '')
+        || entry.project
+        || existing?.project
+        || '';
       if (existing) {
         byKey.set(key, {
           ...existing,
           ...entry,
+          cwd: nextCwd,
+          project: rawProject,
           doing: entry.doing || existing.doing || '正在运行…',
           title: entry.title && entry.title !== entry.id ? entry.title : existing.title,
           updatedAt: Math.max(Number(existing.updatedAt) || 0, Number(entry.updatedAt) || 0),
         });
       } else {
-        byKey.set(key, entry);
+        byKey.set(key, {
+          ...entry,
+          cwd: nextCwd,
+          project: rawProject,
+        });
       }
     };
 
@@ -466,6 +479,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             agentId: 'codex',
             title: row.title || row.id,
             cwd: row.cwd || '',
+            project: row.project || '',
             doing: row.doing || (subInfo?.count ? `正在协调 ${subInfo.count} 个子代理执行${names}` : 'Codex 桌面端正在运行…'),
             updatedAt: Number(row.updatedAt) || Date.now(),
             source: 'desktop',
@@ -483,6 +497,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           agentId: 'codex',
           title: row.title || row.id,
           cwd: row.cwd || '',
+          project: row.project || '',
           doing: row.doing || '电脑端正在运行…',
           updatedAt: Number(row.updatedAt) || Date.now(),
           source: 'disk',
@@ -504,6 +519,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           agentId: 'antigravity',
           title: row.title || row.id,
           cwd: row.cwd || '',
+          project: row.project || '',
           doing: row.doing || 'Antigravity 桌面端正在运行…',
           updatedAt: Number(row.updatedAt) || Date.now(),
           source: row.origin === 'desktop' ? 'desktop' : 'disk',
@@ -522,6 +538,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           agentId: 'claude',
           title: row.title || row.id,
           cwd: row.cwd || '',
+          project: row.project || '',
           doing: row.doing || '电脑端正在运行…',
           updatedAt: Number(row.updatedAt) || Date.now(),
           source: 'disk',
@@ -540,6 +557,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           agentId: 'dsh',
           title: row.title || row.id,
           cwd: row.cwd || '',
+          project: row.project || '',
           doing: row.doing || '电脑端正在运行…',
           updatedAt: Number(row.updatedAt) || Date.now(),
           source: 'disk',

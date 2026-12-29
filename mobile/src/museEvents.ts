@@ -653,8 +653,15 @@ const MUSE_PRESENTATION_KINDS = new Set([
   'option',
   'image_options',
   'external_link',
+  'link_preview',
+  'url_preview',
+  'website',
+  'open_graph',
+  'og_metadata',
   'text_with_button',
   'complimentary_subscription',
+  'muse_mail',
+  'mail',
   'file',
   'slides',
   'letter',
@@ -663,6 +670,13 @@ const MUSE_PRESENTATION_KINDS = new Set([
   'image',
   'html',
   'generic_list',
+  'flight',
+  'flights',
+  'flight_results',
+  'flight_options',
+  'calendar',
+  'schedule',
+  'agenda',
   'local_map',
   'maps_app_navigation_link',
   'marketplace_map',
@@ -983,12 +997,35 @@ function normalizeGenericListItem(raw: any): Record<string, any> | null {
   let filePath = normalizeMuseSandboxPath(String(itemData.path || itemData.file_path || raw.path || '').trim()) || undefined;
   let metaText = '';
 
-  const flight = nestedObject(itemData.flight_data);
-  if (Object.keys(flight).length) {
+  const flight = nestedObject(itemData.flight_data || (itemType === 'flight' ? raw : null));
+  let flightInfo: Record<string, any> | undefined;
+  if (Object.keys(flight).length && (flight.airline || flight.flight_number || itemData.flight_data)) {
     actionUrl = String(flight.flight_link || actionUrl || '').trim() || undefined;
     sendText = String(flight.response_message || sendText || '').trim() || undefined;
-    metaText = [flight.airline, flight.duration, flight.price].filter(Boolean).join(' · ');
+    const airline = String(flight.airline || flight.carrier || flight.airline_name || title || '').trim();
+    const depTime = String(flight.departure_time || flight.depart_time || flight.dep_time || '').trim() || undefined;
+    const arrTime = String(flight.arrival_time || flight.arrive_time || flight.arr_time || '').trim() || undefined;
+    const origin = String(flight.origin || flight.from || flight.departure_airport || '').trim();
+    const dest = String(flight.destination || flight.to || flight.arrival_airport || '').trim();
+    const route = String(flight.route || (origin && dest ? `${origin}到${dest}` : '')).trim() || undefined;
+    const duration = String(flight.duration || '').trim() || undefined;
+    const stops = String(flight.stops || flight.stop_summary || (flight.direct === true || flight.nonstop === true ? '直达' : '')).trim() || undefined;
+    const price = String(flight.total_price || flight.price || flight.price_text || '').trim() || undefined;
+    metaText = [airline, duration, price].filter(Boolean).join(' · ');
+    flightInfo = {
+      ...(airline ? { airline, monogram: airline.slice(0, 1).toUpperCase() } : {}),
+      ...(depTime ? { depTime } : {}),
+      ...(arrTime ? { arrTime } : {}),
+      ...(route ? { route } : {}),
+      ...(duration ? { duration } : {}),
+      ...(stops ? { stops } : {}),
+      ...(price ? { price } : {}),
+    };
   }
+  const domain = (() => {
+    if (!actionUrl) return undefined;
+    try { return new URL(actionUrl).hostname.replace(/^www\./i, ''); } catch { return undefined; }
+  })();
   const car = nestedObject(itemData.car_rental_data);
   if (Object.keys(car).length) {
     metaText = [car.supplier, car.car, formatMinorPrice(car.total_amount, car.total_currency)].filter(Boolean).join(' · ');
@@ -1007,6 +1044,8 @@ function normalizeGenericListItem(raw: any): Record<string, any> | null {
     type: itemType,
     subtitle: [subtitleParts.join(' · '), metaText].filter(Boolean).join(' · ') || undefined,
     imageUrl: String(raw.image_url || raw.imageUrl || exp.images?.[0] || appt.photo_url || '').trim() || undefined,
+    ...(domain ? { domain } : {}),
+    ...(flightInfo ? { flightInfo } : {}),
     ...(actionUrl ? { url: actionUrl } : {}),
     ...(sendText ? { sendText } : {}),
     ...(filePath ? { path: filePath } : {}),
@@ -1038,13 +1077,17 @@ function unpackInternalLinkActionCard(
     || rawActionType === 'custom_connector'
     || rawActionType === 'api_key_link',
   );
+  const looksLikeTravelerProfile = /\/traveler-profile\b|traveler_profile/i.test(`${rawActionType} ${rawUrl}`)
+    || /^旅客详情|traveler details$/i.test(String(data.title || '').trim());
   const looksLikeSecureStore = /^secure store$/i.test(String(data.title || '').trim())
     || /credentials_vault|browser-credentials/i.test(`${rawActionType} ${rawUrl}`);
   const actionType = (apiKeySpec || isCustomApiKeyConnector)
     ? 'api_key'
-    : (credentialSpec || looksLikeSecureStore)
-      ? 'credentials_vault'
-      : rawActionType;
+    : looksLikeTravelerProfile
+      ? 'traveler_profile'
+      : (credentialSpec || looksLikeSecureStore)
+        ? 'credentials_vault'
+        : rawActionType;
   const provider = String(
     apiKeySpec?.serviceName || action.provider || connectorId || data.title || '',
   ).trim() || undefined;
@@ -1052,7 +1095,7 @@ function unpackInternalLinkActionCard(
     data.title || apiKeySpec?.serviceName || provider || action.label || action.actionLabel || action.action_label || '打开链接',
   ).trim();
   const subtitle = String(
-    data.subtitle || data.description || data.text || (rawActionType.startsWith('connector') ? 'Connector' : '') || '',
+    data.subtitle || data.description || data.text || (looksLikeTravelerProfile ? '安全凭证存储' : '') || (rawActionType.startsWith('connector') ? '连接器' : '') || '',
   ).trim() || undefined;
   const actionLabel = String(
     action.actionLabel ||
@@ -1060,7 +1103,7 @@ function unpackInternalLinkActionCard(
     action.label ||
     data.button_label ||
     data.buttonLabel ||
-    (actionType === 'credentials_vault' ? '立即填写' : actionType === 'api_key' ? '填写 API Key' : '连接'),
+    (actionType === 'traveler_profile' ? '添加' : actionType === 'credentials_vault' ? '立即填写' : actionType === 'api_key' ? '填写 API Key' : '连接'),
   ).trim();
   const imageUrl = String(data.imageUrl || data.image_url || action.image_url || action.imageUrl || '').trim() || undefined;
   const completed = Boolean(
@@ -1101,6 +1144,116 @@ function parseMuseRichCardPresentation(
     ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
     ...extra,
   });
+
+  if (kind === 'flight' || kind === 'flights' || kind === 'flight_results' || kind === 'flight_options') {
+    const rawFlights = Array.isArray(data.flights)
+      ? data.flights
+      : Array.isArray(data.itineraries)
+        ? data.itineraries
+        : Array.isArray(data.options)
+          ? data.options
+          : Array.isArray(data.results)
+            ? data.results
+            : Array.isArray(data.items)
+              ? data.items
+              : [];
+    const flights = rawFlights
+      .filter((f: any) => f && typeof f === 'object')
+      .map((f: any) => {
+        const fd = nestedObject(f.flight_data || f.data?.flight_data || f);
+        const airline = String(fd.airline || fd.carrier || fd.airline_name || f.title || '航班').trim();
+        const price = String(fd.total_price || fd.price || fd.price_text || f.price || '').trim() || undefined;
+        const depTime = String(fd.departure_time || fd.depart_time || fd.dep_time || '').trim() || undefined;
+        const arrTime = String(fd.arrival_time || fd.arrive_time || fd.arr_time || '').trim() || undefined;
+        const origin = String(fd.origin || fd.from || fd.departure_airport || '').trim();
+        const dest = String(fd.destination || fd.to || fd.arrival_airport || '').trim();
+        const route = String(fd.route || (origin && dest ? `${origin}到${dest}` : '')).trim() || undefined;
+        const duration = String(fd.duration || '').trim() || undefined;
+        const stops = String(fd.stops || fd.stop_summary || (fd.direct === true || fd.nonstop === true ? '直达' : '')).trim() || undefined;
+        const url = unwrapMuseOutboundUrl(String(fd.flight_link || f.url || '').trim()) || undefined;
+        const sendText = String(fd.response_message || f.response_message || '').trim() || undefined;
+        return {
+          title: airline,
+          subtitle: [depTime && arrTime ? `${depTime} – ${arrTime}` : depTime, route, duration, stops].filter(Boolean).join(' · ') || undefined,
+          badge: price,
+          imageUrl: String(fd.airline_logo_url || f.image_url || f.imageUrl || '').trim() || undefined,
+          ...(url ? { url } : {}),
+          ...(sendText ? { sendText } : {}),
+          flightInfo: {
+            airline,
+            monogram: airline.slice(0, 1).toUpperCase() || 'F',
+            ...(depTime ? { depTime } : {}),
+            ...(arrTime ? { arrTime } : {}),
+            ...(route ? { route } : {}),
+            ...(duration ? { duration } : {}),
+            ...(stops ? { stops } : {}),
+            ...(price ? { price } : {}),
+          },
+        };
+      });
+    const dateLabel = String(data.date || data.departure_date || '').trim() || undefined;
+    const travelersLabel = String(data.travelers || data.passengers_label || (typeof data.passengers === 'number' ? `${data.passengers} 位旅客` : '')).trim() || undefined;
+    return base('flights', String(data.title || '航班推荐').trim(), {
+      flights,
+      ...(dateLabel ? { date: dateLabel } : {}),
+      ...(travelersLabel ? { travelers: travelersLabel } : {}),
+    }, {
+      subtitle: [dateLabel, travelersLabel].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+
+  if (kind === 'link_preview' || kind === 'url_preview' || kind === 'website' || kind === 'open_graph' || kind === 'og_metadata') {
+    const targetUrl = unwrapMuseOutboundUrl(String(data.url || data.href || nestedObject(data.action).url || '').trim());
+    const domain = (() => {
+      const explicit = String(data.domain || data.site_name || data.siteName || '').trim();
+      if (explicit) return explicit;
+      if (!targetUrl) return undefined;
+      try { return new URL(targetUrl).hostname.replace(/^www\./i, ''); } catch { return undefined; }
+    })();
+    const title = String(data.title || domain || '网页链接').trim();
+    const imageUrl = String(
+      data.image_url || data.imageUrl || data.og_image || data.ogImage || data.preview_image_url || data.thumbnail_url || '',
+    ).trim() || undefined;
+    const description = String(data.description || data.subtitle || '').trim() || undefined;
+    if (!title && !targetUrl) return null;
+    return base('link_preview', title, {
+      ...(targetUrl ? { url: targetUrl } : {}),
+      ...(domain ? { domain } : {}),
+      ...(description ? { description } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+    }, {
+      ...(targetUrl ? { url: targetUrl } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+      subtitle: domain || description,
+    });
+  }
+
+  if (kind === 'calendar' || kind === 'schedule' || kind === 'agenda') {
+    const rawEvents = Array.isArray(data.events)
+      ? data.events
+      : Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.entries)
+          ? data.entries
+          : [];
+    const events = rawEvents
+      .filter((ev: any) => ev && typeof ev === 'object')
+      .map((ev: any) => ({
+        title: String(ev.title || ev.name || '日程事项').trim(),
+        time: String(ev.time || ev.when || ev.start_time || ev.date_label || '').trim() || undefined,
+        subtitle: String(ev.subtitle || ev.location || ev.description || '').trim() || undefined,
+        category: String(ev.kind || ev.type || ev.category || '').trim() || undefined,
+      }))
+      .filter((ev: any) => ev.title);
+    const title = String(data.title || '日程卡').trim();
+    return base('schedule', title, {
+      events,
+      rangeLabel: String(data.range_label || data.period || data.date_label || '').trim() || undefined,
+      summary: String(data.summary || data.description || '').trim() || undefined,
+    }, {
+      subtitle: String(data.range_label || data.summary || '').trim() || undefined,
+    });
+  }
 
   if (kind === 'generic_list' || kind === 'list' || kind === 'interactive_list' || kind === 'appointment_results') {
     const rawItems = Array.isArray(data.items)
@@ -1321,12 +1474,17 @@ function parseMuseRichCardPresentation(
   }
 
   if (kind === 'avatar_share') {
+    const mediaUrl = String(
+      data.preview_image_url || data.poster_url || data.image_url || data.imageUrl || data.video_url || '',
+    ).trim() || undefined;
     return base('avatar_share', String(data.title || '形象分享').trim(), {
       buttonText: String(data.button_text || '').trim() || undefined,
       subtitle: String(data.subtitle || data.fallback_text || '').trim() || undefined,
       variant: String(data.video_variant || '').trim() || undefined,
+      ...(mediaUrl ? { mediaUrl } : {}),
     }, {
       subtitle: String(data.subtitle || data.fallback_text || '').trim() || undefined,
+      ...(mediaUrl ? { imageUrl: mediaUrl } : {}),
     });
   }
 
@@ -1757,6 +1915,20 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     const stateData = nestedObject(stateObj.data);
 
     if (kind === 'internal_link_action_card' || kind === 'external_link' || (kind === 'text_with_button' && (data.action || (data.type && data.data)))) {
+      const hasRichOgPreview = kind === 'external_link'
+        && Boolean(data.image_url || data.imageUrl || data.og_image || data.ogImage || data.preview_image_url)
+        && !data.action?.connector_id
+        && !data.connector_id
+        && !parseMuseApiKeyLinkUrl(String(data.url || data.action?.url || ''))
+        && !parseMuseCredentialLinkUrl(String(data.url || data.action?.url || ''));
+      if (hasRichOgPreview) {
+        const previewCard = parseMuseRichCardPresentation('link_preview', data, w, widgetId, hostMsgId);
+        if (previewCard && !seenWidgetIds.has(widgetId)) {
+          seenWidgetIds.add(widgetId);
+          found.push(previewCard);
+          continue;
+        }
+      }
       const unpacked = unpackInternalLinkActionCard(data, stateObj, stateData, kind);
       if (unpacked.rawUrl || unpacked.connectorId || unpacked.rawActionType || data.title) {
         found.push({
@@ -1829,14 +2001,18 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
         .map((v: any) => {
           const nameLabel = String(v.label || v.name || v.voice_id).trim();
           const voiceId = String(v.voice_id || v.voiceId || '').trim();
+          const audioUrl = String(v.preview_url || v.audio_url || v.sample_url || v.audioUrl || v.url || '').trim() || undefined;
           return {
             label: nameLabel,
             value: voiceId ? `我想切换语音音色为 ${nameLabel} (voice_id: ${voiceId})` : nameLabel,
             ...(voiceId && voiceId !== nameLabel ? { description: voiceId } : {}),
+            ...(voiceId ? { voiceId } : {}),
+            ...(audioUrl ? { audioUrl } : {}),
           };
         });
       if (options.length && !seenWidgetIds.has(widgetId)) {
         seenWidgetIds.add(widgetId);
+        const selectedVoice = String(stateData.selectedText || stateObj.selectedText || stateData.voice_id || '').trim();
         found.push({
           id: `voice-options:${widgetId}`,
           name: String(data.title || '选择语音音色').trim(),
@@ -1844,7 +2020,11 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
           widgetId,
           ...(hostMsgId ? { hostMessageId: hostMsgId } : {}),
           options,
-          buttonStyle: 'dotted_lines',
+          buttonStyle: 'voice_circles',
+          ...(selectedVoice ? { selectedText: selectedVoice } : {}),
+          cardData: {
+            ...(typeof data.browse_all_url === 'string' && data.browse_all_url ? { browseAllUrl: data.browse_all_url } : {}),
+          },
         });
       }
       continue;

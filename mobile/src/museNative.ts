@@ -1546,19 +1546,36 @@ export function unwrapMuseWorkspaceFilePath(rawPath: string): string {
   return clean.trim();
 }
 
+export function normalizeMuseFsRelPath(rawPath: string): string {
+  const unwrapped = unwrapMuseWorkspaceFilePath(rawPath);
+  const trimmed = unwrapped.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!trimmed || trimmed === '.' || trimmed === '/') return '';
+  return trimmed;
+}
+
 export async function listMuseWorkspaceFiles(
   accountId: string,
   dirPath = 'workspace',
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<MuseWorkspaceFile[]> {
-  const cleanDir = dirPath.trim() || 'workspace';
-  const encoded = encodeURIComponent(cleanDir);
-  const candidates: Array<{ path: string; method: 'GET' | 'POST'; body: string | null }> = [
-    { path: '/fs/list', method: 'POST', body: JSON.stringify({ path: cleanDir }) },
-    { path: `/fs/list?path=${encoded}`, method: 'GET', body: null },
-    { path: '/api/fs/list', method: 'POST', body: JSON.stringify({ path: cleanDir }) },
-    { path: `/api/files?path=${encoded}`, method: 'GET', body: null },
-  ];
+  const unwrapped = unwrapMuseWorkspaceFilePath(dirPath).trim();
+  const isRoot = !unwrapped || unwrapped === '/' || unwrapped === '.';
+  const relDir = normalizeMuseFsRelPath(dirPath);
+  const dirVariants = isRoot
+    ? ['', '.', '/']
+    : Array.from(new Set([relDir, `/${relDir}`].filter(Boolean)));
+  const primaryVariant = dirVariants[0] ?? '';
+  const candidates: Array<{ variant: string; path: string; method: 'GET' | 'POST'; body: string | null }> = [];
+  for (const variant of dirVariants) {
+    candidates.push({ variant, path: '/fs/list', method: 'POST', body: JSON.stringify({ path: variant }) });
+  }
+  for (const variant of dirVariants) {
+    candidates.push({ variant, path: `/fs/list?path=${encodeURIComponent(variant)}`, method: 'GET', body: null });
+  }
+  candidates.push(
+    { variant: primaryVariant, path: '/api/fs/list', method: 'POST', body: JSON.stringify({ path: primaryVariant }) },
+    { variant: primaryVariant, path: `/api/files?path=${encodeURIComponent(primaryVariant)}`, method: 'GET', body: null },
+  );
   let lastStatus = 0;
   let lastSnippet = '';
   for (const candidate of candidates) {
@@ -1568,9 +1585,10 @@ export async function listMuseWorkspaceFiles(
     if (res.status >= 200 && res.status < 300) {
       const parsed = museJson(res.body);
       if (parsed.ok === false || parsed.success === false) continue;
-      return parseMuseWorkspaceEntries(parsed, cleanDir, 'workspace');
+      const cleanBase = candidate.variant === '/' || candidate.variant === '.' ? '' : candidate.variant;
+      return parseMuseWorkspaceEntries(parsed, cleanBase, 'workspace');
     }
-    if (![400, 404, 405, 501].includes(res.status)) break;
+    if (![400, 403, 404, 405, 422, 501].includes(res.status)) break;
   }
   throw new Error(t('读取工作区文件失败（HTTP {0}）。', { '0': `${lastStatus || 0}${lastSnippet ? ` · ${lastSnippet}` : ''}` }));
 }
@@ -2318,14 +2336,19 @@ export async function readMuseWorkspaceFile(
 ): Promise<{ path: string; name: string; mimeType: string; text?: string; dataBase64?: string; sizeBytes?: number }> {
   const cleanPath = unwrapMuseWorkspaceFilePath(filePath);
   if (!cleanPath) throw new Error(t('文件路径为空。'));
-  const altPath = cleanPath.startsWith('/') ? cleanPath.slice(1) : `/${cleanPath}`;
-  const workspaceAlt = cleanPath.startsWith('workspace/') || /^https?:\/\//i.test(cleanPath)
-    ? ''
-    : `workspace/${cleanPath.replace(/^\/+/, '')}`;
-  const pathVariants = Array.from(new Set([cleanPath, altPath, workspaceAlt].filter(Boolean)));
-  const candidates: Array<{ variant: string; path: string; method: 'GET' | 'POST'; body: string | null; raw?: boolean }> = [];
+  const relPath = cleanPath.replace(/^\/+/, '');
+  const absPath = relPath ? `/${relPath}` : '';
+  const workspaceAlt = relPath && !relPath.startsWith('workspace/') && !/^https?:\/\//i.test(cleanPath)
+    ? `workspace/${relPath}`
+    : '';
+  const pathVariants = Array.from(
+    new Set([relPath, workspaceAlt, absPath].filter(v => Boolean(v) && !/^https?:\/\//i.test(v))),
+  );
+  const FS_READ_CHUNK_BYTES = 1048576;
+  const FS_READ_MAX_CHUNKS = 16;
+  const FS_READ_MAX_BYTES = FS_READ_CHUNK_BYTES * FS_READ_MAX_CHUNKS;
+  const candidates: Array<{ variant: string; path: string; method: 'GET' | 'POST'; body: string | null; chunked?: boolean; raw?: boolean }> = [];
   for (const variant of pathVariants) {
-    if (/^https?:\/\//i.test(variant)) continue;
     const encoded = encodeURIComponent(variant);
     const rawPath = variant
       .replace(/^\/+/, '')
@@ -2334,32 +2357,37 @@ export async function readMuseWorkspaceFile(
       .map(seg => encodeURIComponent(seg))
       .join('/');
     candidates.push(
-      { variant, path: '/fs/read', method: 'POST', body: JSON.stringify({ path: variant }) },
+      { variant, path: '/fs/read', method: 'POST', body: JSON.stringify({ path: variant, offset: 0, len: FS_READ_CHUNK_BYTES }), chunked: true },
       { variant, path: `/fs/read?path=${encoded}`, method: 'GET', body: null },
-      { variant, path: '/api/fs/read', method: 'POST', body: JSON.stringify({ path: variant }) },
+      { variant, path: '/api/fs/read', method: 'POST', body: JSON.stringify({ path: variant, offset: 0, len: FS_READ_CHUNK_BYTES }) },
       { variant, path: `/api/fs/read?path=${encoded}`, method: 'GET', body: null },
       ...(rawPath ? [{ variant, path: `/fs/raw/${rawPath}`, method: 'GET' as const, body: null, raw: true }] : []),
     );
   }
   let lastStatus = 0;
+  let lastSnippet = '';
   for (const candidate of candidates) {
     const res = await gatewayRequest(accountId, candidate.path, candidate.method, candidate.body);
     lastStatus = res.status;
+    lastSnippet = (res.body || '').replace(/\s+/g, ' ').trim().slice(0, 100);
     if (res.status < 200 || res.status >= 300) {
-      if ([400, 404, 405, 422, 501].includes(res.status)) continue;
+      if ([400, 403, 404, 405, 422, 501].includes(res.status)) continue;
       break;
     }
     const resolvedPath = candidate.variant;
     const name = resolvedPath.split('/').pop() || cleanPath;
     if (candidate.raw) {
       const mimeType = inferMuseAttachmentMime({ name, mimeType: '' });
-      if (typeof res.body === 'string' && res.body.length > 0 && looksTextReadable(name, mimeType)) {
+      const isHtmlFile = /\.html?$/i.test(name);
+      const bodyStr = typeof res.body === 'string' ? res.body : '';
+      const looksHtmlError = !isHtmlFile && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(bodyStr);
+      if (typeof res.body === 'string' && !looksHtmlError && looksTextReadable(name, mimeType)) {
         return {
           path: resolvedPath,
           name,
           mimeType,
-          text: res.body,
-          sizeBytes: res.body.length,
+          text: bodyStr,
+          sizeBytes: bodyStr.length,
         };
       }
       continue;
@@ -2374,38 +2402,91 @@ export async function readMuseWorkspaceFile(
         : parsed) as Record<string, any>;
     const mimeType = String(root.mime_type || root.mimeType || inferMuseAttachmentMime({ name, mimeType: '' }));
     const encodingLower = String(root.encoding || '').trim().toLowerCase();
+
+    if (typeof root.data_base64 === 'string') {
+      const firstChunkB64 = root.data_base64;
+      const firstBytes = base64ToUint8(firstChunkB64);
+      const chunks: Uint8Array[] = [firstBytes];
+      let totalBytes = firstBytes.byteLength;
+      if (candidate.chunked && root.eof === false && firstBytes.byteLength > 0) {
+        let eof = false;
+        for (let chunkIdx = 1; chunkIdx < FS_READ_MAX_CHUNKS && !eof && totalBytes < FS_READ_MAX_BYTES; chunkIdx += 1) {
+          const nextRes = await gatewayRequest(
+            accountId,
+            candidate.path,
+            'POST',
+            JSON.stringify({ path: candidate.variant, offset: totalBytes, len: FS_READ_CHUNK_BYTES }),
+          );
+          if (nextRes.status < 200 || nextRes.status >= 300) break;
+          const nextParsed = museJson(nextRes.body);
+          if (nextParsed.ok === false || nextParsed.success === false) break;
+          const nextRoot = (nextParsed.result && typeof nextParsed.result === 'object'
+            ? nextParsed.result
+            : nextParsed.data && typeof nextParsed.data === 'object'
+              ? nextParsed.data
+              : nextParsed) as Record<string, any>;
+          if (typeof nextRoot.data_base64 !== 'string') break;
+          const nextBytes = base64ToUint8(nextRoot.data_base64);
+          if (nextBytes.byteLength === 0) break;
+          chunks.push(nextBytes);
+          totalBytes += nextBytes.byteLength;
+          eof = nextRoot.eof !== false;
+        }
+      }
+      let combinedBytes: Uint8Array;
+      if (chunks.length === 1) {
+        combinedBytes = firstBytes;
+      } else {
+        combinedBytes = new Uint8Array(totalBytes);
+        let cursor = 0;
+        for (const chunk of chunks) {
+          combinedBytes.set(chunk, cursor);
+          cursor += chunk.byteLength;
+        }
+      }
+      const dataBase64 = chunks.length === 1 ? firstChunkB64 : uint8ToBase64(combinedBytes);
+      const text = looksTextReadable(name, mimeType) ? decodeUtf8Bytes(combinedBytes) : undefined;
+      const sizeVal = Number(root.size_bytes ?? root.sizeBytes ?? root.size ?? totalBytes);
+      return {
+        path: resolvedPath,
+        name,
+        mimeType,
+        ...(text !== undefined ? { text } : {}),
+        dataBase64,
+        ...(Number.isFinite(sizeVal) && sizeVal >= 0 ? { sizeBytes: chunks.length > 1 ? totalBytes : sizeVal } : {}),
+      };
+    }
+
     const rawContent = typeof root.content === 'string'
       ? root.content
       : typeof root.body === 'string'
         ? root.body
         : undefined;
-    const dataBase64 = typeof root.data_base64 === 'string'
-      ? root.data_base64
-      : typeof root.base64 === 'string'
-        ? root.base64
-        : (encodingLower === 'base64' && rawContent ? rawContent : undefined);
+    const dataBase64 = typeof root.base64 === 'string'
+      ? root.base64
+      : (encodingLower === 'base64' && rawContent !== undefined ? rawContent : undefined);
     let text = typeof root.text === 'string'
       ? root.text
       : (encodingLower !== 'base64' && rawContent !== undefined ? rawContent : undefined);
-    if (text === undefined && !isJsonPayload && typeof res.body === 'string' && res.body.length > 0) {
+    if (text === undefined && !isJsonPayload && typeof res.body === 'string') {
       text = res.body;
     }
     const rawBytes = dataBase64 ? base64ToUint8(dataBase64) : undefined;
     if (text === undefined && rawBytes && looksTextReadable(name, mimeType)) {
       text = decodeUtf8Bytes(rawBytes);
     }
-    if (text === undefined && !dataBase64) continue;
+    if (text === undefined && dataBase64 === undefined) continue;
     const sizeVal = Number(root.size_bytes ?? root.sizeBytes ?? root.size ?? rawBytes?.byteLength ?? (text ? text.length : 0));
     return {
       path: resolvedPath,
       name,
       mimeType,
       ...(text !== undefined ? { text } : {}),
-      ...(dataBase64 ? { dataBase64 } : {}),
+      ...(dataBase64 !== undefined ? { dataBase64 } : {}),
       ...(Number.isFinite(sizeVal) && sizeVal > 0 ? { sizeBytes: sizeVal } : {}),
     };
   }
-  throw new Error(t('读取文件内容失败（HTTP {0}）。', { '0': lastStatus || 0 }));
+  throw new Error(t('读取文件内容失败（HTTP {0}）。', { '0': `${lastStatus || 0}${lastSnippet ? ` · ${lastSnippet}` : ''}` }));
 }
 
 function unwrapMuseObject(raw: unknown): Record<string, any> | null {
@@ -4286,7 +4367,8 @@ export async function createMuseWorkspaceFolder(
   folderPath: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<void> {
-  const payload = JSON.stringify({ path: folderPath, recursive: true });
+  const relPath = normalizeMuseFsRelPath(folderPath);
+  const payload = JSON.stringify({ path: relPath, recursive: true });
   const res = await museRequestWithFallback(
     accountId,
     [
@@ -4306,7 +4388,8 @@ export async function writeMuseWorkspaceTextFile(
   text: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<void> {
-  const payload = JSON.stringify({ path: filePath, text, overwrite: true, create_parent: true });
+  const relPath = normalizeMuseFsRelPath(filePath);
+  const payload = JSON.stringify({ path: relPath, text, overwrite: true, append: false, create_parent: true });
   const res = await museRequestWithFallback(
     accountId,
     [
@@ -4326,7 +4409,11 @@ export async function renameMuseWorkspaceEntry(
   destination: string,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<void> {
-  const payload = JSON.stringify({ source, destination, create_parent: true });
+  const payload = JSON.stringify({
+    source: normalizeMuseFsRelPath(source),
+    destination: normalizeMuseFsRelPath(destination),
+    create_parent: true,
+  });
   const res = await museRequestWithFallback(
     accountId,
     [
@@ -4346,7 +4433,7 @@ export async function deleteMuseWorkspaceEntry(
   recursive: boolean,
   gatewayRequest: MuseModule['gatewayRequest'] = museNative.gatewayRequest,
 ): Promise<void> {
-  const payload = JSON.stringify({ path: targetPath, recursive });
+  const payload = JSON.stringify({ path: normalizeMuseFsRelPath(targetPath), recursive });
   const res = await museRequestWithFallback(
     accountId,
     [

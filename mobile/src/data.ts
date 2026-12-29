@@ -79,8 +79,8 @@ export type MessageArtifact = {
   promptId?: string;
   imageUrl?: string;
   completed?: boolean;
-  options?: Array<{ label: string; value: string; description?: string }>;
-  buttonStyle?: 'dotted_lines' | 'center_aligned_filled';
+  options?: Array<{ label: string; value: string; description?: string; voiceId?: string; audioUrl?: string }>;
+  buttonStyle?: 'dotted_lines' | 'center_aligned_filled' | 'voice_circles';
   selectedText?: string;
   stateVersion?: number;
   customInputPlaceholder?: string;

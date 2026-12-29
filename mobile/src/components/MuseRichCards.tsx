@@ -9,7 +9,7 @@ import { ensureMuseSpacesMeta, fetchMuseSpaceMediaUri, fetchMuseSpaceSubresource
 import { extractMusePptxSlides, type MusePptxSlide } from '../utils/museDocPreview';
 import { buildPptxViewerHtml } from '../utils/pptxViewerHtml';
 import { themedStyles } from '../theme';
-import { BackIcon, ChevronIcon, CloseIcon, ExportIcon, FileIcon, GridIcon, MonitorIcon, PhoneIcon, ShieldIcon, SparklesIcon } from './Icons';
+import { BackIcon, BoltIcon, ChevronIcon, ClockIcon, CloseIcon, ExportIcon, FileIcon, GridIcon, LightbulbIcon, MonitorIcon, PhoneIcon, ShieldIcon, SparklesIcon } from './Icons';
 import { MarkdownMessage } from './MarkdownMessage';
 import { openSmartUrl } from '../smartBrowser';
 import { formatDistanceLabel, type MuseLiveMapTarget } from './MuseMapModal';
@@ -948,6 +948,10 @@ function cardBadgeText(cardType: string): string {
     case 'professional_consent': return t('工具授权');
     case 'peloton_classes': return t('课程推荐');
     case 'browser_task': return t('浏览器任务');
+    case 'flights': return t('航班推荐');
+    case 'schedule': return t('日程安排');
+    case 'link_preview': return '';
+    case 'text_with_button': return '';
     case 'node_card': return t('信息卡片');
     case 'generic_list': return t('列表');
     case 'call_status': return '';
@@ -960,7 +964,7 @@ function collectNormalizedRows(cardType: string, data: Record<string, any>): Lis
   if (cardType === 'generic_list' || cardType === 'shopping_results' || cardType === 'shopping_cart' || cardType === 'hotel_results' || cardType === 'experience_options') {
     return (Array.isArray(data.items) ? data.items : []).map((item: any) => ({
       title: String(item.title || '').trim(),
-      subtitle: [item.brand, item.subtitle, item.selectionSummary, item.quantity ? `×${item.quantity}` : ''].filter(Boolean).join(' · ') || undefined,
+      subtitle: [item.domain, item.brand, item.subtitle, item.selectionSummary, item.quantity ? `×${item.quantity}` : ''].filter(Boolean).join(' · ') || undefined,
       badge: item.price ? String(item.price) : undefined,
       imageUrl: item.imageUrl,
       url: item.url,
@@ -1522,6 +1526,339 @@ export const MuseRichCard = memo(function MuseRichCard({
     );
   }
 
+  if (cardType === 'link_preview') {
+    const previewImg = String(data.imageUrl || artifact.imageUrl || '').trim();
+    const targetUrl = String(data.url || artifact.url || '').trim();
+    const domain = String(data.domain || '').trim();
+    const description = String(data.description || '').trim();
+    return (
+      <Pressable
+        testID={`muse-rich-card-${artifact.id}`}
+        accessibilityRole="button"
+        disabled={!targetUrl}
+        onPress={() => {
+          if (!targetUrl) return;
+          void Haptics.selectionAsync?.().catch(() => undefined);
+          onOpenUrl(targetUrl);
+        }}
+        style={({ pressed }) => [styles.linkPreviewCard, pressed && targetUrl && styles.pressed]}
+      >
+        {isDirectRenderableImgUri(previewImg) && NativeImage ? (
+          <View style={styles.linkPreviewImgWrap}>
+            <NativeImage source={{ uri: previewImg }} style={styles.linkPreviewImg} resizeMode="cover" />
+          </View>
+        ) : null}
+        <View style={styles.linkPreviewBody}>
+          <View style={styles.linkPreviewTitleRow}>
+            {!isDirectRenderableImgUri(previewImg) ? (
+              <View style={styles.linkPreviewGlyph}>
+                <ExportIcon size={14} color={C.blue} />
+              </View>
+            ) : null}
+            <View style={styles.headerMeta}>
+              <Text numberOfLines={2} style={styles.linkPreviewTitle}>{artifact.name}</Text>
+              {domain ? <Text numberOfLines={1} style={styles.linkPreviewDomain}>{domain}</Text> : null}
+            </View>
+          </View>
+          {description ? (
+            <Text numberOfLines={2} style={styles.linkPreviewDesc}>{description}</Text>
+          ) : null}
+        </View>
+      </Pressable>
+    );
+  }
+
+  if (cardType === 'flights') {
+    const allFlights = Array.isArray(data.flights) ? data.flights : [];
+    const shownFlights = expanded ? allFlights : allFlights.slice(0, 4);
+    return (
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <View style={styles.iconCircle}>
+            <BoltIcon size={15} color={C.blue} />
+          </View>
+          <View style={styles.headerMeta}>
+            <View style={styles.titleLine}>
+              <Text numberOfLines={2} style={styles.cardTitle}>{artifact.name || t('航班推荐')}</Text>
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>{t('航班推荐')}</Text>
+              </View>
+            </View>
+            {artifact.subtitle ? (
+              <Text numberOfLines={1} style={styles.cardSubtitle}>{artifact.subtitle}</Text>
+            ) : null}
+          </View>
+        </View>
+
+        {shownFlights.length > 0 ? (
+          <View style={styles.rowsWrap}>
+            {shownFlights.map((f: any, idx: number) => {
+              const info = f.flightInfo || {};
+              const price = info.price || f.badge;
+              const timeRange = info.depTime && info.arrTime ? `${info.depTime} – ${info.arrTime}` : info.depTime;
+              const metaLine = [info.route, info.duration, info.stops].filter(Boolean).join(' · ') || f.subtitle;
+              const tappable = Boolean(f.url || f.sendText);
+              return (
+                <Pressable
+                  key={`${info.airline || f.title}:${idx}`}
+                  disabled={!tappable}
+                  onPress={() => {
+                    void Haptics.selectionAsync?.().catch(() => undefined);
+                    if (f.url) onOpenUrl(f.url);
+                    else if (f.sendText) onSendMessage(f.sendText);
+                  }}
+                  style={({ pressed }) => [
+                    styles.flightRow,
+                    idx > 0 && styles.listRowBorder,
+                    pressed && tappable && styles.pressed,
+                  ]}
+                >
+                  {isDirectRenderableImgUri(f.imageUrl) && NativeImage ? (
+                    <NativeImage source={{ uri: f.imageUrl }} style={styles.flightLogo} resizeMode="cover" />
+                  ) : (
+                    <View style={styles.flightMonogram}>
+                      <Text style={styles.flightMonogramText}>
+                        {String(info.monogram || info.airline || f.title || 'F').slice(0, 1).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={styles.rowBody}>
+                    <View style={styles.flightTopLine}>
+                      <Text numberOfLines={1} style={styles.flightAirline}>
+                        {info.airline || f.title}
+                      </Text>
+                      {price ? <Text style={styles.flightPrice}>{String(price)}</Text> : null}
+                    </View>
+                    {timeRange ? (
+                      <Text numberOfLines={1} style={styles.flightTimes}>{timeRange}</Text>
+                    ) : null}
+                    {metaLine ? (
+                      <Text numberOfLines={1} style={styles.rowSub}>{metaLine}</Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {allFlights.length > shownFlights.length || expanded ? (
+          <View style={styles.footerRow}>
+            <Pressable
+              onPress={() => setExpanded(v => !v)}
+              style={({ pressed }) => [styles.expandBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.expandBtnText}>
+                {expanded ? t('收起') : t('展开全部 {0} 项', { 0: String(allFlights.length) })}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (cardType === 'schedule') {
+    const events = Array.isArray(data.events) ? data.events : [];
+    const shownEvents = expanded ? events : events.slice(0, 4);
+    return (
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <View style={styles.iconCircle}>
+            <ClockIcon size={15} color={C.blue} />
+          </View>
+          <View style={styles.headerMeta}>
+            <View style={styles.titleLine}>
+              <Text numberOfLines={2} style={styles.cardTitle}>{artifact.name}</Text>
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>{t('日程安排')}</Text>
+              </View>
+            </View>
+            {data.rangeLabel || artifact.subtitle ? (
+              <Text numberOfLines={1} style={styles.cardSubtitle}>
+                {String(data.rangeLabel || artifact.subtitle)}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+
+        {data.summary ? <Text style={styles.bodyText}>{String(data.summary)}</Text> : null}
+
+        {shownEvents.length > 0 ? (
+          <View style={styles.rowsWrap}>
+            {shownEvents.map((ev: any, idx: number) => (
+              <View key={`${ev.title}:${idx}`} style={[styles.listRow, idx > 0 && styles.listRowBorder]}>
+                <View style={styles.scheduleDot} />
+                <View style={styles.rowBody}>
+                  <Text numberOfLines={1} style={styles.rowTitle}>{String(ev.title)}</Text>
+                  {ev.subtitle ? <Text numberOfLines={2} style={styles.rowSub}>{String(ev.subtitle)}</Text> : null}
+                </View>
+                {ev.time ? (
+                  <View style={styles.scheduleTimePill}>
+                    <Text style={styles.scheduleTimeText}>{String(ev.time)}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {events.length > shownEvents.length || expanded ? (
+          <View style={styles.footerRow}>
+            <Pressable
+              onPress={() => setExpanded(v => !v)}
+              style={({ pressed }) => [styles.expandBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.expandBtnText}>
+                {expanded ? t('收起') : t('展开全部 {0} 项', { 0: String(events.length) })}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (cardType === 'avatar_share') {
+    const mediaUrl = String(data.mediaUrl || artifact.imageUrl || '').trim();
+    const actionLabel = String(data.buttonText || t('查看形象'));
+    const subText = String(data.subtitle || artifact.subtitle || '').trim();
+    return (
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.compactCard}>
+        {isDirectRenderableImgUri(mediaUrl) && NativeImage ? (
+          <View style={styles.avatarStageWrap}>
+            <NativeImage source={{ uri: mediaUrl }} style={styles.avatarStageImg} resizeMode="cover" />
+          </View>
+        ) : (
+          <View style={styles.avatarStagePlaceholder}>
+            <SparklesIcon size={24} color={C.blue} />
+          </View>
+        )}
+        <View style={styles.compactCardBody}>
+          <Text numberOfLines={2} style={styles.compactCardTitle}>{artifact.name}</Text>
+          {subText ? <Text numberOfLines={2} style={styles.cardSubtitle}>{subText}</Text> : null}
+          <Pressable
+            testID={`muse-rich-action-${artifact.id}`}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              if (artifact.url) onOpenUrl(artifact.url);
+              else onOpenWorkspaceTab?.('more');
+            }}
+            style={({ pressed }) => [styles.softFullBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.softFullBtnText}>{actionLabel}</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  if (cardType === 'navigation') {
+    const target = String(data.target || '').toLowerCase();
+    const actionLabel = String(data.ctaLabel || t('前往查看'));
+    const subText = String(data.summary || artifact.subtitle || '').trim();
+    return (
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.compactCard}>
+        <View style={styles.compactFeatureRow}>
+          <View style={styles.featureTile}>
+            <GridIcon size={20} color={C.blue} />
+          </View>
+          <View style={styles.headerMeta}>
+            <Text numberOfLines={2} style={styles.compactCardTitle}>{artifact.name}</Text>
+            {subText ? <Text numberOfLines={2} style={styles.cardSubtitle}>{subText}</Text> : null}
+          </View>
+        </View>
+        <Pressable
+          testID={`muse-rich-action-${artifact.id}`}
+          onPress={() => {
+            void Haptics.selectionAsync?.().catch(() => undefined);
+            if (target.includes('file') || target.includes('artifact')) onOpenWorkspaceTab?.('files');
+            else if (target.includes('task') || target.includes('schedule')) onOpenWorkspaceTab?.('tasks');
+            else if (target.includes('connection') || target.includes('peer')) onOpenWorkspaceTab?.('connections');
+            else onOpenWorkspaceTab?.('permissions');
+          }}
+          style={({ pressed }) => [styles.softFullBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.softFullBtnText}>{actionLabel}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  if (cardType === 'idea') {
+    const ideas = Array.isArray(data.ideas) ? data.ideas : [];
+    const primary = ideas[0] || {};
+    const primaryTags: string[] = Array.isArray(primary.tags) ? primary.tags : [];
+    return (
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.compactCard}>
+        <View style={styles.compactFeatureRow}>
+          {isDirectRenderableImgUri(primary.imageUrl || artifact.imageUrl) && NativeImage ? (
+            <NativeImage source={{ uri: primary.imageUrl || artifact.imageUrl }} style={styles.featureThumb} resizeMode="cover" />
+          ) : (
+            <View style={[styles.featureTile, styles.ideaTile]}>
+              <LightbulbIcon size={20} color="#d97706" />
+            </View>
+          )}
+          <View style={styles.headerMeta}>
+            <Text numberOfLines={2} style={styles.compactCardTitle}>{primary.title || artifact.name}</Text>
+            {primary.categoryLabel || primary.summary ? (
+              <Text numberOfLines={3} style={styles.cardSubtitle}>
+                {[primary.categoryLabel, primary.summary].filter(Boolean).join(' · ')}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+        {primaryTags.length > 0 ? (
+          <View style={styles.ideaTagsRow}>
+            {primaryTags.slice(0, 4).map((tag: string, i: number) => (
+              <View key={`${tag}:${i}`} style={styles.badge}>
+                <Text style={styles.badgeText}>{tag}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {ideas.length > 1 ? (
+          <View style={styles.rowsWrap}>
+            {ideas.slice(1, expanded ? ideas.length : 4).map((row: any, idx: number) => (
+              <Pressable
+                key={`${row.title}:${idx}`}
+                disabled={!row.showDoIt}
+                onPress={() => {
+                  if (!row.showDoIt) return;
+                  void Haptics.selectionAsync?.().catch(() => undefined);
+                  onSendMessage(t('按这个方案执行：{0}', { 0: row.title }));
+                }}
+                style={({ pressed }) => [styles.listRow, idx > 0 && styles.listRowBorder, pressed && row.showDoIt && styles.pressed]}
+              >
+                <View style={styles.rowBody}>
+                  <Text numberOfLines={1} style={styles.rowTitle}>{row.title}</Text>
+                  {row.summary ? <Text numberOfLines={2} style={styles.rowSub}>{row.summary}</Text> : null}
+                </View>
+                {row.showDoIt ? (
+                  <View style={styles.rowActionChip}>
+                    <Text style={styles.rowActionText}>{t('立即执行')}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+        {primary.showDoIt ? (
+          <Pressable
+            testID={`muse-rich-action-${artifact.id}`}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              onSendMessage(t('按这个方案执行：{0}', { 0: primary.title || artifact.name }));
+            }}
+            style={({ pressed }) => [styles.softFullBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.softFullBtnText}>{t('立即执行')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }
+
   if (cardType === 'text_with_button') {
     const btn = data.button;
     const secButtons = Array.isArray(data.secondaryButtons) ? data.secondaryButtons : [];
@@ -1533,27 +1870,27 @@ export const MuseRichCard = memo(function MuseRichCard({
       else if (b.label) onSendMessage(b.label);
     };
     return (
-      <View testID={`muse-rich-card-${artifact.id}`} style={styles.card}>
+      <View testID={`muse-rich-card-${artifact.id}`} style={styles.compactCard}>
         <View style={styles.cardHeaderRow}>
           <View style={styles.iconCircle}>
             <ShieldIcon size={15} color={C.blue} />
           </View>
           <View style={styles.headerMeta}>
-            <Text style={styles.cardTitle}>{artifact.name}</Text>
+            <Text style={styles.compactCardTitle}>{artifact.name}</Text>
             {artifact.subtitle ? <Text style={styles.cardSubtitle}>{artifact.subtitle}</Text> : null}
           </View>
         </View>
         {data.text ? <Text style={styles.bodyText}>{String(data.text)}</Text> : null}
         {(btn || secButtons.length > 0) ? (
-          <View style={styles.btnRow}>
+          <View style={styles.compactBtnCol}>
             {btn ? (
               <Pressable
                 testID={`muse-rich-primary-${artifact.id}`}
                 disabled={Boolean(btn.disabled)}
                 onPress={() => triggerBtn(btn)}
-                style={({ pressed }) => [styles.primaryBtn, btn.disabled && styles.disabled, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.softFullBtn, btn.disabled && styles.disabled, pressed && styles.pressed]}
               >
-                <Text style={styles.primaryBtnText}>{String(btn.label)}</Text>
+                <Text style={styles.softFullBtnText}>{String(btn.label)}</Text>
               </Pressable>
             ) : null}
             {secButtons.map((sb: any, idx: number) => (
@@ -1561,9 +1898,9 @@ export const MuseRichCard = memo(function MuseRichCard({
                 key={`${sb.label}:${idx}`}
                 disabled={Boolean(sb.disabled)}
                 onPress={() => triggerBtn(sb)}
-                style={({ pressed }) => [styles.secondaryBtn, sb.disabled && styles.disabled, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.softFullBtn, sb.disabled && styles.disabled, pressed && styles.pressed]}
               >
-                <Text style={styles.secondaryBtnText}>{String(sb.label)}</Text>
+                <Text style={styles.softFullBtnText}>{String(sb.label)}</Text>
               </Pressable>
             ))}
           </View>
@@ -1868,7 +2205,7 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     width: '100%',
     alignSelf: 'stretch',
     maxWidth: 312,
-    borderRadius: 18,
+    borderRadius: 20,
     borderWidth: 1,
     borderColor: atmosphere ? atmosphere.glassBorder : C.line,
     backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
@@ -1878,6 +2215,227 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
     shadowOpacity: atmosphere ? 0.07 : 0.05,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 4 },
+  },
+  compactCard: {
+    marginTop: 6,
+    width: '100%',
+    maxWidth: 280,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    padding: 12,
+    gap: 10,
+    shadowColor: '#0f172a',
+    shadowOpacity: atmosphere ? 0.07 : 0.05,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  compactCardBody: {
+    gap: 6,
+  },
+  compactCardTitle: {
+    color: C.text,
+    fontSize: 14.5,
+    fontWeight: '700',
+    lineHeight: 20,
+  },
+  compactFeatureRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+  },
+  featureTile: {
+    width: 48,
+    height: 48,
+    borderRadius: 13,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  ideaTile: {
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+  },
+  featureThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 13,
+    backgroundColor: C.field,
+    flexShrink: 0,
+  },
+  ideaTagsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  softFullBtn: {
+    width: '100%',
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: C.field2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  softFullBtnText: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  compactBtnCol: {
+    gap: 7,
+  },
+  linkPreviewCard: {
+    marginTop: 6,
+    width: '100%',
+    maxWidth: 296,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.line,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    padding: 8,
+    gap: 9,
+    shadowColor: '#0f172a',
+    shadowOpacity: atmosphere ? 0.07 : 0.05,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  linkPreviewImgWrap: {
+    width: '100%',
+    height: 152,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: C.field,
+  },
+  linkPreviewImg: {
+    width: '100%',
+    height: '100%',
+  },
+  linkPreviewBody: {
+    paddingHorizontal: 6,
+    paddingBottom: 4,
+    gap: 4,
+  },
+  linkPreviewTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  linkPreviewGlyph: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  linkPreviewTitle: {
+    color: C.text,
+    fontSize: 14.5,
+    fontWeight: '700',
+    lineHeight: 20,
+  },
+  linkPreviewDomain: {
+    color: INK.quiet,
+    fontSize: 12,
+  },
+  linkPreviewDesc: {
+    color: C.text2,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  flightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  flightLogo: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: C.cardRaised,
+    flexShrink: 0,
+  },
+  flightMonogram: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: C.selected,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  flightMonogramText: {
+    color: C.blue,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  flightTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  flightAirline: {
+    flex: 1,
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  flightPrice: {
+    color: C.text,
+    fontSize: 13.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  flightTimes: {
+    color: C.text2,
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  scheduleDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: C.blue,
+    flexShrink: 0,
+  },
+  scheduleTimePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: C.cardRaised,
+    flexShrink: 0,
+  },
+  scheduleTimeText: {
+    color: C.text2,
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  avatarStageWrap: {
+    width: '100%',
+    aspectRatio: 1,
+    maxHeight: 224,
+    borderRadius: 15,
+    overflow: 'hidden',
+    backgroundColor: C.field,
+  },
+  avatarStageImg: {
+    width: '100%',
+    height: '100%',
+  },
+  avatarStagePlaceholder: {
+    width: '100%',
+    height: 116,
+    borderRadius: 15,
+    backgroundColor: C.field,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -1896,8 +2454,8 @@ const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   browserCard: {
     marginTop: 6,
     width: '100%',
-    maxWidth: 312,
-    borderRadius: 18,
+    maxWidth: 296,
+    borderRadius: 20,
     padding: 13,
     gap: 11,
     borderWidth: 1,

@@ -55,6 +55,7 @@ import {
   addMuseAudioPlaybackListener,
   clearCachedMuseStaticSpaceHtml,
   createMuseWorkspaceFolder,
+  decodeBase64ToUtf8,
   deleteMuseFeedUnit,
   deleteMusePodcastEpisode,
   deleteMuseSpace,
@@ -79,6 +80,7 @@ import {
   presentMuseNativeFilePreview,
   reactMuseFeedUnit,
   readAttachmentBase64,
+  readMuseChatDocumentBase64,
   readMuseWorkspaceFile,
   regenerateMuseFeed,
   removeMuseArtifact,
@@ -431,7 +433,7 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
   } | null>(null);
 
   // System VM Files state
-  const [dirPath, setDirPath] = useState('workspace');
+  const [dirPath, setDirPath] = useState('/');
   const [files, setFiles] = useState<MuseWorkspaceFile[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState('');
@@ -666,6 +668,17 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
       setFiles(list);
       loadedSectionsRef.current.add('files');
     } catch (err) {
+      if (targetDir === '/') {
+        try {
+          const fallbackList = await listMuseWorkspaceFiles(accountId, 'workspace');
+          setDirPath('workspace');
+          setFiles(fallbackList);
+          loadedSectionsRef.current.add('files');
+          return;
+        } catch {
+          // Report original root error below if workspace fallback also fails.
+        }
+      }
       setFilesError(err instanceof Error ? err.message : t('读取系统文件失败。'));
     } finally {
       setFilesLoading(false);
@@ -846,28 +859,53 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
     }
     if (looksTextReadable(file.name, file.mimeType || '') || badge === 'HTML' || badge === 'MD') {
       setDocViewer({ visible: true, title: file.name, extBadge: badge, loading: true, url: file.url, filePath: file.path });
+      let primaryErr: unknown = null;
       try {
         const res = await readMuseWorkspaceFile(accountId, file.path);
-        setDocViewer({
-          visible: true,
-          title: file.name,
-          extBadge: badge,
-          loading: false,
-          text: res.text || '',
-          url: file.url,
-          filePath: file.path,
-        });
+        if (res.text !== undefined) {
+          setDocViewer({
+            visible: true,
+            title: file.name,
+            extBadge: badge,
+            loading: false,
+            text: res.text,
+            url: file.url,
+            filePath: file.path,
+          });
+          return;
+        }
       } catch (err) {
-        setDocViewer({
-          visible: true,
-          title: file.name,
-          extBadge: badge,
-          loading: false,
-          error: err instanceof Error ? err.message : t('无法读取该文件内容。'),
-          url: file.url,
-          filePath: file.path,
-        });
+        primaryErr = err;
       }
+      try {
+        const cached = await fetchMuseChatDocumentFile(accountId, file.url || file.path, file.name, file.mimeType);
+        if (cached?.localUri) {
+          const b64 = await readMuseChatDocumentBase64(cached.localUri).catch(() => null);
+          const decodedText = b64 !== null ? decodeBase64ToUtf8(b64) : undefined;
+          setDocViewer({
+            visible: true,
+            title: file.name,
+            extBadge: badge,
+            loading: false,
+            ...(decodedText !== undefined ? { text: decodedText } : {}),
+            localUri: cached.localUri,
+            url: file.url,
+            filePath: file.path,
+          });
+          return;
+        }
+      } catch {
+        // Fall through to report primaryErr below.
+      }
+      setDocViewer({
+        visible: true,
+        title: file.name,
+        extBadge: badge,
+        loading: false,
+        error: primaryErr instanceof Error ? primaryErr.message : t('无法读取该文件内容。'),
+        url: file.url,
+        filePath: file.path,
+      });
       return;
     }
     // Binary document (PDF / PPTX / DOCX / XLSX)
@@ -899,11 +937,28 @@ export function MuseLibraryScreen({ route, navigation }: Props) {
 
   const handleOpenTextEditor = useCallback(async (file: MuseWorkspaceFile) => {
     setFilesBusy(true);
+    let primaryErr: unknown = null;
     try {
       const res = await readMuseWorkspaceFile(accountId, file.path);
-      setFileEditor({ path: file.path, name: file.name, content: res.text || '', saving: false });
+      if (res.text !== undefined) {
+        setFileEditor({ path: res.path || file.path, name: file.name, content: res.text, saving: false });
+        return;
+      }
     } catch (err) {
-      setFilesError(err instanceof Error ? err.message : t('读取文件失败。'));
+      primaryErr = err;
+    }
+    try {
+      const cached = await fetchMuseChatDocumentFile(accountId, file.url || file.path, file.name, file.mimeType);
+      if (cached?.localUri) {
+        const b64 = await readMuseChatDocumentBase64(cached.localUri).catch(() => null);
+        if (b64 !== null) {
+          setFileEditor({ path: file.path, name: file.name, content: decodeBase64ToUtf8(b64), saving: false });
+          return;
+        }
+      }
+      setFilesError(primaryErr instanceof Error ? primaryErr.message : t('读取文件失败。'));
+    } catch (err) {
+      setFilesError(err instanceof Error ? err.message : (primaryErr instanceof Error ? primaryErr.message : t('读取文件失败。')));
     } finally {
       setFilesBusy(false);
     }

@@ -85,6 +85,7 @@ export type HiveRunningSession = {
   agentId: string;
   title: string;
   cwd?: string;
+  project?: string;
   doing?: string;
   updatedAt?: number;
   jobId?: string;
@@ -377,11 +378,22 @@ export function orderCodexSidebar(sidebar: CodexSidebar): CodexProject[] {
   return groups;
 }
 
+/** Resolve the project/workspace display name for a session or running item. */
+export function runningSessionProject(item: { project?: string | null; cwd?: string | null }): string {
+  const fromCwd = (item.cwd || '').split(/[\\/]+/).filter(Boolean).pop() || '';
+  if (fromCwd) return fromCwd;
+  const proj = (item.project || '').trim();
+  if (proj && proj.toLowerCase() !== 'antigravity') return proj;
+  return '';
+}
+
 /** The project a Codex chat belongs to: the companion's name, else the cwd's last folder. */
 export function chatProject(chat: CodexChat): string {
-  if (chat.project && chat.project.trim()) return chat.project.trim();
-  const parts = (chat.cwd || '').split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] || '';
+  const fromCwd = (chat.cwd || '').split(/[\\/]+/).filter(Boolean).pop() || '';
+  if (chat.project && chat.project.trim() && (fromCwd || chat.project.trim().toLowerCase() !== 'antigravity')) {
+    return chat.project.trim();
+  }
+  return fromCwd;
 }
 
 /** Groups chats by project, keeping the companion's newest-first order within and across groups. */

@@ -29,6 +29,7 @@ import * as Haptics from 'expo-haptics';
 import {
   chatProject,
   cleanCodexDisplayText,
+  runningSessionProject,
   type CodexChat,
   type CodexChatMessage,
   type CodexFileChange,
@@ -1976,6 +1977,7 @@ export function HiveScreen() {
         agentId: job.agentId,
         title: job.title || existing?.title || job.sessionId,
         cwd: existing?.cwd,
+        project: existing?.project,
         doing: job.doing || existing?.doing || t('正在执行…'),
         updatedAt: Date.now(),
         jobId: job.jobId,
@@ -1991,6 +1993,7 @@ export function HiveScreen() {
           agentId: activeAgentId,
           title: row.title || row.id,
           cwd: row.cwd,
+          project: chatProject(row) || undefined,
           doing: row.doing || t('正在运行…'),
           updatedAt: row.updatedAt || Date.now(),
           source: 'disk',
@@ -2040,6 +2043,7 @@ export function HiveScreen() {
         id: item.id,
         title: item.title || item.id,
         cwd: item.cwd,
+        project: runningSessionProject(item) || undefined,
         agentId: item.agentId,
         status: { type: 'active' },
         running: true,
@@ -2141,6 +2145,8 @@ export function HiveScreen() {
         >
           {allRunningSessions.map(item => {
             const isCurrent = item.agentId === activeAgentId && item.id === selectedSession?.id;
+            const agentLabel = agents.find(a => a.agentId === item.agentId)?.displayName || item.agentId;
+            const projLabel = runningSessionProject(item) || t('未指定项目');
             return (
               <Pressable
                 key={`${item.agentId}:${item.id}`}
@@ -2154,13 +2160,21 @@ export function HiveScreen() {
                 ]}
               >
                 <View style={[styles.runningStripDot, { backgroundColor: statusPalette.online }]} />
-                <AgentBrandBadge agentId={item.agentId} size={14} />
-                <Text
-                  style={[styles.runningStripText, isCurrent && styles.runningStripTextActive]}
-                  numberOfLines={1}
-                >
-                  {item.title || item.id}
-                </Text>
+                <AgentBrandBadge agentId={item.agentId} size={15} />
+                <View style={styles.runningStripCopy}>
+                  <Text
+                    style={[styles.runningStripMeta, isCurrent && styles.runningStripTextActive]}
+                    numberOfLines={1}
+                  >
+                    {`${agentLabel} · ${projLabel}`}
+                  </Text>
+                  <Text
+                    style={[styles.runningStripText, isCurrent && styles.runningStripTextActive]}
+                    numberOfLines={1}
+                  >
+                    {item.title || item.id}
+                  </Text>
+                </View>
               </Pressable>
             );
           })}
@@ -4013,7 +4027,7 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     lineHeight: 18,
   },
   runningStripBar: {
-    maxHeight: 38,
+    maxHeight: 50,
     flexGrow: 0,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
@@ -4021,17 +4035,17 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
   runningStripContent: {
     paddingHorizontal: 12,
     paddingVertical: 5,
-    gap: 7,
+    gap: 8,
     alignItems: 'center',
   },
   runningStripPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    maxWidth: 190,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 99,
+    gap: 6,
+    maxWidth: 250,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.hairline,
@@ -4045,10 +4059,22 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     height: 6,
     borderRadius: 3,
   },
+  runningStripCopy: {
+    flexShrink: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  runningStripMeta: {
+    color: C.text2,
+    fontSize: 10,
+    fontWeight: '700',
+    lineHeight: 13,
+  },
   runningStripText: {
     color: C.text,
     fontSize: 11.5,
     fontWeight: '600',
+    lineHeight: 15,
     flexShrink: 1,
   },
   runningStripTextActive: {

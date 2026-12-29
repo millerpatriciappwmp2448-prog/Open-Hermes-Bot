@@ -2842,7 +2842,8 @@ extension HermesMuseModule {
             })
           }
         )
-        if attempt == 0 && (result.status == 401 || result.status == 403) {
+        let isFsPath = path.hasPrefix("/fs/") || path.hasPrefix("/api/fs/")
+        if attempt == 0 && (result.status == 401 || (result.status == 403 && !isFsPath)) {
           await recoverAccountConnectionState(for: accountId)
           await gw.disconnect(reason: "unauthorized")
           continue
@@ -2902,7 +2903,8 @@ extension HermesMuseModule {
             self?.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": requestId, "line": line])
           }
         )
-        if attempt == 0 && (result.status == 401 || result.status == 403) {
+        let isFsPath = path.hasPrefix("/fs/") || path.hasPrefix("/api/fs/")
+        if attempt == 0 && (result.status == 401 || (result.status == 403 && !isFsPath)) {
           await recoverAccountConnectionState(for: accountId)
           await gw.disconnect(reason: "unauthorized")
           continue

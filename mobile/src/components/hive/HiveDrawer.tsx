@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { chatProject, groupChatsByProject, type CodexChat, type HiveRunningSession, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
+import { chatProject, groupChatsByProject, runningSessionProject, type CodexChat, type HiveRunningSession, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import {
@@ -182,6 +182,7 @@ export function HiveDrawer({
           agentId: activeAgentId,
           title: item.title || item.id,
           cwd: item.cwd,
+          project: chatProject(item) || undefined,
           doing: (activeJob && activeJob.agentId === activeAgentId && activeJob.sessionId === item.id && activeJob.doing) || item.doing,
           updatedAt: item.updatedAt,
         });
@@ -454,6 +455,101 @@ export function HiveDrawer({
             <Text style={styles.workspaceCount}>{filtered.length}</Text>
           </Pressable>
 
+          {/* Cross-agent running monitor panel: strictly separated ABOVE "{activeAgent} 的历史会话" */}
+          {connected && crossAgentRunning.length > 0 ? (
+            <View style={styles.runningSection} testID="hive-drawer-running-section">
+              <View style={styles.runningSectionHead}>
+                <View style={[styles.runningLiveDot, { backgroundColor: statusPalette.online }]} />
+                <Text style={[styles.runningSectionTitle, { color: statusPalette.online }]} numberOfLines={1}>
+                  {t('全部 Agent 正在运行')} · {crossAgentRunning.length}
+                </Text>
+              </View>
+              <ScrollView
+                style={styles.runningSectionScroll}
+                contentContainerStyle={styles.runningSectionList}
+                nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
+              >
+                {crossAgentRunning.map(item => {
+                  const isCurrentAgent = item.agentId === activeAgentId;
+                  const active = isCurrentAgent && item.id === selectedSessionId;
+                  const agentLabel = agents.find(a => a.agentId === item.agentId)?.displayName || item.agentId;
+                  const projName = runningSessionProject(item);
+                  return (
+                    <Pressable
+                      key={`running:${item.agentId}:${item.id}`}
+                      testID={`hive-session-running-${item.id}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => {
+                        if (onSelectRunningSession) {
+                          onSelectRunningSession(item);
+                        } else {
+                          if (!isCurrentAgent) onSelectAgent(item.agentId);
+                          onSelectSession({
+                            id: item.id,
+                            title: item.title || item.id,
+                            cwd: item.cwd,
+                            project: projName || undefined,
+                            agentId: item.agentId,
+                            status: { type: 'active' },
+                            running: true,
+                            doing: item.doing,
+                            updatedAt: item.updatedAt,
+                          });
+                        }
+                        onClose();
+                      }}
+                      style={({ pressed }) => [
+                        styles.sessionRow,
+                        styles.sessionRowRunning,
+                        active && styles.sessionRowActive,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.sessionCopy}>
+                        <View style={styles.sessionTitleRow}>
+                          <View style={styles.runningTitleLeft}>
+                            <AgentBrandBadge agentId={item.agentId} size={16} />
+                            <View style={styles.runningAgentChip}>
+                              <Text style={styles.runningAgentChipText} numberOfLines={1}>
+                                {agentLabel}
+                              </Text>
+                            </View>
+                            <Text
+                              style={[styles.sessionTitle, active && styles.sessionTitleActive]}
+                              numberOfLines={2}
+                            >
+                              {item.title || item.id}
+                            </Text>
+                          </View>
+                          <View style={styles.runningBadge}>
+                            <ActivityIndicator size="small" color={statusPalette.online} style={styles.runningSpinner} />
+                            <Text style={[styles.runningBadgeText, { color: statusPalette.online }]}>{t('运行中')}</Text>
+                          </View>
+                        </View>
+                        <View style={styles.sessionMetaRow}>
+                          <View style={[styles.projectBadge, active && styles.projectBadgeActive]}>
+                            <FolderIcon size={10} color={active ? C.blue : C.text2} />
+                            <Text
+                              style={[styles.projectBadgeText, active && styles.projectBadgeTextActive]}
+                              numberOfLines={1}
+                            >
+                              {projName || t('未指定项目')}
+                            </Text>
+                          </View>
+                          <Text style={[styles.sessionDoingText, styles.runningDoingInline, { color: statusPalette.online }]} numberOfLines={1}>
+                            {item.doing || t('正在执行…')}
+                          </Text>
+                        </View>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          ) : null}
+
           {/* Session list header with By-Project / By-Time toggle */}
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle} numberOfLines={1}>
@@ -492,76 +588,8 @@ export function HiveDrawer({
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyText}>{t('请先连接电脑端服务以浏览 Agent 会话。')}</Text>
               </View>
-            ) : filtered.length || crossAgentRunning.length > 0 ? (
+            ) : filtered.length ? (
               <>
-                {crossAgentRunning.length > 0 ? (
-                  <View style={styles.runningSection} testID="hive-drawer-running-section">
-                    <View style={styles.runningSectionHead}>
-                      <View style={[styles.runningLiveDot, { backgroundColor: statusPalette.online }]} />
-                      <Text style={[styles.runningSectionTitle, { color: statusPalette.online }]}>
-                        {t('正在运行')} · {crossAgentRunning.length}
-                      </Text>
-                    </View>
-                    {crossAgentRunning.map(item => {
-                      const isCurrentAgent = item.agentId === activeAgentId;
-                      const active = isCurrentAgent && item.id === selectedSessionId;
-                      const agentLabel = agents.find(a => a.agentId === item.agentId)?.displayName || item.agentId;
-                      return (
-                        <Pressable
-                          key={`${item.agentId}:${item.id}`}
-                          testID={`hive-session-running-${item.id}`}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          onPress={() => {
-                            if (onSelectRunningSession) {
-                              onSelectRunningSession(item);
-                            } else {
-                              if (!isCurrentAgent) onSelectAgent(item.agentId);
-                              onSelectSession({
-                                id: item.id,
-                                title: item.title || item.id,
-                                cwd: item.cwd,
-                                agentId: item.agentId,
-                                status: { type: 'active' },
-                                running: true,
-                                doing: item.doing,
-                                updatedAt: item.updatedAt,
-                              });
-                            }
-                            onClose();
-                          }}
-                          style={({ pressed }) => [
-                            styles.sessionRow,
-                            styles.sessionRowRunning,
-                            active && styles.sessionRowActive,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <View style={styles.sessionCopy}>
-                            <View style={styles.sessionTitleRow}>
-                              <View style={styles.runningTitleLeft}>
-                                <AgentBrandBadge agentId={item.agentId} size={16} />
-                                <Text
-                                  style={[styles.sessionTitle, active && styles.sessionTitleActive]}
-                                  numberOfLines={2}
-                                >
-                                  {item.title || item.id}
-                                </Text>
-                              </View>
-                              <View style={styles.runningBadge}>
-                                <ActivityIndicator size="small" color={statusPalette.online} style={styles.runningSpinner} />
-                                <Text style={[styles.runningBadgeText, { color: statusPalette.online }]}>{t('运行中')}</Text>
-                              </View>
-                            </View>
-                            <Text style={[styles.sessionDoingText, { color: statusPalette.online }]} numberOfLines={1}>
-                              {`${agentLabel} · ${item.doing || t('正在执行…')}`}
-                            </Text>
-                          </View>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : null}
                 {showGrouped
                   ? projectGroups.map(group => {
                       const collapsed = Boolean(collapsedProjects[group.key]);
@@ -1030,10 +1058,19 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     fontWeight: '700',
   },
   runningSection: {
+    marginHorizontal: 10,
     marginBottom: 8,
-    paddingBottom: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: C.hairline,
+    padding: 6,
+    borderRadius: 14,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    gap: 4,
+  },
+  runningSectionScroll: {
+    maxHeight: 210,
+  },
+  runningSectionList: {
     gap: 4,
   },
   runningSectionHead: {
@@ -1041,7 +1078,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 6,
-    paddingVertical: 3,
+    paddingVertical: 2,
   },
   runningLiveDot: {
     width: 7,
@@ -1051,6 +1088,22 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   runningSectionTitle: {
     fontSize: 11.5,
     fontWeight: '700',
+  },
+  runningAgentChip: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+    backgroundColor: C.cardRaised,
+    flexShrink: 0,
+  },
+  runningAgentChipText: {
+    color: C.text,
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  runningDoingInline: {
+    flex: 1,
+    minWidth: 0,
   },
   agentRunPill: {
     flexDirection: 'row',

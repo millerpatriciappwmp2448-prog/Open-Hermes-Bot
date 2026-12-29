@@ -5,10 +5,45 @@ import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
 import type { MuseYoloAuditEntry } from '../museApprovalPolicy';
-import { decideMuseApproval, fetchMuseDocumentPreview, isMuseTextPreviewableFile, type MuseApprovalDecisionOption, type MuseApprovalPrompt } from '../museNative';
+import { museNative, decideMuseApproval, fetchMuseDocumentPreview, isMuseTextPreviewableFile, type MuseApprovalDecisionOption, type MuseApprovalPrompt } from '../museNative';
+import { speakCallReply, stopReplySpeech } from '../speechDevice';
 import { fetchMuseDocThumbnail, inferDocumentExtBadge, isVisualOfficeOrPdfDocument } from '../utils/museDocPreview';
 import { themedStyles } from '../theme';
 import { CheckIcon, ChevronDownIcon, ShieldIcon } from './Icons';
+
+function VoicePlayGlyph({ size = 16, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M5.5 4.9C5.5 3.6 6.95 2.8 8.08 3.47L19.45 10.22C20.55 10.87 20.55 12.48 19.45 13.13L8.08 19.88C6.95 20.55 5.5 19.75 5.5 18.45V4.9Z"
+        fill={color}
+      />
+    </Svg>
+  );
+}
+
+function VoicePauseGlyph({ size = 15, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x="6" y="4.5" width="4.2" height="15" rx="1.4" fill={color} />
+      <Rect x="13.8" y="4.5" width="4.2" height="15" rx="1.4" fill={color} />
+    </Svg>
+  );
+}
+
+function VoiceBrowseGlyph({ size = 16, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 22 22" fill="none">
+      <Path
+        d="M6.875 5.5H16.5V15.125M16.5 5.5L5.042 16.958"
+        stroke={color}
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
 
 function GlobeReviewIcon({ size = 18, color }: { size?: number; color: string }) {
   return (
@@ -279,19 +314,27 @@ export function MuseInlineApprovalCard({
 
 export const MuseInlineOptionsCard = memo(function MuseInlineOptionsCard({
   artifact,
+  accountId,
+  containedInBubble = false,
   disabled,
   locallySelectedText,
   onSelectOption,
+  onOpenVoiceLibrary,
 }: {
   artifact: MessageArtifact;
+  accountId?: string;
+  containedInBubble?: boolean;
   disabled?: boolean;
   locallySelectedText?: string;
   onSelectOption: (choice: string, artifact: MessageArtifact) => void;
+  onOpenVoiceLibrary?: () => void;
 }) {
   useTranslation();
   const { styles, C } = useStyles();
   const [customDraft, setCustomDraft] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
+  const [pickedVoiceIdx, setPickedVoiceIdx] = useState<number | null>(null);
+  const [playingVoiceIdx, setPlayingVoiceIdx] = useState<number | null>(null);
 
   const options = artifact.options || [];
   if (!options.length) return null;
@@ -299,6 +342,13 @@ export const MuseInlineOptionsCard = memo(function MuseInlineOptionsCard({
   const chosenText = (locallySelectedText || artifact.selectedText || '').trim();
   const isLocked = Boolean(disabled || artifact.completed || chosenText);
   const isFilledStyle = artifact.buttonStyle === 'center_aligned_filled';
+  const isVoiceCircles = artifact.buttonStyle === 'voice_circles';
+
+  useEffect(() => () => {
+    if (isVoiceCircles) {
+      void stopReplySpeech().catch(() => undefined);
+    }
+  }, [isVoiceCircles]);
 
   const submitCustom = () => {
     const clean = customDraft.trim();
@@ -308,10 +358,130 @@ export const MuseInlineOptionsCard = memo(function MuseInlineOptionsCard({
     onSelectOption(clean, artifact);
   };
 
+  if (isVoiceCircles) {
+    const visibleVoices = options.slice(0, 3);
+    const activeVoiceIdx = pickedVoiceIdx !== null
+      ? pickedVoiceIdx
+      : chosenText
+        ? visibleVoices.findIndex(v => v.value === chosenText || v.label === chosenText || v.voiceId === chosenText)
+        : -1;
+    const selectedOpt = activeVoiceIdx >= 0 ? visibleVoices[activeVoiceIdx] : null;
+    const canConfirm = Boolean(selectedOpt) && !isLocked;
+
+    const handleAudition = async (idx: number, opt: NonNullable<MessageArtifact['options']>[number]) => {
+      void Haptics.selectionAsync?.().catch(() => undefined);
+      setPickedVoiceIdx(idx);
+      if (playingVoiceIdx === idx) {
+        setPlayingVoiceIdx(null);
+        void stopReplySpeech().catch(() => undefined);
+        void museNative.stopAudioFile?.(`voice-opt:${artifact.id}:${idx}`).catch(() => undefined);
+        return;
+      }
+      setPlayingVoiceIdx(idx);
+      const clipId = `voice-opt:${artifact.id}:${idx}`;
+      try {
+        if (opt.audioUrl && /^https?:|^file:/i.test(opt.audioUrl) && typeof museNative.togglePlayAudioFile === 'function') {
+          await museNative.togglePlayAudioFile(clipId, opt.audioUrl, true);
+          return;
+        }
+        speakCallReply(
+          t('你好，这是{0}的声音效果。', { '0': opt.label }),
+          {
+            onDone: () => setPlayingVoiceIdx(curr => (curr === idx ? null : curr)),
+            onStopped: () => setPlayingVoiceIdx(curr => (curr === idx ? null : curr)),
+            onError: () => setPlayingVoiceIdx(curr => (curr === idx ? null : curr)),
+          },
+          {
+            loudspeaker: true,
+            ...(accountId ? { accountId } : {}),
+            ...(opt.voiceId ? { voiceId: opt.voiceId } : {}),
+            allowLocalFallback: true,
+          },
+        );
+      } catch {
+        setPlayingVoiceIdx(curr => (curr === idx ? null : curr));
+      }
+    };
+
+    return (
+      <View
+        testID={`muse-inline-options-${artifact.widgetId || artifact.id}`}
+        style={styles.voiceCard}
+      >
+        <View style={styles.voiceGrid}>
+          {visibleVoices.map((opt, idx) => {
+            const isSelected = activeVoiceIdx === idx;
+            const isPlaying = playingVoiceIdx === idx;
+            return (
+              <Pressable
+                key={`${opt.value}:${idx}`}
+                testID={`muse-inline-option-${idx}`}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: isSelected }}
+                onPress={() => void handleAudition(idx, opt)}
+                style={({ pressed }) => [styles.voiceColBtn, pressed && styles.pressed]}
+              >
+                <View style={[styles.voiceCircle, isSelected && styles.voiceCircleActive]}>
+                  {isPlaying ? (
+                    <VoicePauseGlyph size={15} color={C.text} />
+                  ) : (
+                    <VoicePlayGlyph size={16} color={C.text} />
+                  )}
+                </View>
+                <Text numberOfLines={1} style={[styles.voiceLabel, isSelected && styles.voiceLabelActive]}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            testID="muse-voice-browse-all"
+            accessibilityRole="button"
+            accessibilityLabel={t('查看全部')}
+            onPress={() => {
+              void Haptics.selectionAsync?.().catch(() => undefined);
+              onOpenVoiceLibrary?.();
+            }}
+            style={({ pressed }) => [styles.voiceColBtn, pressed && styles.pressed]}
+          >
+            <View style={[styles.voiceCircle, styles.voiceCircleBrowse]}>
+              <VoiceBrowseGlyph size={16} color={C.text} />
+            </View>
+            <Text numberOfLines={1} style={styles.voiceLabel}>{t('查看全部')}</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          testID="muse-voice-confirm-btn"
+          accessibilityRole="button"
+          disabled={!canConfirm}
+          onPress={() => {
+            if (!selectedOpt || isLocked) return;
+            void Haptics.selectionAsync?.().catch(() => undefined);
+            void stopReplySpeech().catch(() => undefined);
+            onSelectOption(selectedOpt.value || selectedOpt.label, artifact);
+          }}
+          style={({ pressed }) => [
+            styles.voiceConfirmBtn,
+            canConfirm && styles.voiceConfirmBtnReady,
+            !canConfirm && styles.voiceConfirmBtnDisabled,
+            pressed && canConfirm && styles.pressed,
+          ]}
+        >
+          <Text style={[styles.voiceConfirmText, canConfirm && styles.voiceConfirmTextReady]}>
+            {isLocked && selectedOpt ? t('已使用：{0}', { '0': selectedOpt.label }) : t('使用这个语音')}
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
     <View
       testID={`muse-inline-options-${artifact.widgetId || artifact.id}`}
-      style={styles.optionsList}
+      style={[
+        styles.optionsList,
+        containedInBubble ? styles.optionsListContained : styles.optionsCardShell,
+      ]}
     >
       {options.map((opt, idx) => {
         const isSelected = Boolean(chosenText) && (chosenText === opt.value || chosenText === opt.label);
@@ -379,42 +549,99 @@ export const MuseInlineOptionsCard = memo(function MuseInlineOptionsCard({
   );
 });
 
-type PreviewLine = {
-  kind: 'h1' | 'h2' | 'bullet' | 'body';
-  text: string;
-};
+type DocPreviewBlock =
+  | { kind: 'h1' | 'h2' | 'bullet' | 'body'; text: string }
+  | { kind: 'table'; headers: string[]; rows: string[][] };
 
-function stripInlineMarkdown(raw: string): string {
-  return raw
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/__(.+?)__/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .trim();
+function cleanLinkSyntax(raw: string): string {
+  return raw.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
 }
 
-function parsePreviewLines(raw: string): PreviewLine[] {
-  const lines: PreviewLine[] = [];
-  for (const row of raw.slice(0, 1200).split(/\r?\n/)) {
-    const trimmed = row.trim();
-    if (!trimmed || trimmed === '---' || trimmed === '***') continue;
-    if (/^```/.test(trimmed)) continue;
-    if (/^#\s+/.test(trimmed)) {
-      const text = stripInlineMarkdown(trimmed.replace(/^#\s+/, ''));
-      if (text) lines.push({ kind: 'h1', text });
-    } else if (/^#{2,6}\s+/.test(trimmed)) {
-      const text = stripInlineMarkdown(trimmed.replace(/^#{2,6}\s+/, ''));
-      if (text) lines.push({ kind: 'h2', text });
-    } else if (/^[-*•]\s+/.test(trimmed)) {
-      const text = stripInlineMarkdown(trimmed.replace(/^[-*•]\s+/, ''));
-      if (text) lines.push({ kind: 'bullet', text });
-    } else {
-      const text = stripInlineMarkdown(trimmed.replace(/^>\s?/, ''));
-      if (text) lines.push({ kind: 'body', text });
+function splitPreviewTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map(cell => cleanLinkSyntax(cell).replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim());
+}
+
+function isPreviewTableSep(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  const cells = trimmed.replace(/^\|/, '').replace(/\|$/, '').split('|');
+  return cells.length >= 2 && cells.every(c => /^\s*:?-{2,}:?\s*$/.test(c));
+}
+
+function parseDocPreviewBlocks(raw: string): DocPreviewBlock[] {
+  const blocks: DocPreviewBlock[] = [];
+  const rows = raw.slice(0, 1800).split(/\r?\n/);
+  let i = 0;
+  while (i < rows.length && blocks.length < 10) {
+    const line = rows[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed === '---' || trimmed === '***' || /^```/.test(trimmed)) {
+      i += 1;
+      continue;
     }
-    if (lines.length >= 10) break;
+    if (line.includes('|') && i + 1 < rows.length && isPreviewTableSep(rows[i + 1])) {
+      const headers = splitPreviewTableRow(line);
+      const tRows: string[][] = [];
+      i += 2;
+      while (i < rows.length && rows[i].trim() && rows[i].includes('|') && tRows.length < 4) {
+        tRows.push(splitPreviewTableRow(rows[i]));
+        i += 1;
+      }
+      blocks.push({ kind: 'table', headers, rows: tRows });
+      continue;
+    }
+    if (/^#\s+/.test(trimmed)) {
+      const text = cleanLinkSyntax(trimmed.replace(/^#\s+/, ''));
+      if (text) blocks.push({ kind: 'h1', text });
+    } else if (/^#{2,6}\s+/.test(trimmed)) {
+      const text = cleanLinkSyntax(trimmed.replace(/^#{2,6}\s+/, ''));
+      if (text) blocks.push({ kind: 'h2', text });
+    } else if (/^[-*•]\s+\[x\]\s+/i.test(trimmed)) {
+      const text = cleanLinkSyntax(trimmed.replace(/^[-*•]\s+\[x\]\s+/i, '☑ '));
+      if (text) blocks.push({ kind: 'bullet', text });
+    } else if (/^[-*•]\s+\[\s?\]\s+/.test(trimmed)) {
+      const text = cleanLinkSyntax(trimmed.replace(/^[-*•]\s+\[\s?\]\s+/, '☐ '));
+      if (text) blocks.push({ kind: 'bullet', text });
+    } else if (/^[-*•]\s+/.test(trimmed)) {
+      const text = cleanLinkSyntax(trimmed.replace(/^[-*•]\s+/, '• '));
+      if (text) blocks.push({ kind: 'bullet', text });
+    } else {
+      const text = cleanLinkSyntax(trimmed.replace(/^>\s?/, ''));
+      if (text) blocks.push({ kind: 'body', text });
+    }
+    i += 1;
   }
-  return lines;
+  return blocks;
+}
+
+function renderFormattedDocText(raw: string, baseStyle: any, boldStyle: any, codeStyle: any) {
+  const re = /\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`/g;
+  const parts: Array<{ kind: 'text' | 'bold' | 'code'; val: string }> = [];
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > cursor) parts.push({ kind: 'text', val: raw.slice(cursor, m.index) });
+    if (m[1] !== undefined) parts.push({ kind: 'bold', val: m[1] });
+    else if (m[2] !== undefined) parts.push({ kind: 'bold', val: m[2] });
+    else if (m[3] !== undefined) parts.push({ kind: 'code', val: m[3] });
+    cursor = re.lastIndex;
+  }
+  if (cursor < raw.length) parts.push({ kind: 'text', val: raw.slice(cursor) });
+  if (!parts.some(p => p.kind !== 'text')) {
+    return raw;
+  }
+  return parts.map((p, idx) =>
+    p.kind === 'bold'
+      ? <Text key={idx} style={[baseStyle, boldStyle]}>{p.val}</Text>
+      : p.kind === 'code'
+        ? <Text key={idx} style={[baseStyle, codeStyle]}>{p.val}</Text>
+        : <Text key={idx}>{p.val}</Text>,
+  );
 }
 
 function docExtensionBadge(artifact: MessageArtifact): string {
@@ -584,7 +811,7 @@ export const MuseDocumentPreviewCard = memo(function MuseDocumentPreviewCard({
   const ext = docExtensionBadge(artifact);
   const sizeText = formatByteSize(artifact.sizeBytes);
   const subLabel = sizeText ? `${ext} · ${sizeText}` : ext;
-  const parsedLines = previewText ? parsePreviewLines(previewText) : [];
+  const previewBlocks = previewText ? parseDocPreviewBlocks(previewText) : [];
 
   return (
     <Pressable
@@ -594,34 +821,61 @@ export const MuseDocumentPreviewCard = memo(function MuseDocumentPreviewCard({
       onPress={() => onOpen(artifact)}
       style={({ pressed }) => [styles.docCard, pressed && styles.pressed]}
     >
-      {(parsedLines.length > 0 || loadingPreview) ? (
-        <View style={styles.docPreviewBox}>
-          {loadingPreview && !parsedLines.length ? (
-            <View style={styles.docLoadingRow}>
-              <ActivityIndicator size="small" color={C.text2} />
-              <Text style={styles.docLoadingText}>{t('正在加载文档预览…')}</Text>
-            </View>
-          ) : (
-            <View style={styles.docLinesWrap}>
-              {parsedLines.map((line, i) => (
-                <Text
-                  key={i}
-                  numberOfLines={line.kind === 'body' ? 3 : 2}
-                  style={
-                    line.kind === 'h1'
-                      ? styles.docLineH1
-                      : line.kind === 'h2'
-                        ? styles.docLineH2
-                        : line.kind === 'bullet'
-                          ? styles.docLineBullet
-                          : styles.docLineBody
+      {(previewBlocks.length > 0 || loadingPreview) ? (
+        <View style={styles.docPreviewInset}>
+          <View style={styles.docPreviewBox}>
+            {loadingPreview && !previewBlocks.length ? (
+              <View style={styles.docLoadingRow}>
+                <ActivityIndicator size="small" color={C.text2} />
+                <Text style={styles.docLoadingText}>{t('正在加载文档预览…')}</Text>
+              </View>
+            ) : (
+              <View style={styles.docLinesWrap}>
+                {previewBlocks.map((blk, i) => {
+                  if (blk.kind === 'table') {
+                    const colCount = Math.min(3, Math.max(1, blk.headers.length));
+                    return (
+                      <View key={i} style={styles.docMiniTable}>
+                        <View style={styles.docMiniTableHead}>
+                          {blk.headers.slice(0, colCount).map((h, ci) => (
+                            <Text key={ci} numberOfLines={1} style={[styles.docMiniTableHeadCell, ci === 0 && { flex: 1.15 }]}>
+                              {h}
+                            </Text>
+                          ))}
+                        </View>
+                        {blk.rows.map((r, ri) => (
+                          <View key={ri} style={styles.docMiniTableRow}>
+                            {blk.headers.slice(0, colCount).map((_, ci) => (
+                              <Text key={ci} numberOfLines={1} style={[styles.docMiniTableCell, ci === 0 && { flex: 1.15 }]}>
+                                {r[ci] ?? ''}
+                              </Text>
+                            ))}
+                          </View>
+                        ))}
+                      </View>
+                    );
                   }
-                >
-                  {line.kind === 'bullet' ? `• ${line.text}` : line.text}
-                </Text>
-              ))}
-            </View>
-          )}
+                  const textStyle = blk.kind === 'h1'
+                    ? styles.docLineH1
+                    : blk.kind === 'h2'
+                      ? styles.docLineH2
+                      : blk.kind === 'bullet'
+                        ? styles.docLineBullet
+                        : styles.docLineBody;
+                  return (
+                    <Text
+                      key={i}
+                      numberOfLines={blk.kind === 'body' ? 3 : 2}
+                      style={textStyle}
+                    >
+                      {renderFormattedDocText(blk.text, textStyle, styles.docInlineBold, styles.docInlineCode)}
+                    </Text>
+                  );
+                })}
+              </View>
+            )}
+            <View pointerEvents="none" style={styles.docFadeScrim} />
+          </View>
         </View>
       ) : null}
 
@@ -632,7 +886,6 @@ export const MuseDocumentPreviewCard = memo(function MuseDocumentPreviewCard({
           <Text numberOfLines={1} style={styles.docFooterTitle}>{artifact.name}</Text>
           <Text numberOfLines={1} style={styles.docFooterSub}>{subLabel}</Text>
         </View>
-        <Text style={styles.docFooterChevron}>›</Text>
       </View>
     </Pressable>
   );
@@ -887,18 +1140,107 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
       color: C.text,
     },
     optionsList: {
-      marginTop: 8,
-      gap: 7,
+      marginTop: 10,
+      gap: 8,
       alignSelf: 'stretch',
+    },
+    optionsListContained: {
+      marginTop: 10,
+      paddingTop: 2,
+    },
+    optionsCardShell: {
+      marginTop: 6,
+      width: '100%',
+      maxWidth: 320,
+      padding: 13,
+      borderRadius: 20,
+      backgroundColor: approvalBg,
+      borderWidth: 1,
+      borderColor: atmosphere ? atmosphere.glassBorder : (dark ? 'rgba(255,255,255,0.08)' : C.line),
+    },
+    voiceCard: {
+      marginTop: 6,
+      width: '100%',
+      maxWidth: 320,
+      borderRadius: 20,
+      padding: 15,
+      gap: 13,
+      backgroundColor: approvalBg,
+      borderWidth: 1,
+      borderColor: atmosphere ? atmosphere.glassBorder : (dark ? 'rgba(255,255,255,0.08)' : C.line),
+    },
+    voiceGrid: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    voiceColBtn: {
+      flex: 1,
+      minWidth: 0,
+      alignItems: 'center',
+      gap: 6,
+    },
+    voiceCircle: {
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      backgroundColor: dark ? 'rgba(255,255,255,0.10)' : C.field,
+      borderWidth: 2,
+      borderColor: 'transparent',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    voiceCircleActive: {
+      borderColor: C.blue,
+      backgroundColor: dark ? 'rgba(59,130,246,0.18)' : 'rgba(37,99,235,0.10)',
+    },
+    voiceCircleBrowse: {
+      backgroundColor: 'transparent',
+      borderWidth: 1,
+      borderColor: dark ? 'rgba(255,255,255,0.18)' : C.line,
+    },
+    voiceLabel: {
+      color: C.text,
+      fontSize: 12,
+      fontWeight: '500',
+      textAlign: 'center',
+      width: '100%',
+    },
+    voiceLabelActive: {
+      color: dark ? '#82b6ff' : C.blue,
+      fontWeight: '600',
+    },
+    voiceConfirmBtn: {
+      height: 36,
+      borderRadius: 999,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 14,
+      backgroundColor: dark ? 'rgba(255,255,255,0.10)' : C.field,
+    },
+    voiceConfirmBtnReady: {
+      backgroundColor: dark ? 'rgba(255,255,255,0.16)' : C.blue,
+    },
+    voiceConfirmBtnDisabled: {
+      opacity: 0.45,
+    },
+    voiceConfirmText: {
+      color: C.text,
+      fontSize: 14,
+      fontWeight: '600',
+    },
+    voiceConfirmTextReady: {
+      color: dark ? '#ffffff' : '#ffffff',
     },
     optionItemDashed: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: 10,
-      paddingHorizontal: 14,
-      paddingVertical: 11,
-      borderRadius: 13,
+      paddingHorizontal: 13,
+      paddingVertical: 10,
+      borderRadius: 11,
       borderWidth: 1,
       borderStyle: 'dashed',
       borderColor: dashedBorder,
@@ -1048,22 +1390,34 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
     },
     docCard: {
       width: '100%',
-      maxWidth: 304,
-      borderRadius: 18,
+      maxWidth: 320,
+      borderRadius: 20,
       backgroundColor: dark ? '#242529' : '#f4f5f7',
       borderWidth: 1,
       borderColor: dark ? 'rgba(255,255,255,0.1)' : C.line,
       overflow: 'hidden',
     },
+    docPreviewInset: {
+      paddingHorizontal: 4,
+      paddingTop: 4,
+    },
     docPreviewBox: {
-      maxHeight: 168,
+      position: 'relative',
+      maxHeight: 164,
       overflow: 'hidden',
-      paddingHorizontal: 13,
-      paddingTop: 12,
-      paddingBottom: 9,
-      backgroundColor: dark ? '#1d1e22' : '#ffffff',
-      borderBottomWidth: 1,
-      borderBottomColor: dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)',
+      borderRadius: 16,
+      paddingHorizontal: 12,
+      paddingTop: 11,
+      paddingBottom: 14,
+      backgroundColor: dark ? '#18191d' : '#ffffff',
+    },
+    docFadeScrim: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: 18,
+      backgroundColor: dark ? 'rgba(24,25,29,0.72)' : 'rgba(255,255,255,0.72)',
     },
     docLoadingRow: {
       flexDirection: 'row',
@@ -1076,38 +1430,85 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
       fontSize: 11.5,
     },
     docLinesWrap: {
-      gap: 4,
+      gap: 4.5,
     },
     docLineH1: {
       color: C.text,
-      fontSize: 13.5,
+      fontSize: 13,
       fontWeight: '700',
-      lineHeight: 18,
+      lineHeight: 17.5,
       marginBottom: 1,
     },
     docLineH2: {
       color: C.text,
-      fontSize: 12,
+      fontSize: 11.5,
       fontWeight: '700',
-      lineHeight: 16.5,
+      lineHeight: 16,
       marginTop: 2,
     },
     docLineBullet: {
       color: C.text2,
-      fontSize: 11,
-      lineHeight: 15,
-      paddingLeft: 4,
+      fontSize: 10.5,
+      lineHeight: 14.5,
+      paddingLeft: 2,
     },
     docLineBody: {
       color: C.text2,
-      fontSize: 11,
-      lineHeight: 15,
+      fontSize: 10.5,
+      lineHeight: 14.5,
+    },
+    docInlineBold: {
+      fontWeight: '700',
+      color: C.text,
+    },
+    docInlineCode: {
+      fontSize: 10,
+      fontWeight: '600',
+      backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
+    },
+    docMiniTable: {
+      marginVertical: 3,
+      borderRadius: 8,
+      overflow: 'hidden',
+      borderWidth: 0.5,
+      borderColor: dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.10)',
+      backgroundColor: dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.02)',
+    },
+    docMiniTableHead: {
+      flexDirection: 'row',
+      gap: 6,
+      paddingHorizontal: 7,
+      paddingVertical: 4,
+      backgroundColor: dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)',
+      borderBottomWidth: 0.5,
+      borderBottomColor: dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)',
+    },
+    docMiniTableHeadCell: {
+      flex: 1,
+      minWidth: 0,
+      color: C.text,
+      fontSize: 9.5,
+      fontWeight: '700',
+    },
+    docMiniTableRow: {
+      flexDirection: 'row',
+      gap: 6,
+      paddingHorizontal: 7,
+      paddingVertical: 3.5,
+      borderTopWidth: 0.5,
+      borderTopColor: dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)',
+    },
+    docMiniTableCell: {
+      flex: 1,
+      minWidth: 0,
+      color: C.text2,
+      fontSize: 9.5,
     },
     docFooter: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 11,
-      paddingHorizontal: 13,
+      gap: 10,
+      paddingHorizontal: 12,
       paddingVertical: 10,
     },
     docFooterMeta: {

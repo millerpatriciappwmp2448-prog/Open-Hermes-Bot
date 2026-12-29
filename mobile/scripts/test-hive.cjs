@@ -12,7 +12,7 @@ const {
   markedAnswer,
   normalizeHiveEndpoint,
 } = require('../src/hive.ts');
-const { cleanCodexDisplayText, shortFilePath } = require('../src/codexSupervisor.ts');
+const { cleanCodexDisplayText, chatProject, runningSessionProject, shortFilePath } = require('../src/codexSupervisor.ts');
 const { FileChangesCard } = require('../src/components/hive/FileChangesCard.tsx');
 
 test('normalizeHiveEndpoint accepts custom HTTPS domains like dshgo.oxneu.com and rejects insecure or loopback URLs', () => {
@@ -183,4 +183,18 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   assert.match(hiveScreenSrc, /当前会话正在运行[\s\S]*?加入排队[\s\S]*?新开会话/);
   assert.match(hiveDrawerSrc, /crossAgentRunning/);
   assert.match(hiveDrawerSrc, /onSelectRunningSession/);
+
+  // Cross-agent running section must sit ABOVE Codex/active-agent history header and show both agent & project!
+  const runningIdx = hiveDrawerSrc.indexOf('testID="hive-drawer-running-section"');
+  const historyIdx = hiveDrawerSrc.indexOf('style={styles.sectionHeader}');
+  assert.ok(runningIdx > 0 && historyIdx > runningIdx, 'cross-agent running section must appear outside/before active-agent history header');
+  assert.match(hiveDrawerSrc, /styles\.runningAgentChip/);
+  assert.match(hiveDrawerSrc, /runningSessionProject\(item\)/);
+  assert.match(hiveScreenSrc, /runningSessionProject\(item\)/);
+
+  assert.equal(runningSessionProject({ cwd: 'D:\\work\\Open-Hermes-Bot', project: '' }), 'Open-Hermes-Bot');
+  assert.equal(runningSessionProject({ cwd: '', project: 'Antigravity' }), '');
+  assert.equal(runningSessionProject({ cwd: '', project: 'CustomWorkspace' }), 'CustomWorkspace');
+  assert.equal(chatProject({ id: '1', title: 't', cwd: '', project: 'Antigravity' }), '');
+  assert.equal(chatProject({ id: '1', title: 't', cwd: 'D:\\work\\PLA OpsDesk', project: 'PLA OpsDesk' }), 'PLA OpsDesk');
 });

@@ -900,3 +900,84 @@ if (isResume) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Antigravity live activity ignores ERROR/SYSTEM DONE states and resolves desktop projectId & tail cwd', async () => {
+  const { listAntigravitySessions, listAntigravitySessionsAsync } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-agy-running-proj-'));
+  try {
+    const brainDir = path.join(tmpDir, 'brain');
+    const projA = path.join(tmpDir, 'AlphaProject');
+    const projB = path.join(tmpDir, 'BetaRepo');
+    fs.mkdirSync(path.join(projA, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(projB, '.git'), { recursive: true });
+
+    // 1. Transcript ending in GENERIC ERROR must NOT be reported as running
+    const errId = '11111111-2222-4333-8444-555555555551';
+    fs.mkdirSync(path.join(brainDir, errId, '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(brainDir, errId, '.system_generated', 'logs', 'transcript.jsonl'),
+      JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '测试失败会话' }) + '\n' +
+      JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: path.join(projA, 'src', 'a.ts') } }] }) + '\n' +
+      JSON.stringify({ type: 'GENERIC', status: 'ERROR', content: 'Tool error' }) + '\n',
+      'utf8',
+    );
+
+    // 2. Large transcript where workspace path only appears near the tail (>192KB) and ends with tool call
+    const liveId = '11111111-2222-4333-8444-555555555552';
+    fs.mkdirSync(path.join(brainDir, liveId, '.system_generated', 'logs'), { recursive: true });
+    const bigPad = 'x'.repeat(210 * 1024);
+    fs.writeFileSync(
+      path.join(brainDir, liveId, '.system_generated', 'logs', 'transcript.jsonl'),
+      JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '大文件项目定位 ' + bigPad }) + '\n' +
+      JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: `git status`, Cwd: projB } }] }) + '\n',
+      'utf8',
+    );
+
+    const diskList = listAntigravitySessions({ antigravityDir: brainDir });
+    const errItem = diskList.find(s => s.id === errId);
+    const liveItem = diskList.find(s => s.id === liveId);
+    assert.ok(errItem, 'error conversation listed');
+    assert.equal(Boolean(errItem.running), false, 'errored Antigravity session must not be marked running');
+    assert.equal(errItem.project, 'AlphaProject');
+    assert.ok(liveItem, 'active conversation listed');
+    assert.equal(liveItem.running, true);
+    assert.equal(liveItem.project, 'BetaRepo');
+    assert.equal(liveItem.cwd, projB);
+
+    // 3. Desktop-only running entry with projectId resolves real project instead of generic "Antigravity"
+    const http = require('node:http');
+    const deskOnlyId = '11111111-2222-4333-8444-555555555553';
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        conversations: [{
+          id: deskOnlyId,
+          annotations: { title: '桌面运行新任务' },
+          metadata: { projectId: projA },
+          state: { runState: 'RUN_STATE_RUNNING', updateTime: new Date().toISOString() },
+        }],
+      }));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    try {
+      const merged = await listAntigravitySessionsAsync({
+        antigravityDir: brainDir,
+        antigravityService: {
+          address: `127.0.0.1:${port}`,
+          csrf: 'csrf-test',
+        },
+      });
+      const deskEntry = merged.find(s => s.id === deskOnlyId);
+      assert.ok(deskEntry, 'desktop running entry surfaced');
+      assert.equal(deskEntry.agentId, 'antigravity');
+      assert.equal(deskEntry.running, true);
+      assert.equal(deskEntry.project, 'AlphaProject');
+      assert.equal(deskEntry.cwd, projA);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

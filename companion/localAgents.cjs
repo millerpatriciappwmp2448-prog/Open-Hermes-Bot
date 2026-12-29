@@ -760,6 +760,12 @@ function detectLiveDiskActivity(agentId, sessionId, filePath, mtimeMs, { now = D
     if (st === 'IN_PROGRESS' || st === 'RUNNING' || st === 'PENDING') {
       return { running: true, doing: '电脑端正在运行…' };
     }
+    if (st === 'ERROR' || st === 'FAILED' || st === 'CANCELLED' || st === 'ABORTED' || st === 'IDLE') {
+      return null;
+    }
+    if (lastObj.type === 'ERROR_MESSAGE' || lastObj.type === 'SYSTEM_MESSAGE' || lastObj.type === 'SUGGESTED_RESPONSES') {
+      return null;
+    }
     if (lastObj.type === 'PLANNER_RESPONSE' && !Array.isArray(lastObj.tool_calls)) {
       return null;
     }
@@ -767,7 +773,13 @@ function detectLiveDiskActivity(agentId, sessionId, filePath, mtimeMs, { now = D
       const tool = String(lastObj.tool_calls[0]?.name || 'tool');
       return { running: true, doing: `正在调用工具：${tool}` };
     }
-    return { running: true, doing: '电脑端正在运行…' };
+    if (lastObj.type === 'USER_INPUT') {
+      return { running: true, doing: '电脑端正在分析并回复…' };
+    }
+    if (lastObj.type === 'GENERIC' && (!mtimeMs || now - mtimeMs <= 25_000)) {
+      return { running: true, doing: '电脑端正在运行…' };
+    }
+    return null;
   }
 
   return null;
@@ -2209,6 +2221,18 @@ function resolveProjectRootFromPath(rawPath) {
   return manifestRoot || initialDir;
 }
 
+function resolveAntigravityDesktopProject(projectId) {
+  const raw = typeof projectId === 'string' ? projectId.trim() : '';
+  if (!raw || raw === 'outside-of-project' || raw === 'default') return { cwd: '', project: '' };
+  if (/^(?:file:\/\/|[a-zA-Z]:[\\/]|\/)/i.test(raw)) {
+    const cwd = resolveProjectRootFromPath(raw);
+    const proj = projectName(cwd);
+    if (cwd || proj) return { cwd, project: proj };
+  }
+  const cleanName = raw.replace(/^.*[:\\/]/, '').trim();
+  return { cwd: '', project: cleanName && cleanName.toLowerCase() !== 'antigravity' ? cleanName : '' };
+}
+
 function extractAntigravityWorkspaceFromLines(lines) {
   const counts = new Map();
   let explicit = '';
@@ -2231,8 +2255,19 @@ function extractAntigravityWorkspaceFromLines(lines) {
         let args = call.args || call.arguments;
         if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
         if (!args || typeof args !== 'object') continue;
-        for (const key of ['Path', 'DirectoryPath', 'SearchPath', 'SearchDirectory', 'Cwd', 'TargetFile', 'AbsolutePath']) {
+        for (const key of [
+          'Path', 'path', 'DirectoryPath', 'directory_path', 'SearchPath', 'search_path',
+          'SearchDirectory', 'search_directory', 'Cwd', 'cwd', 'TargetFile', 'target_file',
+          'AbsolutePath', 'absolute_path', 'file_path', 'FilePath',
+        ]) {
           if (typeof args[key] === 'string' && args[key].trim()) record(args[key]);
+        }
+        const cmdText = args.CommandLine || args.commandLine || args.command;
+        if (typeof cmdText === 'string' && cmdText.trim()) {
+          for (const m of cmdText.matchAll(/"([a-zA-Z]:[\\/][^"\r\n<>|]+)"|([a-zA-Z]:[\\/][^\s"'\r\n<>|]+)|(\/(?:Users|home|var|opt|workspace|workspaces)\/[^\s"'\r\n<>|]+)/g)) {
+            const matchedPath = (m[1] || m[2] || m[3] || '').trim();
+            if (matchedPath) record(matchedPath);
+          }
         }
       }
     }
@@ -2276,8 +2311,17 @@ async function listAntigravitySessionsAsync(opts = {}) {
     const desk = desktopMap.get(item.id);
     if (!desk) return item;
     const isRunning = desk.runState === 'RUN_STATE_RUNNING' || desk.runState === 'RUN_STATE_CANCELLING';
+    const resolvedDeskProj = resolveAntigravityDesktopProject(desk.projectId);
+    const nextCwd = item.cwd || resolvedDeskProj.cwd || '';
+    const nextProj = (item.project && item.project !== 'Antigravity' ? item.project : '')
+      || resolvedDeskProj.project
+      || item.project
+      || 'Antigravity';
     const next = {
       ...item,
+      cwd: nextCwd,
+      project: nextProj,
+      projectId: nextCwd ? `cwd:${nextCwd.toLowerCase()}` : item.projectId,
       origin: 'desktop',
       ...(desk.projectId && desk.projectId !== 'outside-of-project' ? { desktopProjectId: desk.projectId } : {}),
       ...(desk.title ? { title: desk.title } : {}),
@@ -2298,13 +2342,14 @@ async function listAntigravitySessionsAsync(opts = {}) {
     if (seen.has(id)) continue;
     const isRunning = desk.runState === 'RUN_STATE_RUNNING' || desk.runState === 'RUN_STATE_CANCELLING';
     if (!isRunning && !desk.title && !desk.summary) continue;
+    const resolvedDeskProj = resolveAntigravityDesktopProject(desk.projectId);
     merged.push({
       id,
       title: desk.title || desk.summary?.replace(/\s+/g, ' ').slice(0, 100) || id,
       summary: 'Antigravity 桌面',
-      cwd: '',
-      project: 'Antigravity',
-      projectId: null,
+      cwd: resolvedDeskProj.cwd || '',
+      project: resolvedDeskProj.project || 'Antigravity',
+      projectId: resolvedDeskProj.cwd ? `cwd:${resolvedDeskProj.cwd.toLowerCase()}` : null,
       ...(desk.projectId && desk.projectId !== 'outside-of-project' ? { desktopProjectId: desk.projectId } : {}),
       updatedAt: desk.updatedAtMs || Date.now(),
       pinnedIndex: null,
@@ -2361,21 +2406,52 @@ function listAntigravitySessions({ antigravityDir, agyCli, limit = 40 } = {}) {
       try {
         const text = readBoundedText(item.file, 192 * 1024);
         const lines = text.split('\n');
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line || !line.startsWith('{')) continue;
-          let obj;
-          try { obj = JSON.parse(line); } catch { continue; }
-          if (!title && obj.type === 'USER_INPUT' && obj.source === 'USER_EXPLICIT' && typeof obj.content === 'string') {
-            const rawCleaned = cleanAntigravityUserContent(obj.content);
-            const { prompt: unwrapped } = extractAntigravityContinuation(rawCleaned);
-            const cleaned = unwrapped.replace(/\s+/g, ' ').trim();
-            if (cleaned) title = cleaned.slice(0, 100);
+        let tailLinesCache = null;
+        const getTailLines = () => {
+          if (!tailLinesCache) tailLinesCache = readTailLines(item.file, 128 * 1024);
+          return tailLinesCache;
+        };
+        const inspectLines = sourceLines => {
+          for (const rawLine of sourceLines) {
+            const line = rawLine.trim();
+            if (!line || !line.startsWith('{')) continue;
+            let obj;
+            try { obj = JSON.parse(line); } catch { continue; }
+            if (!title && obj.type === 'USER_INPUT' && obj.source === 'USER_EXPLICIT' && typeof obj.content === 'string') {
+              const rawCleaned = cleanAntigravityUserContent(obj.content);
+              const { prompt: unwrapped } = extractAntigravityContinuation(rawCleaned);
+              const cleaned = unwrapped.replace(/\s+/g, ' ').trim();
+              if (cleaned) title = cleaned.slice(0, 100);
+            }
+            if (!model && typeof obj.model === 'string' && obj.model) model = obj.model;
+            if (title && model) break;
           }
-          if (!model && typeof obj.model === 'string' && obj.model) model = obj.model;
-          if (title && model) break;
+        };
+        inspectLines(lines);
+        if (!title || !model) {
+          inspectLines(getTailLines());
+        }
+        if (!title) {
+          const reqMatch = text.match(/<USER_REQUEST>(?:\\n|\n|\s)*([\s\S]{1,400}?)(?:\\n|\n)*<\/USER_REQUEST>/i);
+          if (reqMatch && reqMatch[1]) {
+            title = reqMatch[1].replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
+          } else {
+            const rawContentMatch = text.match(/"type"\s*:\s*"USER_INPUT"[\s\S]{0,160}?"content"\s*:\s*"((?:\\.|[^"\\]){1,600})/);
+            if (rawContentMatch && rawContentMatch[1]) {
+              let rawStr = rawContentMatch[1];
+              if (rawStr.endsWith('\\')) rawStr = rawStr.slice(0, -1);
+              try { rawStr = JSON.parse(`"${rawStr}"`); } catch { rawStr = rawStr.replace(/\\n/g, ' '); }
+              const rawCleaned = cleanAntigravityUserContent(rawStr);
+              const { prompt: unwrapped } = extractAntigravityContinuation(rawCleaned);
+              const cleaned = unwrapped.replace(/\s+/g, ' ').trim();
+              if (cleaned) title = cleaned.slice(0, 100);
+            }
+          }
         }
         cwd = extractAntigravityWorkspaceFromLines(lines);
+        if (!cwd) {
+          cwd = extractAntigravityWorkspaceFromLines(getTailLines());
+        }
       } catch {
         return null;
       }
