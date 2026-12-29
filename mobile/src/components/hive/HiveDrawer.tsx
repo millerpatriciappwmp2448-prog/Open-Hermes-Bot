@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { chatProject, groupChatsByProject, type CodexChat, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
+import { chatProject, groupChatsByProject, type CodexChat, type HiveRunningSession, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import {
@@ -48,6 +48,8 @@ export function HiveDrawer({
   sessions,
   selectedSessionId,
   activeJob,
+  allRunningSessions,
+  onSelectRunningSession,
   onSelectSession,
   onDeleteSession,
   onNewChat,
@@ -75,6 +77,8 @@ export function HiveDrawer({
   sessions: CodexChat[];
   selectedSessionId: string;
   activeJob?: { jobId: string; agentId: string; sessionId: string; doing: string } | null;
+  allRunningSessions?: HiveRunningSession[];
+  onSelectRunningSession?: (item: HiveRunningSession) => void;
   onSelectSession: (session: CodexChat) => void;
   onDeleteSession?: (session: CodexChat) => Promise<void> | void;
   onNewChat: () => void;
@@ -157,12 +161,34 @@ export function HiveDrawer({
   const isSessionRunning = (item: CodexChat) =>
     item.running === true
     || item.status?.type === 'active'
-    || Boolean(activeJob && activeJob.agentId === activeAgentId && activeJob.sessionId === item.id);
+    || Boolean(activeJob && activeJob.agentId === activeAgentId && activeJob.sessionId === item.id)
+    || Boolean(allRunningSessions?.some(r => r.agentId === activeAgentId && r.id === item.id));
 
   const runningSessions = useMemo(
     () => filtered.filter(item => isSessionRunning(item)),
-    [filtered, activeJob, activeAgentId],
+    [filtered, activeJob, activeAgentId, allRunningSessions],
   );
+  const crossAgentRunning = useMemo<HiveRunningSession[]>(() => {
+    const map = new Map<string, HiveRunningSession>();
+    for (const r of (allRunningSessions || [])) {
+      if (!r?.id || !r?.agentId) continue;
+      map.set(`${r.agentId}:${r.id}`, r);
+    }
+    for (const item of runningSessions) {
+      const key = `${activeAgentId}:${item.id}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          id: item.id,
+          agentId: activeAgentId,
+          title: item.title || item.id,
+          cwd: item.cwd,
+          doing: (activeJob && activeJob.agentId === activeAgentId && activeJob.sessionId === item.id && activeJob.doing) || item.doing,
+          updatedAt: item.updatedAt,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  }, [allRunningSessions, runningSessions, activeAgentId, activeJob]);
   const runningIdSet = useMemo(() => new Set(runningSessions.map(s => s.id)), [runningSessions]);
   const nonRunningFiltered = useMemo(
     () => (runningSessions.length > 0 ? filtered.filter(item => !runningIdSet.has(item.id)) : filtered),
@@ -466,17 +492,74 @@ export function HiveDrawer({
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyText}>{t('请先连接电脑端服务以浏览 Agent 会话。')}</Text>
               </View>
-            ) : filtered.length ? (
+            ) : filtered.length || crossAgentRunning.length > 0 ? (
               <>
-                {runningSessions.length > 0 ? (
+                {crossAgentRunning.length > 0 ? (
                   <View style={styles.runningSection} testID="hive-drawer-running-section">
                     <View style={styles.runningSectionHead}>
                       <View style={[styles.runningLiveDot, { backgroundColor: statusPalette.online }]} />
                       <Text style={[styles.runningSectionTitle, { color: statusPalette.online }]}>
-                        {t('正在运行')} · {runningSessions.length}
+                        {t('正在运行')} · {crossAgentRunning.length}
                       </Text>
                     </View>
-                    {runningSessions.map(item => renderSessionRow(item, true))}
+                    {crossAgentRunning.map(item => {
+                      const isCurrentAgent = item.agentId === activeAgentId;
+                      const active = isCurrentAgent && item.id === selectedSessionId;
+                      const agentLabel = agents.find(a => a.agentId === item.agentId)?.displayName || item.agentId;
+                      return (
+                        <Pressable
+                          key={`${item.agentId}:${item.id}`}
+                          testID={`hive-session-running-${item.id}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => {
+                            if (onSelectRunningSession) {
+                              onSelectRunningSession(item);
+                            } else {
+                              if (!isCurrentAgent) onSelectAgent(item.agentId);
+                              onSelectSession({
+                                id: item.id,
+                                title: item.title || item.id,
+                                cwd: item.cwd,
+                                agentId: item.agentId,
+                                status: { type: 'active' },
+                                running: true,
+                                doing: item.doing,
+                                updatedAt: item.updatedAt,
+                              });
+                            }
+                            onClose();
+                          }}
+                          style={({ pressed }) => [
+                            styles.sessionRow,
+                            styles.sessionRowRunning,
+                            active && styles.sessionRowActive,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <View style={styles.sessionCopy}>
+                            <View style={styles.sessionTitleRow}>
+                              <View style={styles.runningTitleLeft}>
+                                <AgentBrandBadge agentId={item.agentId} size={16} />
+                                <Text
+                                  style={[styles.sessionTitle, active && styles.sessionTitleActive]}
+                                  numberOfLines={2}
+                                >
+                                  {item.title || item.id}
+                                </Text>
+                              </View>
+                              <View style={styles.runningBadge}>
+                                <ActivityIndicator size="small" color={statusPalette.online} style={styles.runningSpinner} />
+                                <Text style={[styles.runningBadgeText, { color: statusPalette.online }]}>{t('运行中')}</Text>
+                              </View>
+                            </View>
+                            <Text style={[styles.sessionDoingText, { color: statusPalette.online }]} numberOfLines={1}>
+                              {`${agentLabel} · ${item.doing || t('正在执行…')}`}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      );
+                    })}
                   </View>
                 ) : null}
                 {showGrouped
@@ -894,6 +977,13 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 6,
+  },
+  runningTitleLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
   },
   sessionTitle: {
     flex: 1,

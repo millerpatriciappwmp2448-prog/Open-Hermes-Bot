@@ -168,3 +168,209 @@ test('HiveRoomStore updateSeat supports effort and isolated git worktree with cl
     fs.rmSync(storeDir, { recursive: true, force: true });
   }
 });
+
+test('GET /hive/running aggregates multi-agent concurrent runs and GET /agents avoids short-circuiting', async t => {
+  const http = require('node:http');
+  const { createServer } = require('../server.cjs');
+  const tmpDir = makeTempDir('hermes-hive-running-');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const claudeDir = path.join(tmpDir, 'claude');
+  const claudeProj = path.join(claudeDir, 'proj-1');
+  fs.mkdirSync(claudeProj, { recursive: true });
+  fs.writeFileSync(
+    path.join(claudeProj, 'claude-live-1.jsonl'),
+    [
+      JSON.stringify({ type: 'custom-title', customTitle: 'Claude Live Task', sessionId: 'claude-live-1', cwd: tmpDir }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-live-1', cwd: tmpDir, message: { role: 'user', content: 'working' } }),
+    ].join('\n'),
+  );
+
+  const agyDir = path.join(tmpDir, 'agy');
+  const agyConvDir = path.join(agyDir, 'agy-live-1', '.system_generated', 'logs');
+  fs.mkdirSync(agyConvDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(agyConvDir, 'transcript.jsonl'),
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>Agy Live Task</USER_REQUEST>' }) + '\n',
+  );
+
+  // Mock Antigravity ConversationService reporting RUN_STATE_RUNNING + CreateConversation
+  const agyCreatedBodies = [];
+  const agyMock = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const ch of req) raw += ch;
+    const body = raw ? JSON.parse(raw) : {};
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/product.v1.ConversationService/ListConversations') {
+      res.end(JSON.stringify({
+        conversations: [{
+          id: 'agy-live-1',
+          metadata: { projectId: 'proj-agy-1' },
+          annotations: { title: 'Agy Desktop Running' },
+          state: { runState: 'RUN_STATE_RUNNING', updateTime: new Date().toISOString() },
+        }],
+      }));
+      return;
+    }
+    if (req.url === '/product.v1.ConversationService/GetConversation') {
+      res.end(JSON.stringify({
+        conversation: {
+          id: body.conversationId,
+          metadata: { projectId: 'proj-agy-1' },
+          state: { runState: 'RUN_STATE_IDLE' },
+        },
+      }));
+      return;
+    }
+    if (req.url === '/product.v1.ConversationService/CreateConversation') {
+      agyCreatedBodies.push(body);
+      const newId = 'agy-created-desktop-1';
+      const newLogDir = path.join(agyDir, newId, '.system_generated', 'logs');
+      fs.mkdirSync(newLogDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(newLogDir, 'transcript.jsonl'),
+        [
+          JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>Hi</USER_REQUEST>' }),
+          JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Created on Antigravity Desktop!' }),
+        ].join('\n') + '\n',
+      );
+      res.end(JSON.stringify({ conversation: { id: newId } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise(resolve => agyMock.listen(0, '127.0.0.1', resolve));
+  t.after(() => agyMock.close());
+  const agyService = { address: `127.0.0.1:${agyMock.address().port}`, csrf: 'test-csrf', projectId: 'proj-agy-1' };
+
+  const server = createServer({
+    token: 'test-running-secret',
+    hiveDirectory: tmpDir,
+    codexSessionsDir: path.join(tmpDir, 'empty-codex'),
+    claudeDir,
+    claudeCli: null,
+    dshDir: path.join(tmpDir, 'empty-dsh'),
+    dshCli: null,
+    antigravityDir: agyDir,
+    antigravityService: agyService,
+    agyCli: null,
+    desktop: {
+      sidebar: async () => ({
+        threads: [
+          { id: 'codex-live-1', title: 'Codex Live A', status: { type: 'active' }, updatedAt: Date.now() },
+          { id: 'codex-live-2', title: 'Codex Live B', status: { type: 'active' }, updatedAt: Date.now() - 1000 },
+        ],
+      }),
+    },
+    supervisor: {},
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer test-running-secret', 'Content-Type': 'application/json' };
+
+  const runningRes = await (await fetch(`${base}/hive/running`, { headers })).json();
+  assert.equal(runningRes.counts.codex, 2);
+  assert.equal(runningRes.counts.claude, 1);
+  assert.equal(runningRes.counts.antigravity, 1);
+  assert.equal(runningRes.desktop.codexPipe, true);
+  assert.equal(runningRes.desktop.antigravityService, true);
+  assert.ok(runningRes.running.some(r => r.agentId === 'antigravity' && r.id === 'agy-live-1' && r.title === 'Agy Desktop Running'));
+
+  const agentsRes = await (await fetch(`${base}/agents`, { headers })).json();
+  const codexAg = agentsRes.agents.find(a => a.agentId === 'codex');
+  const agyAg = agentsRes.agents.find(a => a.agentId === 'antigravity');
+  assert.equal(codexAg.runningCount, 2);
+  assert.equal(codexAg.desktopConnected, true);
+  assert.equal(agyAg.runningCount, 1);
+  assert.equal(agyAg.desktopConnected, true);
+
+  // Sending to existing Antigravity Desktop session without allowFork returns 409 session_fork_required
+  const blockedRes = await fetch(`${base}/agent/send`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ agent: 'antigravity', threadId: 'agy-live-1', prompt: '继续' }),
+  });
+  assert.equal(blockedRes.status, 409);
+  const blockedBody = await blockedRes.json();
+  assert.equal(blockedBody.error.code, 'session_fork_required');
+  assert.equal(blockedBody.error.canFork, true);
+
+  // Explicit allowFork: true creates a visible Desktop conversation in the same project
+  const forkedRes = await fetch(`${base}/agent/send`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ agent: 'antigravity', threadId: 'agy-live-1', prompt: '继续', allowFork: true }),
+  });
+  assert.equal(forkedRes.status, 200);
+  const forkedBody = await forkedRes.json();
+  assert.equal(forkedBody.sessionId, 'agy-created-desktop-1');
+  assert.equal(agyCreatedBodies.length, 1);
+  assert.equal(agyCreatedBodies[0].projectId, 'proj-agy-1');
+});
+
+test('POST /agent/send returns HTTP 409 session_fork_required when Codex thread is locked and allowFork is false', async t => {
+  const { createServer } = require('../server.cjs');
+  const tmpDir = makeTempDir('hermes-codex-nofork-');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const fakeCodex = path.join(tmpDir, 'fake-codex.js');
+  const callsFile = path.join(tmpDir, 'calls.json');
+  fs.writeFileSync(callsFile, '[]', 'utf8');
+  fs.writeFileSync(
+    fakeCodex,
+    [
+      "const fs = require('node:fs');",
+      `const callsFile = ${JSON.stringify(callsFile)};`,
+      'const calls = JSON.parse(fs.readFileSync(callsFile, "utf8"));',
+      'calls.push(process.argv.slice(2));',
+      'fs.writeFileSync(callsFile, JSON.stringify(calls));',
+      'if (process.argv.includes("resume")) {',
+      '  console.error("thread-store conflict: already has an active writer");',
+      '  process.exit(1);',
+      '}',
+      'const oIdx = process.argv.indexOf("-o");',
+      'if (oIdx > 0) fs.writeFileSync(process.argv[oIdx + 1], "fresh reply");',
+      'console.log("fresh reply");',
+    ].join('\n'),
+  );
+
+  const server = createServer({
+    token: 'test-fork-secret',
+    hiveDirectory: tmpDir,
+    codexCli: fakeCodex,
+    claudeDir: path.join(tmpDir, 'empty-c'),
+    dshDir: path.join(tmpDir, 'empty-d'),
+    antigravityDir: path.join(tmpDir, 'empty-a'),
+    desktop: null,
+    supervisor: {},
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer test-fork-secret', 'Content-Type': 'application/json' };
+
+  const blocked = await fetch(`${base}/agent/send`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ agent: 'codex', threadId: '01900000-0000-7000-8000-000000000001', prompt: '你好' }),
+  });
+  assert.equal(blocked.status, 409);
+  const blockedBody = await blocked.json();
+  assert.equal(blockedBody.error.code, 'session_fork_required');
+  assert.equal(blockedBody.error.reason, 'desktop_busy');
+  assert.equal(blockedBody.error.canFork, true);
+
+  const callsBeforeFork = JSON.parse(fs.readFileSync(callsFile, 'utf8'));
+  assert.ok(callsBeforeFork.every(args => args.includes('resume')), 'must not silently start a fresh session');
+
+  const allowed = await fetch(`${base}/agent/send`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ agent: 'codex', threadId: '01900000-0000-7000-8000-000000000001', prompt: '你好', allowFork: true }),
+  });
+  assert.equal(allowed.status, 200);
+  const allowedBody = await allowed.json();
+  assert.equal(allowedBody.reply, 'fresh reply');
+  assert.equal(allowedBody.continuedFrom, '01900000-0000-7000-8000-000000000001');
+});

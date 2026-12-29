@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 const { buildSimpleDiff, mergeFileChanges, parseApplyPatch, projectName } = require('./messages.cjs');
 
 const SESSION_ID = /^[a-zA-Z0-9_-]{1,160}$/;
@@ -584,7 +584,7 @@ function summarizeClaudeFile(entry, canWrite) {
   return cached ? { ...cached, readOnly: !canWrite } : null;
 }
 
-const DISK_LIVE_WINDOW_MS = 22_000;
+const DISK_LIVE_WINDOW_MS = 120_000;
 
 function readTailLines(filePath, maxBytes = 12 * 1024) {
   try {
@@ -629,18 +629,112 @@ function readCodexWriterLockSet(codexSessionsDir) {
   return locked;
 }
 
-function detectLiveDiskActivity(agentId, sessionId, filePath, mtimeMs, { now = Date.now(), codexLocks = null } = {}) {
-  if (agentId === 'codex' && codexLocks && codexLocks.has(sessionId)) {
-    return { running: true, doing: '电脑端正在运行…' };
+function extractCodexParentFromSource(sourceRaw) {
+  if (!sourceRaw || typeof sourceRaw !== 'string' || !sourceRaw.includes('subagent')) return null;
+  try {
+    const parsed = JSON.parse(sourceRaw);
+    const ts = parsed?.subagent?.thread_spawn;
+    if (ts && typeof ts.parent_thread_id === 'string' && ts.parent_thread_id.trim()) {
+      return {
+        parentId: ts.parent_thread_id.trim(),
+        nickname: typeof ts.agent_nickname === 'string' ? ts.agent_nickname.trim() : '',
+      };
+    }
+  } catch {
+    // Ignore malformed source JSON.
   }
-  if (!mtimeMs || now - mtimeMs > DISK_LIVE_WINDOW_MS) return null;
+  return null;
+}
+
+function readCodexActiveParentsFromSqlite(codexSessionsDir = defaultCodexSessionsDir(), { now = Date.now(), codexLocks = null } = {}) {
+  const parents = new Map();
+  if (!codexSessionsDir) return parents;
+  const dbPath = path.join(path.dirname(codexSessionsDir), 'state_5.sqlite');
+  if (!fs.existsSync(dbPath)) return parents;
+  let db = null;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const cutoffSec = Math.floor((now - 10 * 60_000) / 1000);
+    const stmt = db.prepare(
+      "SELECT id, source, rollout_path, updated_at, agent_nickname FROM threads WHERE archived = 0 AND source LIKE '%subagent%' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 60",
+    );
+    const rows = stmt.all(cutoffSec);
+    const locks = codexLocks || readCodexWriterLockSet(codexSessionsDir);
+    for (const row of rows) {
+      const id = typeof row.id === 'string' ? row.id.trim() : '';
+      if (!id) continue;
+      const meta = extractCodexParentFromSource(row.source);
+      if (!meta) continue;
+      const rolloutPath = typeof row.rollout_path === 'string' ? row.rollout_path.replace(/^\\\\\?\\/, '') : '';
+      const updatedMs = (Number(row.updated_at) || 0) * 1000;
+      let isActive = false;
+      if (rolloutPath && fs.existsSync(rolloutPath)) {
+        try {
+          const st = fs.statSync(rolloutPath);
+          const live = detectLiveDiskActivity('codex', id, rolloutPath, Math.max(st.mtimeMs, updatedMs), { now, codexLocks: locks });
+          isActive = Boolean(live);
+        } catch {
+          isActive = locks.has(id) || (now - updatedMs <= DISK_LIVE_WINDOW_MS);
+        }
+      } else {
+        isActive = locks.has(id) || (now - updatedMs <= DISK_LIVE_WINDOW_MS);
+      }
+      if (!isActive) continue;
+      const prev = parents.get(meta.parentId) || { count: 0, names: [] };
+      prev.count += 1;
+      const label = (typeof row.agent_nickname === 'string' && row.agent_nickname.trim()) || meta.nickname;
+      if (label && !prev.names.includes(label) && prev.names.length < 4) {
+        prev.names.push(label);
+      }
+      parents.set(meta.parentId, prev);
+    }
+  } catch {
+    // Gracefully ignore missing node:sqlite or locked/older schema DBs.
+  } finally {
+    try { db?.close(); } catch {}
+  }
+  return parents;
+}
+
+function detectLiveDiskActivity(agentId, sessionId, filePath, mtimeMs, { now = Date.now(), codexLocks = null } = {}) {
+  const isLockedCodex = agentId === 'codex' && Boolean(codexLocks && codexLocks.has(sessionId));
+  if (!isLockedCodex && (!mtimeMs || now - mtimeMs > DISK_LIVE_WINDOW_MS)) return null;
+
+  if (agentId === 'dsh') {
+    let lines = [];
+    try {
+      const buf = fs.readFileSync(filePath);
+      lines = decompressMultiFrameZstd(buf, 8);
+    } catch {
+      return null;
+    }
+    if (!lines.length) return { running: true, doing: '电脑端正在运行…' };
+    let lastObj = null;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      try { lastObj = JSON.parse(lines[i]); break; } catch {}
+    }
+    if (!lastObj || typeof lastObj !== 'object') return null;
+    if (lastObj.type === 'user/message' || lastObj.type === 'tool/call') {
+      return { running: true, doing: lastObj.type === 'tool/call' && lastObj.data?.name ? `正在调用工具：${String(lastObj.data.name)}` : '电脑端正在运行…' };
+    }
+    if (lastObj.type === 'assistant/message') {
+      const content = lastObj.data?.message?.content;
+      if (Array.isArray(content) && content.some(part => part && part.type === 'tool-call')) {
+        return { running: true, doing: '电脑端正在运行…' };
+      }
+      return null;
+    }
+    return null;
+  }
+
   const lines = readTailLines(filePath);
   if (lines.length === 0) return { running: true, doing: '电脑端正在运行…' };
   let lastObj = null;
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     try { lastObj = JSON.parse(lines[i]); break; } catch { /* ignore partial trailing line */ }
   }
-  if (!lastObj || typeof lastObj !== 'object') return null;
+  if (!lastObj || typeof lastObj !== 'object') return isLockedCodex ? { running: true, doing: '电脑端正在运行…' } : null;
 
   if (agentId === 'codex') {
     const p = lastObj.payload || {};
@@ -1158,11 +1252,13 @@ function listDshSessions({ dshDir = defaultDshDir(), dshCli, limit = 50 } = {}) 
   const files = walkFiles(dshDir, name => name.endsWith('.jsonl.zstd'), Math.min(Math.max(limit * 2, 40), MAX_SCAN_FILES));
   const sessions = [];
   const seen = new Set();
+  const now = Date.now();
   for (const entry of files) {
     const summary = summarizeDshFile(entry, canWrite);
     if (!summary || seen.has(summary.id)) continue;
     seen.add(summary.id);
-    sessions.push(summary);
+    const live = detectLiveDiskActivity('dsh', summary.id, entry.file, entry.mtimeMs, { now });
+    sessions.push(live ? { ...summary, status: { type: 'active' }, running: true, doing: live.doing } : summary);
     if (sessions.length >= limit) break;
   }
   return sessions;
@@ -1392,7 +1488,7 @@ function buildCodexExecArgs({ existingSessionId, outFile, resolvedCwd, model, pe
   return args;
 }
 
-async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMode, reasoningEffort, attachments, signal, onProgress, codexCli, codexSessionsDir = defaultCodexSessionsDir() } = {}) {
+async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMode, reasoningEffort, attachments, signal, onProgress, codexCli, codexSessionsDir = defaultCodexSessionsDir(), allowFork = true } = {}) {
   const bin = codexCli === undefined ? resolveCliBinary('codex') : codexCli;
   if (!bin) throw Object.assign(new Error('Codex CLI is not installed on this computer.'), { status: 409 });
   const existingSessionId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
@@ -1559,6 +1655,13 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
     return runOnce('', continuationPrompt);
   };
 
+  const makeForkRequiredError = (reason, msg) => Object.assign(new Error(msg), {
+    status: 409,
+    code: 'session_fork_required',
+    reason,
+    canFork: true,
+  });
+
   let result;
   let continuedFrom = '';
   try {
@@ -1566,6 +1669,12 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
   } catch (err) {
     if (!existingSessionId) throw err;
     if (isCodexThreadSourceChanged(err)) {
+      if (allowFork === false) {
+        throw makeForkRequiredError(
+          'source_changed',
+          '该 Codex 会话来源已切换，无法直接原位继续。请重连桌面管道或点击「另开续聊」携带上下文新建会话。',
+        );
+      }
       result = await continueInFreshSession('会话来源已切换，无法直接 resume');
     } else if (isCodexThreadStoreConflict(err)) {
       // Wait briefly and retry once in case a previous CLI turn was releasing the write lock.
@@ -1574,8 +1683,20 @@ async function sendCodexCliMessage({ threadId, prompt, model, cwd, permissionMod
         result = await runOnce(existingSessionId, prompt);
       } catch (retryErr) {
         if (isCodexThreadStoreConflict(retryErr)) {
+          if (allowFork === false) {
+            throw makeForkRequiredError(
+              'desktop_busy',
+              '该 Codex 会话当前正被电脑桌面端占用（或桌面管道已断开）。请先在电脑 Codex 中重新注册桌面管道以原位同步，或点击「另开续聊」携带上下文新建会话。',
+            );
+          }
           result = await continueInFreshSession('当前正被桌面端占用');
         } else if (isCodexThreadSourceChanged(retryErr)) {
+          if (allowFork === false) {
+            throw makeForkRequiredError(
+              'source_changed',
+              '该 Codex 会话来源已切换，无法直接原位继续。请重连桌面管道或点击「另开续聊」携带上下文新建会话。',
+            );
+          }
           result = await continueInFreshSession('会话来源已切换，无法直接 resume');
         } else {
           throw retryErr;
@@ -1711,6 +1832,7 @@ function listCodexDiskSessions({ codexSessionsDir = defaultCodexSessionsDir(), c
   const indexTitles = readCodexSessionIndex(codexSessionsDir);
   const codexLocks = readCodexWriterLockSet(codexSessionsDir);
   const now = Date.now();
+  const activeParents = readCodexActiveParentsFromSqlite(codexSessionsDir, { now, codexLocks });
   const sessions = [];
   const seen = new Set();
   for (const entry of files) {
@@ -1718,7 +1840,20 @@ function listCodexDiskSessions({ codexSessionsDir = defaultCodexSessionsDir(), c
     if (!summary || seen.has(summary.id)) continue;
     seen.add(summary.id);
     const live = detectLiveDiskActivity('codex', summary.id, entry.file, entry.mtimeMs, { now, codexLocks });
-    sessions.push(live ? { ...summary, status: { type: 'active' }, running: true, doing: live.doing } : summary);
+    const subInfo = activeParents.get(summary.id);
+    if (live) {
+      sessions.push({ ...summary, status: { type: 'active' }, running: true, doing: live.doing });
+    } else if (subInfo && subInfo.count > 0) {
+      const names = subInfo.names.length ? `（${subInfo.names.join('、')}）` : '';
+      sessions.push({
+        ...summary,
+        status: { type: 'active' },
+        running: true,
+        doing: `正在协调 ${subInfo.count} 个子代理执行${names}`,
+      });
+    } else {
+      sessions.push(summary);
+    }
     if (sessions.length >= limit) break;
   }
   return sessions;
@@ -1878,11 +2013,112 @@ function readCodexDiskSession(sessionId, { codexSessionsDir = defaultCodexSessio
  * 3. Antigravity (反重力) — ~/.gemini/antigravity/brain + optional ConversationService
  * ============================================================================ */
 
-function antigravityServiceConfig() {
-  const address = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
-  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
-  if (address && csrf) return { address, csrf };
+function defaultAntigravityConfigPath(opts = {}) {
+  const dir = opts?.hiveDirectory
+    || process.env.HERMES_CODEX_HOME
+    || path.join(process.env.HERMES_HOME || path.join(os.homedir(), '.hermes'), 'codex-supervisor');
+  return path.join(dir, 'antigravity-connection.json');
+}
+
+function antigravityServiceConfig(opts = {}) {
+  if (opts && Object.hasOwn(opts, 'antigravityService')) {
+    if (!opts.antigravityService) return null;
+    if (opts.antigravityService.address && opts.antigravityService.csrf) {
+      return {
+        address: String(opts.antigravityService.address).trim(),
+        csrf: String(opts.antigravityService.csrf).trim(),
+        projectId: typeof opts.antigravityService.projectId === 'string' ? opts.antigravityService.projectId.trim() : '',
+      };
+    }
+    return null;
+  }
+  const envAddress = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const envCsrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  if (envAddress && envCsrf) {
+    return {
+      address: envAddress,
+      csrf: envCsrf,
+      projectId: (process.env.ANTIGRAVITY_PROJECT_ID || '').trim(),
+    };
+  }
+  try {
+    const cfgPath = defaultAntigravityConfigPath(opts);
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      const address = typeof parsed?.address === 'string' ? parsed.address.trim() : '';
+      const csrf = typeof parsed?.csrf === 'string' ? parsed.csrf.trim() : '';
+      const projectId = typeof parsed?.projectId === 'string' ? parsed.projectId.trim() : '';
+      if (address && csrf) return { address, csrf, projectId };
+    }
+  } catch {
+    // Ignore unreadable or malformed saved Antigravity connection config.
+  }
   return null;
+}
+
+async function listAntigravityDesktopConversations(cfg, { timeoutMs = 2000 } = {}) {
+  if (!cfg?.address || !cfg?.csrf) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`http://${cfg.address}/product.v1.ConversationService/ListConversations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': cfg.csrf,
+      },
+      body: JSON.stringify({ pageSize: 50, includeArchived: false }),
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const map = new Map();
+    for (const conv of (Array.isArray(data?.conversations) ? data.conversations : [])) {
+      const id = typeof conv?.id === 'string' ? conv.id.trim() : '';
+      if (!id || !SESSION_ID.test(id)) continue;
+      const updateTimeRaw = typeof conv?.state?.updateTime === 'string' ? Date.parse(conv.state.updateTime) : 0;
+      map.set(id, {
+        id,
+        title: typeof conv?.annotations?.title === 'string' ? conv.annotations.title.trim() : '',
+        summary: typeof conv?.state?.summary === 'string' ? conv.state.summary.trim() : '',
+        projectId: typeof conv?.metadata?.projectId === 'string' ? conv.metadata.projectId.trim() : '',
+        environmentId: typeof conv?.metadata?.environmentId === 'string' ? conv.metadata.environmentId.trim() : '',
+        runState: typeof conv?.state?.runState === 'string' ? conv.state.runState.trim() : '',
+        updatedAtMs: Number.isFinite(updateTimeRaw) && updateTimeRaw > 0 ? updateTimeRaw : 0,
+      });
+    }
+    return map;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getAntigravityDesktopConversation(cfg, conversationId, { timeoutMs = 2500 } = {}) {
+  if (!cfg?.address || !cfg?.csrf || !conversationId || !SESSION_ID.test(conversationId)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`http://${cfg.address}/product.v1.ConversationService/GetConversation`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': cfg.csrf,
+      },
+      body: JSON.stringify({ conversationId }),
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data?.conversation || data || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function unwrapAntigravityArg(val) {
@@ -2024,8 +2260,64 @@ function resolveAgyCli(agyCli) {
   return agyCli === undefined ? resolveCliBinary('agy') : agyCli;
 }
 
-function antigravityCanWrite({ agyCli } = {}) {
-  return Boolean(resolveAgyCli(agyCli) || antigravityServiceConfig());
+function antigravityCanWrite(opts = {}) {
+  return Boolean(resolveAgyCli(opts.agyCli) || antigravityServiceConfig(opts));
+}
+
+async function listAntigravitySessionsAsync(opts = {}) {
+  const base = listAntigravitySessions(opts);
+  const cfg = antigravityServiceConfig(opts);
+  if (!cfg) return base;
+  const desktopMap = await listAntigravityDesktopConversations(cfg, { timeoutMs: 2000 });
+  if (!desktopMap) return base;
+  const seen = new Set();
+  const merged = base.map(item => {
+    seen.add(item.id);
+    const desk = desktopMap.get(item.id);
+    if (!desk) return item;
+    const isRunning = desk.runState === 'RUN_STATE_RUNNING' || desk.runState === 'RUN_STATE_CANCELLING';
+    const next = {
+      ...item,
+      origin: 'desktop',
+      ...(desk.projectId && desk.projectId !== 'outside-of-project' ? { desktopProjectId: desk.projectId } : {}),
+      ...(desk.title ? { title: desk.title } : {}),
+      ...(desk.updatedAtMs > item.updatedAt ? { updatedAt: desk.updatedAtMs } : {}),
+    };
+    if (isRunning) {
+      next.status = { type: 'active' };
+      next.running = true;
+      next.doing = desk.runState === 'RUN_STATE_CANCELLING' ? 'Antigravity 正在取消…' : 'Antigravity 桌面端正在运行…';
+    } else if (desk.runState === 'RUN_STATE_IDLE' && next.running) {
+      delete next.running;
+      delete next.doing;
+      next.status = { type: 'idle' };
+    }
+    return next;
+  });
+  for (const [id, desk] of desktopMap.entries()) {
+    if (seen.has(id)) continue;
+    const isRunning = desk.runState === 'RUN_STATE_RUNNING' || desk.runState === 'RUN_STATE_CANCELLING';
+    if (!isRunning && !desk.title && !desk.summary) continue;
+    merged.push({
+      id,
+      title: desk.title || desk.summary?.replace(/\s+/g, ' ').slice(0, 100) || id,
+      summary: 'Antigravity 桌面',
+      cwd: '',
+      project: 'Antigravity',
+      projectId: null,
+      ...(desk.projectId && desk.projectId !== 'outside-of-project' ? { desktopProjectId: desk.projectId } : {}),
+      updatedAt: desk.updatedAtMs || Date.now(),
+      pinnedIndex: null,
+      isUnread: false,
+      status: { type: isRunning ? 'active' : 'idle' },
+      ...(isRunning ? { running: true, doing: 'Antigravity 桌面端正在运行…' } : {}),
+      agentId: 'antigravity',
+      origin: 'desktop',
+      readOnly: false,
+    });
+  }
+  merged.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  return merged;
 }
 
 function listAntigravitySessions({ antigravityDir, agyCli, limit = 40 } = {}) {
@@ -2588,32 +2880,39 @@ async function sendAntigravityCliMessage(bin, { threadId, prompt, model, cwd, pe
   };
 }
 
-async function sendAntigravityMessage({ threadId, prompt, model, cwd, permissionMode, attachments, signal, onProgress, antigravityDir, agyCli } = {}) {
-  const agyBin = resolveAgyCli(agyCli);
-  if (agyBin) {
-    return sendAntigravityCliMessage(agyBin, {
-      threadId,
-      prompt,
-      model,
-      cwd,
-      permissionMode,
-      attachments,
-      signal,
-      onProgress,
-      antigravityDir,
-    });
-  }
-  const cfg = antigravityServiceConfig();
-  if (!cfg) {
-    throw Object.assign(
-      new Error('Antigravity 当前为只读浏览模式；请安装官方 agy CLI（irm https://antigravity.google/cli/install.ps1 | iex）并登录后重启 Companion 即可开启直接交互。'),
-      { status: 409 },
-    );
-  }
-  const effectiveDir = antigravityDir || defaultAntigravityDir();
-  const existingId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
+function pickAntigravityServiceModel(model) {
+  const clean = typeof model === 'string' ? model.trim() : '';
+  if (!clean || clean === 'default') return 'flash';
+  if (clean === 'flash' || clean === 'pro' || clean === 'flash_lite') return clean;
+  if (clean.includes('flash_lite') || clean.includes('lite')) return 'flash_lite';
+  if (clean.includes('pro') || clean.includes('neon') || clean.includes('opus') || clean.includes('high')) return 'pro';
+  if (MODEL_NAME.test(clean) && !clean.includes('/')) return clean;
+  return 'flash';
+}
+
+async function createAntigravityDesktopTurn(cfg, { existingId, prompt, model, cwd, signal, onProgress, effectiveDir, agyCli, antigravityDir, projectIdHint }) {
   let effectivePrompt = prompt;
   let title = '';
+  let resolvedProjectId = projectIdHint || '';
+  if (existingId && !resolvedProjectId) {
+    const existingMeta = await getAntigravityDesktopConversation(cfg, existingId);
+    const metaPid = existingMeta?.metadata?.projectId;
+    if (typeof metaPid === 'string' && metaPid.trim() && metaPid.trim() !== 'outside-of-project') {
+      resolvedProjectId = metaPid.trim();
+    }
+  }
+  if (!resolvedProjectId && cwd) {
+    const deskMap = await listAntigravityDesktopConversations(cfg, { timeoutMs: 2000 });
+    if (deskMap) {
+      const localRows = listAntigravitySessions({ antigravityDir: effectiveDir, agyCli, limit: 40 });
+      const cwdLower = cwd.trim().toLowerCase();
+      const matched = localRows.find(r => r.cwd && r.cwd.trim().toLowerCase() === cwdLower && deskMap.get(r.id)?.projectId && deskMap.get(r.id).projectId !== 'outside-of-project');
+      if (matched) resolvedProjectId = deskMap.get(matched.id).projectId;
+    }
+  }
+  if (!resolvedProjectId && cfg.projectId && cfg.projectId !== 'outside-of-project') {
+    resolvedProjectId = cfg.projectId;
+  }
   if (existingId && effectiveDir) {
     try {
       const prev = readAntigravitySession(existingId, { antigravityDir: effectiveDir, agyCli, limit: 8 });
@@ -2629,6 +2928,12 @@ async function sendAntigravityMessage({ threadId, prompt, model, cwd, permission
       // Continue without prior context if transcript cannot be read.
     }
   }
+  const reqBody = {
+    ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+    ...(title ? { title } : {}),
+    model: pickAntigravityServiceModel(model),
+    prompt: [{ text: effectivePrompt }],
+  };
   const response = await fetch(`http://${cfg.address}/product.v1.ConversationService/CreateConversation`, {
     method: 'POST',
     headers: {
@@ -2636,63 +2941,175 @@ async function sendAntigravityMessage({ threadId, prompt, model, cwd, permission
       'Connect-Protocol-Version': '1',
       'x-antigravity-csrf-token': cfg.csrf,
     },
-    body: JSON.stringify({
-      ...(title ? { title } : {}),
-      model: model && MODEL_NAME.test(model) ? model : 'flash',
-      prompt: [{ text: effectivePrompt }],
-    }),
+    body: JSON.stringify(reqBody),
   });
   if (!response.ok) throw new Error(`Antigravity ConversationService returned HTTP ${response.status}`);
   const data = await response.json();
   const conversationId = String(data?.conversation?.id || '').trim();
+  if (typeof onProgress === 'function') {
+    try {
+      onProgress({
+        source: 'status',
+        lastLine: existingId ? '已在 Antigravity 桌面端创建续聊，执行中…' : '已在 Antigravity 桌面端创建会话，执行中…',
+        preview: '',
+        ...(conversationId ? { sessionId: conversationId } : {}),
+      });
+    } catch {}
+  }
   let reply = '';
-
-  // Wait for Antigravity to write its assistant reply to transcript.jsonl so Hive rooms and chats receive real output.
-  if (conversationId && SESSION_ID.test(conversationId) && effectiveDir) {
-    const tf = path.join(effectiveDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-    const deadline = Date.now() + 150_000;
+  const searchDirs = resolveAntigravityDirs(antigravityDir);
+  if (conversationId && SESSION_ID.test(conversationId)) {
+    const deadline = Date.now() + 180_000;
     let lastContent = '';
     let lastChangedAt = 0;
     while (Date.now() < deadline) {
       if (signal?.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
       await new Promise(r => setTimeout(r, 2000));
       if (signal?.aborted) throw Object.assign(new Error('已中止当前任务'), { aborted: true });
-      if (!fs.existsSync(tf)) continue;
-      try {
-        const session = readAntigravitySession(conversationId, { antigravityDir: effectiveDir, agyCli, limit: 20 });
-        const assistants = (session.messages || []).filter(m => m.role === 'assistant' && m.content);
-        const latest = assistants.at(-1)?.content || '';
-        if (latest && latest !== lastContent) {
-          lastContent = latest;
-          lastChangedAt = Date.now();
-          if (typeof onProgress === 'function') {
-            try {
-              onProgress({
-                source: 'stdout',
-                lastLine: latest.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
-                preview: latest.slice(-500),
-              });
-            } catch {}
+      const tf = searchDirs
+        .map(root => path.join(root, conversationId, '.system_generated', 'logs', 'transcript.jsonl'))
+        .find(candidate => fs.existsSync(candidate));
+      if (tf) {
+        try {
+          const session = readAntigravitySession(conversationId, { antigravityDir, agyCli, limit: 20 });
+          const assistants = (session.messages || []).filter(m => m.role === 'assistant' && m.content);
+          const latest = assistants.at(-1)?.content || '';
+          if (latest && latest !== lastContent) {
+            lastContent = latest;
+            lastChangedAt = Date.now();
+            if (typeof onProgress === 'function') {
+              try {
+                onProgress({
+                  source: 'stdout',
+                  lastLine: latest.split('\n').filter(Boolean).at(-1)?.slice(0, 140) || '',
+                  preview: latest.slice(-3500),
+                  sessionId: conversationId,
+                });
+              } catch {}
+            }
           }
-        } else if (lastContent && Date.now() - lastChangedAt >= 4000) {
-          reply = lastContent;
-          break;
+        } catch {
+          // Transcript may still be flushing.
         }
-      } catch {
-        // Transcript may still be flushing.
+      }
+      const liveConv = await getAntigravityDesktopConversation(cfg, conversationId, { timeoutMs: 2000 });
+      const runState = liveConv?.state?.runState || '';
+      if (runState === 'RUN_STATE_IDLE' && lastContent) {
+        reply = lastContent;
+        break;
+      }
+      if (!runState && lastContent && Date.now() - lastChangedAt >= 4500) {
+        reply = lastContent;
+        break;
       }
     }
     if (!reply && lastContent) reply = lastContent;
   }
-
   return {
     status: 'sent',
     conversationId,
     ...(conversationId ? { sessionId: conversationId } : {}),
     reply: reply
       ? reply.slice(0, 12000)
-      : '（已发送到 Antigravity，正在后台生成回复，可点开该成员会话查看实时进展）',
+      : '（已发送到 Antigravity 桌面端，正在后台生成回复，可在桌面端或点开该会话查看实时进展）',
   };
+}
+
+async function sendAntigravityMessage(opts = {}) {
+  const {
+    threadId,
+    prompt,
+    model,
+    cwd,
+    permissionMode,
+    attachments,
+    signal,
+    onProgress,
+    antigravityDir,
+    agyCli,
+    allowFork = true,
+  } = opts;
+  const agyBin = resolveAgyCli(agyCli);
+  const cfg = antigravityServiceConfig(opts);
+  const effectiveDir = antigravityDir || defaultAntigravityDir();
+  const cliBrainDir = antigravityDir || defaultAntigravityCliDir();
+  const existingId = threadId && threadId !== '__new__' && SESSION_ID.test(threadId) ? threadId : '';
+  const hasCliSession = Boolean(
+    existingId && cliBrainDir && fs.existsSync(path.join(cliBrainDir, existingId, '.system_generated', 'logs', 'transcript.jsonl')),
+  );
+  const hasDesktopSession = Boolean(
+    existingId && effectiveDir && fs.existsSync(path.join(effectiveDir, existingId, '.system_generated', 'logs', 'transcript.jsonl')),
+  );
+  const canResumeInPlaceCli = Boolean(
+    existingId && agyBin && hasCliSession && (antigravityDir !== undefined ? !cfg : !hasDesktopSession),
+  );
+
+  // Existing agy CLI session can resume in-place via --conversation.
+  if (canResumeInPlaceCli) {
+    return sendAntigravityCliMessage(agyBin, {
+      threadId,
+      prompt,
+      model,
+      cwd,
+      permissionMode,
+      attachments,
+      signal,
+      onProgress,
+      antigravityDir,
+    });
+  }
+
+  // Any existing session that cannot resume in-place requires explicit confirmation when allowFork === false.
+  if (existingId && allowFork === false) {
+    throw Object.assign(
+      new Error('Antigravity 桌面端暂不支持往已有会话原位追加消息。可点击「另开续聊」携带上下文在电脑桌面端新建可见会话。'),
+      {
+        status: 409,
+        code: 'session_fork_required',
+        reason: 'antigravity_no_inplace_append',
+        canFork: true,
+      },
+    );
+  }
+
+  // For brand-new sessions OR confirmed forks, prefer Antigravity Desktop ConversationService
+  // so the conversation and live progress appear directly inside Antigravity Desktop!
+  if (cfg) {
+    try {
+      return await createAntigravityDesktopTurn(cfg, {
+        existingId,
+        prompt,
+        model,
+        cwd,
+        signal,
+        onProgress,
+        effectiveDir,
+        agyCli,
+        antigravityDir,
+      });
+    } catch (err) {
+      if (err?.aborted) throw err;
+      if (!agyBin) throw err;
+    }
+  }
+
+  if (agyBin) {
+    return sendAntigravityCliMessage(agyBin, {
+      threadId,
+      prompt,
+      model,
+      cwd,
+      permissionMode,
+      attachments,
+      signal,
+      onProgress,
+      antigravityDir,
+    });
+  }
+  throw Object.assign(
+    new Error('Antigravity 当前为只读浏览模式；请在电脑端注册 Antigravity 桌面服务（windows.ps1 -Action RegisterAntigravity）或安装 agy CLI 后重启 Companion。'),
+    { status: 409 },
+  );
 }
 
 /* ============================================================================
@@ -2773,7 +3190,7 @@ function readDshCatalogModels() {
   }
 }
 
-let AGY_MODELS_CACHE = { at: 0, bin: '', models: [] };
+let AGY_MODELS_CACHE = { at: 0, bin: '', models: [], refreshing: false };
 
 function readAntigravityCatalogModels(agyBin) {
   const bin = agyBin || resolveAgyCli();
@@ -2782,29 +3199,35 @@ function readAntigravityCatalogModels(agyBin) {
   // Avoid spawning fake JS test stubs during unit tests
   if (lower.endsWith('.js') || lower.endsWith('.cjs') || lower.endsWith('.mjs')) return [];
   const now = Date.now();
-  if (AGY_MODELS_CACHE.bin === bin && now - AGY_MODELS_CACHE.at < 5 * 60_000 && AGY_MODELS_CACHE.models.length > 0) {
-    return AGY_MODELS_CACHE.models;
-  }
-  try {
-    const out = execFileSync(bin, ['models'], {
-      encoding: 'utf8',
-      timeout: 5000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const parsed = [];
-    for (const rawLine of String(out || '').split(/\r?\n/)) {
-      const id = rawLine.split('\t')[0].trim();
-      if (id && MODEL_NAME.test(id) && !parsed.includes(id)) {
-        parsed.push(id);
-      }
+  const stale = AGY_MODELS_CACHE.bin !== bin || now - AGY_MODELS_CACHE.at >= 5 * 60_000;
+  if (stale && !AGY_MODELS_CACHE.refreshing) {
+    AGY_MODELS_CACHE.refreshing = true;
+    try {
+      const child = execFile(
+        bin,
+        ['models'],
+        { encoding: 'utf8', timeout: 5000, windowsHide: true },
+        (err, stdout) => {
+          AGY_MODELS_CACHE.refreshing = false;
+          if (err) return;
+          const parsed = [];
+          for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+            const id = rawLine.split('\t')[0].trim();
+            if (id && MODEL_NAME.test(id) && !parsed.includes(id)) {
+              parsed.push(id);
+            }
+          }
+          if (parsed.length > 0) {
+            AGY_MODELS_CACHE.at = Date.now();
+            AGY_MODELS_CACHE.bin = bin;
+            AGY_MODELS_CACHE.models = parsed.slice(0, 60);
+          }
+        },
+      );
+      if (child && typeof child.unref === 'function') child.unref();
+    } catch {
+      AGY_MODELS_CACHE.refreshing = false;
     }
-    if (parsed.length > 0) {
-      AGY_MODELS_CACHE = { at: now, bin, models: parsed.slice(0, 60) };
-      return AGY_MODELS_CACHE.models;
-    }
-  } catch {
-    // Fall back to cached or curated defaults if agy models is temporarily unreachable.
   }
   return AGY_MODELS_CACHE.models;
 }
@@ -2845,15 +3268,16 @@ function modelsForAgent(agentId, opts = {}) {
   return [];
 }
 
-function discoverLocalAgents({
-  desktopAvailable = true,
-  claudeDir = defaultClaudeDir(),
-  dshDir = defaultDshDir(),
-  antigravityDir,
-  claudeCli,
-  dshCli,
-  agyCli,
-} = {}) {
+function discoverLocalAgents(opts = {}) {
+  const {
+    desktopAvailable = true,
+    claudeDir = defaultClaudeDir(),
+    dshDir = defaultDshDir(),
+    antigravityDir,
+    claudeCli,
+    dshCli,
+    agyCli,
+  } = opts;
   const claudeBin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
   const dshBin = dshCli === undefined ? resolveCliBinary('dsh') : dshCli;
   const agyBin = resolveAgyCli(agyCli);
@@ -2861,7 +3285,8 @@ function discoverLocalAgents({
   const claudeSessions = listClaudeSessions({ claudeDir, claudeCli: claudeBin, limit: 50 });
   const dshSessions = listDshSessions({ dshDir, dshCli: dshBin, limit: 50 });
   const agySessions = listAntigravitySessions({ antigravityDir, agyCli: agyBin, limit: 40 });
-  const agyCanWrite = Boolean(agyBin || antigravityServiceConfig());
+  const agyDesktopCfg = antigravityServiceConfig(opts);
+  const agyCanWrite = Boolean(agyBin || agyDesktopCfg);
 
   const agents = [
     {
@@ -2911,9 +3336,11 @@ function discoverLocalAgents({
       sessionCount: agySessions.length,
       models: modelsForAgent('antigravity', { agyBin }),
       activeModel: 'default',
-      note: agyBin
-        ? 'Antigravity CLI (agy) 已就绪，支持直接对话与续接会话'
-        : (agyCanWrite ? 'Antigravity 本地服务已连接' : '可浏览全部本地会话与文件改动（安装 agy CLI 后即可直接交互）'),
+      note: agyDesktopCfg
+        ? 'Antigravity 桌面端已连接（新建/续聊会话将直接显示在桌面客户端）'
+        : (agyBin
+          ? 'Antigravity CLI (agy) 已就绪，支持直接对话与续接会话'
+          : '可浏览全部本地会话与文件改动（注册桌面服务或安装 agy CLI 后即可直接交互）'),
       capabilities: agyCanWrite
         ? ['listSessions', 'dispatchTask', 'observeTask', 'modelInfo']
         : ['listSessions', 'observeTask'],
@@ -3124,6 +3551,10 @@ module.exports = {
   readDshSession,
   sendDshMessage,
   listAntigravitySessions,
+  listAntigravitySessionsAsync,
+  listAntigravityDesktopConversations,
+  antigravityServiceConfig,
+  readCodexActiveParentsFromSqlite,
   readAntigravitySession,
   sendAntigravityMessage,
   listAgentSessions,

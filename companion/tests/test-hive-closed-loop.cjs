@@ -617,6 +617,7 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: convId,
       model: 'gemini-4-neon-high',
       permissionMode: 'fullAuto',
       antigravityDir: brainDir,
+      antigravityService: null,
       agyCli: fakeAgy,
       onProgress: info => progress.push(info),
     });

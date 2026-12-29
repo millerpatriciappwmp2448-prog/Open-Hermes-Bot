@@ -73,10 +73,32 @@ export type HostAgentInfo = {
   readOnly: boolean;
   sessionCount?: number;
   runningCount?: number;
+  desktopConnected?: boolean;
   models?: string[];
   activeModel?: string;
   note?: string;
   capabilities: string[];
+};
+
+export type HiveRunningSession = {
+  id: string;
+  agentId: string;
+  title: string;
+  cwd?: string;
+  doing?: string;
+  updatedAt?: number;
+  jobId?: string;
+  source?: 'job' | 'room' | 'desktop' | 'disk';
+};
+
+export type HiveRunningResponse = {
+  hostName: string;
+  running: HiveRunningSession[];
+  counts: Record<string, number>;
+  desktop?: {
+    codexPipe?: boolean;
+    antigravityService?: boolean;
+  };
 };
 
 export type HostAgentsResponse = {

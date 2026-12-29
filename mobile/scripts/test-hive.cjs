@@ -160,3 +160,27 @@ test('FileChangesCard summarizes diff counts and opens selected file diff', asyn
     await act(async () => tree.unmount());
   }
 });
+
+test('HiveHttpError preserves session_fork_required metadata and HiveScreen supports multi-job, running strip, queue-vs-new, and manual fork', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const forkErr = new HiveHttpError('busy', 409, {
+    code: 'session_fork_required',
+    reason: 'desktop_busy',
+    canFork: true,
+  });
+  assert.equal(forkErr.status, 409);
+  assert.equal(forkErr.code, 'session_fork_required');
+  assert.equal(forkErr.reason, 'desktop_busy');
+  assert.equal(forkErr.canFork, true);
+
+  const hiveScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'HiveScreen.tsx'), 'utf8');
+  const hiveDrawerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'hive', 'HiveDrawer.tsx'), 'utf8');
+  assert.match(hiveScreenSrc, /const \[activeJobs, setActiveJobs\] = useState<Record<string, ActiveHiveJob>>\(\{\}\)/);
+  assert.match(hiveScreenSrc, /testID="hive-running-strip"/);
+  assert.match(hiveScreenSrc, /testID="hive-fork-prompt-banner"/);
+  assert.match(hiveScreenSrc, /testID="hive-manual-fork-btn"/);
+  assert.match(hiveScreenSrc, /当前会话正在运行[\s\S]*?加入排队[\s\S]*?新开会话/);
+  assert.match(hiveDrawerSrc, /crossAgentRunning/);
+  assert.match(hiveDrawerSrc, /onSelectRunningSession/);
+});

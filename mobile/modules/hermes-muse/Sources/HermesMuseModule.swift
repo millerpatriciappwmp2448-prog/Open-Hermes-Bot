@@ -295,6 +295,7 @@ public final class HermesMuseModule: Module {
 
     View(MuseAvatarVideoView.self) {
       ViewName("MuseAvatarView")
+      Events("onVideoError")
       Prop("videoUri") { (view, value: String) in view.videoUri = value }
       Prop("posterUri") { (view, value: String) in view.posterUri = value }
       Prop("playing") { (view, value: Bool) in view.playing = value }

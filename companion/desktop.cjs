@@ -236,6 +236,18 @@ class DesktopClient {
     return this.call('send_message_to_thread', { threadId, hostId, prompt });
   }
 
+  async probeConnection() {
+    try {
+      const catalog = await this.tools();
+      const names = Array.isArray(catalog)
+        ? catalog.filter(tool => tool && tool.namespace === 'codex_app' && typeof tool.name === 'string').map(tool => tool.name)
+        : [];
+      return { connected: true, tools: names };
+    } catch {
+      return { connected: false, tools: [] };
+    }
+  }
+
   close() {
     if (this.socket) this.disconnected(this.socket, new Error('Codex desktop client stopped.'));
   }

@@ -30,11 +30,12 @@ CRON_SESSION_RE = re.compile(r"^cron_.+_\d{8}_\d{6}$")
 class HermesError(Exception):
     """A failure that is already a sentence, with a code the phone maps."""
 
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(self, status: int, code: str, message: str, details: dict | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
+        self.details = details if isinstance(details, dict) else None
 
 
 def _is_loopback(host: str) -> bool:

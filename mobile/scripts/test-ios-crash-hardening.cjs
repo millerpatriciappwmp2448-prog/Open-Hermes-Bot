@@ -69,13 +69,17 @@ assert.doesNotMatch(poolTeardown, /loadHTMLString\(""/, 'MuseSpaceWebPool.teardo
 assert.match(cueWv, /processTerminateCount <= 2/, 'CueAccountWebView must cap WebContent termination reload loops');
 assert.match(museVoice, /warm\.navigationDelegate = nil\s*warm\.uiDelegate = nil/);
 
-// 6. MuseAvatarVideoView: bounded concurrent AVAssetReader pumps + generation safety + 256px cap
+// 6. MuseAvatarVideoView: bounded concurrent AVAssetReader pumps + generation safety + 256px cap + cache & recovery
 const avatarVideo = readSwiftFile('hermes-muse', 'MuseAvatarVideoView.swift');
 assert.match(avatarVideo, /maxConcurrentPumps = 2/);
 assert.match(avatarVideo, /enforcePumpCapLocked/);
 assert.match(avatarVideo, /pumpGeneration/);
 assert.match(avatarVideo, /256\.0 \/ maxExtent/);
 assert.match(avatarVideo, /minFrameInterval = 0\.048/);
+assert.match(avatarVideo, /scheduleNextWaitingPump/);
+assert.match(avatarVideo, /cachedFrames/);
+assert.match(avatarVideo, /memoryRecoveryTask/);
+assert.match(avatarVideo, /let onVideoError = EventDispatcher\(\)/);
 
 // 7. HermesCallReminderEngine: lazy CallKit & AVSpeechSynthesizer initialization
 const callEngine = readSwiftFile('hermes-core', 'HermesCallReminderEngine.swift');
@@ -110,6 +114,8 @@ const accountsScreen = read('src/screens/NativeAccountsScreen.tsx');
 const museLiveAvatar = read('src/components/MuseLiveAvatar.tsx');
 const botAvatar = read('src/components/BotAvatar.tsx');
 assert.match(museLiveAvatar, /deferCloudResolve/);
+assert.match(museLiveAvatar, /resolveDiskCachedAvatarAsset/);
+assert.match(museLiveAvatar, /onVideoError/);
 assert.match(botAvatar, /deferCloudResolve/);
 assert.match(accountsScreen, /animated=\{museBotAvatarStyle === 'muse-live'\}\s*deferCloudResolve/);
 assert.match(accountsScreen, /connectedAccountsSignature/);

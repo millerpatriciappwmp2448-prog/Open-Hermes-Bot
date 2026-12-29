@@ -15,6 +15,7 @@ type MuseAvatarNativeProps = {
   playing: boolean;
   cornerRadius: number;
   allowDefaultVideo?: boolean;
+  onVideoError?: () => void;
 };
 
 let MuseAvatarNativeView: React.ComponentType<MuseAvatarNativeProps> | null = null;
@@ -51,9 +52,28 @@ export const DEFAULT_MUSE_AVATAR_ASSET: MuseLiveAvatarAsset = {
 
 const avatarCache = new Map<string, MuseLiveAvatarAsset>();
 const cloudSyncedAccounts = new Set<string>();
+const diskCacheCheckedAccounts = new Set<string>();
 const inFlight = new Map<string, Promise<MuseLiveAvatarAsset>>();
 const refreshInFlight = new Map<string, Promise<MuseLiveAvatarAsset>>();
 const avatarListeners = new Map<string, Set<(asset: MuseLiveAvatarAsset) => void>>();
+
+async function resolveDiskCachedAvatarAsset(cleanId: string): Promise<MuseLiveAvatarAsset | null> {
+  if (!cleanId || Platform.OS !== 'ios' || typeof museNative.getCachedAccountAvatar !== 'function') {
+    return null;
+  }
+  const diskCached = await museNative.getCachedAccountAvatar(cleanId).catch(() => null);
+  diskCacheCheckedAccounts.add(cleanId);
+  const diskAccountId = typeof diskCached?.accountId === 'string' ? diskCached.accountId.trim() : '';
+  if (diskCached && (!diskAccountId || diskAccountId === cleanId)) {
+    const cachedAsset = payloadToAvatarAsset(diskCached);
+    if (hasCustomMediaAsset(cachedAsset)) {
+      avatarCache.set(cleanId, cachedAsset);
+      notifyAvatarListeners(cleanId, cachedAsset);
+      return cachedAsset;
+    }
+  }
+  return null;
+}
 
 function payloadToAvatarAsset(res: MuseAccountAvatarPayload | null | undefined): MuseLiveAvatarAsset {
   return {
@@ -105,12 +125,14 @@ export function clearMuseAvatarMemoryCache(accountId?: string): void {
   if (cleanId) {
     avatarCache.delete(cleanId);
     cloudSyncedAccounts.delete(cleanId);
+    diskCacheCheckedAccounts.delete(cleanId);
     notifyAvatarListeners(cleanId, DEFAULT_MUSE_AVATAR_ASSET);
     return;
   }
   const affected = new Set<string>([...avatarCache.keys(), ...avatarListeners.keys()]);
   avatarCache.clear();
   cloudSyncedAccounts.clear();
+  diskCacheCheckedAccounts.clear();
   for (const id of affected) {
     notifyAvatarListeners(id, DEFAULT_MUSE_AVATAR_ASSET);
   }
@@ -154,16 +176,8 @@ export async function resolveMuseLiveAvatarAsset(
   const pendingMap = forceRefresh ? refreshInFlight : inFlight;
   const task = (async () => {
     try {
-      if (!forceRefresh && !avatarCache.has(cleanId) && typeof museNative.getCachedAccountAvatar === 'function') {
-        const diskCached = await museNative.getCachedAccountAvatar(cleanId).catch(() => null);
-        const diskAccountId = typeof diskCached?.accountId === 'string' ? diskCached.accountId.trim() : '';
-        if (diskCached && (!diskAccountId || diskAccountId === cleanId)) {
-          const cachedAsset = payloadToAvatarAsset(diskCached);
-          if (hasCustomMediaAsset(cachedAsset)) {
-            avatarCache.set(cleanId, cachedAsset);
-            notifyAvatarListeners(cleanId, cachedAsset);
-          }
-        }
+      if (!forceRefresh && !avatarCache.has(cleanId) && !diskCacheCheckedAccounts.has(cleanId)) {
+        await resolveDiskCachedAvatarAsset(cleanId);
       }
       const res = forceRefresh
         ? await museNative.resolveAccountAvatar(cleanId, true)
@@ -248,7 +262,13 @@ export function useMuseLiveAvatarAsset(accountId?: string, deferCloudResolve = f
 
     const cached = avatarCache.get(cleanId);
     setState({ accountId: cleanId, asset: cached || DEFAULT_MUSE_AVATAR_ASSET });
-    if (!deferCloudResolve && (!cached || !cloudSyncedAccounts.has(cleanId))) {
+    if (deferCloudResolve) {
+      if (!cached && !diskCacheCheckedAccounts.has(cleanId)) {
+        void resolveDiskCachedAvatarAsset(cleanId).then(diskAsset => {
+          if (!cancelled && diskAsset) setState({ accountId: cleanId, asset: diskAsset });
+        });
+      }
+    } else if (!cached || !cloudSyncedAccounts.has(cleanId)) {
       void resolveMuseLiveAvatarAsset(cleanId).then(resolved => {
         if (!cancelled) setState({ accountId: cleanId, asset: resolved });
       });
@@ -297,9 +317,16 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
   const asset = useMuseLiveAvatarAsset(cleanAccountId, deferCloudResolve);
   const { scheme } = useTheme();
   const isDark = surface === 'dark' ? true : surface === 'light' ? false : scheme === 'dark';
-  const selectedVideoUri = isDark
+  const rawSelectedVideoUri = isDark
     ? (active ? (asset.darkWorkingVideoUri || asset.workingVideoUri || asset.darkVideoUri || asset.videoUri) : (asset.darkVideoUri || asset.videoUri))
     : (active ? (asset.workingVideoUri || asset.videoUri) : asset.videoUri);
+  const [failedVideoUri, setFailedVideoUri] = useState('');
+  useEffect(() => {
+    setFailedVideoUri('');
+  }, [cleanAccountId, rawSelectedVideoUri]);
+  const selectedVideoUri = rawSelectedVideoUri && rawSelectedVideoUri !== failedVideoUri
+    ? rawSelectedVideoUri
+    : '';
   const selectedPosterUri = (isDark ? asset.darkImageUri : undefined) || asset.posterUri || MUSE_DEFAULT_AVATAR_POSTER_DATA_URI;
   const allowDefaultVideo = !asset.hasCustomAvatar || Boolean(selectedVideoUri);
   const hasNativeVideoComponent = typeof MuseAvatarNativeView === 'function' || typeof MuseAvatarNativeView === 'string';
@@ -326,14 +353,14 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
       Animated.sequence([
         Animated.timing(breatheAnim, {
           toValue: 1,
-          duration: active ? 1600 : 2800,
+          duration: active ? 1300 : 2100,
           ...(easeInOut ? { easing: easeInOut } : {}),
           useNativeDriver: Platform.OS !== 'web',
           isInteraction: false,
         }),
         Animated.timing(breatheAnim, {
           toValue: 0,
-          duration: active ? 1600 : 2800,
+          duration: active ? 1300 : 2100,
           ...(easeInOut ? { easing: easeInOut } : {}),
           useNativeDriver: Platform.OS !== 'web',
           isInteraction: false,
@@ -444,7 +471,7 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
                       {
                         scale: breatheAnim.interpolate({
                           inputRange: [0, 1],
-                          outputRange: [1, active ? 1.075 : 1.055],
+                          outputRange: [1, active ? 1.085 : 1.065],
                         }),
                       },
                       {
@@ -452,14 +479,14 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
                           inputRange: [0, 1],
                           outputRange: [
                             0,
-                            size >= 96 ? (active ? -3.5 : -2.2) : (active ? -2.0 : -1.2),
+                            size >= 96 ? (active ? -4.5 : -3.0) : (active ? -3.0 : -2.2),
                           ],
                         }),
                       },
                       {
                         rotate: breatheAnim.interpolate({
                           inputRange: [0, 0.5, 1],
-                          outputRange: size >= 96 ? ['-1.6deg', '0deg', '1.6deg'] : ['-1.2deg', '0deg', '1.2deg'],
+                          outputRange: size >= 96 ? ['-2.6deg', '0deg', '2.6deg'] : ['-2.2deg', '0deg', '2.2deg'],
                         }),
                       },
                     ]
@@ -482,6 +509,11 @@ export const MuseLiveAvatar = memo(function MuseLiveAvatar({
             playing={moving}
             cornerRadius={size / 2}
             allowDefaultVideo={allowDefaultVideo}
+            onVideoError={() => {
+              if (selectedVideoUri) {
+                setFailedVideoUri(selectedVideoUri);
+              }
+            }}
             style={{ position: 'absolute', top: 0, left: 0, width: size, height: size }}
           />
         ) : null}

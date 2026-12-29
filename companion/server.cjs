@@ -15,6 +15,9 @@ const {
   hostName,
   listAgentSessions,
   listAntigravitySessions,
+  listAntigravitySessionsAsync,
+  antigravityServiceConfig,
+  readCodexActiveParentsFromSqlite,
   listClaudeSessions,
   listCodexDiskSessions,
   listDshSessions,
@@ -128,10 +131,13 @@ const authorized = (actual, expected) => {
 const LOCAL_AGENTS = new Set(['claude', 'dsh', 'antigravity']);
 const SENDABLE_AGENTS = new Set(['codex', 'claude', 'dsh', 'antigravity']);
 
-function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, claudeCli, dshCli, codexCli, agyCli, hiveDirectory, uploadsDir }) {
+function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, codexSessionsDir, claudeCli, dshCli, codexCli, agyCli, antigravityService, hiveDirectory, uploadsDir }) {
   if (!token) throw new Error('A companion authentication token is required.');
   const uploadRoot = uploadsDir || (hiveDirectory ? path.join(hiveDirectory, 'uploads') : path.join(stateDirectory(), 'uploads'));
   const agentOpts = {
+    ...(hiveDirectory !== undefined ? { hiveDirectory } : {}),
+    ...(codexSessionsDir !== undefined ? { codexSessionsDir } : {}),
+    ...(antigravityService !== undefined ? { antigravityService } : {}),
     ...(claudeDir !== undefined ? { claudeDir } : {}),
     ...(dshDir !== undefined ? { dshDir } : {}),
     ...(antigravityDir !== undefined ? { antigravityDir } : {}),
@@ -237,6 +243,9 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         }
         job.status = 'error';
         job.error = err instanceof Error ? err.message.slice(0, 360) : 'Agent execution failed.';
+        if (err?.code) job.code = err.code;
+        if (err?.reason) job.reason = err.reason;
+        if (err?.canFork !== undefined) job.canFork = Boolean(err.canFork);
         if (err?.sessionId) job.sessionId = err.sessionId;
         if (err?.conversationId) job.conversationId = err.conversationId;
         job.doing = '';
@@ -262,9 +271,12 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     if (!outcome.ok) {
       if (outcome.aborted) return { status: 'aborted', jobId };
       if (outcome.err?.ambiguous) return { status: 'ambiguous' };
-      throw Object.assign(new Error(job.error || 'Agent execution failed.'), {
-        status: outcome.err?.status || 422,
-      });
+      const errObj = new Error(job.error || 'Agent execution failed.');
+      errObj.status = outcome.err?.status || 422;
+      if (outcome.err?.code) errObj.code = outcome.err.code;
+      if (outcome.err?.reason) errObj.reason = outcome.err.reason;
+      if (outcome.err?.canFork !== undefined) errObj.canFork = Boolean(outcome.err.canFork);
+      throw errObj;
     }
     return outcome.res;
   }
@@ -306,9 +318,10 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     return { bySession, pendingNew };
   }
 
-  function overlayRunningSessions(agentId, payload) {
+  function overlayRunningSessions(agentId, payload, extraActiveParents = null) {
     if (!payload || typeof payload !== 'object' || !Array.isArray(payload.threads)) return payload;
     const { bySession, pendingNew } = collectLiveRunsForAgent(agentId);
+    const activeParents = extraActiveParents || (agentId === 'codex' ? readCodexActiveParentsFromSqlite(agentOpts.codexSessionsDir) : null);
     const seenIds = new Set();
     const threads = payload.threads.map(row => {
       if (!row || typeof row !== 'object') return row;
@@ -321,6 +334,16 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           running: true,
           doing: live.doing,
           updatedAt: Math.max(Number(row.updatedAt) || 0, live.updatedAt || 0),
+        };
+      }
+      const subInfo = activeParents && activeParents.get(row.id);
+      if (subInfo && subInfo.count > 0) {
+        const names = subInfo.names.length ? `（${subInfo.names.join('、')}）` : '';
+        return {
+          ...row,
+          status: { type: 'active' },
+          running: true,
+          doing: `正在协调 ${subInfo.count} 个子代理执行${names}`,
         };
       }
       const isAlreadyActive = row.running === true || row.status?.type === 'active' || row.status === 'active';
@@ -367,23 +390,190 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
     return { ...payload, threads: synthetic.length ? [...synthetic, ...threads] : threads };
   }
 
-  function attachAgentRunningCounts(discovery) {
-    if (!discovery || !Array.isArray(discovery.agents)) return discovery;
-    const agents = discovery.agents.map(ag => {
-      const { bySession, pendingNew } = collectLiveRunsForAgent(ag.agentId);
-      let liveCount = bySession.size + pendingNew.length;
-      if (liveCount === 0 && ['claude', 'antigravity', 'codex'].includes(ag.agentId)) {
-        try {
-          const sample = ag.agentId === 'codex'
-            ? listCodexDiskSessions({ ...agentOpts, limit: 8 })
-            : (listAgentSessions(ag.agentId, { ...agentOpts, limit: 8 }).threads || []);
-          liveCount = sample.filter(t => t && (t.running || t.status?.type === 'active')).length;
-        } catch {
-          // Ignore probe errors.
+  async function collectAllRunningSessions() {
+    const byKey = new Map();
+    const addEntry = entry => {
+      if (!entry || !entry.agentId || !entry.id) return;
+      const key = `${entry.agentId}:${entry.id}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        byKey.set(key, {
+          ...existing,
+          ...entry,
+          doing: entry.doing || existing.doing || '正在运行…',
+          title: entry.title && entry.title !== entry.id ? entry.title : existing.title,
+          updatedAt: Math.max(Number(existing.updatedAt) || 0, Number(entry.updatedAt) || 0),
+        });
+      } else {
+        byKey.set(key, entry);
+      }
+    };
+
+    // 1. Companion in-flight CLI / RPC jobs
+    for (const job of agentJobs.values()) {
+      if (job.status !== 'running') continue;
+      const sid = job.sessionId || job.conversationId || job.id;
+      addEntry({
+        id: sid,
+        agentId: job.agent,
+        title: job.title || sid,
+        cwd: job.cwd || '',
+        doing: job.doing || '正在电脑端执行…',
+        updatedAt: job.updatedAt || Date.now(),
+        jobId: job.id,
+        source: 'job',
+      });
+    }
+
+    // 2. Hive Room working seats
+    try {
+      for (const roomSummary of hiveRooms.list()) {
+        const room = hiveRooms.get(roomSummary.id);
+        for (const member of (room?.members || [])) {
+          if (member.status !== 'working' || !member.agentId) continue;
+          const sid = String(member.sessionId || '').trim();
+          if (!sid) continue;
+          addEntry({
+            id: sid,
+            agentId: member.agentId,
+            title: member.sessionTitle || member.label || sid,
+            cwd: member.workspaceCwd || room.cwd || '',
+            doing: member.doing || `蜂巢群「${room.name || room.title || '协作群'}」执行中…`,
+            updatedAt: room.updatedAt || Date.now(),
+            source: 'room',
+          });
         }
       }
-      return { ...ag, runningCount: liveCount };
-    });
+    } catch {
+      // Ignore if hiveRooms state is unavailable.
+    }
+
+    // 3. Codex desktop sidebar + disk + subagent parents
+    let codexPipeOnline = false;
+    const activeParents = readCodexActiveParentsFromSqlite(agentOpts.codexSessionsDir);
+    if (desktop) {
+      try {
+        const sb = await desktop.sidebar();
+        codexPipeOnline = true;
+        for (const row of (sb?.threads || [])) {
+          if (!row?.id) continue;
+          const subInfo = activeParents.get(row.id);
+          const isActive = row.running === true || row.status?.type === 'active' || row.status === 'active' || Boolean(subInfo?.count);
+          if (!isActive) continue;
+          const names = subInfo?.names?.length ? `（${subInfo.names.join('、')}）` : '';
+          addEntry({
+            id: row.id,
+            agentId: 'codex',
+            title: row.title || row.id,
+            cwd: row.cwd || '',
+            doing: row.doing || (subInfo?.count ? `正在协调 ${subInfo.count} 个子代理执行${names}` : 'Codex 桌面端正在运行…'),
+            updatedAt: Number(row.updatedAt) || Date.now(),
+            source: 'desktop',
+          });
+        }
+      } catch {
+        codexPipeOnline = false;
+      }
+    }
+    try {
+      for (const row of listCodexDiskSessions({ ...agentOpts, limit: 30 })) {
+        if (!row?.running && row?.status?.type !== 'active') continue;
+        addEntry({
+          id: row.id,
+          agentId: 'codex',
+          title: row.title || row.id,
+          cwd: row.cwd || '',
+          doing: row.doing || '电脑端正在运行…',
+          updatedAt: Number(row.updatedAt) || Date.now(),
+          source: 'disk',
+        });
+      }
+    } catch {
+      // Ignore disk scan failure.
+    }
+
+    // 4. Antigravity desktop ConversationService + disk
+    const agyCfg = antigravityServiceConfig(agentOpts);
+    let agyServiceOnline = Boolean(agyCfg);
+    try {
+      const agyRows = await listAntigravitySessionsAsync({ ...agentOpts, limit: 30 });
+      for (const row of agyRows) {
+        if (!row?.running && row?.status?.type !== 'active') continue;
+        addEntry({
+          id: row.id,
+          agentId: 'antigravity',
+          title: row.title || row.id,
+          cwd: row.cwd || '',
+          doing: row.doing || 'Antigravity 桌面端正在运行…',
+          updatedAt: Number(row.updatedAt) || Date.now(),
+          source: row.origin === 'desktop' ? 'desktop' : 'disk',
+        });
+      }
+    } catch {
+      agyServiceOnline = false;
+    }
+
+    // 5. Claude Code disk
+    try {
+      for (const row of listClaudeSessions({ ...agentOpts, limit: 30 })) {
+        if (!row?.running && row?.status?.type !== 'active') continue;
+        addEntry({
+          id: row.id,
+          agentId: 'claude',
+          title: row.title || row.id,
+          cwd: row.cwd || '',
+          doing: row.doing || '电脑端正在运行…',
+          updatedAt: Number(row.updatedAt) || Date.now(),
+          source: 'disk',
+        });
+      }
+    } catch {
+      // Ignore disk scan failure.
+    }
+
+    // 6. DSH disk
+    try {
+      for (const row of listDshSessions({ ...agentOpts, limit: 30 })) {
+        if (!row?.running && row?.status?.type !== 'active') continue;
+        addEntry({
+          id: row.id,
+          agentId: 'dsh',
+          title: row.title || row.id,
+          cwd: row.cwd || '',
+          doing: row.doing || '电脑端正在运行…',
+          updatedAt: Number(row.updatedAt) || Date.now(),
+          source: 'disk',
+        });
+      }
+    } catch {
+      // Ignore disk scan failure.
+    }
+
+    const running = [...byKey.values()].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    const counts = { codex: 0, claude: 0, dsh: 0, antigravity: 0 };
+    for (const item of running) {
+      if (Object.hasOwn(counts, item.agentId)) counts[item.agentId] += 1;
+    }
+    return {
+      hostName: hostName(),
+      running,
+      counts,
+      desktop: {
+        codexPipe: codexPipeOnline,
+        antigravityService: agyServiceOnline,
+      },
+    };
+  }
+
+  async function attachAgentRunningCounts(discovery) {
+    if (!discovery || !Array.isArray(discovery.agents)) return discovery;
+    const summary = await collectAllRunningSessions();
+    const agents = discovery.agents.map(ag => ({
+      ...ag,
+      runningCount: Number(summary.counts[ag.agentId]) || 0,
+      ...(ag.agentId === 'codex' ? { desktopConnected: summary.desktop.codexPipe } : {}),
+      ...(ag.agentId === 'antigravity' ? { desktopConnected: summary.desktop.antigravityService } : {}),
+    }));
     return { ...discovery, agents };
   }
 
@@ -435,7 +625,8 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         }
         return;
       }
-      if (route === 'GET /agents') { json(200, attachAgentRunningCounts(discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts }))); return; }
+      if (route === 'GET /agents') { json(200, await attachAgentRunningCounts(discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts }))); return; }
+      if (route === 'GET /hive/running') { json(200, await collectAllRunningSessions()); return; }
       if (route === 'GET /hive/rooms') { json(200, { hostName: hostName(), rooms: hiveRooms.list() }); return; }
       if (route === 'GET /hive/workspaces') {
         const cwds = await collectDiscoveredCwds();
@@ -528,6 +719,16 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         if (!LOCAL_AGENTS.has(body.agent) || Object.keys(body).some(key => key !== 'agent')) {
           throw Object.assign(new Error('Choose a supported local agent.'), { status: 400 });
         }
+        if (body.agent === 'antigravity') {
+          const threads = await listAntigravitySessionsAsync(agentOpts);
+          json(200, overlayRunningSessions('antigravity', {
+            agent: 'antigravity',
+            hostName: hostName(),
+            readOnly: !Boolean(antigravityServiceConfig(agentOpts) || require('./localAgents.cjs').resolveCliBinary('agy')),
+            threads,
+          }));
+          return;
+        }
         json(200, overlayRunningSessions(body.agent, listAgentSessions(body.agent, agentOpts)));
         return;
       }
@@ -556,19 +757,21 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
         const permissionMode = typeof body.permissionMode === 'string' ? body.permissionMode.trim() : '';
         const reasoningEffort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort.trim() : '';
+        const allowFork = body.allowFork === true;
         const attachments = Array.isArray(body.attachments) ? body.attachments : [];
         const attachNote = formatHiveAttachmentsForPrompt(attachments);
         const prompt = (rawPrompt || (attachNote ? '请查看附件' : '')) + attachNote;
         if (!SENDABLE_AGENTS.has(body.agent) || !prompt || prompt.length > MAX_PROMPT + 2500 ||
             (threadId && threadId !== '__new__' && !THREAD_ID.test(threadId)) ||
-            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode', 'reasoningEffort', 'attachments'].includes(key))) {
+            (body.allowFork !== undefined && typeof body.allowFork !== 'boolean') ||
+            Object.keys(body).some(key => !['agent', 'threadId', 'prompt', 'model', 'cwd', 'permissionMode', 'reasoningEffort', 'attachments', 'allowFork'].includes(key))) {
           throw Object.assign(new Error('Write a valid message for a local agent.'), { status: 400 });
         }
         const hasImageAttachments = attachments.some(a =>
           /^image\//i.test(String(a?.mime || a?.mimeType || ''))
           || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(String(a?.name || a?.path || '')),
         );
-        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && !model && !reasoningEffort && (!permissionMode || permissionMode === 'default') && !hasImageAttachments) {
+        if (body.agent === 'codex' && threadId && threadId !== '__new__' && desktop && (!permissionMode || permissionMode === 'default') && !hasImageAttachments) {
           try {
             await desktop.send(threadId, prompt, 'local');
             json(200, { status: 'sent' });
@@ -577,7 +780,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             if (deskErr?.ambiguous) { json(200, { status: 'ambiguous' }); return; }
           }
         }
-        const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode, reasoningEffort, attachments });
+        const result = await runAgentWithAsyncFallback(body.agent, { threadId, prompt, model, cwd, permissionMode, reasoningEffort, attachments, allowFork });
         json(200, result);
         return;
       }
@@ -599,6 +802,9 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
           ...(job.sessionId ? { sessionId: job.sessionId } : {}),
           ...(job.conversationId ? { conversationId: job.conversationId } : {}),
           ...(job.error ? { error: job.error } : {}),
+          ...(job.code ? { code: job.code } : {}),
+          ...(job.reason ? { reason: job.reason } : {}),
+          ...(job.canFork !== undefined ? { canFork: job.canFork } : {}),
         });
         return;
       }
@@ -722,8 +928,10 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       }
       if (route === 'POST /send') {
         const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+        const allowFork = body.allowFork === true;
         if (typeof body.threadId !== 'string' || !THREAD_ID.test(body.threadId) || !prompt || prompt.length > MAX_PROMPT ||
-            Object.keys(body).some(key => key !== 'threadId' && key !== 'prompt')) throw Object.assign(new Error('Write a message for one local Codex chat.'), { status: 400 });
+            (body.allowFork !== undefined && typeof body.allowFork !== 'boolean') ||
+            Object.keys(body).some(key => !['threadId', 'prompt', 'allowFork'].includes(key))) throw Object.assign(new Error('Write a message for one local Codex chat.'), { status: 400 });
         try {
           if (!desktop) throw new Error('Codex desktop unavailable');
           await desktop.send(body.threadId, prompt, 'local');
@@ -740,7 +948,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             } catch {
               // Proceed with --all resume even if the session file wasn't in the quick scan.
             }
-            const res = await runAgentWithAsyncFallback('codex', { threadId: body.threadId, prompt, cwd: fallbackCwd });
+            const res = await runAgentWithAsyncFallback('codex', { threadId: body.threadId, prompt, cwd: fallbackCwd, allowFork });
             json(200, res);
             return;
           } catch (fallbackErr) {
@@ -753,6 +961,17 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       json(200, route === 'POST /watch' ? await supervisor.start(body) : supervisor.pause());
     } catch (error) {
       const status = error.status || 502;
+      if (status === 409 && error.code === 'session_fork_required') {
+        json(409, {
+          error: {
+            code: 'session_fork_required',
+            reason: error.reason || 'busy',
+            canFork: error.canFork !== false,
+            message: error.message,
+          },
+        });
+        return;
+      }
       json(status, { error: { code: status === 400 ? 'bad_watch' : 'companion_unavailable', message: status < 500 ? error.message : 'The Codex desktop connection is unavailable. Reconnect the local companion.' } });
     }
   });
@@ -770,6 +989,19 @@ function register(directory) {
   fs.writeFileSync(path.join(directory, 'connection.json'), JSON.stringify({ pipePath, callerThreadId }), { mode: 0o600 });
 }
 
+function registerAntigravity(directory) {
+  const address = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  const projectId = (process.env.ANTIGRAVITY_PROJECT_ID || '').trim();
+  if (!address || !csrf) throw new Error('Run Antigravity registration from an Antigravity session with ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN set.');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    path.join(directory, 'antigravity-connection.json'),
+    JSON.stringify({ address, csrf, ...(projectId ? { projectId } : {}), updatedAt: Date.now() }),
+    { mode: 0o600 },
+  );
+}
+
 function readConnection(directory) {
   const connection = JSON.parse(fs.readFileSync(path.join(directory, 'connection.json'), 'utf8'));
   if (typeof connection.pipePath !== 'string' || typeof connection.callerThreadId !== 'string') throw new Error('Register the Codex desktop connection again.');
@@ -779,9 +1011,11 @@ function readConnection(directory) {
 async function main() {
   const directory = stateDirectory();
   if (process.argv.includes('--register')) { register(directory); console.log('Codex desktop connection registered.'); return; }
+  if (process.argv.includes('--register-antigravity')) { registerAntigravity(directory); console.log('Antigravity desktop connection registered.'); return; }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   pruneUploadedHiveFiles(path.join(directory, 'uploads'));
   if (process.env.CODEX_APP_TOOLS_PIPE_PATH && process.env.CODEX_THREAD_ID) register(directory);
+  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) registerAntigravity(directory);
   const connection = readConnection(directory);
   const tokenFile = path.join(directory, 'token');
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });

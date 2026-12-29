@@ -15,6 +15,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     [bridgeCall],
   );
   const loadCodexAgents = useCallback(() => bridgeCall(active => active.codexAgents()), [bridgeCall]);
+  const loadDesktopHiveRunning = useCallback(() => bridgeCall(active => active.codexHiveRunning()), [bridgeCall]);
   const loadCodexAgentThreads = useCallback(
     (agent: string) => bridgeCall(active => active.codexAgentThreads(agent)),
     [bridgeCall],
@@ -24,7 +25,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     [bridgeCall],
   );
   const sendCodexAgentMessage = useCallback(
-    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode; reasoningEffort?: import('../codexSupervisor').HiveReasoningEffort | ''; attachments?: Array<{ name: string; mime?: string; path: string }> }) =>
+    (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('../codexSupervisor').HivePermissionMode; reasoningEffort?: import('../codexSupervisor').HiveReasoningEffort | ''; attachments?: Array<{ name: string; mime?: string; path: string }>; allowFork?: boolean }) =>
       bridgeCall(active => active.codexAgentSend(input)),
     [bridgeCall],
   );
@@ -119,7 +120,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
   );
   const deleteDesktopHiveRoom = useCallback((roomId: string) => bridgeCall(active => active.codexHiveRoomDelete(roomId)), [bridgeCall]);
   const sendCodexMessage = useCallback(
-    (threadId: string, prompt: string) => bridgeCall(active => active.codexSend(threadId, prompt)),
+    (threadId: string, prompt: string, allowFork?: boolean) => bridgeCall(active => active.codexSend(threadId, prompt, allowFork)),
     [bridgeCall],
   );
   const startCodexWatch = useCallback(
@@ -134,6 +135,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexChats,
     loadCodexMessages,
     loadCodexAgents,
+    loadDesktopHiveRunning,
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,
@@ -166,6 +168,7 @@ export function useCodexBridge(bridgeCall: <T>(run: (active: BridgeClient) => Pr
     loadCodexChats,
     loadCodexMessages,
     loadCodexAgents,
+    loadDesktopHiveRunning,
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,

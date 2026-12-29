@@ -151,12 +151,16 @@ export type BridgeModels = {
 export class BridgeError extends Error {
   code: string;
   status: number;
+  reason?: string;
+  canFork?: boolean;
 
-  constructor(message: string, code = 'error', status = 0) {
+  constructor(message: string, code = 'error', status = 0, meta?: { reason?: string; canFork?: boolean }) {
     super(message);
     this.name = 'BridgeError';
     this.code = code;
     this.status = status;
+    this.reason = meta?.reason;
+    this.canFork = meta?.canFork;
   }
 }
 
@@ -213,16 +217,20 @@ function bridgeErrorMessage(code: string, fallback: string): string {
 async function readError(response: Response, fallback: string): Promise<BridgeError> {
   let code = 'error';
   let message = fallback;
+  let reason: string | undefined;
+  let canFork: boolean | undefined;
   try {
     const body = await response.json();
     if (body?.error?.message) {
       message = String(body.error.message);
       code = String(body.error.code || code);
+      if (typeof body.error.reason === 'string' && body.error.reason.trim()) reason = body.error.reason.trim();
+      if (typeof body.error.canFork === 'boolean') canFork = body.error.canFork;
     }
   } catch {
     // A proxy, a tailnet error page: the status is all we have.
   }
-  return new BridgeError(bridgeErrorMessage(code, message), code, response.status);
+  return new BridgeError(bridgeErrorMessage(code, message), code, response.status, { reason, canFork });
 }
 
 async function withTimeout<T>(
@@ -503,13 +511,15 @@ export function createBridgeClient(rawBase: string, token: string) {
       }
     },
     codexAgents: (): Promise<HostAgentsResponse> => request<HostAgentsResponse>('/v1/codex/agents'),
+    codexHiveRunning: (): Promise<import('./codexSupervisor').HiveRunningResponse> =>
+      request<import('./codexSupervisor').HiveRunningResponse>('/v1/codex/hive/running'),
     codexAgentThreads: (agent: string): Promise<{ agent: string; hostName: string; readOnly: boolean; threads: CodexChat[] }> =>
       request('/v1/codex/agent/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent }) }),
     codexAgentMessages: (agent: string, threadId: string): Promise<CodexMessagesResponse> =>
       request('/v1/codex/agent/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
     codexAgentDelete: (agent: string, threadId: string): Promise<{ deleted: boolean; removedCount?: number }> =>
       request('/v1/codex/agent/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, threadId }) }),
-    codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('./codexSupervisor').HivePermissionMode; reasoningEffort?: import('./codexSupervisor').HiveReasoningEffort | ''; attachments?: Array<{ name: string; mime?: string; path: string }> }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> =>
+    codexAgentSend: (input: { agent: string; threadId?: string; prompt: string; model?: string; cwd?: string; permissionMode?: import('./codexSupervisor').HivePermissionMode; reasoningEffort?: import('./codexSupervisor').HiveReasoningEffort | ''; attachments?: Array<{ name: string; mime?: string; path: string }>; allowFork?: boolean }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> =>
       request('/v1/codex/agent/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
     codexHiveUpload: (input: { name: string; mimeType: string; base64: string }): Promise<{ ok: boolean; name: string; mime: string; path: string; size: number }> =>
       request('/v1/codex/hive/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 60000),
@@ -519,7 +529,7 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/hive/files/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
     codexHiveFilesRevert: (input: { cwd: string; relPath: string }): Promise<{ ok: boolean; cwd: string; relPath: string }> =>
       request('/v1/codex/hive/files/revert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
-    codexAgentJob: (jobId: string): Promise<{ jobId: string; status: 'running' | 'done' | 'error' | 'aborted'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string }> =>
+    codexAgentJob: (jobId: string): Promise<{ jobId: string; status: 'running' | 'done' | 'error' | 'aborted'; doing?: string; liveText?: string; reply?: string; sessionId?: string; conversationId?: string; error?: string; code?: string; reason?: string; canFork?: boolean }> =>
       request('/v1/codex/agent/job', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId }) }, 20000),
     codexAgentStop: (input: { jobId?: string; agent?: string; threadId?: string }): Promise<{ ok: boolean; stopped: boolean; stoppedJobIds?: string[]; status?: string }> =>
       request('/v1/codex/agent/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 15000),
@@ -569,8 +579,8 @@ export function createBridgeClient(rawBase: string, token: string) {
       request('/v1/codex/agent/second-look', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, 195000),
     codexHiveRoomDelete: (roomId: string): Promise<{ deleted: boolean }> =>
       request('/v1/codex/hive/room/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) }),
-    codexSend: async (threadId: string, prompt: string): Promise<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }> =>
-      request(`/v1/codex/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt }) }, 60000),
+    codexSend: async (threadId: string, prompt: string, allowFork?: boolean): Promise<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }> =>
+      request(`/v1/codex/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt, ...(allowFork === true ? { allowFork: true } : {}) }) }, 60000),
     startCodexWatch: (spec: CodexWatchSpec) => request<CodexSupervisorStatus>('/v1/codex/watch', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(spec),
     }),

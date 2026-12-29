@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Start', 'Status', 'Stop', 'Register')]
+    [ValidateSet('Start', 'Status', 'Stop', 'Register', 'RegisterAntigravity')]
     [string]$Action = 'Start',
     [string]$StateDirectory = '',
     [ValidateRange(1, 65535)]
@@ -41,6 +41,11 @@ function Get-CompanionStatus {
 if ($Action -eq 'Register') {
     & $nodeFile $serverFile --register
     if ($LASTEXITCODE -ne 0) { throw 'Codex desktop registration failed.' }
+    return
+}
+if ($Action -eq 'RegisterAntigravity') {
+    & $nodeFile $serverFile --register-antigravity
+    if ($LASTEXITCODE -ne 0) { throw 'Antigravity desktop registration failed.' }
     return
 }
 

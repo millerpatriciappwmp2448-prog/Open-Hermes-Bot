@@ -10,6 +10,7 @@ import type {
   HiveFileReadResult,
   HivePermissionMode,
   HiveReasoningEffort,
+  HiveRunningResponse,
   HiveWorkspace,
   HiveWorkspaceEntry,
   HostAgentsResponse,
@@ -76,10 +77,16 @@ export type Observed = {
 
 export class HiveHttpError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  reason?: string;
+  canFork?: boolean;
+  constructor(message: string, status: number, meta?: { code?: string; reason?: string; canFork?: boolean }) {
     super(message);
     this.name = 'HiveHttpError';
     this.status = status;
+    this.code = meta?.code;
+    this.reason = meta?.reason;
+    this.canFork = meta?.canFork;
   }
 }
 
@@ -249,14 +256,21 @@ async function request<T>(config: StoredConfig, pathname: string, init: RequestI
     if (raw.length > MAX_RESPONSE) throw new Error('Companion 返回内容过大。');
     if (!response.ok) {
       let message: unknown;
+      let errCode: string | undefined;
+      let errReason: string | undefined;
+      let errCanFork: boolean | undefined;
       try {
         const parsed = raw ? JSON.parse(raw) : {};
-        message = (parsed as { error?: { message?: unknown } })?.error?.message;
+        const errObj = (parsed as { error?: { message?: unknown; code?: unknown; reason?: unknown; canFork?: unknown } })?.error;
+        message = errObj?.message;
+        if (typeof errObj?.code === 'string' && errObj.code.trim()) errCode = errObj.code.trim();
+        if (typeof errObj?.reason === 'string' && errObj.reason.trim()) errReason = errObj.reason.trim();
+        if (typeof errObj?.canFork === 'boolean') errCanFork = errObj.canFork;
       } catch {
         message = undefined;
       }
       if (typeof message === 'string' && message.trim()) {
-        throw new HiveHttpError(message.slice(0, 300), response.status);
+        throw new HiveHttpError(message.slice(0, 300), response.status, { code: errCode, reason: errReason, canFork: errCanFork });
       }
       if (response.status === 530) {
         throw new HiveHttpError(
@@ -362,19 +376,24 @@ export async function readDirectHiveMessages(threadId: string, includeDetails = 
   }
 }
 
-export async function sendDirectHiveMessage(threadId: string, prompt: string): Promise<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }> {
+export async function sendDirectHiveMessage(threadId: string, prompt: string, allowFork?: boolean): Promise<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }> {
   if (!THREAD_ID.test(threadId)) throw new Error('请选择有效的 Codex 会话。');
   const clean = prompt.trim();
   if (!clean || clean.length > MAX_PROMPT) throw new Error('请输入不超过 8,000 字符的消息。');
   const config = await requireConfig();
   return request<{ status: string; reply?: string; sessionId?: string; jobId?: string; doing?: string; liveText?: string }>(config, '/send', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt: clean }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId, prompt: clean, ...(allowFork === true ? { allowFork: true } : {}) }),
   }, 60000);
 }
 
 export async function listDirectHiveAgents(): Promise<HostAgentsResponse> {
   const config = await requireConfig();
   return request<HostAgentsResponse>(config, '/agents');
+}
+
+export async function listDirectHiveRunning(): Promise<HiveRunningResponse> {
+  const config = await requireConfig();
+  return request<HiveRunningResponse>(config, '/hive/running');
 }
 
 export async function listDirectAgentThreads(agent: string): Promise<{ agent: string; hostName: string; readOnly: boolean; threads: CodexChat[] }> {
@@ -473,6 +492,7 @@ export async function sendDirectAgentMessage(input: {
   permissionMode?: HivePermissionMode;
   reasoningEffort?: HiveReasoningEffort | '';
   attachments?: Array<{ name: string; mime?: string; path: string }>;
+  allowFork?: boolean;
 }): Promise<{ status: string; reply?: string; sessionId?: string; conversationId?: string; jobId?: string; doing?: string; liveText?: string }> {
   const clean = input.prompt.trim();
   const hasAtt = Boolean(input.attachments?.length);
@@ -490,6 +510,7 @@ export async function sendDirectAgentMessage(input: {
       ...(input.permissionMode && input.permissionMode !== 'default' ? { permissionMode: input.permissionMode } : {}),
       ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
       ...(hasAtt ? { attachments: input.attachments } : {}),
+      ...(input.allowFork === true ? { allowFork: true } : {}),
     }),
   }, 60000);
 }
@@ -503,6 +524,9 @@ export async function pollDirectAgentJob(jobId: string): Promise<{
   sessionId?: string;
   conversationId?: string;
   error?: string;
+  code?: string;
+  reason?: string;
+  canFork?: boolean;
 }> {
   const config = await requireConfig();
   return request(config, '/agent/job', {

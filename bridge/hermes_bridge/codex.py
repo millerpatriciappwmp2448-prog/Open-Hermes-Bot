@@ -18,7 +18,7 @@ from .hermes import HermesError
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {
     ('GET', '/status'), ('GET', '/threads'), ('GET', '/agents'),
-    ('GET', '/hive/rooms'), ('GET', '/hive/workspaces'),
+    ('GET', '/hive/rooms'), ('GET', '/hive/workspaces'), ('GET', '/hive/running'),
     ('POST', '/threads'), ('POST', '/watch'), ('POST', '/pause'), ('POST', '/read'),
     ('POST', '/messages'), ('POST', '/send'),
     ('POST', '/agent/threads'), ('POST', '/agent/messages'), ('POST', '/agent/send'),
@@ -100,6 +100,9 @@ class CodexCompanion:
                 response = connection.getresponse()
                 if response.status == 400:
                     raise HermesError(400, 'bad_watch', self._error_message(response.read(8192), 'Choose a Codex chat, a supervision goal and a Hermes agent.'))
+                if response.status == 409:
+                    code, msg, details = self._error_details(response.read(8192), 'session_fork_required', 'This session requires manual confirmation to continue in a new chat.')
+                    raise HermesError(409, code, msg, details)
                 if response.status < 200 or response.status >= 300:
                     raise HermesError(502, 'codex_unavailable', 'The Codex companion refused the request. Check its service and connection.')
                 raw = response.read(MAX_RESPONSE + 1)
@@ -126,10 +129,33 @@ class CodexCompanion:
             if exc.code == 400:
                 detail = exc.read(8192) if hasattr(exc, 'read') else b''
                 raise HermesError(400, 'bad_watch', self._error_message(detail, 'Choose a Codex chat, a supervision goal and a Hermes agent.')) from exc
+            if exc.code == 409:
+                detail = exc.read(8192) if hasattr(exc, 'read') else b''
+                code, msg, details = self._error_details(detail, 'session_fork_required', 'This session requires manual confirmation to continue in a new chat.')
+                raise HermesError(409, code, msg, details) from exc
             raise HermesError(502, 'codex_unavailable', 'The Codex companion refused the request. Check its service and pairing token.') from exc
         except (OSError, urllib.error.URLError) as exc:
             raise HermesError(502, 'codex_unavailable', 'Cannot reach the companion on the Codex computer. Check its service and tunnel.') from exc
         return self._decode(raw)
+
+    @staticmethod
+    def _error_details(raw: bytes, fallback_code: str, fallback_msg: str) -> tuple[str, str, dict | None]:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                err = data.get('error')
+                if isinstance(err, dict):
+                    code = err.get('code') if isinstance(err.get('code'), str) and err['code'].strip() else fallback_code
+                    msg = err.get('message').strip()[:300] if isinstance(err.get('message'), str) and err['message'].strip() else fallback_msg
+                    details: dict = {}
+                    if isinstance(err.get('reason'), str) and err['reason'].strip():
+                        details['reason'] = err['reason'].strip()[:120]
+                    if isinstance(err.get('canFork'), bool):
+                        details['canFork'] = err['canFork']
+                    return code, msg, details or None
+        except (ValueError, UnicodeDecodeError):
+            pass
+        return fallback_code, fallback_msg, None
 
     @staticmethod
     def _error_message(raw: bytes, fallback: str) -> str:

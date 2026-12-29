@@ -148,7 +148,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str, bool]] = [
     ("GET", re.compile(r"^/v1/sessions/(?P<bot>[^/]+)/(?P<session>[^/]+)/turns/(?P<request>[A-Za-z0-9_-]{1,100})/stream$"), "_stream_turn", False),
     ("POST", re.compile(r"^/v1/sessions/(?P<bot>[^/]+)/(?P<session>[^/]+)/turns/(?P<request>[A-Za-z0-9_-]{1,100})/stop$"), "_stop_turn", False),
     ("GET", re.compile(r"^/v1/monitor$"), "_monitor", False),
-    ("GET", re.compile(r"^/v1/codex/(?P<operation>status|threads|agents|hive/rooms|hive/workspaces)$"), "_codex_read", False),
+    ("GET", re.compile(r"^/v1/codex/(?P<operation>status|threads|agents|hive/rooms|hive/workspaces|hive/running)$"), "_codex_read", False),
     ("POST", re.compile(r"^/v1/codex/agent$"), "_codex_agent", False),
     ("POST", re.compile(r"^/v1/codex/agent/tool$"), "_codex_agent_tool", False),
     ("POST", re.compile(r"^/v1/codex/(?P<operation>watch|pause)$"), "_codex_write", False),
@@ -345,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as exc:
             status = self._error(exc.status, exc.code, exc.message)
         except HermesError as exc:
-            status = self._error(exc.status, exc.code, exc.message)
+            status = self._error(exc.status, exc.code, exc.message, exc.details)
         except BotError as exc:
             status = self._error(exc.status, exc.code, exc.message)
         except media.MediaError as exc:
@@ -405,15 +405,21 @@ class Handler(BaseHTTPRequestHandler):
         self._status = status
         return status
 
-    def _error(self, status: int, code: str, message: str) -> int:
+    def _error(self, status: int, code: str, message: str, details: dict | None = None) -> int:
         if self.streaming:
             # The headers are gone; the only honest thing left is an event.
             try:
-                self._sse("error", {"code": code, "message": message})
+                payload = {"code": code, "message": message}
+                if details:
+                    payload.update(details)
+                self._sse("error", payload)
             except ClientGone:
                 pass
             return status
-        return self._json(status, {"error": {"code": code, "message": message}})
+        err_body = {"code": code, "message": message}
+        if details:
+            err_body.update(details)
+        return self._json(status, {"error": err_body})
 
     # ------------------------------------------------------------- bodies
 

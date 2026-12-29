@@ -3251,4 +3251,11 @@ export const english: Readonly<Record<string, string>> = {
   "Muse 回复或定时任务含 [call]、📞 或「来电提醒」时直接响铃来电": "Ring immediately when a Muse reply or scheduled task includes [call], 📞, or a call reminder marker",
   "Muse 定时/主动消息全部来电": "Call on all proactive Muse messages",
   "Muse 定时任务主动发来任何新消息时都直接来电提醒": "Ring whenever a Muse scheduled task sends any new proactive message",
+  "当前会话正在运行": "Current session is running",
+  "你可以将这条消息加入当前会话排队，或立刻新开一个并行会话执行（不会中断当前会话）。": "You can queue this message for the current session, or start a new parallel session immediately without interrupting the current run.",
+  "加入排队": "Queue message",
+  "新开会话": "New session",
+  "当前会话无法原位继续，你可以重连桌面管道或手动选择「另开续聊」。": "This session cannot continue in place. Reconnect the desktop pipe or manually choose Continue in New Chat.",
+  "另开续聊": "Continue in new chat",
+  "重试原位发送": "Retry in place",
 };

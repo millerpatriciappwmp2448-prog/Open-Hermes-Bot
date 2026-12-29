@@ -39,6 +39,7 @@ import {
   type HivePermissionMode,
   type HiveReasoningEffort,
   type HiveRoomMember,
+  type HiveRunningSession,
   type HiveWorkspace,
   type HostAgentInfo,
   type SecondLookResult,
@@ -106,6 +107,7 @@ import {
   listDirectDesktopHiveRooms,
   listDirectHiveAgents,
   listDirectHiveFiles,
+  listDirectHiveRunning,
   listDirectHiveWorkspaces,
   listHiveThreads,
   pollDirectAgentJob,
@@ -215,6 +217,7 @@ export function HiveScreen() {
     loadCodexChats,
     loadCodexMessages,
     loadCodexAgents,
+    loadDesktopHiveRunning,
     loadCodexAgentThreads,
     loadCodexAgentMessages,
     sendCodexAgentMessage,
@@ -302,12 +305,23 @@ export function HiveScreen() {
   const [sending, setSending] = useState(false);
   const [stoppingJob, setStoppingJob] = useState(false);
   const [liveJobDoing, setLiveJobDoing] = useState('');
-  const [activeJob, setActiveJob] = useState<{
+  type ActiveHiveJob = {
     jobId: string;
     agentId: string;
     sessionId: string;
+    title?: string;
     doing: string;
     liveText?: string;
+  };
+  const [activeJobs, setActiveJobs] = useState<Record<string, ActiveHiveJob>>({});
+  const [hostRunningSessions, setHostRunningSessions] = useState<HiveRunningSession[]>([]);
+  const [forkPromptState, setForkPromptState] = useState<{
+    prompt: string;
+    attachments: HivePendingAttachment[];
+    agentId: string;
+    sessionId: string;
+    reason: string;
+    message: string;
   } | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
@@ -338,10 +352,17 @@ export function HiveScreen() {
   activeAgentIdRef.current = activeAgentId;
   const selectedSessionRef = useRef<CodexChat | null>(selectedSession);
   selectedSessionRef.current = selectedSession;
-  const activeJobTokenRef = useRef(0);
-  const handleSendPromptRef = useRef<((rawText: string, clearDraft?: boolean) => Promise<void>) | null>(null);
+  const activeJobTokensRef = useRef<Record<string, number>>({});
+  const prevBusyRef = useRef<{ key: string; busy: boolean }>({ key: '', busy: false });
+  const handleSendPromptRef = useRef<((
+    rawText: string,
+    clearDraft?: boolean,
+    opts?: { allowFork?: boolean; bypassBusyPrompt?: boolean; forceNewSession?: boolean; overrideAttachments?: HivePendingAttachment[] },
+  ) => Promise<void>) | null>(null);
   useEffect(() => () => {
-    activeJobTokenRef.current += 1;
+    for (const k of Object.keys(activeJobTokensRef.current)) {
+      activeJobTokensRef.current[k] = (activeJobTokensRef.current[k] || 0) + 1;
+    }
   }, []);
   modalActiveRef.current = Boolean(
     drawerOpen || connectionOpen || roomsOpen || secondLookOpen || workspacePickerOpen ||
@@ -375,12 +396,20 @@ export function HiveScreen() {
     () => agents.find(a => a.agentId === activeAgentId) || DEFAULT_CODEX_AGENT,
     [agents, activeAgentId],
   );
-  const isActiveJobForCurrentSession = Boolean(
-    activeJob &&
-    activeJob.agentId === activeAgentId &&
-    selectedSession &&
-    (activeJob.sessionId === selectedSession.id || activeJob.sessionId === '__new__' || selectedSession.id === '__new__'),
-  );
+  const activeJob = useMemo<ActiveHiveJob | null>(() => {
+    const jobs = Object.values(activeJobs);
+    if (!jobs.length) return null;
+    if (selectedSession) {
+      const exact = jobs.find(j => j.agentId === activeAgentId && j.sessionId === selectedSession.id);
+      if (exact) return exact;
+      if (selectedSession.id === '__new__') {
+        const fresh = jobs.find(j => j.agentId === activeAgentId && j.sessionId === '__new__');
+        if (fresh) return fresh;
+      }
+    }
+    return null;
+  }, [activeJobs, activeAgentId, selectedSession]);
+  const isActiveJobForCurrentSession = Boolean(activeJob);
   const isWelcomeView = connected && (!selectedSession || (selectedSession.id === '__new__' && messages.length === 0 && !sending && !isActiveJobForCurrentSession));
   const isReadOnly = Boolean(selectedSession?.readOnly ?? activeAgent.readOnly);
   const availableModels = useMemo(() => {
@@ -656,6 +685,31 @@ export function HiveScreen() {
     [loadCodexChats, loadCodexAgentThreads],
   );
 
+  const refreshHostRunning = useCallback(async (modeOverride?: 'bridge' | 'direct') => {
+    const mode = modeOverride || transport;
+    if (mode === 'none') return;
+    try {
+      const res = mode === 'bridge'
+        ? await loadDesktopHiveRunning()
+        : await listDirectHiveRunning();
+      if (res.hostName) setHostName(res.hostName);
+      if (Array.isArray(res.running)) setHostRunningSessions(res.running);
+      if (res.desktop) {
+        setAgents(prev => prev.map(ag => {
+          if (ag.agentId === 'codex' && typeof res.desktop?.codexPipe === 'boolean') {
+            return { ...ag, desktopConnected: res.desktop.codexPipe };
+          }
+          if (ag.agentId === 'antigravity' && typeof res.desktop?.antigravityService === 'boolean') {
+            return { ...ag, desktopConnected: res.desktop.antigravityService };
+          }
+          return ag;
+        }));
+      }
+    } catch {
+      // Older companion versions may not expose /hive/running yet.
+    }
+  }, [transport, loadDesktopHiveRunning]);
+
   const refreshDesktopRooms = useCallback(async (modeOverride?: 'bridge' | 'direct') => {
     const mode = modeOverride || transport;
     if (mode === 'none') return;
@@ -758,6 +812,7 @@ export function HiveScreen() {
 
       void refreshDesktopRooms(mode);
       void refreshHostWorkspaces(mode);
+      void refreshHostRunning(mode);
       const currentAgent = activeAgentIdRef.current;
       const rows = await loadAgentSessions(currentAgent, mode);
       setSelectedSession(prev => {
@@ -772,7 +827,7 @@ export function HiveScreen() {
     } finally {
       setLoading(false);
     }
-  }, [bridgeConnected, loadCodexAgents, loadAgentSessions, refreshDesktopRooms, refreshHostWorkspaces]);
+  }, [bridgeConnected, loadCodexAgents, loadAgentSessions, refreshDesktopRooms, refreshHostWorkspaces, refreshHostRunning]);
 
   useEffect(() => {
     if (focused) void bootstrap();
@@ -827,6 +882,15 @@ export function HiveScreen() {
     return () => clearInterval(timer);
   }, [focused, transport, selectedSession?.id, selectedSession?.agentId, selectedSession?.readOnly, selectedSession?.status?.type, turnStatus, sending, isActiveJobForCurrentSession, loadMessagesFor]);
 
+  // Quietly poll cross-agent running sessions while Hive is focused so concurrent desktop tasks appear immediately.
+  useEffect(() => {
+    if (!focused || transport === 'none') return;
+    const timer = setInterval(() => {
+      void refreshHostRunning(transport);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [focused, transport, refreshHostRunning]);
+
   // Live refresh sessions & agent running counts whenever the left drawer is opened
   useEffect(() => {
     if (!drawerOpen || transport === 'none') return;
@@ -836,6 +900,7 @@ export function HiveScreen() {
         const [agentInfo] = await Promise.allSettled([
           transport === 'bridge' ? loadCodexAgents() : listDirectHiveAgents(),
           loadAgentSessions(activeAgentId, transport),
+          refreshHostRunning(transport),
         ]);
         if (!cancelled && agentInfo.status === 'fulfilled' && Array.isArray(agentInfo.value?.agents) && agentInfo.value.agents.length) {
           setAgents(agentInfo.value.agents);
@@ -852,7 +917,7 @@ export function HiveScreen() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [drawerOpen, transport, activeAgentId, loadCodexAgents, loadAgentSessions]);
+  }, [drawerOpen, transport, activeAgentId, loadCodexAgents, loadAgentSessions, refreshHostRunning]);
 
   async function handleSelectAgent(agentId: string, keepWelcome = false) {
     setActiveAgentId(agentId);
@@ -1002,9 +1067,20 @@ export function HiveScreen() {
     return slashCommands.filter(item => item.command.startsWith(q));
   }, [showSlashMenu, draft, slashCommands]);
 
-  async function handleSendPrompt(rawText: string, clearDraft = true) {
+  async function handleSendPrompt(
+    rawText: string,
+    clearDraft = true,
+    opts?: {
+      allowFork?: boolean;
+      bypassBusyPrompt?: boolean;
+      forceNewSession?: boolean;
+      overrideAttachments?: HivePendingAttachment[];
+    },
+  ) {
     const prompt = rawText.trim();
-    const attachmentsToSend = clearDraft ? pendingAttachments.slice() : [];
+    const attachmentsToSend = opts?.overrideAttachments
+      ? opts.overrideAttachments.slice()
+      : (clearDraft ? pendingAttachments.slice() : []);
     if ((!prompt && attachmentsToSend.length === 0) || isReadOnly || transport === 'none') return;
 
     if (prompt.startsWith('/') && attachmentsToSend.length === 0) {
@@ -1052,17 +1128,49 @@ export function HiveScreen() {
       }
     }
 
-    if (isActiveJobForCurrentSession && attachmentsToSend.length === 0) {
-      const qId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setQueuedBySession(prev => {
-        const existing = prev[sessionQueueKey] || [];
-        return {
-          ...prev,
-          [sessionQueueKey]: [...existing.slice(-7), { id: qId, text: prompt }],
-        };
-      });
-      if (clearDraft) setDraft('');
-      setNotice(t('已加入待发队列，当前任务完成后自动发送'));
+    const currentIsBusy = Boolean(
+      isActiveJobForCurrentSession ||
+      isRunningTurn ||
+      selectedSession?.running === true ||
+      hostRunningSessions.some(r => r.agentId === activeAgentId && r.id === selectedSession?.id),
+    );
+    if (currentIsBusy && selectedSession && selectedSession.id !== '__new__' && !opts?.bypassBusyPrompt && !opts?.forceNewSession) {
+      const enqueueCurrent = () => {
+        const qId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setQueuedBySession(prev => {
+          const existing = prev[sessionQueueKey] || [];
+          return {
+            ...prev,
+            [sessionQueueKey]: [...existing.slice(-7), { id: qId, text: prompt }],
+          };
+        });
+        if (clearDraft) {
+          setDraft('');
+          if (attachmentsToSend.length > 0) setPendingAttachments([]);
+        }
+        setNotice(t('已加入待发队列，当前任务完成后自动发送'));
+      };
+      Alert.alert(
+        t('当前会话正在运行'),
+        t('你可以将这条消息加入当前会话排队，或立刻新开一个并行会话执行（不会中断当前会话）。'),
+        [
+          { text: t('取消'), style: 'cancel' },
+          {
+            text: t('加入排队'),
+            onPress: enqueueCurrent,
+          },
+          {
+            text: t('新开会话'),
+            onPress: () => {
+              void handleSendPromptRef.current?.(prompt, clearDraft, {
+                bypassBusyPrompt: true,
+                forceNewSession: true,
+                overrideAttachments: attachmentsToSend,
+              });
+            },
+          },
+        ],
+      );
       return;
     }
 
@@ -1072,10 +1180,12 @@ export function HiveScreen() {
     setLiveJobDoing('');
     setError('');
     setFailedPrompt('');
+    setForkPromptState(null);
     setNotice('');
     Keyboard.dismiss();
     void Haptics.selectionAsync?.().catch(() => undefined);
-    const agentId = selectedSession?.agentId || activeAgentId;
+    const agentId = opts?.forceNewSession ? activeAgentId : (selectedSession?.agentId || activeAgentId);
+    const allowFork = opts?.allowFork === true;
 
     const appendOptimisticUser = (text: string) => {
       setMessages(prev => {
@@ -1104,18 +1214,39 @@ export function HiveScreen() {
       initialSessionId?: string;
       titleSeed: string;
     }) => {
-      const watchToken = ++activeJobTokenRef.current;
+      const watchToken = (activeJobTokensRef.current[jobId] || 0) + 1;
+      activeJobTokensRef.current[jobId] = watchToken;
       let trackedSessionId = initialSessionId || targetSession.id;
       const startDoing = initialDoing || t('已送达电脑，正在执行…');
       const cleanInitialLive = initialLiveText && !initialLiveText.trim().startsWith('{') ? initialLiveText : '';
       let prevLiveLen = cleanInitialLive.length;
-      setActiveJob({ jobId, agentId: targetAgentId, sessionId: trackedSessionId, doing: startDoing, liveText: cleanInitialLive });
+      setActiveJobs(prev => ({
+        ...prev,
+        [jobId]: {
+          jobId,
+          agentId: targetAgentId,
+          sessionId: trackedSessionId,
+          title: titleSeed.slice(0, 48),
+          doing: startDoing,
+          liveText: cleanInitialLive,
+        },
+      }));
       setLiveJobDoing(startDoing);
+      void refreshHostRunning(mode);
 
       const isViewingTracked = () => {
         const cur = selectedSessionRef.current;
         if (!cur || activeAgentIdRef.current !== targetAgentId) return false;
         return cur.id === trackedSessionId || cur.id === targetSession.id;
+      };
+
+      const removeActiveJob = () => {
+        setActiveJobs(prev => {
+          if (!prev[jobId]) return prev;
+          const next = { ...prev };
+          delete next[jobId];
+          return next;
+        });
       };
 
       void (async () => {
@@ -1125,13 +1256,13 @@ export function HiveScreen() {
         try {
           while (Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 1500));
-            if (activeJobTokenRef.current !== watchToken) return;
+            if (activeJobTokensRef.current[jobId] !== watchToken) return;
             try {
               const polled = mode === 'bridge'
                 ? await pollCodexAgentJob(jobId)
                 : await pollDirectAgentJob(jobId);
               transientErrors = 0;
-              if (activeJobTokenRef.current !== watchToken) return;
+              if (activeJobTokensRef.current[jobId] !== watchToken) return;
 
               const nextDoing = polled.doing || startDoing;
               const rawPolledLive = typeof polled.liveText === 'string' && !polled.liveText.trim().startsWith('{')
@@ -1149,13 +1280,16 @@ export function HiveScreen() {
                   });
                 }
               }
-              setActiveJob(prev =>
-                prev && prev.jobId === jobId
+              setActiveJobs(prev =>
+                prev[jobId]
                   ? {
                       ...prev,
-                      sessionId: trackedSessionId,
-                      doing: nextDoing,
-                      liveText: rawPolledLive || prev.liveText || '',
+                      [jobId]: {
+                        ...prev[jobId],
+                        sessionId: trackedSessionId,
+                        doing: nextDoing,
+                        liveText: rawPolledLive || prev[jobId].liveText || '',
+                      },
                     }
                   : prev,
               );
@@ -1168,7 +1302,8 @@ export function HiveScreen() {
               }
 
               if (polled.status === 'done') {
-                setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+                removeActiveJob();
+                void refreshHostRunning(mode);
                 void triggerHiveJobCallReminder({
                   agentName: targetAgentId,
                   status: 'done',
@@ -1221,13 +1356,14 @@ export function HiveScreen() {
                 if (nextQueued) {
                   const toSend = (nextQueued as { id: string; text: string }).text;
                   setTimeout(() => {
-                    void handleSendPromptRef.current?.(toSend, false);
+                    void handleSendPromptRef.current?.(toSend, false, { bypassBusyPrompt: true });
                   }, 350);
                 }
                 return;
               }
               if (polled.status === 'aborted') {
-                setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+                removeActiveJob();
+                void refreshHostRunning(mode);
                 if (isViewingTracked()) {
                   setLiveJobDoing('');
                   setNotice(t('已停止当前任务'));
@@ -1239,11 +1375,27 @@ export function HiveScreen() {
                 return;
               }
               if (polled.status === 'error') {
+                if (polled.code === 'session_fork_required') {
+                  removeActiveJob();
+                  void refreshHostRunning(mode);
+                  if (isViewingTracked()) {
+                    setLiveJobDoing('');
+                    setForkPromptState({
+                      prompt,
+                      attachments: attachmentsToSend,
+                      agentId: targetAgentId,
+                      sessionId: trackedSessionId,
+                      reason: polled.reason || 'busy',
+                      message: polled.error || t('当前会话无法原位继续，你可以重连桌面管道或手动选择「另开续聊」。'),
+                    });
+                  }
+                  return;
+                }
                 throw new Error(polled.error || t('消息发送失败，请重试。'));
               }
             } catch (pollErr) {
               const status = (pollErr as { status?: number })?.status;
-              if (status === 400 || status === 404 || status === 401 || status === 403) {
+              if (status === 400 || status === 404 || status === 401 || status === 403 || status === 409) {
                 throw pollErr;
               }
               transientErrors += 1;
@@ -1252,8 +1404,9 @@ export function HiveScreen() {
           }
           throw new Error(t('任务仍在电脑后台运行，请下拉刷新查看最新结果。'));
         } catch (bgErr) {
-          if (activeJobTokenRef.current !== watchToken) return;
-          setActiveJob(prev => (prev?.jobId === jobId ? null : prev));
+          if (activeJobTokensRef.current[jobId] !== watchToken) return;
+          removeActiveJob();
+          void refreshHostRunning(mode);
           const errMsg = bgErr instanceof Error ? bgErr.message : t('任务状态同步中断，请下拉刷新确认。');
           void triggerHiveJobCallReminder({
             agentName: targetAgentId,
@@ -1281,7 +1434,7 @@ export function HiveScreen() {
       const optimisticUserText = `${prompt}${attachmentSummary}`.trim();
       const titleSeed = prompt || uploaded[0]?.name || t('新对话');
 
-      if (agentId === 'codex' && selectedSession && selectedSession.id !== '__new__' && uploaded.length === 0 && !reasoningEffort && permissionMode === 'default') {
+      if (!opts?.forceNewSession && agentId === 'codex' && selectedSession && selectedSession.id !== '__new__' && uploaded.length === 0 && !reasoningEffort && permissionMode === 'default') {
         const targetSession = selectedSession;
         const prevCount = messages.length;
         appendOptimisticUser(optimisticUserText);
@@ -1291,8 +1444,8 @@ export function HiveScreen() {
         scheduleScrollToBottom(true);
 
         const res = transport === 'bridge'
-          ? await sendCodexMessage(targetSession.id, prompt)
-          : await sendDirectHiveMessage(targetSession.id, prompt);
+          ? await sendCodexMessage(targetSession.id, prompt, allowFork)
+          : await sendDirectHiveMessage(targetSession.id, prompt, allowFork);
         if (res?.status === 'pending' && res.jobId) {
           startPendingJobWatcher({
             jobId: res.jobId,
@@ -1332,18 +1485,33 @@ export function HiveScreen() {
           }, prevCount >= 0 ? 1800 : 1200);
         }
       } else {
-        const activeSess: CodexChat = selectedSession || {
-          id: '__new__',
-          title: titleSeed.slice(0, 26),
-          agentId,
-          cwd: selectedWorkspacePath || undefined,
-          readOnly: false,
-        };
-        if (!selectedSession || selectedSession.id === '__new__') {
+        const activeSess: CodexChat = opts?.forceNewSession
+          ? {
+              id: '__new__',
+              title: titleSeed.slice(0, 26),
+              agentId,
+              cwd: selectedSession?.cwd || selectedWorkspacePath || undefined,
+              readOnly: false,
+            }
+          : (selectedSession || {
+              id: '__new__',
+              title: titleSeed.slice(0, 26),
+              agentId,
+              cwd: selectedWorkspacePath || undefined,
+              readOnly: false,
+            });
+        if (opts?.forceNewSession) {
+          setMessages([{ role: 'user', phase: 'prompt', content: optimisticUserText }]);
+          setSessionFileChanges([]);
+          setSessionTools([]);
+          setTurnStatus(null);
           setSelectedSession({ ...activeSess, id: '__new__', title: titleSeed.slice(0, 26) });
+        } else {
+          if (!selectedSession || selectedSession.id === '__new__') {
+            setSelectedSession({ ...activeSess, id: '__new__', title: titleSeed.slice(0, 26) });
+          }
+          appendOptimisticUser(optimisticUserText);
         }
-
-        appendOptimisticUser(optimisticUserText);
         if (clearDraft) {
           setDraft('');
           if (attachmentsToSend.length > 0) setPendingAttachments([]);
@@ -1363,6 +1531,7 @@ export function HiveScreen() {
           ...(uploaded.length
             ? { attachments: uploaded.map(({ name, mime, path }) => ({ name, mime, path })) }
             : {}),
+          ...(allowFork ? { allowFork: true } : {}),
         };
         const res = transport === 'bridge'
           ? await sendCodexAgentMessage(payload)
@@ -1420,6 +1589,22 @@ export function HiveScreen() {
       }
       scheduleScrollToBottom(true);
     } catch (err) {
+      const errAny = err as { code?: string; status?: number; reason?: string; message?: string };
+      if (errAny?.code === 'session_fork_required' || errAny?.status === 409) {
+        if (errAny?.code === 'session_fork_required') {
+          setForkPromptState({
+            prompt,
+            attachments: attachmentsToSend,
+            agentId,
+            sessionId: selectedSession?.id || '__new__',
+            reason: errAny.reason || 'busy',
+            message: errAny.message || t('当前会话无法原位继续，你可以重连桌面管道或手动选择「另开续聊」。'),
+          });
+          setError('');
+          setFailedPrompt('');
+          return;
+        }
+      }
       if (clearDraft) {
         if (prompt) setDraft(prompt);
         if (attachmentsToSend.length > 0) setPendingAttachments(attachmentsToSend);
@@ -1452,8 +1637,13 @@ export function HiveScreen() {
           threadId: jobSnapshot.sessionId !== '__new__' ? jobSnapshot.sessionId : undefined,
         });
       }
-      activeJobTokenRef.current += 1;
-      setActiveJob(prev => (prev?.jobId === jobSnapshot.jobId ? null : prev));
+      activeJobTokensRef.current[jobSnapshot.jobId] = (activeJobTokensRef.current[jobSnapshot.jobId] || 0) + 1;
+      setActiveJobs(prev => {
+        if (!prev[jobSnapshot.jobId]) return prev;
+        const next = { ...prev };
+        delete next[jobSnapshot.jobId];
+        return next;
+      });
       setLiveJobDoing('');
       setNotice(t('已停止当前任务'));
       if (jobSnapshot.sessionId && jobSnapshot.sessionId !== '__new__') {
@@ -1771,13 +1961,98 @@ export function HiveScreen() {
     .filter(Boolean)
     .join(' · ');
 
-  const isRunningTurn = turnStatus === 'inProgress' || selectedSession?.status?.type === 'active';
-  const totalRunningCount = useMemo(() => {
-    const fromAgents = agents.reduce((sum, ag) => sum + (Number(ag.runningCount) || 0), 0);
-    const fromCurrent = currentSessions.filter(s => s.running === true || s.status?.type === 'active').length;
-    const fromJob = activeJob ? 1 : 0;
-    return Math.max(fromAgents, fromCurrent, fromJob);
-  }, [agents, currentSessions, activeJob]);
+  const isRunningTurn = turnStatus === 'inProgress' || selectedSession?.status?.type === 'active' || selectedSession?.running === true;
+  const allRunningSessions = useMemo<HiveRunningSession[]>(() => {
+    const map = new Map<string, HiveRunningSession>();
+    for (const item of hostRunningSessions) {
+      if (!item?.id || !item?.agentId) continue;
+      map.set(`${item.agentId}:${item.id}`, item);
+    }
+    for (const job of Object.values(activeJobs)) {
+      const key = `${job.agentId}:${job.sessionId}`;
+      const existing = map.get(key);
+      map.set(key, {
+        id: job.sessionId,
+        agentId: job.agentId,
+        title: job.title || existing?.title || job.sessionId,
+        cwd: existing?.cwd,
+        doing: job.doing || existing?.doing || t('正在执行…'),
+        updatedAt: Date.now(),
+        jobId: job.jobId,
+        source: 'job',
+      });
+    }
+    for (const row of currentSessions) {
+      if (row.running !== true && row.status?.type !== 'active') continue;
+      const key = `${activeAgentId}:${row.id}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          id: row.id,
+          agentId: activeAgentId,
+          title: row.title || row.id,
+          cwd: row.cwd,
+          doing: row.doing || t('正在运行…'),
+          updatedAt: row.updatedAt || Date.now(),
+          source: 'disk',
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  }, [hostRunningSessions, activeJobs, currentSessions, activeAgentId]);
+
+  const totalRunningCount = allRunningSessions.length;
+
+  // Auto-drain queued message when a host-started running session becomes idle.
+  useEffect(() => {
+    const busyNow = Boolean(
+      isActiveJobForCurrentSession ||
+      isRunningTurn ||
+      hostRunningSessions.some(r => r.agentId === activeAgentId && r.id === selectedSession?.id),
+    );
+    const prev = prevBusyRef.current;
+    prevBusyRef.current = { key: sessionQueueKey, busy: busyNow };
+    if (prev.key === sessionQueueKey && prev.busy && !busyNow && !sending) {
+      const queueList = queuedBySession[sessionQueueKey];
+      if (queueList && queueList.length > 0) {
+        const nextItem = queueList[0];
+        setQueuedBySession(cur => {
+          const rest = (cur[sessionQueueKey] || []).slice(1);
+          const next = { ...cur };
+          if (rest.length > 0) next[sessionQueueKey] = rest;
+          else delete next[sessionQueueKey];
+          return next;
+        });
+        setTimeout(() => {
+          void handleSendPromptRef.current?.(nextItem.text, false, { bypassBusyPrompt: true });
+        }, 350);
+      }
+    }
+  }, [isActiveJobForCurrentSession, isRunningTurn, hostRunningSessions, activeAgentId, selectedSession?.id, sessionQueueKey, sending, queuedBySession]);
+
+  const handleSelectRunningSession = useCallback(
+    (item: HiveRunningSession) => {
+      setReturnRoom(null);
+      setForkPromptState(null);
+      setNotice('');
+      setActiveAgentId(item.agentId);
+      const cached = (sessionsByAgent[item.agentId] || []).find(s => s.id === item.id);
+      setSelectedSession(cached || {
+        id: item.id,
+        title: item.title || item.id,
+        cwd: item.cwd,
+        agentId: item.agentId,
+        status: { type: 'active' },
+        running: true,
+        doing: item.doing,
+        updatedAt: item.updatedAt,
+        readOnly: false,
+      });
+      if (transport !== 'none') {
+        void loadAgentSessions(item.agentId, transport).catch(() => undefined);
+      }
+    },
+    [sessionsByAgent, transport, loadAgentSessions],
+  );
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -1854,6 +2129,43 @@ export function HiveScreen() {
           ) : null}
         </Pressable>
       </View>
+
+      {/* Cross-agent running sessions bar so multiple concurrent desktop runs are all 1-tap visible */}
+      {connected && allRunningSessions.length > 0 ? (
+        <ScrollView
+          horizontal
+          testID="hive-running-strip"
+          showsHorizontalScrollIndicator={false}
+          style={styles.runningStripBar}
+          contentContainerStyle={styles.runningStripContent}
+        >
+          {allRunningSessions.map(item => {
+            const isCurrent = item.agentId === activeAgentId && item.id === selectedSession?.id;
+            return (
+              <Pressable
+                key={`${item.agentId}:${item.id}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isCurrent }}
+                onPress={() => handleSelectRunningSession(item)}
+                style={({ pressed }) => [
+                  styles.runningStripPill,
+                  isCurrent && styles.runningStripPillActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={[styles.runningStripDot, { backgroundColor: statusPalette.online }]} />
+                <AgentBrandBadge agentId={item.agentId} size={14} />
+                <Text
+                  style={[styles.runningStripText, isCurrent && styles.runningStripTextActive]}
+                  numberOfLines={1}
+                >
+                  {item.title || item.id}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
 
       {/* Return-to-Room floating pill when navigated from a Hive Room member */}
       {returnRoom ? (
@@ -2310,6 +2622,53 @@ export function HiveScreen() {
             </View>
           </View>
         ) : null}
+        {forkPromptState ? (
+          <View testID="hive-fork-prompt-banner" style={styles.forkBanner}>
+            <Text style={styles.forkBannerText}>{forkPromptState.message}</Text>
+            <View style={styles.forkBannerActions}>
+              <Pressable
+                testID="hive-manual-fork-btn"
+                accessibilityRole="button"
+                onPress={() => {
+                  const snap = forkPromptState;
+                  setForkPromptState(null);
+                  void handleSendPromptRef.current?.(snap.prompt, false, {
+                    allowFork: true,
+                    bypassBusyPrompt: true,
+                    overrideAttachments: snap.attachments,
+                  });
+                }}
+                style={({ pressed }) => [styles.forkPrimaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.forkPrimaryText}>{t('另开续聊')}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  const snap = forkPromptState;
+                  setForkPromptState(null);
+                  void handleSendPromptRef.current?.(snap.prompt, false, {
+                    allowFork: false,
+                    bypassBusyPrompt: true,
+                    overrideAttachments: snap.attachments,
+                  });
+                }}
+                style={({ pressed }) => [styles.forkSecondaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.forkSecondaryText}>{t('重试原位发送')}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+                onPress={() => setForkPromptState(null)}
+                hitSlop={8}
+                style={({ pressed }) => [styles.bannerCloseBtn, pressed && styles.pressed]}
+              >
+                <CloseIcon size={11} color={C.text2} />
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
         {notice ? (
           <View style={styles.bannerNotice}>
             <Text accessibilityRole="status" style={styles.bannerNoticeText}>{notice}</Text>
@@ -2636,8 +2995,11 @@ export function HiveScreen() {
           sessions={currentSessions}
           selectedSessionId={selectedSession?.id || ''}
           activeJob={activeJob}
+          allRunningSessions={allRunningSessions}
+          onSelectRunningSession={handleSelectRunningSession}
           onSelectSession={session => {
             setReturnRoom(null);
+            setForkPromptState(null);
             setSelectedSession(session);
             setNotice('');
           }}
@@ -3649,6 +4011,90 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     color: C.green,
     fontSize: 12.5,
     lineHeight: 18,
+  },
+  runningStripBar: {
+    maxHeight: 38,
+    flexGrow: 0,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+  },
+  runningStripContent: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    gap: 7,
+    alignItems: 'center',
+  },
+  runningStripPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: 190,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  runningStripPillActive: {
+    backgroundColor: C.selected,
+    borderColor: C.blue,
+  },
+  runningStripDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  runningStripText: {
+    color: C.text,
+    fontSize: 11.5,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  runningStripTextActive: {
+    color: C.blue,
+  },
+  forkBanner: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(245, 158, 11, 0.35)',
+    gap: 8,
+  },
+  forkBannerText: {
+    color: C.text,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  forkBannerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  forkPrimaryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: C.paper,
+  },
+  forkPrimaryText: {
+    color: INK.onPaper,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  forkSecondaryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  forkSecondaryText: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
   },
   readOnlyBar: {
     flexDirection: 'row',

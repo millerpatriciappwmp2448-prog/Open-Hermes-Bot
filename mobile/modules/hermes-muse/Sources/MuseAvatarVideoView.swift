@@ -74,9 +74,16 @@ final class MuseSharedAvatarPlayerPool {
     let key: String
     let url: URL
     var frameHandlers: [ObjectIdentifier: (CGImage) -> Void] = [:]
+    var errorHandlers: [ObjectIdentifier: @MainActor @Sendable () -> Void] = [:]
     var lastFrame: CGImage?
+    var cachedFrames: [(image: CGImage, delay: Double)] = []
+    var cacheBytes: Int = 0
+    var cachedPlaybackIndex: Int = 0
+    var nextFrameAt: CFTimeInterval = 0
+    var failedUnrecoverable: Bool = false
     var pumpTask: Task<Void, Never>?
     var pumpGeneration: UInt64 = 0
+    var pumpStartedAt: CFTimeInterval = 0
     var cleanupTask: Task<Void, Never>?
     var lastUsedAt: Date = Date()
 
@@ -94,6 +101,14 @@ final class MuseSharedAvatarPlayerPool {
 
   private var entries: [String: Entry] = [:]
   private let maxConcurrentPumps = 2
+  private let maxCachedEntries = 6
+  private let maxCachedFramesPerEntry = 96
+  private let maxSingleEntryCacheBytes = 7 * 1024 * 1024
+  private let maxCacheBytesTotal = 28 * 1024 * 1024
+  private var totalCacheBytes = 0
+  private var cachePlaybackTask: Task<Void, Never>?
+  private var memoryWarningUntil: Date = .distantPast
+  private var memoryRecoveryTask: Task<Void, Never>?
   private var appObservers: [NSObjectProtocol] = []
 
   private init() {
@@ -145,7 +160,16 @@ final class MuseSharedAvatarPlayerPool {
     appObservers = [fg, active, resign, bg, mem]
   }
 
-  func acquire(url: URL, ownerId: ObjectIdentifier, onFrame: @escaping (CGImage) -> Void) {
+  private var isMemoryWarningActive: Bool {
+    Date() < memoryWarningUntil
+  }
+
+  func acquire(
+    url: URL,
+    ownerId: ObjectIdentifier,
+    onFrame: @escaping (CGImage) -> Void,
+    onError: (@MainActor @Sendable () -> Void)? = nil
+  ) {
     let key = url.absoluteString
     let entry: Entry
     if let existing = entries[key] {
@@ -158,17 +182,46 @@ final class MuseSharedAvatarPlayerPool {
     }
     entry.lastUsedAt = Date()
     entry.frameHandlers[ownerId] = onFrame
+    if let onError {
+      entry.errorHandlers[ownerId] = onError
+    } else {
+      entry.errorHandlers.removeValue(forKey: ownerId)
+    }
     if let cachedFrame = entry.lastFrame {
       onFrame(cachedFrame)
     }
-    if UIApplication.shared.applicationState != .background {
+    if entry.failedUnrecoverable {
+      if let onError {
+        Task { @MainActor in onError() }
+      }
+      return
+    }
+    guard UIApplication.shared.applicationState != .background else { return }
+    if !entry.cachedFrames.isEmpty {
+      startCachePlaybackIfNeeded()
+      return
+    }
+    let runningPumps = entries.values.filter { $0.pumpTask != nil }
+    if runningPumps.count < maxConcurrentPumps {
       startPumpIfNeeded(entry)
+    } else {
+      let nowMono = CACurrentMediaTime()
+      let allRecentlyStarted = runningPumps.allSatisfy { (nowMono - $0.pumpStartedAt) < 1.5 }
+      if !allRecentlyStarted {
+        startPumpIfNeeded(entry)
+      }
     }
   }
 
   func ensureRunning(url: URL) {
     guard UIApplication.shared.applicationState != .background else { return }
-    guard let entry = entries[url.absoluteString], !entry.frameHandlers.isEmpty else { return }
+    guard let entry = entries[url.absoluteString],
+          !entry.frameHandlers.isEmpty,
+          !entry.failedUnrecoverable else { return }
+    if !entry.cachedFrames.isEmpty {
+      startCachePlaybackIfNeeded()
+      return
+    }
     guard entry.pumpTask == nil else { return }
     let runningCount = entries.values.reduce(0) { $0 + ($1.pumpTask != nil ? 1 : 0) }
     guard runningCount < maxConcurrentPumps else { return }
@@ -181,39 +234,178 @@ final class MuseSharedAvatarPlayerPool {
     entry.pumpTask = nil
   }
 
+  private func clearCacheForEntry(_ entry: Entry) {
+    if entry.cacheBytes > 0 {
+      totalCacheBytes = max(0, totalCacheBytes - entry.cacheBytes)
+    }
+    entry.cacheBytes = 0
+    entry.cachedFrames.removeAll(keepingCapacity: false)
+    entry.cachedPlaybackIndex = 0
+    entry.nextFrameAt = 0
+  }
+
+  private func canStoreCache(bytesNeeded: Int, forKey keepKey: String) -> Bool {
+    guard !isMemoryWarningActive, bytesNeeded > 0 else { return false }
+    while true {
+      let cachedOthers = entries.values.filter { $0.key != keepKey && !$0.cachedFrames.isEmpty }
+      let overEntries = cachedOthers.count >= maxCachedEntries
+      let overBytes = (totalCacheBytes + bytesNeeded) > maxCacheBytesTotal
+      if !overEntries && !overBytes {
+        return true
+      }
+      if let unused = cachedOthers
+        .filter({ $0.frameHandlers.isEmpty })
+        .sorted(by: { $0.lastUsedAt < $1.lastUsedAt })
+        .first {
+        clearCacheForEntry(unused)
+        continue
+      }
+      return false
+    }
+  }
+
+  private func waitingUncachedEntries(excluding excludedKey: String? = nil) -> [Entry] {
+    entries.values
+      .filter {
+        $0.key != excludedKey
+          && !$0.frameHandlers.isEmpty
+          && $0.cachedFrames.isEmpty
+          && !$0.failedUnrecoverable
+          && $0.pumpTask == nil
+      }
+      .sorted { $0.lastUsedAt < $1.lastUsedAt }
+  }
+
+  private func hasWaitingUncachedEntry(excluding excludedKey: String? = nil) -> Bool {
+    entries.values.contains {
+      $0.key != excludedKey
+        && !$0.frameHandlers.isEmpty
+        && $0.cachedFrames.isEmpty
+        && !$0.failedUnrecoverable
+        && $0.pumpTask == nil
+    }
+  }
+
+  private func scheduleNextWaitingPump(excluding excludedKey: String? = nil) {
+    guard UIApplication.shared.applicationState != .background else { return }
+    let runningCount = entries.values.reduce(0) { $0 + ($1.pumpTask != nil ? 1 : 0) }
+    var available = maxConcurrentPumps - runningCount
+    guard available > 0 else { return }
+    for candidate in waitingUncachedEntries(excluding: excludedKey) {
+      guard available > 0 else { break }
+      startPumpIfNeeded(candidate)
+      available -= 1
+    }
+  }
+
+  private func startCachePlaybackIfNeeded() {
+    guard UIApplication.shared.applicationState != .background else { return }
+    let hasPlayableCache = entries.values.contains { !$0.frameHandlers.isEmpty && !$0.cachedFrames.isEmpty }
+    guard hasPlayableCache else {
+      cachePlaybackTask?.cancel()
+      cachePlaybackTask = nil
+      return
+    }
+    guard cachePlaybackTask == nil else { return }
+    cachePlaybackTask = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        guard let self else { break }
+        guard UIApplication.shared.applicationState != .background else { break }
+        let now = CACurrentMediaTime()
+        var earliestDue = now + 0.05
+        var activeCount = 0
+
+        for entry in self.entries.values {
+          guard !entry.frameHandlers.isEmpty, !entry.cachedFrames.isEmpty else { continue }
+          activeCount += 1
+          if entry.nextFrameAt <= 0 || now > entry.nextFrameAt + 0.35 {
+            entry.nextFrameAt = now
+          }
+          if now + 0.004 >= entry.nextFrameAt {
+            let count = entry.cachedFrames.count
+            let idx = entry.cachedPlaybackIndex % count
+            let frameItem = entry.cachedFrames[idx]
+            entry.cachedPlaybackIndex = (idx + 1) % count
+            let delay = max(0.048, min(0.25, frameItem.delay))
+            entry.nextFrameAt = max(now + 0.016, min(now + delay, entry.nextFrameAt + delay))
+            entry.lastFrame = frameItem.image
+            for handler in entry.frameHandlers.values {
+              handler(frameItem.image)
+            }
+          }
+          earliestDue = min(earliestDue, entry.nextFrameAt)
+        }
+
+        if activeCount == 0 { break }
+        let sleepSec = min(0.05, max(0.016, earliestDue - CACurrentMediaTime()))
+        try? await Task.sleep(nanoseconds: UInt64(sleepSec * 1_000_000_000))
+      }
+      self?.cachePlaybackTask = nil
+    }
+  }
+
+  private func updateCachePlaybackLoopLocked() {
+    let hasPlayableCache = entries.values.contains { !$0.frameHandlers.isEmpty && !$0.cachedFrames.isEmpty }
+    if hasPlayableCache {
+      startCachePlaybackIfNeeded()
+    } else {
+      cachePlaybackTask?.cancel()
+      cachePlaybackTask = nil
+    }
+  }
+
   func release(forKey key: String, ownerId: ObjectIdentifier) {
     guard !key.isEmpty, let entry = entries[key] else { return }
     entry.frameHandlers.removeValue(forKey: ownerId)
+    entry.errorHandlers.removeValue(forKey: ownerId)
     if entry.frameHandlers.isEmpty {
+      if entry.pumpTask != nil && hasWaitingUncachedEntry(excluding: key) {
+        cancelPump(entry)
+        scheduleNextWaitingPump()
+      }
       entry.cleanupTask?.cancel()
       entry.cleanupTask = Task { @MainActor [weak self] in
         try? await Task.sleep(nanoseconds: 1_200_000_000)
         guard let self, !Task.isCancelled else { return }
         guard let current = self.entries[key], current === entry, current.frameHandlers.isEmpty else { return }
         self.cancelPump(current)
+        self.clearCacheForEntry(current)
         self.entries.removeValue(forKey: key)
+        self.updateCachePlaybackLoopLocked()
+        self.scheduleNextWaitingPump()
       }
     }
   }
 
   private func resumeAllActive() {
     guard UIApplication.shared.applicationState != .background else { return }
-    for entry in entries.values where !entry.frameHandlers.isEmpty {
-      startPumpIfNeeded(entry)
-    }
+    updateCachePlaybackLoopLocked()
+    scheduleNextWaitingPump()
   }
 
   private func pauseAll() {
+    memoryRecoveryTask?.cancel()
+    memoryRecoveryTask = nil
+    cachePlaybackTask?.cancel()
+    cachePlaybackTask = nil
     for entry in entries.values {
       cancelPump(entry)
     }
   }
 
   private func handleMemoryWarning() {
+    memoryWarningUntil = Date().addingTimeInterval(25.0)
+    cachePlaybackTask?.cancel()
+    cachePlaybackTask = nil
+    totalCacheBytes = 0
     var emptyKeys: [String] = []
     var activeKeys: [(String, Date)] = []
     for (key, entry) in entries {
       entry.lastFrame = nil
+      entry.cachedFrames.removeAll(keepingCapacity: false)
+      entry.cacheBytes = 0
+      entry.cachedPlaybackIndex = 0
+      entry.nextFrameAt = 0
       if entry.frameHandlers.isEmpty {
         entry.cleanupTask?.cancel()
         entry.cleanupTask = nil
@@ -234,6 +426,13 @@ final class MuseSharedAvatarPlayerPool {
         }
       }
     }
+    memoryRecoveryTask?.cancel()
+    memoryRecoveryTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 2_500_000_000)
+      guard let self, !Task.isCancelled else { return }
+      self.memoryRecoveryTask = nil
+      self.resumeAllActive()
+    }
   }
 
   private func enforcePumpCapLocked(keeping activeKey: String) {
@@ -247,36 +446,87 @@ final class MuseSharedAvatarPlayerPool {
     }
   }
 
+  private func markEntryUnrecoverable(_ entry: Entry) {
+    entry.failedUnrecoverable = true
+    let handlers = Array(entry.errorHandlers.values)
+    for handler in handlers {
+      handler()
+    }
+  }
+
   private func startPumpIfNeeded(_ entry: Entry) {
-    guard entry.pumpTask == nil else { return }
+    guard entry.pumpTask == nil, entry.cachedFrames.isEmpty, !entry.failedUnrecoverable else { return }
     entry.lastUsedAt = Date()
+    entry.pumpStartedAt = CACurrentMediaTime()
     enforcePumpCapLocked(keeping: entry.key)
     entry.pumpGeneration &+= 1
     let pumpGen = entry.pumpGeneration
+    let pumpStartedAt = entry.pumpStartedAt
     let url = entry.url
+    let cacheFramesLimit = maxCachedFramesPerEntry
+    let cacheSingleByteLimit = maxSingleEntryCacheBytes
     entry.pumpTask = Task.detached(priority: .userInitiated) { [weak self, weak entry] in
       let asset = AVURLAsset(url: url)
       guard let tracks = try? await asset.loadTracks(withMediaType: .video),
             let videoTrack = tracks.first else {
         await MainActor.run {
-          if let entry, entry.pumpGeneration == pumpGen { entry.pumpTask = nil }
+          guard let self else { return }
+          if let entry, self.entries[entry.key] === entry, entry.pumpGeneration == pumpGen {
+            entry.pumpTask = nil
+            self.markEntryUnrecoverable(entry)
+          }
+          self.scheduleNextWaitingPump()
         }
         return
       }
       let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+      var loopPassCount = 0
 
       while !Task.isCancelled {
-        let canRun = await MainActor.run { UIApplication.shared.applicationState != .background }
-        if !canRun || Task.isCancelled { break }
-        guard let reader = try? AVAssetReader(asset: asset) else { break }
+        let stateCheck = await MainActor.run { () -> (canRun: Bool, shouldCollectCache: Bool) in
+          let active = UIApplication.shared.applicationState != .background
+          guard let self, let entry,
+                self.entries[entry.key] === entry,
+                entry.pumpGeneration == pumpGen,
+                !entry.frameHandlers.isEmpty else {
+            return (false, false)
+          }
+          let canCache = !self.isMemoryWarningActive
+            && entry.cachedFrames.isEmpty
+            && self.totalCacheBytes < self.maxCacheBytesTotal
+          return (active, canCache)
+        }
+        if !stateCheck.canRun || Task.isCancelled { break }
+        guard let reader = try? AVAssetReader(asset: asset) else {
+          await MainActor.run {
+            if let self, let entry, self.entries[entry.key] === entry, entry.pumpGeneration == pumpGen {
+              self.markEntryUnrecoverable(entry)
+            }
+          }
+          break
+        }
         let outputSettings: [String: Any] = [
           kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
         output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { break }
+        guard reader.canAdd(output) else {
+          await MainActor.run {
+            if let self, let entry, self.entries[entry.key] === entry, entry.pumpGeneration == pumpGen {
+              self.markEntryUnrecoverable(entry)
+            }
+          }
+          break
+        }
         reader.add(output)
-        guard reader.startReading() else { break }
+        guard reader.startReading() else {
+          await MainActor.run {
+            if let self, let entry, self.entries[entry.key] === entry, entry.pumpGeneration == pumpGen {
+              self.markEntryUnrecoverable(entry)
+            }
+          }
+          break
+        }
 
         var loopStart = CACurrentMediaTime()
         var firstPts: Double?
@@ -285,6 +535,10 @@ final class MuseSharedAvatarPlayerPool {
         var lastEmittedAt = -1.0
         var lastWallEmit = 0.0
         let minFrameInterval = 0.048
+        var passCacheFrames: [(image: CGImage, delay: Double)] = []
+        var passCacheBytes = 0
+        var passCacheAborted = !stateCheck.shouldCollectCache
+        var prevCachedPts: Double?
 
         while !Task.isCancelled {
           let step: FrameStep = autoreleasepool {
@@ -313,6 +567,21 @@ final class MuseSharedAvatarPlayerPool {
               loopStart = CACurrentMediaTime()
             }
             decodedInPass += 1
+            if !passCacheAborted {
+              let (cachedImg, imgBytes) = Self.downsampleForCache(image, maxSide: 144.0)
+              if let prevPts = prevCachedPts, !passCacheFrames.isEmpty {
+                let prevIdx = passCacheFrames.count - 1
+                passCacheFrames[prevIdx].delay = max(minFrameInterval, min(0.25, ptsSec - prevPts))
+              }
+              prevCachedPts = ptsSec
+              passCacheFrames.append((cachedImg, 0.06))
+              passCacheBytes += imgBytes
+              if passCacheFrames.count > cacheFramesLimit || passCacheBytes > cacheSingleByteLimit {
+                passCacheAborted = true
+                passCacheFrames.removeAll(keepingCapacity: false)
+                passCacheBytes = 0
+              }
+            }
             let relPts = max(0, ptsSec - (firstPts ?? 0))
             let now = CACurrentMediaTime()
             var targetTime = loopStart + relPts
@@ -345,14 +614,102 @@ final class MuseSharedAvatarPlayerPool {
 
         reader.cancelReading()
         if decodedInPass == 0 {
+          await MainActor.run {
+            if let self, let entry, self.entries[entry.key] === entry, entry.pumpGeneration == pumpGen {
+              self.markEntryUnrecoverable(entry)
+            }
+          }
           break
+        }
+        if !Task.isCancelled && !passCacheAborted && !passCacheFrames.isEmpty {
+          let candidateFrames = passCacheFrames
+          let candidateBytes = passCacheBytes
+          passCacheFrames.removeAll(keepingCapacity: false)
+          passCacheBytes = 0
+          let storedInCache = await MainActor.run { () -> Bool in
+            guard let self, let entry,
+                  self.entries[entry.key] === entry,
+                  entry.pumpGeneration == pumpGen,
+                  !entry.frameHandlers.isEmpty else { return false }
+            guard self.canStoreCache(bytesNeeded: candidateBytes, forKey: entry.key) else {
+              return false
+            }
+            self.clearCacheForEntry(entry)
+            entry.cachedFrames = candidateFrames
+            entry.cacheBytes = candidateBytes
+            entry.cachedPlaybackIndex = 0
+            entry.nextFrameAt = CACurrentMediaTime() + max(0.048, candidateFrames.last?.delay ?? 0.06)
+            self.totalCacheBytes += candidateBytes
+            self.startCachePlaybackIfNeeded()
+            return true
+          }
+          if storedInCache {
+            break
+          }
+        } else {
+          passCacheFrames.removeAll(keepingCapacity: false)
+          passCacheBytes = 0
+        }
+        loopPassCount += 1
+        let elapsed = CACurrentMediaTime() - pumpStartedAt
+        if loopPassCount >= 1 && elapsed >= 3.5 {
+          let shouldYield = await MainActor.run { () -> Bool in
+            guard let self, let entry,
+                  self.entries[entry.key] === entry,
+                  entry.pumpGeneration == pumpGen else { return false }
+            if self.hasWaitingUncachedEntry(excluding: entry.key) {
+              entry.lastUsedAt = Date()
+              return true
+            }
+            return false
+          }
+          if shouldYield {
+            break
+          }
         }
       }
 
       await MainActor.run {
-        if let entry, entry.pumpGeneration == pumpGen { entry.pumpTask = nil }
+        guard let self else { return }
+        if let entry, entry.pumpGeneration == pumpGen {
+          entry.pumpTask = nil
+        }
+        self.scheduleNextWaitingPump()
       }
     }
+  }
+
+  nonisolated private static func downsampleForCache(_ image: CGImage, maxSide: CGFloat = 144.0) -> (CGImage, Int) {
+    let w = image.width
+    let h = image.height
+    let maxDim = max(w, h)
+    if maxDim <= Int(maxSide) {
+      let bytes = max(1, image.bytesPerRow * h)
+      return (image, bytes)
+    }
+    let scale = maxSide / CGFloat(max(1, maxDim))
+    let outW = max(1, Int((CGFloat(w) * scale).rounded()))
+    let outH = max(1, Int((CGFloat(h) * scale).rounded()))
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfoRaw = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+    guard let ctx = CGContext(
+      data: nil,
+      width: outW,
+      height: outH,
+      bitsPerComponent: 8,
+      bytesPerRow: 0,
+      space: colorSpace,
+      bitmapInfo: bitmapInfoRaw
+    ) else {
+      return (image, max(1, image.bytesPerRow * h))
+    }
+    ctx.interpolationQuality = .medium
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+    if let scaled = ctx.makeImage() {
+      let bytes = max(1, scaled.bytesPerRow * outH)
+      return (scaled, bytes)
+    }
+    return (image, max(1, image.bytesPerRow * h))
   }
 
   nonisolated private static func makeCGImage(from sampleBuffer: CMSampleBuffer, transform: CGAffineTransform) -> CGImage? {
@@ -424,6 +781,7 @@ final class MuseSharedAvatarPlayerPool {
 }
 
 final class MuseAvatarVideoView: ExpoView {
+  let onVideoError = EventDispatcher()
   var videoUri: String = ""
   var posterUri: String = ""
   var playing: Bool = true
@@ -559,13 +917,21 @@ final class MuseAvatarVideoView: ExpoView {
       tearDownStream()
       loadedVideoKey = nextKey
       loadedVideoURL = resolvedURL
-      MuseSharedAvatarPlayerPool.shared.acquire(url: resolvedURL, ownerId: ObjectIdentifier(self)) { [weak self] cgImage in
-        guard let self, self.loadedVideoKey == nextKey else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        self.videoLayer.contents = cgImage
-        CATransaction.commit()
-      }
+      MuseSharedAvatarPlayerPool.shared.acquire(
+        url: resolvedURL,
+        ownerId: ObjectIdentifier(self),
+        onFrame: { [weak self] cgImage in
+          guard let self, self.loadedVideoKey == nextKey else { return }
+          CATransaction.begin()
+          CATransaction.setDisableActions(true)
+          self.videoLayer.contents = cgImage
+          CATransaction.commit()
+        },
+        onError: { [weak self] in
+          guard let self, self.loadedVideoKey == nextKey else { return }
+          self.onVideoError([:])
+        }
+      )
     } else {
       MuseSharedAvatarPlayerPool.shared.ensureRunning(url: resolvedURL)
     }
