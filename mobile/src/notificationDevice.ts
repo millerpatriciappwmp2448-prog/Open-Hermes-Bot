@@ -33,7 +33,7 @@ export function installReplyNotificationHandler(visible: (notice: ReplyNotificat
   if (!notificationsSupported) return () => {};
   Notifications.setNotificationHandler({ handleNotification: async notification => {
     const data = notification.request.content.data as Record<string, unknown> | undefined;
-    if (data?.kind === 'hermes-test') {
+    if (data?.kind === 'hermes-test' || data?.kind === 'hermes-call-reminder') {
       return { shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false };
     }
     const notice = notificationTarget(data);
@@ -147,6 +147,43 @@ export function listenForReplyNotification(open: (notice: ReplyNotification) => 
   };
   const subscription = Notifications.addNotificationResponseReceivedListener(accept);
   try { accept(Notifications.getLastNotificationResponse()); } catch { /* Older native modules may not have a stored response. */ }
+  return () => subscription.remove();
+}
+
+export type CallReminderNotificationPayload = {
+  callId: string;
+  callerName: string;
+  message: string;
+  threadId?: string;
+  botId?: string;
+};
+
+export function callReminderNotificationTarget(value: unknown): CallReminderNotificationPayload | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (row.kind !== 'hermes-call-reminder') return null;
+  const callId = typeof row.callId === 'string' ? row.callId.trim() : '';
+  const callerName = typeof row.callerName === 'string' ? row.callerName.trim() : '';
+  const message = typeof row.message === 'string' ? row.message.trim() : '';
+  if (!callId) return null;
+  return {
+    callId,
+    callerName: callerName || 'Muse',
+    message: message || callerName || 'Muse 来电提醒',
+    ...(typeof row.threadId === 'string' && row.threadId.trim() ? { threadId: row.threadId.trim() } : {}),
+    ...(typeof row.botId === 'string' && row.botId.trim() ? { botId: row.botId.trim() } : {}),
+  };
+}
+
+export function listenForCallReminderNotification(open: (payload: CallReminderNotificationPayload) => void) {
+  if (!notificationsSupported) return () => {};
+  const accept = (response: Notifications.NotificationResponse | null) => {
+    if (!response || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+    const payload = callReminderNotificationTarget(response.notification.request.content.data);
+    if (payload) open(payload);
+  };
+  const subscription = Notifications.addNotificationResponseReceivedListener(accept);
+  try { accept(Notifications.getLastNotificationResponse()); } catch { /* Ignore */ }
   return () => subscription.remove();
 }
 

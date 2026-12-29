@@ -3,6 +3,7 @@ import { AppState, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { EventEmitter, requireNativeModule } from 'expo-modules-core';
 import { onReplyCompleted } from './replyNotifications';
+import { speakCallReply, stopReplySpeech } from './speechDevice';
 
 export type CallFallbackMode = 'callkit' | 'twilio' | 'webhook';
 
@@ -32,6 +33,7 @@ export type CallReminderItem = {
   status: 'scheduled' | 'ringing' | 'answered' | 'missed' | 'fallback_sent' | 'cancelled' | 'failed';
   threadId?: string;
   botId?: string;
+  accountId?: string;
   lastError?: string;
   firedAt?: number;
 };
@@ -59,6 +61,17 @@ type CallReminderNativeBridge = {
     timeoutSeconds: number,
   ) => Promise<{ ok: boolean; callId?: string; uuid?: string }>;
   endIncomingCallReminder: (reason: string) => Promise<boolean>;
+  startInAppCallRingtone?: () => Promise<boolean>;
+  stopInAppCallRingtone?: () => Promise<boolean>;
+  scheduleCallReminderNotification?: (
+    callId: string,
+    callerName: string,
+    message: string,
+    triggerAtMs: number,
+    threadId: string,
+    botId: string,
+  ) => Promise<boolean>;
+  cancelCallReminderNotification?: (callId: string) => Promise<boolean>;
 };
 
 type CallReminderEvents = {
@@ -83,8 +96,8 @@ export const DEFAULT_CALL_REMINDER_CONFIG: CallReminderConfig = {
 
 const STORAGE_KEY_CONFIG = 'hermes.mobile.call-reminders.config.v1';
 const STORAGE_KEY_ITEMS = 'hermes.mobile.call-reminders.items.v1';
-const MUSE_CALL_MARKER_RE = /\[call\]|\[\[call(?:_me)?\]\]|\[打电话\]|\[语音来电\]|\[来电提醒\]|📞|☎️|来电提醒[:：\s]|call\s+reminder[:：\s]/i;
-const MUSE_CALL_STRIP_RE = /\[\[call(?:_me)?\]\]|\[call\]|\[打电话\]|\[语音来电\]|\[来电提醒\]|📞|☎️/gi;
+const MUSE_CALL_MARKER_RE = /\[call\]|\[\[call(?:_me)?\]\]|\[call_me\]|\[incoming_call\]|\[打电话\]|\[语音来电\]|\[来电提醒\]|【(?:来电提醒|打电话|语音来电)】|📞|☎️|来电提醒[:：\s]|call\s+reminder[:：\s]/i;
+const MUSE_CALL_STRIP_RE = /\[\[call(?:_me)?\]\]|\[call(?:_me)?\]|\[incoming_call\]|\[打电话\]|\[语音来电\]|\[来电提醒\]|【(?:来电提醒|打电话|语音来电)】|📞|☎️/gi;
 
 type CallReminderState = {
   hydrated: boolean;
@@ -113,6 +126,14 @@ let nativeSub: { remove?: () => void } | null = null;
 let replySub: (() => void) | null = null;
 let cachedBridge: CallReminderNativeBridge | null = null;
 let cachedEmitter: EventEmitter<CallReminderEvents> | null = null;
+let callAnsweredVoiceHandoff: ((item: CallReminderItem) => void) | null = null;
+
+export function setCallAnsweredVoiceHandoff(handler: ((item: CallReminderItem) => void) | null): () => void {
+  callAnsweredVoiceHandoff = handler;
+  return () => {
+    if (callAnsweredVoiceHandoff === handler) callAnsweredVoiceHandoff = null;
+  };
+}
 
 function emit() {
   for (const listener of listeners) {
@@ -206,6 +227,7 @@ function sanitizeItems(raw: unknown): CallReminderItem[] {
       status,
       ...(typeof item.threadId === 'string' && item.threadId ? { threadId: item.threadId } : {}),
       ...(typeof item.botId === 'string' && item.botId ? { botId: item.botId } : {}),
+      ...(typeof item.accountId === 'string' && item.accountId ? { accountId: item.accountId } : {}),
       ...(typeof item.lastError === 'string' && item.lastError ? { lastError: item.lastError } : {}),
       ...(typeof item.firedAt === 'number' && Number.isFinite(item.firedAt) ? { firedAt: item.firedAt } : {}),
     });
@@ -254,14 +276,29 @@ function handleNativeCallEvent(event: CallReminderNativeEvent) {
   }
   if (event.event === 'answered') {
     updateItem(prev.id, { status: 'answered', lastError: undefined });
+    if (prev.threadId && callAnsweredVoiceHandoff) {
+      callAnsweredVoiceHandoff(prev);
+      void endActiveCallReminder('voice_handoff');
+    }
     return;
   }
   if (event.event === 'ended') {
     const isFailed = event.reason.startsWith('failed:');
     const missed = event.reason === 'unanswered_timeout' || isFailed;
     if (isFailed && prev.status !== 'answered') {
-      // China iPhone (CH/A) blocks CallKit reportNewIncomingCall: fall back to full-screen in-app ringing.
+      // China iPhone (CH/A) blocks CallKit reportNewIncomingCall: fall back to full-screen in-app ringing
+      // and deliver a Time-Sensitive lock-screen alert if backgrounded.
       presentInAppIncomingCall(prev, event.reason);
+      if (AppState.currentState && AppState.currentState !== 'active') {
+        void getCallReminderBridge()?.scheduleCallReminderNotification?.(
+          prev.id,
+          prev.callerName,
+          prev.message,
+          0,
+          prev.threadId || '',
+          prev.botId || '',
+        ).catch(() => undefined);
+      }
       if (
         AppState.currentState
         && AppState.currentState !== 'active'
@@ -459,46 +496,37 @@ async function runExternalFallback(item: CallReminderItem, config: CallReminderC
   return false;
 }
 
-function getSpeechModule(): {
-  speak?: (text: string, opts?: Record<string, unknown>) => void;
-  stop?: () => Promise<void> | void;
-} | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require('expo-speech');
-  } catch {
-    return null;
-  }
-}
-
-function speakInAppMessage(message: string, repeatCount: number) {
-  const speech = getSpeechModule();
-  if (!speech?.speak) return;
+function speakInAppMessage(message: string, repeatCount: number, accountId?: string) {
   const clean = message.trim() || '你有一条 Muse 来电提醒。';
   const hasCjk = /[\u3400-\u9FFF]/.test(clean);
   const lang = hasCjk ? 'zh-CN' : 'en-US';
   const total = Math.max(1, Math.min(4, Math.round(repeatCount || 2)));
-  try {
-    void speech.stop?.();
-  } catch {
-    // Ignore speech stop errors.
-  }
+  void stopReplySpeech().catch(() => undefined);
   const speakAttempt = (remaining: number) => {
     if (inAppSpeakCancelled || remaining <= 0) return;
     const isFinalRepeat = total > 1 && remaining === 1;
     const text = isFinalRepeat ? (hasCjk ? `再重复一遍：${clean}` : `Repeating: ${clean}`) : clean;
     try {
-      speech.speak?.(text, {
-        language: lang,
-        rate: hasCjk ? 0.96 : 0.95,
-        onDone: () => {
-          if (!inAppSpeakCancelled && remaining > 1) {
-            const t = setTimeout(() => speakAttempt(remaining - 1), 450);
-            (t as { unref?: () => void })?.unref?.();
-          }
+      speakCallReply(
+        text,
+        {
+          onDone: () => {
+            if (!inAppSpeakCancelled && remaining > 1) {
+              const t = setTimeout(() => speakAttempt(remaining - 1), 450);
+              (t as { unref?: () => void })?.unref?.();
+            }
+          },
+          onStopped: () => undefined,
+          onError: () => undefined,
         },
-        onError: () => undefined,
-      });
+        {
+          language: lang,
+          rate: hasCjk ? 0.96 : 0.95,
+          loudspeaker: true,
+          ...(accountId ? { accountId } : {}),
+          allowLocalFallback: true,
+        },
+      );
     } catch {
       // Non-fatal TTS failure.
     }
@@ -517,11 +545,14 @@ function presentInAppIncomingCall(item: CallReminderItem, reason: string) {
     },
   };
   emit();
+  void getCallReminderBridge()?.startInAppCallRingtone?.().catch(() => undefined);
 }
 
 export function answerInAppCallReminder(): void {
   const current = state.inAppCall;
   if (!current) return;
+  void getCallReminderBridge()?.stopInAppCallRingtone?.().catch(() => undefined);
+  void getCallReminderBridge()?.cancelCallReminderNotification?.(current.item.id).catch(() => undefined);
   const answeredItem: CallReminderItem = { ...current.item, status: 'answered', lastError: undefined };
   state = {
     ...state,
@@ -533,19 +564,19 @@ export function answerInAppCallReminder(): void {
   };
   updateItem(current.item.id, { status: 'answered', lastError: undefined });
   inAppSpeakCancelled = false;
-  speakInAppMessage(current.item.message, state.config.repeatCount);
+  speakInAppMessage(current.item.message, state.config.repeatCount, current.item.accountId);
 }
 
 export function dismissInAppCallReminder(
   reason: 'declined' | 'ended' | 'voice_handoff' | 'timeout' = 'ended',
 ): void {
   inAppSpeakCancelled = true;
-  try {
-    void getSpeechModule()?.stop?.();
-  } catch {
-    // Ignore speech stop errors.
-  }
+  void getCallReminderBridge()?.stopInAppCallRingtone?.().catch(() => undefined);
+  void stopReplySpeech().catch(() => undefined);
   const active = state.inAppCall;
+  if (active) {
+    void getCallReminderBridge()?.cancelCallReminderNotification?.(active.item.id).catch(() => undefined);
+  }
   state = {
     ...state,
     inAppCall: null,
@@ -567,14 +598,62 @@ export function dismissInAppCallReminder(
   updateItem(active.item.id, { status: 'cancelled' });
 }
 
+export function openCallReminderFromNotification(payload: {
+  callId: string;
+  callerName: string;
+  message: string;
+  threadId?: string;
+  botId?: string;
+}): void {
+  const existing = state.items.find(row => row.id === payload.callId);
+  const now = Date.now();
+  const item: CallReminderItem = existing
+    ? {
+        ...existing,
+        status: 'ringing',
+        firedAt: existing.firedAt ?? now,
+        ...(payload.threadId && !existing.threadId ? { threadId: payload.threadId } : {}),
+        ...(payload.botId && !existing.botId ? { botId: payload.botId } : {}),
+      }
+    : {
+        id: payload.callId || `call-${now}`,
+        title: (payload.message || payload.callerName || 'Muse 来电提醒').slice(0, 36),
+        message: payload.message || '你有一条 Muse 来电提醒，请点击接听。',
+        callerName: payload.callerName || 'Muse',
+        triggerAt: now,
+        source: 'agent',
+        status: 'ringing',
+        firedAt: now,
+        ...(payload.threadId ? { threadId: payload.threadId } : {}),
+        ...(payload.botId ? { botId: payload.botId } : {}),
+      };
+  const nextItems = existing
+    ? state.items.map(row => (row.id === item.id ? item : row))
+    : [item, ...state.items].slice(0, 50);
+  state = { ...state, items: nextItems };
+  void persistItems(nextItems);
+  presentInAppIncomingCall(item, 'notification_tap');
+}
+
+export function hasActiveMuseCallArtifact(
+  artifacts?: ReadonlyArray<{ cardType?: string; cardData?: Record<string, unknown> }>,
+): boolean {
+  return Boolean(
+    artifacts?.some(
+      a => a.cardType === 'phone_call'
+        || (a.cardType === 'call_status' && a.cardData?.status === 'started'),
+    ),
+  );
+}
+
 export function parseMuseCallTrigger(
   rawText: string,
-  opts?: { isProactive?: boolean; autoCallScheduled?: boolean },
+  opts?: { isProactive?: boolean; autoCallScheduled?: boolean; forceTrigger?: boolean },
 ): { triggered: boolean; title: string; message: string } {
   const source = String(rawText || '').trim();
-  if (!source) return { triggered: false, title: '', message: '' };
+  if (!source && !opts?.forceTrigger) return { triggered: false, title: '', message: '' };
   const hasMarker = MUSE_CALL_MARKER_RE.test(source);
-  const triggered = hasMarker || Boolean(opts?.isProactive && opts?.autoCallScheduled);
+  const triggered = hasMarker || Boolean(opts?.forceTrigger) || Boolean(opts?.isProactive && opts?.autoCallScheduled);
   if (!triggered) return { triggered: false, title: '', message: '' };
   const cleaned = source
     .replace(/```[\s\S]*?```/g, ' ')
@@ -599,17 +678,31 @@ export async function handleMuseIncomingReplyNotice(notice: {
   sessionId: string;
   requestId: string;
   name: string;
+  accountId?: string;
   preview?: string;
+  proactive?: boolean;
+  hasCallCard?: boolean;
 }): Promise<boolean> {
   if (notice.host !== 'native:muse') return false;
   await hydrateCallReminders();
   if (!state.config.museCallTriggerEnabled && !state.config.museScheduledAutoCall) return false;
   const dedupKey = `${notice.threadId}:${notice.requestId}`;
   if (museCallHandledKeys.has(dedupKey)) return false;
-  const isProactive = notice.requestId.startsWith('idle:') || notice.requestId.startsWith('history:');
-  const parsed = parseMuseCallTrigger(notice.preview || '', {
+  const isProactive = Boolean(notice.proactive)
+    || notice.requestId.startsWith('idle:')
+    || notice.requestId.startsWith('history:');
+  const preview = notice.preview || '';
+  const hasTaskRunCallIntent = notice.requestId.startsWith('history:task-run:')
+    && /(?:来电|打电话|叫醒|叫我|提醒|call)/i.test(preview);
+  const hasProactiveCallPhrase = isProactive
+    && /(?:给你打电话|现在打电话|来电提醒|打电话叫|电话提醒|call\s+reminder|calling\s+you)/i.test(preview);
+  const forceTrigger = Boolean(
+    state.config.museCallTriggerEnabled && (notice.hasCallCard || hasTaskRunCallIntent || hasProactiveCallPhrase),
+  );
+  const parsed = parseMuseCallTrigger(preview, {
     isProactive,
     autoCallScheduled: state.config.museScheduledAutoCall,
+    forceTrigger,
   });
   if (!parsed.triggered) return false;
   if (!state.config.museCallTriggerEnabled && !(isProactive && state.config.museScheduledAutoCall)) {
@@ -627,8 +720,138 @@ export async function handleMuseIncomingReplyNotice(notice: {
     source: 'agent',
     threadId: notice.threadId,
     botId: notice.botId,
+    ...(notice.accountId ? { accountId: notice.accountId } : {}),
   });
   return true;
+}
+
+export function parseNaturalCallSchedule(
+  rawUserText: string,
+  nowMs = Date.now(),
+): { delayMs: number; triggerAt: number; title: string; message: string; isImmediate: boolean } | null {
+  const text = String(rawUserText || '').trim();
+  if (!text) return null;
+  if (!/(?:给?我?打(?:个|一通|个语音)?电话(?:给?我)?|打电话给?我|打电话叫我|来(?:个)?(?:语音)?电话(?:给?我)?|来电叫我|语音来电|call\s*me|ring\s*me|phone\s*me)/i.test(text)) {
+    return null;
+  }
+  if (/(?:为什么|怎么|如何|不能|不行|没反应|不打|失败|设置|教程|why|how\s+to|cannot|doesn't)/i.test(text)) {
+    return null;
+  }
+  const afterTopicMatch = /(?:叫我|提醒我|通知我|喊我|call\s*me\s*(?:to|for|about))\s*([^\n，。,.!?！？]{1,40})/i.exec(text);
+  const cleanTopic = afterTopicMatch?.[1]?.trim() || 'Muse 来电提醒';
+  const msg = cleanTopic === 'Muse 来电提醒' ? '时间到了，Muse 正在给你来电提醒。' : `时间到了，提醒你：${cleanTopic}`;
+
+  const relCn = /(\d+(?:\.\d+)?)\s*个?\s*(秒钟?|分钟?|分|小时|钟头)\s*(?:后|以后|之后)/.exec(text);
+  if (relCn) {
+    const num = Number(relCn[1]);
+    const unit = relCn[2];
+    if (Number.isFinite(num) && num > 0) {
+      const mult = /^秒/.test(unit) ? 1000 : /^[小钟]/.test(unit) ? 3_600_000 : 60_000;
+      const delayMs = Math.max(5_000, Math.min(24 * 3_600_000, Math.round(num * mult)));
+      return { delayMs, triggerAt: nowMs + delayMs, title: cleanTopic, message: msg, isImmediate: false };
+    }
+  }
+  const relEn = /\bin\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/i.exec(text);
+  if (relEn) {
+    const num = Number(relEn[1]);
+    const unit = relEn[2].toLowerCase();
+    if (Number.isFinite(num) && num > 0) {
+      const mult = unit.startsWith('s') ? 1000 : unit.startsWith('h') ? 3_600_000 : 60_000;
+      const delayMs = Math.max(5_000, Math.min(24 * 3_600_000, Math.round(num * mult)));
+      return { delayMs, triggerAt: nowMs + delayMs, title: cleanTopic, message: msg, isImmediate: false };
+    }
+  }
+  if (/半\s*(?:个\s*)?(?:小时|钟头)\s*(?:后|以后|之后)/.test(text)) {
+    const delayMs = 30 * 60_000;
+    return { delayMs, triggerAt: nowMs + delayMs, title: cleanTopic, message: msg, isImmediate: false };
+  }
+  if (/一\s*刻\s*钟\s*(?:后|以后|之后)/.test(text)) {
+    const delayMs = 15 * 60_000;
+    return { delayMs, triggerAt: nowMs + delayMs, title: cleanTopic, message: msg, isImmediate: false };
+  }
+  const clockMatch = /(今天|今晚|明天)?\s*(早上|早晨|上午|中午|下午|晚上|今晚)?\s*(\d{1,2})\s*[:：点时]\s*(\d{1,2}|半|整)?\s*分?/.exec(text);
+  if (clockMatch) {
+    const dayHint = clockMatch[1] || '';
+    const period = clockMatch[2] || '';
+    let hour = Number(clockMatch[3]);
+    const minRaw = clockMatch[4] || '0';
+    const minute = /^半$/.test(minRaw) ? 30 : /^整$/.test(minRaw) ? 0 : Number(minRaw);
+    if (Number.isFinite(hour) && hour >= 0 && hour <= 23 && Number.isFinite(minute) && minute >= 0 && minute <= 59) {
+      if ((/下午|晚上|今晚/.test(period) || /今晚/.test(dayHint)) && hour >= 1 && hour < 12) {
+        hour += 12;
+      } else if (/中午/.test(period) && hour >= 1 && hour <= 11) {
+        hour += 12;
+      }
+      const target = new Date(nowMs);
+      target.setSeconds(0, 0);
+      target.setHours(hour, minute, 0, 0);
+      if (/明天/.test(dayHint) || target.getTime() <= nowMs + 5_000) {
+        target.setDate(target.getDate() + 1);
+      }
+      const delayMs = target.getTime() - nowMs;
+      if (delayMs >= 5_000 && delayMs <= 48 * 3_600_000) {
+        return { delayMs, triggerAt: target.getTime(), title: cleanTopic, message: msg, isImmediate: false };
+      }
+    }
+  }
+  if (/(?:现在|立刻|马上|这就|直接|赶紧|快点|right\s+now|immediately|\bnow\b)/i.test(text)) {
+    return {
+      delayMs: 0,
+      triggerAt: nowMs,
+      title: cleanTopic,
+      message: cleanTopic === 'Muse 来电提醒' ? 'Muse 正在给你拨打语音来电。' : cleanTopic,
+      isImmediate: true,
+    };
+  }
+  return null;
+}
+
+export async function maybeTriggerMuseCallFromTurn(opts: {
+  userText: string;
+  replyText: string;
+  botId: string;
+  threadId: string;
+  callerName: string;
+  requestId: string;
+  accountId?: string;
+}): Promise<{ kind: 'scheduled' | 'immediate'; item: CallReminderItem } | null> {
+  await hydrateCallReminders();
+  if (!state.config.museCallTriggerEnabled) return null;
+  const dedupKey = `${opts.threadId}:${opts.requestId}`;
+  if (museCallHandledKeys.has(dedupKey)) return null;
+  const parsed = parseNaturalCallSchedule(opts.userText);
+  if (!parsed) return null;
+  if (/^(?:无法连接|Muse 请求失败|.*(?:超时|过期|重新登录))/.test((opts.replyText || '').trim())) {
+    return null;
+  }
+  museCallHandledKeys.add(dedupKey);
+  if (museCallHandledKeys.size > 256) {
+    const oldest = museCallHandledKeys.values().next().value;
+    if (oldest) museCallHandledKeys.delete(oldest);
+  }
+  if (parsed.isImmediate) {
+    const res = await fireCallReminderNow({
+      title: parsed.title,
+      message: parsed.message,
+      callerName: opts.callerName || 'Muse',
+      source: 'agent',
+      threadId: opts.threadId,
+      botId: opts.botId,
+      ...(opts.accountId ? { accountId: opts.accountId } : {}),
+    });
+    return { kind: 'immediate', item: res.item };
+  }
+  const scheduled = await scheduleCallReminder({
+    title: parsed.title,
+    message: parsed.message,
+    triggerAt: parsed.triggerAt,
+    callerName: opts.callerName || 'Muse',
+    source: 'agent',
+    threadId: opts.threadId,
+    botId: opts.botId,
+    ...(opts.accountId ? { accountId: opts.accountId } : {}),
+  });
+  return { kind: 'scheduled', item: scheduled };
 }
 
 export async function fireCallReminderNow(input: {
@@ -639,6 +862,7 @@ export async function fireCallReminderNow(input: {
   source?: CallReminderItem['source'];
   threadId?: string;
   botId?: string;
+  accountId?: string;
   forceInApp?: boolean;
 }): Promise<{ ok: boolean; error?: string; item: CallReminderItem }> {
   ensureNativeEventSubscription();
@@ -656,6 +880,7 @@ export async function fireCallReminderNow(input: {
         lastError: undefined,
         ...(input.threadId ? { threadId: input.threadId } : {}),
         ...(input.botId ? { botId: input.botId } : {}),
+        ...(input.accountId ? { accountId: input.accountId } : {}),
       }
     : {
         id,
@@ -668,6 +893,7 @@ export async function fireCallReminderNow(input: {
         firedAt: now,
         ...(input.threadId ? { threadId: input.threadId } : {}),
         ...(input.botId ? { botId: input.botId } : {}),
+        ...(input.accountId ? { accountId: input.accountId } : {}),
       };
 
   const nextItems = existing
@@ -676,6 +902,9 @@ export async function fireCallReminderNow(input: {
   state = { ...state, items: nextItems, activeCallId: id };
   emit();
   await persistItems(nextItems);
+  if (!AppState.currentState || AppState.currentState === 'active') {
+    void getCallReminderBridge()?.cancelCallReminderNotification?.(id).catch(() => undefined);
+  }
 
   if (input.forceInApp) {
     presentInAppIncomingCall(item, 'manual_in_app');
@@ -745,6 +974,9 @@ export async function scheduleCallReminder(input: {
   triggerAt: number;
   callerName?: string;
   source?: CallReminderItem['source'];
+  threadId?: string;
+  botId?: string;
+  accountId?: string;
 }): Promise<CallReminderItem> {
   const item: CallReminderItem = {
     id: `call-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -754,16 +986,28 @@ export async function scheduleCallReminder(input: {
     triggerAt: Math.max(Date.now() + 1000, input.triggerAt),
     source: input.source || 'manual',
     status: 'scheduled',
+    ...(input.threadId ? { threadId: input.threadId } : {}),
+    ...(input.botId ? { botId: input.botId } : {}),
+    ...(input.accountId ? { accountId: input.accountId } : {}),
   };
   const nextItems = [item, ...state.items].slice(0, 50);
   state = { ...state, items: nextItems };
   emit();
   await persistItems(nextItems);
+  void getCallReminderBridge()?.scheduleCallReminderNotification?.(
+    item.id,
+    item.callerName,
+    item.message,
+    item.triggerAt,
+    item.threadId || '',
+    item.botId || '',
+  ).catch(() => undefined);
   return item;
 }
 
 export async function cancelCallReminder(id: string): Promise<void> {
   updateItem(id, { status: 'cancelled' });
+  void getCallReminderBridge()?.cancelCallReminderNotification?.(id).catch(() => undefined);
 }
 
 export async function deleteCallReminder(id: string): Promise<void> {
@@ -771,6 +1015,7 @@ export async function deleteCallReminder(id: string): Promise<void> {
   state = { ...state, items: nextItems };
   emit();
   await persistItems(nextItems);
+  void getCallReminderBridge()?.cancelCallReminderNotification?.(id).catch(() => undefined);
 }
 
 export async function triggerHiveJobCallReminder(input: {
@@ -832,6 +1077,7 @@ export function startCallReminderScheduler(): () => void {
       source: next.source,
       threadId: next.threadId,
       botId: next.botId,
+      accountId: next.accountId,
     });
   }, 4000);
   (schedulerTimer as { unref?: () => void })?.unref?.();

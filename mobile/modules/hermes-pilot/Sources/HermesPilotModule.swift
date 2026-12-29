@@ -248,6 +248,29 @@ public final class HermesPilotModule: Module {
       return HermesCallReminderEngine.shared.endActiveCall(reason: reason)
     }
 
+    AsyncFunction("startInAppCallRingtone") { () -> Bool in
+      return HermesCallReminderEngine.shared.startInAppRingtone()
+    }
+
+    AsyncFunction("stopInAppCallRingtone") { () -> Bool in
+      return HermesCallReminderEngine.shared.stopInAppRingtone()
+    }
+
+    AsyncFunction("scheduleCallReminderNotification") { (callId: String, callerName: String, message: String, triggerAtMs: Double, threadId: String, botId: String) -> Bool in
+      return HermesCallReminderEngine.shared.scheduleCallNotification(
+        callId: callId,
+        callerName: callerName,
+        message: message,
+        triggerAtMs: triggerAtMs,
+        threadId: threadId,
+        botId: botId
+      )
+    }
+
+    AsyncFunction("cancelCallReminderNotification") { (callId: String) -> Bool in
+      return HermesCallReminderEngine.shared.cancelCallNotification(callId: callId)
+    }
+
     AsyncFunction("evaluateVoiceVad") { (level: Double, timestampMs: Double, isBotSpeaking: Bool) -> [String: Any] in
       return HermesAdaptiveVad.shared.evaluateLevel(level, timestampMs: timestampMs, isBotSpeaking: isBotSpeaking)
     }

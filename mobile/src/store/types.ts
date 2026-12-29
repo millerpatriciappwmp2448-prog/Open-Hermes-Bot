@@ -85,6 +85,7 @@ export type Saved = {
 export type ActiveVoiceCall = {
   threadId: string;
   expandNonce: number;
+  incomingReminder?: string;
 };
 
 export type NativePendingEntry = {
@@ -269,6 +270,6 @@ export type Store = {
   refreshMusePrompts: (accountId: string) => Promise<void>;
   clearLocalCache?: () => Promise<{ freedBytes: number; remainingBytes: number; keptCount: number }>;
   activeCall?: ActiveVoiceCall | null;
-  startVoiceCall?: (threadId: string) => void;
+  startVoiceCall?: (threadId: string, opts?: { incomingReminder?: string }) => void;
   endVoiceCall?: () => void;
 };

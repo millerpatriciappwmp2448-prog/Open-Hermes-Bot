@@ -11,6 +11,7 @@ import {
   notificationAccess,
 } from '../notificationDevice';
 import { parseCueSocketEvent } from '../cueAdapter';
+import { listMuseTaskRuns } from '../museNative';
 import { detectNewNativeAssistantReply, type ReplyNotice } from '../replyNotifications';
 import {
   resumeNativePendingOnForeground,
@@ -43,6 +44,7 @@ export function useNativeBackgroundSync(opts: {
   startCueSocket: (accountId: string, sessionId: string) => Promise<void>;
   cueRequest: (accountId: string, path: string, method: 'GET' | 'POST', body?: string | null) => Promise<{ status: number; body: string }>;
   isLazySessionId: (sid?: string | null) => boolean;
+  complete?: (notice: ReplyNotice) => Promise<unknown>;
   retry: () => Promise<void>;
   replySpeaker: { cancel(): void };
   setAppActive: (active: boolean) => void;
@@ -65,12 +67,15 @@ export function useNativeBackgroundSync(opts: {
     startCueSocket,
     cueRequest,
     isLazySessionId,
+    complete,
     retry,
     replySpeaker,
     setAppActive,
   } = opts;
 
   const threadBgSyncAtRef = useRef<Record<string, number>>({});
+  const museTaskSyncAtRef = useRef<Record<string, number>>({});
+  const museTaskBaselineRef = useRef<Record<string, number>>({});
   const pendingSyncTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const clearPendingSyncTimers = useCallback(() => {
@@ -143,6 +148,46 @@ export function useNativeBackgroundSync(opts: {
       });
     }
 
+    if (museBots.length && complete) {
+      const seenAcc = new Set<string>();
+      museBots.forEach((bot, index) => {
+        const accId = bot.nativeBinding!.accountId;
+        if (seenAcc.has(accId)) return;
+        seenAcc.add(accId);
+        const lastTaskCheck = museTaskSyncAtRef.current[accId] || 0;
+        if (!force && now - lastTaskCheck < 24_000) return;
+        museTaskSyncAtRef.current[accId] = now;
+        scheduleSyncTimer(() => {
+          if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
+          void listMuseTaskRuns(accId).then(taskRuns => {
+            if (!taskRuns.length) return;
+            const maxEpoch = taskRuns.reduce((m, r) => Math.max(m, r.lastActive || 0), 0);
+            const baseline = museTaskBaselineRef.current[accId];
+            if (baseline === undefined) {
+              museTaskBaselineRef.current[accId] = maxEpoch || Math.floor(Date.now() / 1000);
+              return;
+            }
+            const freshRun = taskRuns.find(r => (r.lastActive || 0) > baseline && !/running|queued|pending/i.test(r.title || ''));
+            if (!freshRun) return;
+            museTaskBaselineRef.current[accId] = Math.max(baseline, maxEpoch);
+            const targetThread = threadsRef.current.find(th => th.kind === 'bot' && th.botId === bot.id);
+            if (!targetThread) return;
+            void complete({
+              host: 'native:muse',
+              botId: bot.id,
+              threadId: targetThread.id,
+              sessionId: bot.nativeBinding?.sessionId || 'muse:auto',
+              requestId: `history:task-run:${freshRun.id}`,
+              name: targetThread.name || bot.name,
+              accountId: accId,
+              preview: freshRun.title || 'Muse 定时任务已完成',
+              proactive: true,
+            });
+          }).catch(() => undefined);
+        }, 550 + index * 350);
+      });
+    }
+
     const nativeCandidateThreads = threadsRef.current.filter(row => {
       if (row.kind !== 'bot' || row.typing) return false;
       const binding = botsRef.current.find(bot => bot.id === row.botId)?.nativeBinding;
@@ -150,7 +195,7 @@ export function useNativeBackgroundSync(opts: {
       if (!binding.accountId || !binding.sessionId) return false;
       if (allowBackground && !isBotNotificationEnabled(prefs, row.botId)) return false;
       const lastAt = threadBgSyncAtRef.current[row.id] || 0;
-      return force || now - lastAt >= 15_000;
+      return force || now - lastAt >= 12_000;
     });
     nativeCandidateThreads.forEach((th, index) => {
       threadBgSyncAtRef.current[th.id] = now;
@@ -189,7 +234,7 @@ export function useNativeBackgroundSync(opts: {
         }, delayMs);
       });
     }
-  }, [botsRef, chatPreferencesRef, clearPendingSyncTimers, ensureMuseSubscription, hermesThreadRefresher, nativeHistoryLoader, scheduleSyncTimer, startCueSocket, threadsRef, viewingThreadRef]);
+  }, [botsRef, chatPreferencesRef, clearPendingSyncTimers, complete, ensureMuseSubscription, hermesThreadRefresher, nativeHistoryLoader, scheduleSyncTimer, startCueSocket, threadsRef, viewingThreadRef]);
 
   const syncedBotSignature = useMemo(
     () =>
@@ -214,7 +259,7 @@ export function useNativeBackgroundSync(opts: {
     const pollInterval = setInterval(() => {
       if (AppState.currentState && AppState.currentState !== 'active') return;
       syncAllNativeBotsInBackground(false);
-    }, 45_000);
+    }, 25_000);
     if (typeof pollInterval === 'object' && pollInterval && typeof (pollInterval as { unref?: () => void }).unref === 'function') {
       (pollInterval as { unref: () => void }).unref();
     }
@@ -452,12 +497,13 @@ export function notifyNativeHistoryDelta(opts: {
   thread?: Thread;
   threadId: string;
   sessionId: string;
+  accountId?: string;
   existingRows: Message[];
   mergedRows: Message[];
   isIgnoredText?: (text: string) => boolean;
   complete: (notice: ReplyNotice) => Promise<unknown>;
 }): void {
-  const { provider, thread, threadId, sessionId, existingRows, mergedRows, isIgnoredText, complete } = opts;
+  const { provider, thread, threadId, sessionId, accountId, existingRows, mergedRows, isIgnoredText, complete } = opts;
   if (!thread || thread.typing) return;
   const fresh = detectNewNativeAssistantReply({
     existingRows,
@@ -471,9 +517,11 @@ export function notifyNativeHistoryDelta(opts: {
     botId: thread.botId,
     threadId,
     sessionId,
+    ...(accountId ? { accountId } : {}),
     requestId: `history:${fresh.id}`,
     name: thread.name,
     preview: fresh.preview,
+    proactive: true,
   });
 }
 

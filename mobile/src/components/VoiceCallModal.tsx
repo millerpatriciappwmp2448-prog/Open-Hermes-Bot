@@ -124,6 +124,7 @@ function voiceErrorLabel(err: DictationError): string {
 export function VoiceCallModal({
   visible,
   expandNonce = 0,
+  incomingReminder,
   onClose,
   onCallEnded,
   onOpenChat,
@@ -135,6 +136,7 @@ export function VoiceCallModal({
 }: {
   visible: boolean;
   expandNonce?: number;
+  incomingReminder?: string;
   onClose: () => void;
   onCallEnded?: (summary?: {
     durationSec: number;
@@ -245,6 +247,9 @@ export function VoiceCallModal({
   onCallEndedRef.current = onCallEnded;
   const displayNameRef = useRef(bot?.name || thread.name);
   displayNameRef.current = bot?.name || thread.name;
+  const incomingReminderRef = useRef('');
+  incomingReminderRef.current = (incomingReminder || '').trim();
+  const incomingReminderSpokenRef = useRef(false);
 
   const controllerRef = useRef<ReturnType<typeof createDictation> | null>(null);
   const adaptiveVadRef = useRef<AdaptiveVoiceActivityDetector | null>(null);
@@ -745,6 +750,7 @@ export function VoiceCallModal({
       setErrorText('');
       setOfficialAudioLevel({ input: 0, output: 0 });
       setMicRecovering(false);
+      incomingReminderSpokenRef.current = false;
       lastWebRtcUserCaptionAtRef.current = 0;
       lastWebRtcAssistantCaptionAtRef.current = 0;
       officialStreamBufRef.current = {};
@@ -769,6 +775,7 @@ export function VoiceCallModal({
     initialConnectRetryRef.current = 0;
     hangUpEmittedRef.current = false;
     callTranscriptRef.current = [];
+    incomingReminderSpokenRef.current = false;
     callStartedAtRef.current = Date.now();
     elapsedSecRef.current = 0;
     setElapsedSec(0);
@@ -785,11 +792,21 @@ export function VoiceCallModal({
     mutedRef.current = false;
     setSpeakerEnabled(true);
     speakerRef.current = true;
-    setCaptionText('');
-    setCaptionRole(null);
-    setUserCaptionText('');
-    setUserCaptionFinal(true);
-    setAssistantCaptionText('');
+    const initialReminder = incomingReminderRef.current;
+    if (initialReminder) {
+      setCaptionText(initialReminder);
+      setCaptionRole('assistant');
+      setUserCaptionText('');
+      setUserCaptionFinal(true);
+      setAssistantCaptionText(initialReminder);
+      recordTranscriptTurn('assistant', initialReminder, true);
+    } else {
+      setCaptionText('');
+      setCaptionRole(null);
+      setUserCaptionText('');
+      setUserCaptionFinal(true);
+      setAssistantCaptionText('');
+    }
     setStatusHint('');
     setErrorText('');
     setOfficialAudioLevel({ input: 0, output: 0 });
@@ -1204,6 +1221,25 @@ export function VoiceCallModal({
               }
             }
             flashStatusHintRef.current?.(wasPreviouslyConnected ? t('通话已恢复连接') : t('通话已接通'));
+            if (!wasPreviouslyConnected && incomingReminderRef.current && !incomingReminderSpokenRef.current && isMuse && museAccountId) {
+              incomingReminderSpokenRef.current = true;
+              setPhase('speaking');
+              speakCallReply(
+                incomingReminderRef.current,
+                {
+                  onDone: () => {
+                    if (!visibleRef.current) return;
+                    setPhase(!officialConnectedRef.current && !keyboardOpenRef.current ? 'error' : (mutedRef.current ? 'muted' : 'listening'));
+                  },
+                  onStopped: () => undefined,
+                  onError: () => {
+                    if (!visibleRef.current) return;
+                    setPhase(!officialConnectedRef.current && !keyboardOpenRef.current ? 'error' : (mutedRef.current ? 'muted' : 'listening'));
+                  },
+                },
+                { loudspeaker: true, accountId: museAccountId, allowLocalFallback: false },
+              );
+            }
           }
         } else if (event.state === 'ended' && !officialClosedByUserRef.current) {
           officialConnectedRef.current = false;

@@ -11,9 +11,12 @@ export type ReplyNoticeAvatar = {
 
 export type ReplyNotice = {
   host: string; botId: string; threadId: string; sessionId: string; requestId: string; name: string;
+  accountId?: string;
   groupId?: string;
   groupName?: string;
   preview?: string;
+  proactive?: boolean;
+  hasCallCard?: boolean;
   avatar?: ReplyNoticeAvatar;
 };
 export type ReplyNotification = ReplyNotice & { kind: 'hermes-reply' };
@@ -120,7 +123,10 @@ export function shouldNotifyFreshIdleReply(params: {
   eventTsMs?: number;
   existingRows: Array<{ id: string; from: string; text: string; createdAt?: number }>;
 }): boolean {
-  if ((params.eventName !== 'delta.message_done' && params.eventName !== 'message.assistant') || !params.previewText) return false;
+  const validEvent = params.eventName === 'delta.message_done'
+    || params.eventName === 'message.assistant'
+    || (params.eventName === 'delta.presentation' && (params.hasArtifacts || Boolean(params.previewText)));
+  if (!validEvent || (!params.previewText && !params.hasArtifacts)) return false;
   if (params.eventTsMs && Math.abs(Date.now() - params.eventTsMs) >= 5 * 60_000) return false;
   const latestTs = params.existingRows.reduce(
     (max, r) => (typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > max ? r.createdAt : max),

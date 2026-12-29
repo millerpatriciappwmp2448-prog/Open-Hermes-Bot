@@ -13,6 +13,7 @@ import {
   type ReplyNotice,
 } from './replyNotifications';
 import { createReplySpeaker } from './replySpeech';
+import { hasActiveMuseCallArtifact, maybeTriggerMuseCallFromTurn, setCallAnsweredVoiceHandoff } from './callReminder';
 import { maxSpeechLength, speakReply, stopReplySpeech } from './speechDevice';
 import { installReplyNotificationHandler, notificationAccess, presentReplyNotification } from './notificationDevice';
 import {
@@ -178,6 +179,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [nativeGroupsHydrated, setNativeGroupsHydrated] = useState(false);
   const [appActive, setAppActive] = useState(() => !AppState.currentState || AppState.currentState === 'active');
   const { activeCall, startVoiceCall, endVoiceCall } = useVoiceCallStore();
+  useEffect(() => setCallAnsweredVoiceHandoff(item => { if (item.threadId) startVoiceCall?.(item.threadId, item.message ? { incomingReminder: item.message } : undefined); }), [startVoiceCall]);
   const relayWasActiveRef = useRef(false);
   const [chatPreferences, setChatPreferences] = useState<Record<string, ChatPreferences>>({});
   const chatPreferencesRef = useRef(chatPreferences);
@@ -886,73 +888,80 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ['delta.message_done', 'message.assistant', 'delta.presentation'].includes(name) ||
           (name === 'agent.status' && !museActivityBusy(idleStatus, payload.busy));
         if (shouldSyncIdle) {
-          const matchingThreads = threadsRef.current.filter(th => {
+          let crossSessionFallback = false;
+          let matchingThreads = threadsRef.current.filter(th => {
             if (th.kind !== 'bot') return false;
             const b = botsRef.current.find(bot => bot.id === th.botId)?.nativeBinding;
             return b?.provider === 'muse' && b.accountId === eventAcc && (!sessionId || isMuseLazySessionId(b.sessionId) || b.sessionId === sessionId);
           });
+          if (!matchingThreads.length) {
+            crossSessionFallback = true;
+            matchingThreads = threadsRef.current.filter(th => {
+              if (th.kind !== 'bot') return false;
+              const b = botsRef.current.find(bot => bot.id === th.botId)?.nativeBinding;
+              return b?.provider === 'muse' && b.accountId === eventAcc;
+            }).slice(0, 1);
+          }
           for (const th of matchingThreads) {
             if (isIdleReplyEvent && (idleText || idleArtifacts.length) && !(idleText && isPhonePilotInternalReplyText(idleText))) {
               const allMediaOnly = !idleText && idleArtifacts.every(a => a.kind === 'image' || a.kind === 'audio' || a.kind === 'action_card');
               const displayIdleText = idleText || (allMediaOnly ? '' : idleArtifacts.map(a => a.name).join(', '));
               const previewText = displayIdleText || (idleArtifacts.some(a => a.kind === 'image') ? t('[图片]') : t('[语音]'));
               const msgId = `muse-history:${idleMsgId || idleTsMs}`;
-              const shouldNotifyIdle = shouldNotifyFreshIdleReply({
+              const hasCallCard = hasActiveMuseCallArtifact(idleArtifacts);
+              const shouldNotifyIdle = crossSessionFallback || shouldNotifyFreshIdleReply({
                 eventName: name, previewText, msgId, botId: th.botId, displayText: displayIdleText,
                 hasArtifacts: Boolean(idleArtifacts.length), eventTsMs, existingRows: messagesRef.current[th.id] || [],
               });
-              setMessages(current => {
-                const rows = current[th.id] || [];
-                const normIdle = displayIdleText.replace(/\s+/g, ' ').trim();
-                const last = rows[rows.length - 1];
-                if (last && last.from === th.botId && normIdle && last.text.replace(/\s+/g, ' ').trim() === normIdle && !idleArtifacts.length) {
-                  return current;
-                }
-                const existingIdx = idleMsgId
-                  ? rows.findIndex(r => r.id === msgId)
-                  : (name === 'delta.presentation' && last && last.from === th.botId ? rows.length - 1 : -1);
-                if (existingIdx >= 0) {
-                  const prev = rows[existingIdx];
-                  const mergedArtifacts = mergeMessageArtifacts(prev.artifacts, idleArtifacts);
-                  if (prev.text.length >= displayIdleText.length && !idleArtifacts.length) return current;
-                  const copy = [...rows];
-                  copy[existingIdx] = {
-                    ...prev,
-                    text: displayIdleText.length >= prev.text.length ? displayIdleText : prev.text,
-                    ...(mergedArtifacts?.length ? { artifacts: mergedArtifacts } : {}),
+              if (!crossSessionFallback) {
+                setMessages(current => {
+                  const rows = current[th.id] || [];
+                  const normIdle = displayIdleText.replace(/\s+/g, ' ').trim();
+                  const last = rows[rows.length - 1];
+                  if (last && last.from === th.botId && normIdle && last.text.replace(/\s+/g, ' ').trim() === normIdle && !idleArtifacts.length) {
+                    return current;
+                  }
+                  const existingIdx = idleMsgId
+                    ? rows.findIndex(r => r.id === msgId)
+                    : (name === 'delta.presentation' && last && last.from === th.botId ? rows.length - 1 : -1);
+                  if (existingIdx >= 0) {
+                    const prev = rows[existingIdx];
+                    const mergedArtifacts = mergeMessageArtifacts(prev.artifacts, idleArtifacts);
+                    if (prev.text.length >= displayIdleText.length && !idleArtifacts.length) return current;
+                    const copy = [...rows];
+                    copy[existingIdx] = {
+                      ...prev,
+                      text: displayIdleText.length >= prev.text.length ? displayIdleText : prev.text,
+                      ...(mergedArtifacts?.length ? { artifacts: mergedArtifacts } : {}),
+                    };
+                    return { ...current, [th.id]: copy };
+                  }
+                  const latestRowTs = rows.reduce(
+                    (max, r) => (typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > max ? r.createdAt : max),
+                    0,
+                  );
+                  if (eventTsMs && latestRowTs > 0 && eventTsMs < latestRowTs - 5000) {
+                    return current;
+                  }
+                  const nextMsg: Message = {
+                    id: msgId,
+                    from: th.botId,
+                    text: displayIdleText,
+                    createdAt: idleTsMs,
+                    ...(idleArtifacts.length ? { artifacts: idleArtifacts } : {}),
                   };
-                  return { ...current, [th.id]: copy };
-                }
-                const latestRowTs = rows.reduce(
-                  (max, r) => (typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > max ? r.createdAt : max),
-                  0,
-                );
-                if (eventTsMs && latestRowTs > 0 && eventTsMs < latestRowTs - 5000) {
-                  return current;
-                }
-                const nextMsg: Message = {
-                  id: msgId,
-                  from: th.botId,
-                  text: displayIdleText,
-                  createdAt: idleTsMs,
-                  ...(idleArtifacts.length ? { artifacts: idleArtifacts } : {}),
-                };
-                return { ...current, [th.id]: [...rows.filter(r => !r.failed), nextMsg] };
-              });
-              patchNativeThread(th.id, previewText, true, Math.floor(idleTsMs / 1000));
-              if (shouldNotifyIdle) {
-                void replyNotifier.complete({
-                  host: 'native:muse', botId: th.botId, threadId: th.id,
-                  sessionId: sessionId || th.sessionId || 'muse:auto',
-                  requestId: idleMsgId || `idle:${idleTsMs}`, name: th.name, preview: previewText,
+                  return { ...current, [th.id]: [...rows.filter(r => !r.failed), nextMsg] };
                 });
+                patchNativeThread(th.id, previewText, true, Math.floor(idleTsMs / 1000));
+              }
+              if (shouldNotifyIdle) {
+                void replyNotifier.complete({ host: 'native:muse', botId: th.botId, threadId: th.id, sessionId: sessionId || th.sessionId || 'muse:auto', requestId: idleMsgId || `idle:${idleTsMs}`, name: th.name, accountId: eventAcc, preview: previewText, proactive: true, hasCallCard });
               }
             }
-            if (museIdleSyncTimersRef.current[th.id]) clearTimeout(museIdleSyncTimersRef.current[th.id]);
-            museIdleSyncTimersRef.current[th.id] = setTimeout(() => {
-              delete museIdleSyncTimersRef.current[th.id];
-              void nativeHistoryLoader.current(th.id).catch(() => undefined);
-            }, 600);
+            if (!crossSessionFallback) {
+              if (museIdleSyncTimersRef.current[th.id]) clearTimeout(museIdleSyncTimersRef.current[th.id]);
+              museIdleSyncTimersRef.current[th.id] = setTimeout(() => { delete museIdleSyncTimersRef.current[th.id]; void nativeHistoryLoader.current(th.id).catch(() => undefined); }, 600);
+            }
           }
         }
       }
@@ -2141,7 +2150,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     nativePendingRef, museSubscriptionsRef, chatPreferencesRef, nativeHistoryLoader,
     hermesThreadRefresher: hermesThreadRefresherRef, ensureMuseSubscription,
     scheduleMuseHistoryBackfill, startCueSocket: cueNative.startSocket, cueRequest: cueNative.request,
-    isLazySessionId: isMuseLazySessionId, retry, replySpeaker, setAppActive,
+    isLazySessionId: isMuseLazySessionId, complete: replyNotifier.complete, retry, replySpeaker, setAppActive,
   });
   syncNativeBotsRef.current = syncAllNativeBotsInBackground;
 
@@ -2750,6 +2759,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (last) patchNativeThread(threadId, last.text, !currentThread?.typing, lastEpoch);
     notifyNativeHistoryDelta({
       provider: 'muse', thread: currentThread, threadId, sessionId: museSessionId,
+      accountId: expectedAccountId,
       existingRows, mergedRows: mergedNow, isIgnoredText: isPhonePilotInternalReplyText,
       complete: replyNotifier.complete,
     });
@@ -3361,15 +3371,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 [threadId]: (current[threadId] || []).filter(row => !row.failed),
               }));
               patchNativeThread(threadId, text);
-              void replyNotifier.complete({
-                host: 'native:cue',
-                botId: thread.botId,
-                threadId,
-                sessionId: nativeBot.sessionId,
-                requestId: assistantId,
-                name: thread.name || nativeBot.name,
-                preview: text,
-              });
+              void replyNotifier.complete({ host: 'native:cue', botId: thread.botId, threadId, sessionId: nativeBot.sessionId, requestId: assistantId, name: thread.name || nativeBot.name, preview: text });
               refreshNativeQuotaInBackground('cue', nativeBot.accountId);
             } else if (nativeBot.provider === 'muse' && nativeBot.sessionId) {
               void ensureMuseSubscription(nativeBot.accountId).catch(() => undefined);
@@ -3502,15 +3504,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               });
               patchNativeThread(threadId, text || t('Muse 已接受消息。'), true, Math.floor(Date.now() / 1000));
               if (text) {
-                void replyNotifier.complete({
-                  host: 'native:muse',
-                  botId: thread.botId,
-                  threadId,
-                  sessionId: activeMuseSessionId || nativeBot.sessionId || 'muse:auto',
-                  requestId: assistantId,
-                  name: thread.name || nativeBot.name,
-                  preview: text,
-                });
+                const hasCallCard = hasActiveMuseCallArtifact(messagesRef.current[threadId]?.find(r => r.id === assistantId)?.artifacts);
+                void replyNotifier.complete({ host: 'native:muse', botId: thread.botId, threadId, sessionId: activeMuseSessionId || nativeBot.sessionId || 'muse:auto', requestId: assistantId, name: thread.name || nativeBot.name, accountId: nativeBot.accountId, preview: text, hasCallCard });
+                void maybeTriggerMuseCallFromTurn({ userText: body, replyText: text, botId: thread.botId, threadId, callerName: thread.name || nativeBot.name, requestId: assistantId, accountId: nativeBot.accountId }).then(res => {
+                  if (res?.kind === 'scheduled') {
+                    const when = new Date(res.item.triggerAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    setMessages(curr => ({ ...curr, [threadId]: [...(curr[threadId] || []), { id: `call-sched:${res.item.id}`, from: '', notice: true, text: t('📞 已自动为你预约 {0} 的来电提醒：{1}', { '0': when, '1': res.item.title }) }] }));
+                  }
+                }).catch(() => undefined);
                 refreshNativeQuotaInBackground('muse', nativeBot.accountId);
                 if (looksLikeMuseAvatarRedesign(body) || looksLikeMuseAvatarRedesign(text)) {
                   scheduleMuseAvatarRefresh(nativeBot.accountId, 3500);

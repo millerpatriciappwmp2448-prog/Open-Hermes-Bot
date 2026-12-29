@@ -16,8 +16,11 @@ import type { NavigationContainerRefWithCurrent } from '@react-navigation/native
 import {
   answerInAppCallReminder,
   dismissInAppCallReminder,
+  openCallReminderFromNotification,
   useCallReminders,
 } from '../callReminder';
+import { listenForCallReminderNotification } from '../notificationDevice';
+import { museNative } from '../museNative';
 import { t, useTranslation } from '../i18n';
 import type { RootStackParamList } from '../nav';
 import { useStore } from '../store';
@@ -39,6 +42,8 @@ export function IncomingCallOverlay({
 
   const isRinging = inAppCall?.phase === 'ringing';
   const callId = inAppCall?.item.id ?? '';
+
+  useEffect(() => listenForCallReminderNotification(openCallReminderFromNotification), []);
 
   useEffect(() => {
     if (!inAppCall || !isRinging) {
@@ -98,11 +103,22 @@ export function IncomingCallOverlay({
     };
   }, [callId, inAppCall, isRinging, pulseAnim]);
 
+  const thread = inAppCall?.item.threadId ? threadById(inAppCall.item.threadId) : undefined;
+  const bot = (thread?.kind === 'bot' ? botById(thread.botId) : undefined)
+    || (inAppCall?.item.botId ? botById(inAppCall.item.botId) : undefined);
+  const museAccountId = bot?.nativeBinding?.provider === 'muse'
+    ? bot.nativeBinding.accountId
+    : (inAppCall?.item.accountId || '');
+
+  useEffect(() => {
+    if (!inAppCall || !isRinging || !museAccountId) return;
+    if (typeof museNative.prewarmOfficialVoiceCall === 'function') {
+      void museNative.prewarmOfficialVoiceCall(museAccountId, thread?.sessionId ?? null).catch(() => undefined);
+    }
+  }, [callId, inAppCall, isRinging, museAccountId, thread?.sessionId]);
+
   if (!inAppCall) return null;
 
-  const thread = inAppCall.item.threadId ? threadById(inAppCall.item.threadId) : undefined;
-  const bot = (thread?.kind === 'bot' ? botById(thread.botId) : undefined)
-    || (inAppCall.item.botId ? botById(inAppCall.item.botId) : undefined);
   const canStartLiveVoice = Boolean(thread && typeof startVoiceCall === 'function');
   const effectiveAvatarStyle = bot?.avatarStyle
     || bot?.nativeBinding?.avatarStyle
@@ -115,8 +131,9 @@ export function IncomingCallOverlay({
 
   const handleLiveVoice = () => {
     if (!thread) return;
+    const reminderMsg = inAppCall.item.message?.trim() || undefined;
     dismissInAppCallReminder('voice_handoff');
-    startVoiceCall?.(thread.id);
+    startVoiceCall?.(thread.id, reminderMsg ? { incomingReminder: reminderMsg } : undefined);
   };
 
   const handleOpenChat = () => {
@@ -195,15 +212,15 @@ export function IncomingCallOverlay({
         <View style={styles.bottomSection}>
           {isRinging ? (
             <>
-              {canStartLiveVoice ? (
+              {canStartLiveVoice && inAppCall.item.message ? (
                 <Pressable
-                  testID="incoming-call-live-voice-btn"
+                  testID="incoming-call-speak-only-btn"
                   accessibilityRole="button"
-                  onPress={handleLiveVoice}
+                  onPress={answerInAppCallReminder}
                   style={({ pressed }) => [styles.liveVoicePill, pressed && styles.pressed]}
                 >
-                  <PhoneIcon size={18} color="#ffffff" />
-                  <Text style={styles.liveVoicePillText}>{t('接听并连通实时语音')}</Text>
+                  <VolumeIcon size={18} color="#ffffff" />
+                  <Text style={styles.liveVoicePillText}>{t('仅语音播报提醒')}</Text>
                 </Pressable>
               ) : null}
 
@@ -223,15 +240,19 @@ export function IncomingCallOverlay({
 
                 <View style={styles.roundActionCol}>
                   <Pressable
-                    testID="incoming-call-answer-btn"
+                    testID={canStartLiveVoice ? 'incoming-call-live-voice-btn' : 'incoming-call-answer-btn'}
                     accessibilityRole="button"
-                    accessibilityLabel={t('接听播报')}
-                    onPress={answerInAppCallReminder}
+                    accessibilityLabel={canStartLiveVoice ? t('接听') : t('接听播报')}
+                    onPress={canStartLiveVoice ? handleLiveVoice : answerInAppCallReminder}
                     style={({ pressed }) => [styles.roundBtn, styles.answerBtn, pressed && styles.pressed]}
                   >
-                    <VolumeIcon size={26} color="#ffffff" />
+                    {canStartLiveVoice ? (
+                      <PhoneIcon size={28} color="#ffffff" />
+                    ) : (
+                      <VolumeIcon size={26} color="#ffffff" />
+                    )}
                   </Pressable>
-                  <Text style={styles.actionLabel}>{t('接听播报')}</Text>
+                  <Text style={styles.actionLabel}>{canStartLiveVoice ? t('接听') : t('接听播报')}</Text>
                 </View>
               </View>
             </>

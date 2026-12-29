@@ -1,6 +1,8 @@
 import AVFoundation
+import AudioToolbox
 import CallKit
 import Foundation
+import UserNotifications
 
 /// Native iOS CallKit incoming call reminder engine with automatic bilingual
 /// speech double-read when the user answers.
@@ -14,6 +16,8 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
   private var _provider: CXProvider?
   private var _callController: CXCallController?
   private var _synthesizer: AVSpeechSynthesizer?
+  private var _ringtonePlayer: AVAudioPlayer?
+  private var _ringtoneVibrateTimer: DispatchSourceTimer?
 
   private var activeCallUUID: UUID?
   private var activeCallId: String = ""
@@ -103,6 +107,7 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
 
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
+      self.stopInAppRingtoneOnMain()
       self.cancelTimeoutLocked()
       let provider = self.ensureProviderOnMain()
       if let old = previousUUID {
@@ -157,6 +162,7 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
 
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
+      self.stopInAppRingtoneOnMain()
       self.cancelTimeoutLocked()
       self.stopSpeaking()
       if let uuid = targetUUID {
@@ -317,6 +323,172 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
     }
   }
 
+  // MARK: - In-App Ringtone & System Time-Sensitive Call Alerts
+
+  private static func makeRingtoneWavData() -> Data {
+    let sampleRate: Double = 22050
+    let durationSec: Double = 1.6
+    let totalSamples = Int(sampleRate * durationSec)
+    let dataSize = UInt32(totalSamples * 2)
+    let chunkSize = 36 + dataSize
+    let byteRate = UInt32(sampleRate) * 2
+    func le32(_ v: UInt32) -> [UInt8] {
+      [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
+    }
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(44 + Int(dataSize))
+    bytes.append(contentsOf: Array("RIFF".utf8))
+    bytes.append(contentsOf: le32(chunkSize))
+    bytes.append(contentsOf: Array("WAVE".utf8))
+    bytes.append(contentsOf: Array("fmt ".utf8))
+    bytes.append(contentsOf: le32(16))
+    bytes.append(contentsOf: [1, 0, 1, 0])
+    bytes.append(contentsOf: le32(UInt32(sampleRate)))
+    bytes.append(contentsOf: le32(byteRate))
+    bytes.append(contentsOf: [2, 0, 16, 0])
+    bytes.append(contentsOf: Array("data".utf8))
+    bytes.append(contentsOf: le32(dataSize))
+
+    func burstEnvelope(_ t: Double, start: Double, end: Double) -> Double {
+      guard t >= start, t <= end else { return 0.0 }
+      let fade = 0.02
+      if t - start < fade {
+        return 0.5 * (1.0 - cos(.pi * (t - start) / fade))
+      }
+      if end - t < fade {
+        return 0.5 * (1.0 - cos(.pi * (end - t) / fade))
+      }
+      return 1.0
+    }
+
+    for i in 0..<totalSamples {
+      let t = Double(i) / sampleRate
+      let env = max(burstEnvelope(t, start: 0.02, end: 0.36), burstEnvelope(t, start: 0.46, end: 0.80))
+      let wave = env > 0
+        ? (0.28 * sin(2.0 * .pi * 440.0 * t) + 0.22 * sin(2.0 * .pi * 659.25 * t)) * env
+        : 0.0
+      let pcm = Int16(max(-32767.0, min(32767.0, wave * 32767.0)))
+      let u = UInt16(bitPattern: pcm)
+      bytes.append(UInt8(u & 0xFF))
+      bytes.append(UInt8((u >> 8) & 0xFF))
+    }
+    return Data(bytes)
+  }
+
+  private func startInAppRingtoneOnMain() {
+    stopInAppRingtoneOnMain()
+    let session = AVAudioSession.sharedInstance()
+    if session.category != .playAndRecord {
+      try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+      try? session.setActive(true)
+    }
+    guard let player = try? AVAudioPlayer(data: Self.makeRingtoneWavData()) else { return }
+    player.numberOfLoops = -1
+    player.volume = 0.85
+    player.prepareToPlay()
+    player.play()
+    _ringtonePlayer = player
+
+    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    timer.schedule(deadline: .now() + 1.8, repeating: 1.8)
+    timer.setEventHandler {
+      AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+    }
+    timer.resume()
+    _ringtoneVibrateTimer = timer
+  }
+
+  private func stopInAppRingtoneOnMain() {
+    _ringtoneVibrateTimer?.cancel()
+    _ringtoneVibrateTimer = nil
+    _ringtonePlayer?.stop()
+    _ringtonePlayer = nil
+  }
+
+  public func startInAppRingtone() -> Bool {
+    if Thread.isMainThread {
+      startInAppRingtoneOnMain()
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        self?.startInAppRingtoneOnMain()
+      }
+    }
+    return true
+  }
+
+  public func stopInAppRingtone() -> Bool {
+    if Thread.isMainThread {
+      stopInAppRingtoneOnMain()
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        self?.stopInAppRingtoneOnMain()
+      }
+    }
+    return true
+  }
+
+  public func scheduleCallNotification(
+    callId: String,
+    callerName: String,
+    message: String,
+    triggerAtMs: Double,
+    threadId: String = "",
+    botId: String = ""
+  ) -> Bool {
+    let cleanId = callId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { return false }
+    let cleanCaller = callerName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let safeCaller = cleanCaller.isEmpty ? "Muse" : cleanCaller
+    let cleanMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    let safeMsg = cleanMsg.isEmpty ? "你有一条 AI 来电提醒，请点击接听。" : cleanMsg
+    let cleanThread = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanBot = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let content = UNMutableNotificationContent()
+    content.title = "📞 \(safeCaller)"
+    content.body = safeMsg
+    content.sound = .default
+    if #available(iOS 15.0, *) {
+      content.interruptionLevel = .timeSensitive
+    }
+    if !cleanThread.isEmpty {
+      content.threadIdentifier = cleanThread
+    }
+    content.userInfo = [
+      "kind": "hermes-call-reminder",
+      "callId": cleanId,
+      "callerName": safeCaller,
+      "message": safeMsg,
+      "threadId": cleanThread,
+      "botId": cleanBot,
+    ]
+
+    let delaySec = (triggerAtMs - Date().timeIntervalSince1970 * 1000.0) / 1000.0
+    let trigger: UNNotificationTrigger?
+    if triggerAtMs > 0 && delaySec > 1.5 {
+      trigger = UNTimeIntervalNotificationTrigger(timeInterval: min(86400.0 * 30.0, delaySec), repeats: false)
+    } else {
+      trigger = nil
+    }
+    let identifier = "hermes-call-\(cleanId)"
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: [identifier])
+    let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+    center.add(request, withCompletionHandler: nil)
+    return true
+  }
+
+  public func cancelCallNotification(callId: String) -> Bool {
+    let cleanId = callId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else { return false }
+    let identifier = "hermes-call-\(cleanId)"
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: [identifier])
+    center.removeDeliveredNotifications(withIdentifiers: [identifier])
+    return true
+  }
+
   // MARK: - Helpers
 
   private func configurePlaybackAudioSession(_ session: AVAudioSession = AVAudioSession.sharedInstance()) {
@@ -332,6 +504,7 @@ public final class HermesCallReminderEngine: NSObject, CXProviderDelegate, AVSpe
       }
       return
     }
+    stopInAppRingtoneOnMain()
     let text: String
     let isRepeat: Bool
     lock.lock()

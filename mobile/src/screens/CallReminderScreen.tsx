@@ -28,6 +28,7 @@ import {
   type CallReminderItem,
 } from '../callReminder';
 import { t, useTranslation } from '../i18n';
+import { useStore } from '../store';
 import { themedStyles } from '../theme';
 
 const STATUS_LABELS: Record<CallReminderItem['status'], string> = {
@@ -50,6 +51,8 @@ export function CallReminderScreen() {
   useTranslation();
   const { styles, C } = useStyles();
   const { config, items, lastEvent, activeCallId } = useCallReminders();
+  const { bots, threads, send } = useStore();
+  const museBots = bots.filter(bot => bot.nativeBinding?.provider === 'muse');
 
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
@@ -156,6 +159,17 @@ export function CallReminderScreen() {
     void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
     setCopiedKey(kind);
     setTimeout(() => setCopiedKey(prev => (prev === kind ? '' : prev)), 1800);
+  }
+
+  function handleTeachMuseCall(botId: string, botName: string) {
+    const targetThread = threads.find(row => row.kind === 'bot' && row.botId === botId);
+    if (!targetThread) {
+      Alert.alert(t('当前未检测到已连接的 Muse 机器人，请先在「原生账号」登录。'));
+      return;
+    }
+    void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+    send(targetThread.id, { text: buildHarkCallAgentMemoryPrompt() });
+    Alert.alert(t('已发送'), t('已发送给「{0}」：Muse 学会后即可在回复或定时任务开头带 [call] 主动来电。', { '0': botName }));
   }
 
   const modeOptions: { id: CallFallbackMode; label: string }[] = [
@@ -419,6 +433,32 @@ export function CallReminderScreen() {
               <Field label="Webhook URL" value={webhookUrl} onChange={setWebhookUrl} placeholder="https://..." />
               <Field label="Webhook Secret" value={webhookSecret} onChange={setWebhookSecret} placeholder={t('可选')} secure />
               <PrimaryButton label={t('保存通道配置')} tone="quiet" onPress={() => { void saveGatewayConfig(); }} />
+            </View>
+          </Card>
+
+          <SectionLabel>{t('一键让 Muse 学会主动打电话')}</SectionLabel>
+          <Card>
+            <View style={styles.cardPad}>
+              <Text style={styles.rowMeta}>
+                {t('自动将 [call] 与「来电提醒」指令发给选中的 Muse 记住，无需手动复制粘贴；也支持直接在对话里说「3分钟后打电话叫我」。')}
+              </Text>
+              {museBots.length > 0 ? (
+                <View style={styles.chipRow}>
+                  {museBots.map(bot => (
+                    <Pressable
+                      key={bot.id}
+                      testID={`call-reminder-teach-${bot.id}`}
+                      accessibilityRole="button"
+                      onPress={() => handleTeachMuseCall(bot.id, bot.name)}
+                      style={({ pressed }) => [styles.copyPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.copyPillText}>{t('发送给 {0}', { '0': bot.name })}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : (
+                <Text style={styles.rowMeta}>{t('当前未检测到已连接的 Muse 机器人，请先在「原生账号」登录。')}</Text>
+              )}
             </View>
           </Card>
 

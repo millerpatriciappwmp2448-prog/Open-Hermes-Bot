@@ -43,6 +43,7 @@ export function VoiceCallOverlay({
       key={activeCall.threadId}
       visible
       expandNonce={activeCall.expandNonce}
+      incomingReminder={activeCall.incomingReminder}
       onClose={() => endVoiceCall?.()}
       onCallEnded={summary => {
         if (summary && (summary.durationSec > 0 || summary.turns.length > 0)) {
