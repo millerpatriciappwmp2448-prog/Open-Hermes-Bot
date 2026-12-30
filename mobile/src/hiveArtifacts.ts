@@ -1,6 +1,6 @@
 import { Linking, Platform, Share } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireNativeModule } from 'expo-modules-core';
 import * as SecureStore from 'expo-secure-store';
 import { t } from './i18n';
 
@@ -50,9 +50,20 @@ type HermesPilotExporterModule = {
   }>;
 };
 
-const pilotExporter = Platform.OS === 'ios'
-  ? requireOptionalNativeModule<HermesPilotExporterModule>('HermesPilot')
-  : null;
+let cachedPilotExporter: HermesPilotExporterModule | null | undefined;
+function getPilotExporter(): HermesPilotExporterModule | null {
+  if (cachedPilotExporter !== undefined) return cachedPilotExporter;
+  if (Platform.OS !== 'ios' || typeof requireNativeModule !== 'function') {
+    cachedPilotExporter = null;
+    return null;
+  }
+  try {
+    cachedPilotExporter = requireNativeModule<HermesPilotExporterModule>('HermesPilot');
+  } catch {
+    cachedPilotExporter = null;
+  }
+  return cachedPilotExporter;
+}
 
 const scheduledDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -72,8 +83,13 @@ function sanitizeFileNamePreservingExt(raw: string): string {
   return sanitizeSegment(clean);
 }
 
-function artifactsCacheDir(): Directory {
-  return new Directory(Paths.cache, CACHE_FOLDER);
+function artifactsCacheDir(): Directory | null {
+  if (typeof Directory !== 'function' || !Paths?.cache) return null;
+  try {
+    return new Directory(Paths.cache, CACHE_FOLDER);
+  } catch {
+    return null;
+  }
 }
 
 export function isInstallablePackageFileName(name: string): boolean {
@@ -111,7 +127,9 @@ export function workspacePreviewCacheId(cwd: string, relPath: string, size = 0, 
 export async function findCachedHiveArtifact(artifactId: string): Promise<CachedHiveArtifactItem | null> {
   const safeId = sanitizeSegment(artifactId);
   try {
-    const sub = new Directory(artifactsCacheDir(), safeId);
+    const root = artifactsCacheDir();
+    if (!root) return null;
+    const sub = new Directory(root, safeId);
     if (!sub.exists) return null;
     for (const child of sub.list()) {
       if (child instanceof File) {
@@ -202,7 +220,7 @@ export async function getHiveArtifactCacheStats(): Promise<HiveArtifactCacheStat
   let totalBytes = 0;
   try {
     const root = artifactsCacheDir();
-    if (!root.exists) return { totalBytes: 0, fileCount: 0, items: [] };
+    if (!root || !root.exists) return { totalBytes: 0, fileCount: 0, items: [] };
     for (const entry of root.list()) {
       if (entry instanceof Directory) {
         const artifactId = entry.name;
@@ -247,11 +265,13 @@ export async function clearHiveArtifactCache(artifactId?: string): Promise<void>
       clearTimeout(existingTimer);
       scheduledDeleteTimers.delete(safeId);
     }
-    try {
-      const sub = new Directory(root, safeId);
-      if (sub.exists) sub.delete();
-    } catch {
-      // Ignore missing or already deleted folder.
+    if (root) {
+      try {
+        const sub = new Directory(root, safeId);
+        if (sub.exists) sub.delete();
+      } catch {
+        // Ignore missing or already deleted folder.
+      }
     }
     const pending = await readPendingCleanupIds();
     if (pending.includes(safeId)) {
@@ -263,10 +283,12 @@ export async function clearHiveArtifactCache(artifactId?: string): Promise<void>
     clearTimeout(timer);
   }
   scheduledDeleteTimers.clear();
-  try {
-    if (root.exists) root.delete();
-  } catch {
-    // Ignore missing cache folder.
+  if (root) {
+    try {
+      if (root.exists) root.delete();
+    } catch {
+      // Ignore missing cache folder.
+    }
   }
   await writePendingCleanupIds([]);
 }
@@ -285,9 +307,11 @@ export async function downloadHiveArtifactToCache(
   artifactId: string,
   fileName: string,
 ): Promise<{ uri: string; size: number; name: string }> {
+  const root = artifactsCacheDir();
+  if (!root) throw new Error(t('下载或导出失败。'));
   const safeId = sanitizeSegment(artifactId);
   const safeName = sanitizeFileNamePreservingExt(fileName);
-  const subDir = new Directory(artifactsCacheDir(), safeId);
+  const subDir = new Directory(root, safeId);
   subDir.create({ intermediates: true, idempotent: true });
   const target = new File(subDir, safeName);
   const downloaded = await File.downloadFileAsync(downloadUrl, target, { idempotent: true });
@@ -323,8 +347,9 @@ export async function exportCachedHiveArtifact(
   let activityType = '';
   let error = '';
 
-  if (Platform.OS === 'ios' && typeof pilotExporter?.shareLocalFile === 'function') {
-    const res = await pilotExporter.shareLocalFile(localUri);
+  const exporter = getPilotExporter();
+  if (Platform.OS === 'ios' && typeof exporter?.shareLocalFile === 'function') {
+    const res = await exporter.shareLocalFile(localUri);
     completed = Boolean(res?.completed);
     activityType = typeof res?.activityType === 'string' ? res.activityType : '';
     error = typeof res?.error === 'string' ? res.error : '';
@@ -353,8 +378,9 @@ export async function previewCachedHiveArtifact(
   let canPreview = true;
   let error = '';
 
-  if (Platform.OS === 'ios' && typeof pilotExporter?.previewLocalFile === 'function') {
-    const res = await pilotExporter.previewLocalFile(localUri, title);
+  const exporter = getPilotExporter();
+  if (Platform.OS === 'ios' && typeof exporter?.previewLocalFile === 'function') {
+    const res = await exporter.previewLocalFile(localUri, title);
     ok = Boolean(res?.ok);
     canPreview = res?.canPreview !== false;
     error = typeof res?.error === 'string' ? res.error : '';

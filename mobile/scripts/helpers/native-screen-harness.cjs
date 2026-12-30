@@ -176,10 +176,18 @@ const modules = {
       addListener() { return { remove() {} }; }
     },
     requireNativeModule: () => new Proxy({}, { get: (target, prop) => (Object.prototype.hasOwnProperty.call(target, prop) ? target[prop] : async () => ({ status: 503, body: '{}' })) }),
+    requireOptionalNativeModule: () => null,
     requireNativeViewManager: (_moduleName, viewName) => viewName || 'NativeView',
   },
   'expo-file-system': {
-    Paths: { document: 'test-document-directory' },
+    Paths: { document: 'test-document-directory', cache: 'test-cache-directory' },
+    Directory: class {
+      constructor(...parts) { this.path = parts.join('/'); this.uri = `file:///${this.path}`; }
+      get exists() { return false; }
+      list() { return []; }
+      create() {}
+      delete() {}
+    },
     File: class {
       constructor(directory, name) { this.path = `${directory}/${name}`; }
       get exists() { return savedFiles.has(this.path); }
