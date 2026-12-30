@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { HiveFileReadResult, HiveWorkspaceEntry } from '../../codexSupervisor';
+import { isBinaryDeliverableFileName, isInstallablePackageFileName } from '../../hiveArtifacts';
+
+function workspaceEntryIcon(entry: HiveWorkspaceEntry): string {
+  if (entry.isDir) return '📁';
+  const lower = entry.name.toLowerCase();
+  if (isInstallablePackageFileName(lower)) return '📦';
+  if (lower.endsWith('.pdf')) return '📕';
+  if (/\.(ppt|pptx|key|doc|docx|pages|xls|xlsx|numbers|epub)$/.test(lower)) return '📊';
+  if (/\.(png|jpe?g|webp|gif|heic|bmp|svg)$/.test(lower)) return '🖼️';
+  if (/\.(mp4|mov|m4v|mkv|mp3|m4a|wav|flac|aac|ogg)$/.test(lower)) return '🎬';
+  return '📄';
+}
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import { BackIcon, CheckIcon, CloseIcon, CopyIcon } from '../Icons';
@@ -32,12 +35,14 @@ export function WorkspaceFilesModal({
   onClose,
   onListDir,
   onReadFile,
+  onOpenDeliverableFile,
 }: {
   visible: boolean;
   cwd: string;
   onClose: () => void;
   onListDir: (cwd: string, relPath?: string) => Promise<{ cwd: string; relPath: string; parentRelPath: string; entries: HiveWorkspaceEntry[] }>;
   onReadFile: (cwd: string, relPath: string) => Promise<HiveFileReadResult>;
+  onOpenDeliverableFile?: (cwd: string, entry: HiveWorkspaceEntry) => Promise<void> | void;
 }) {
   const { styles, C } = useStyles();
   const [relPath, setRelPath] = useState('');
@@ -106,6 +111,14 @@ export function WorkspaceFilesModal({
       await loadDir(entry.relPath);
       return;
     }
+    if (isBinaryDeliverableFileName(entry.name) && onOpenDeliverableFile) {
+      await onOpenDeliverableFile(cwd, entry);
+      return;
+    }
+    if (isBinaryDeliverableFileName(entry.name)) {
+      Alert.alert(entry.name, t('这是安装包、文档或媒体文件，请在「产物收件箱」中按需预览或导出。'));
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -156,17 +169,37 @@ export function WorkspaceFilesModal({
             </Text>
           </View>
           {activeFile ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('复制')}
-              onPress={() => { void handleCopyFile(); }}
-              style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
-            >
-              {copied ? <CheckIcon size={13} color={C.green} /> : <CopyIcon size={13} color={C.text2} />}
-              <Text style={[styles.copyText, copied && { color: C.green }]}>
-                {copied ? t('已复制') : t('复制')}
-              </Text>
-            </Pressable>
+            <>
+              {onOpenDeliverableFile ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('发手机')}
+                  onPress={() => {
+                    void onOpenDeliverableFile(cwd, {
+                      name: activeFile.name,
+                      relPath: activeFile.relPath,
+                      isDir: false,
+                      size: activeFile.content.length,
+                      mtime: Date.now(),
+                    });
+                  }}
+                  style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.copyText}>{t('发手机')}</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('复制')}
+                onPress={() => { void handleCopyFile(); }}
+                style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
+              >
+                {copied ? <CheckIcon size={13} color={C.green} /> : <CopyIcon size={13} color={C.text2} />}
+                <Text style={[styles.copyText, copied && { color: C.green }]}>
+                  {copied ? t('已复制') : t('复制')}
+                </Text>
+              </Pressable>
+            </>
           ) : null}
           <Pressable
             accessibilityRole="button"
@@ -257,7 +290,9 @@ export function WorkspaceFilesModal({
                   onPress={() => { void openEntry(entry); }}
                   style={({ pressed }) => [styles.entryRow, pressed && styles.pressed]}
                 >
-                  <Text style={styles.entryIcon}>{entry.isDir ? '📁' : '📄'}</Text>
+                  <Text style={styles.entryIcon}>
+                    {workspaceEntryIcon(entry)}
+                  </Text>
                   <Text numberOfLines={1} style={styles.entryName}>{entry.name}</Text>
                   {!entry.isDir ? <Text style={styles.entrySize}>{formatBytes(entry.size)}</Text> : null}
                 </Pressable>

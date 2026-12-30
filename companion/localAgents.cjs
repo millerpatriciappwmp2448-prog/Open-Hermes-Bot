@@ -585,6 +585,7 @@ function summarizeClaudeFile(entry, canWrite) {
 }
 
 const DISK_LIVE_WINDOW_MS = 120_000;
+const DSH_OPEN_TURN_WINDOW_MS = 10 * 60_000;
 
 function readTailLines(filePath, maxBytes = 12 * 1024) {
   try {
@@ -697,36 +698,128 @@ function readCodexActiveParentsFromSqlite(codexSessionsDir = defaultCodexSession
   return parents;
 }
 
-function detectLiveDiskActivity(agentId, sessionId, filePath, mtimeMs, { now = Date.now(), codexLocks = null } = {}) {
-  const isLockedCodex = agentId === 'codex' && Boolean(codexLocks && codexLocks.has(sessionId));
-  if (!isLockedCodex && (!mtimeMs || now - mtimeMs > DISK_LIVE_WINDOW_MS)) return null;
+function dshEventData(obj) {
+  return obj && obj.data && typeof obj.data === 'object' ? obj.data : (obj || {});
+}
 
-  if (agentId === 'dsh') {
-    let lines = [];
-    try {
-      const buf = fs.readFileSync(filePath);
-      lines = decompressMultiFrameZstd(buf, 8);
-    } catch {
-      return null;
+function inspectDshTailActivity(lines, mtimeMs, now = Date.now()) {
+  if (!mtimeMs || now - mtimeMs > DSH_OPEN_TURN_WINDOW_MS) return null;
+  if (!Array.isArray(lines) || !lines.length) {
+    return now - mtimeMs <= DISK_LIVE_WINDOW_MS
+      ? { running: true, doing: '电脑端正在运行…' }
+      : null;
+  }
+
+  const passiveTypes = new Set([
+    'workspace/changes',
+    'session/title',
+    'token/usage',
+    'context/pressure',
+    'inbox/queued',
+    'model/selection',
+    'sandbox/mode',
+    'approval/state',
+  ]);
+  const terminalTypes = new Set([
+    'turn/end',
+    'turn/aborted',
+    'session/end-seed',
+    'session/idle',
+    'agent/idle',
+  ]);
+  const headerOnlyTypes = new Set([
+    'session',
+    'agent-preset/selected',
+    'subagent/descriptor',
+    'system/message',
+  ]);
+
+  let sawOpenTurnEvent = false;
+  let lastMeaningful = null;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    let obj;
+    try { obj = JSON.parse(lines[i]); } catch { continue; }
+    if (!obj || typeof obj !== 'object') continue;
+    const tp = String(obj.type || '');
+    if (!tp || passiveTypes.has(tp)) continue;
+    if (terminalTypes.has(tp)) return null;
+    if (!lastMeaningful) lastMeaningful = obj;
+    if (!headerOnlyTypes.has(tp)) {
+      sawOpenTurnEvent = true;
+      break;
     }
-    if (!lines.length) return { running: true, doing: '电脑端正在运行…' };
-    let lastObj = null;
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      try { lastObj = JSON.parse(lines[i]); break; } catch {}
-    }
-    if (!lastObj || typeof lastObj !== 'object') return null;
-    if (lastObj.type === 'user/message' || lastObj.type === 'tool/call') {
-      return { running: true, doing: lastObj.type === 'tool/call' && lastObj.data?.name ? `正在调用工具：${String(lastObj.data.name)}` : '电脑端正在运行…' };
-    }
-    if (lastObj.type === 'assistant/message') {
-      const content = lastObj.data?.message?.content;
-      if (Array.isArray(content) && content.some(part => part && part.type === 'tool-call')) {
-        return { running: true, doing: '电脑端正在运行…' };
+  }
+
+  if (!sawOpenTurnEvent || !lastMeaningful) return null;
+  const tp = String(lastMeaningful.type || '');
+  const d = dshEventData(lastMeaningful);
+
+  if (tp === 'tool/call') {
+    return {
+      running: true,
+      doing: d.name ? `正在调用工具：${String(d.name)}` : '正在执行工具…',
+    };
+  }
+  if (tp === 'job/registered') {
+    const label = d.label || d.kind;
+    return {
+      running: true,
+      doing: label ? `正在执行：${String(label).replace(/\s+/g, ' ').slice(0, 60)}` : '电脑端正在执行后台任务…',
+    };
+  }
+  if (tp === 'job/settled' || tp === 'tool/result' || tp === 'step/end') {
+    return { running: true, doing: '电脑端正在继续推理…' };
+  }
+  if (tp === 'user/message' || tp === 'turn/start' || tp === 'step/start' || tp === 'inbox/claimed' || tp === 'agent/created') {
+    return { running: true, doing: '电脑端正在思考并生成…' };
+  }
+  if (tp === 'assistant/attempt') {
+    return { running: true, doing: '电脑端正在生成回复…' };
+  }
+  if (tp === 'assistant/message') {
+    const content = d.message?.content;
+    if (Array.isArray(content)) {
+      const toolPart = content.find(part => part && part.type === 'tool-call');
+      if (toolPart) {
+        return {
+          running: true,
+          doing: toolPart.name ? `正在调用工具：${String(toolPart.name)}` : '电脑端正在运行…',
+        };
       }
-      return null;
+      const hasText = content.some(part => part && (part.type === 'text' || part.type === 'output_text') && String(part.text || '').trim());
+      if (!hasText && content.some(part => part && part.type === 'reasoning')) {
+        return { running: true, doing: '电脑端正在思考…' };
+      }
+    }
+    if (now - mtimeMs <= DISK_LIVE_WINDOW_MS) {
+      return { running: true, doing: '电脑端正在输出回复…' };
     }
     return null;
   }
+  return now - mtimeMs <= DISK_LIVE_WINDOW_MS
+    ? { running: true, doing: '电脑端正在运行…' }
+    : null;
+}
+
+function detectLiveDiskActivity(agentId, sessionId, filePath, mtimeMs, { now = Date.now(), codexLocks = null } = {}) {
+  if (agentId === 'dsh') {
+    if (!mtimeMs || now - mtimeMs > DSH_OPEN_TURN_WINDOW_MS) return null;
+    let lines = [];
+    try {
+      if (String(filePath).endsWith('.jsonl')) {
+        lines = readTailLines(filePath, 64 * 1024);
+      } else {
+        const buf = fs.readFileSync(filePath);
+        lines = decompressMultiFrameZstd(buf, 12, 0);
+      }
+    } catch {
+      return null;
+    }
+    return inspectDshTailActivity(lines, mtimeMs, now);
+  }
+
+  const isLockedCodex = agentId === 'codex' && Boolean(codexLocks && codexLocks.has(sessionId));
+  if (!isLockedCodex && (!mtimeMs || now - mtimeMs > DISK_LIVE_WINDOW_MS)) return null;
 
   const lines = readTailLines(filePath);
   if (lines.length === 0) return { running: true, doing: '电脑端正在运行…' };
@@ -1143,18 +1236,38 @@ async function sendClaudeMessage({ threadId, prompt, model, cwd, permissionMode,
 
 // 2. DeepSeek Harness (DSH) — ~/.dsh/sessions/.../session.v4.jsonl.zstd + dsh CLI
 
-function decompressMultiFrameZstd(buf, maxFrames = 80) {
-  if (!Buffer.isBuffer(buf) || !buf.length || typeof zlib.zstdDecompressSync !== 'function') return [];
+function decompressMultiFrameZstd(buf, maxFrames = 80, headFrames = 1) {
+  if (!Buffer.isBuffer(buf) || !buf.length) return [];
   const offsets = [];
   let idx = 0;
   while ((idx = buf.indexOf(ZSTD_MAGIC, idx)) !== -1) {
     offsets.push(idx);
     idx += 4;
   }
-  if (!offsets.length) return [];
-  const selected = offsets.length > maxFrames
-    ? [offsets[0], ...offsets.slice(-(maxFrames - 1))]
-    : offsets;
+  if (!offsets.length) {
+    const headSample = buf.subarray(0, Math.min(buf.length, 512)).toString('utf8').trimStart();
+    if (headSample.startsWith('{')) {
+      const rawLines = buf.toString('utf8').split('\n').map(l => l.trim()).filter(l => l.startsWith('{'));
+      if (rawLines.length <= maxFrames) return rawLines;
+      const takeHead = Math.min(headFrames, Math.max(0, maxFrames - 1));
+      const takeTail = Math.max(1, maxFrames - takeHead);
+      return [...rawLines.slice(0, takeHead), ...rawLines.slice(-takeTail)];
+    }
+    return [];
+  }
+  if (typeof zlib.zstdDecompressSync !== 'function') return [];
+  let selected;
+  if (offsets.length <= maxFrames) {
+    selected = offsets;
+  } else {
+    const safeHead = Math.max(0, Math.min(headFrames, maxFrames - 1));
+    const tailCount = Math.max(1, maxFrames - safeHead);
+    const chosen = new Set([
+      ...offsets.slice(0, safeHead),
+      ...offsets.slice(-tailCount),
+    ]);
+    selected = offsets.filter(off => chosen.has(off));
+  }
   const lines = [];
   for (let i = 0; i < selected.length; i += 1) {
     const start = selected[i];
@@ -1171,6 +1284,67 @@ function decompressMultiFrameZstd(buf, maxFrames = 80) {
     }
   }
   return lines;
+}
+
+function readDshProjCacheMeta(dshDir, sessionId) {
+  if (!dshDir || !sessionId || !SESSION_ID.test(sessionId)) return null;
+  try {
+    const pcFile = path.join(path.dirname(dshDir), 'storages', 'session_projcache', 'sessions', `${sessionId}.json`);
+    if (!fs.existsSync(pcFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(pcFile, 'utf8'));
+    const rows = raw?.record?.rows || {};
+    const title = typeof rows.title?.val === 'string' ? rows.title.val.trim() : '';
+    const cwd = (typeof rows.workingDirectory?.val === 'string' && rows.workingDirectory.val.trim())
+      || (typeof raw?.record?.identity?.cwd === 'string' && raw.record.identity.cwd.trim())
+      || '';
+    return { title, cwd };
+  } catch {
+    return null;
+  }
+}
+
+function collectDshSessionFiles(dshDir) {
+  if (!dshDir || !fs.existsSync(dshDir)) return [];
+  const found = [];
+  let workspaces;
+  try {
+    workspaces = fs.readdirSync(dshDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  for (const ws of workspaces) {
+    if (!ws.isDirectory()) continue;
+    const wsPath = path.join(dshDir, ws.name);
+    let sessDirs;
+    try {
+      sessDirs = fs.readdirSync(wsPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const sess of sessDirs) {
+      if (!sess.isDirectory() || !SESSION_ID.test(sess.name)) continue;
+      const sessPath = path.join(wsPath, sess.name);
+      let fileNames;
+      try {
+        fileNames = fs.readdirSync(sessPath);
+      } catch {
+        continue;
+      }
+      const bestName = fileNames.find(n => n === 'session.v4.jsonl.zstd')
+        || fileNames.find(n => n.endsWith('.jsonl.zstd'))
+        || fileNames.find(n => n.endsWith('.jsonl'));
+      if (!bestName) continue;
+      const full = path.join(sessPath, bestName);
+      try {
+        const st = fs.statSync(full);
+        if (st.size > 0) found.push({ file: full, mtimeMs: st.mtimeMs, size: st.size });
+      } catch {
+        // Ignore transient files.
+      }
+    }
+  }
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return found;
 }
 
 function extractDshContentText(content) {
@@ -1212,34 +1386,46 @@ function extractDshToolChanges(name, rawArgs) {
   return [];
 }
 
-function summarizeDshFile(entry, canWrite) {
-  const cached = readCachedSummary(`dsh:${entry.file}`, entry.mtimeMs, entry.size || 0, () => {
-    const dirName = path.basename(path.dirname(entry.file));
-    if (!SESSION_ID.test(dirName)) return null;
+function summarizeDshFile(entry, canWrite, dshDir) {
+  const dirName = path.basename(path.dirname(entry.file));
+  if (!SESSION_ID.test(dirName)) return null;
+  const projCache = readDshProjCacheMeta(dshDir, dirName);
+  const pcTitle = projCache?.title || '';
+  const pcCwd = projCache?.cwd || '';
+  const cached = readCachedSummary(`dsh:${entry.file}:${pcTitle}:${pcCwd}`, entry.mtimeMs, entry.size || 0, () => {
     let buf;
     try { buf = fs.readFileSync(entry.file); } catch { return null; }
-    const lines = decompressMultiFrameZstd(buf, 28);
+    const lines = decompressMultiFrameZstd(buf, 28, 8);
     let id = dirName;
-    let title = '';
+    let title = pcTitle;
     let firstUser = '';
-    let cwd = '';
+    let cwd = pcCwd;
+    let isSubagent = false;
+    let parentSession = '';
+    let subagentLabel = '';
 
     for (const line of lines) {
       let obj;
       try { obj = JSON.parse(line); } catch { continue; }
       if (obj.type === 'session') {
         if (typeof obj.id === 'string' && SESSION_ID.test(obj.id)) id = obj.id;
-        if (typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
+        if (!cwd && typeof obj.cwd === 'string' && obj.cwd.trim()) cwd = obj.cwd.trim();
+        if (obj.origin === 'subagent' || Number(obj.delegationDepth) > 0 || (typeof obj.parentSession === 'string' && obj.parentSession.trim())) {
+          isSubagent = true;
+          parentSession = typeof obj.parentSession === 'string' ? obj.parentSession.trim() : '';
+        }
+      } else if (obj.type === 'subagent/descriptor' && obj.data && typeof obj.data.label === 'string' && obj.data.label.trim()) {
+        subagentLabel = obj.data.label.trim();
       } else if (obj.type === 'session/title' && obj.data && typeof obj.data.title === 'string' && obj.data.title.trim()) {
         title = obj.data.title.trim();
       } else if (obj.type === 'user/message' && !firstUser && obj.data) {
         const text = cleanUserNoise(extractDshContentText(obj.data.content));
         if (text) firstUser = text;
       }
-      if (cwd && title) break;
+      if (cwd && title && (!isSubagent || subagentLabel)) break;
     }
 
-    const finalTitle = (title || firstUser || id).replace(/\s+/g, ' ').trim().slice(0, 120);
+    const finalTitle = (title || subagentLabel || firstUser || id).replace(/\s+/g, ' ').trim().slice(0, 120);
     return {
       id,
       title: finalTitle,
@@ -1253,6 +1439,7 @@ function summarizeDshFile(entry, canWrite) {
       status: { type: 'idle' },
       agentId: 'dsh',
       readOnly: false,
+      ...(isSubagent ? { isSubagent: true, parentSession, subagentLabel } : {}),
     };
   });
   return cached ? { ...cached, readOnly: !canWrite } : null;
@@ -1261,16 +1448,75 @@ function summarizeDshFile(entry, canWrite) {
 function listDshSessions({ dshDir = defaultDshDir(), dshCli, limit = 50 } = {}) {
   const bin = dshCli === undefined ? resolveCliBinary('dsh') : dshCli;
   const canWrite = Boolean(bin);
-  const files = walkFiles(dshDir, name => name.endsWith('.jsonl.zstd'), Math.min(Math.max(limit * 2, 40), MAX_SCAN_FILES));
-  const sessions = [];
-  const seen = new Set();
+  const files = collectDshSessionFiles(dshDir);
+  if (!files.length) return [];
   const now = Date.now();
-  for (const entry of files) {
-    const summary = summarizeDshFile(entry, canWrite);
-    if (!summary || seen.has(summary.id)) continue;
-    seen.add(summary.id);
+  const maxInspect = Math.max(limit * 3, 120);
+  const mainCandidates = [];
+  const allMainIds = new Set();
+  const activeParents = new Map();
+  const orphanRunningSubagents = [];
+
+  for (const entry of files.slice(0, maxInspect)) {
+    const summary = summarizeDshFile(entry, canWrite, dshDir);
+    if (!summary) continue;
     const live = detectLiveDiskActivity('dsh', summary.id, entry.file, entry.mtimeMs, { now });
-    sessions.push(live ? { ...summary, status: { type: 'active' }, running: true, doing: live.doing } : summary);
+    if (summary.isSubagent) {
+      if (live) {
+        const parentId = summary.parentSession || '';
+        if (parentId) {
+          const cur = activeParents.get(parentId) || { count: 0, names: [], latestMs: 0, doing: live.doing };
+          cur.count += 1;
+          if (summary.subagentLabel && !cur.names.includes(summary.subagentLabel) && cur.names.length < 3) {
+            cur.names.push(summary.subagentLabel);
+          }
+          cur.latestMs = Math.max(cur.latestMs, summary.updatedAt || 0);
+          activeParents.set(parentId, cur);
+        } else {
+          orphanRunningSubagents.push({ summary, live });
+        }
+      }
+      continue;
+    }
+    if (allMainIds.has(summary.id)) continue;
+    allMainIds.add(summary.id);
+    mainCandidates.push({ summary, live });
+  }
+
+  for (const orphan of orphanRunningSubagents) {
+    if (allMainIds.has(orphan.summary.id)) continue;
+    allMainIds.add(orphan.summary.id);
+    mainCandidates.push(orphan);
+  }
+
+  const sessions = [];
+  for (const { summary, live } of mainCandidates) {
+    const cleanSummary = { ...summary };
+    delete cleanSummary.isSubagent;
+    delete cleanSummary.parentSession;
+    delete cleanSummary.subagentLabel;
+    const subInfo = activeParents.get(cleanSummary.id);
+    if (live) {
+      sessions.push({
+        ...cleanSummary,
+        status: { type: 'active' },
+        running: true,
+        doing: subInfo && subInfo.count > 0
+          ? `正在协调 ${subInfo.count} 个子代理执行${subInfo.names.length ? `（${subInfo.names.join('、')}）` : ''}`
+          : live.doing,
+      });
+    } else if (subInfo && subInfo.count > 0) {
+      const names = subInfo.names.length ? `（${subInfo.names.join('、')}）` : '';
+      sessions.push({
+        ...cleanSummary,
+        status: { type: 'active' },
+        running: true,
+        updatedAt: Math.max(cleanSummary.updatedAt || 0, subInfo.latestMs || 0),
+        doing: `正在协调 ${subInfo.count} 个子代理执行${names}`,
+      });
+    } else {
+      sessions.push(cleanSummary);
+    }
     if (sessions.length >= limit) break;
   }
   return sessions;
@@ -1284,19 +1530,21 @@ function findDshSessionFile(sessionId, dshDir) {
         if (!workspace.isDirectory()) continue;
         const candidateDir = path.join(dshDir, workspace.name, sessionId);
         if (!fs.existsSync(candidateDir)) continue;
-        for (const f of fs.readdirSync(candidateDir)) {
-          if (f.endsWith('.jsonl.zstd')) {
-            const full = path.join(candidateDir, f);
-            const stat = fs.statSync(full);
-            return { file: full, mtimeMs: stat.mtimeMs, size: stat.size };
-          }
+        const files = fs.readdirSync(candidateDir);
+        const match = files.find(f => f === 'session.v4.jsonl.zstd')
+          || files.find(f => f.endsWith('.jsonl.zstd'))
+          || files.find(f => f.endsWith('.jsonl'));
+        if (match) {
+          const full = path.join(candidateDir, match);
+          const stat = fs.statSync(full);
+          return { file: full, mtimeMs: stat.mtimeMs, size: stat.size };
         }
       }
     } catch {
       // Fall back to walkFiles.
     }
   }
-  const files = walkFiles(dshDir, name => name.endsWith('.jsonl.zstd'), MAX_SCAN_FILES * 4);
+  const files = walkFiles(dshDir, name => name.endsWith('.jsonl.zstd') || name.endsWith('.jsonl'), MAX_SCAN_FILES * 4);
   for (const entry of files) {
     if (path.basename(path.dirname(entry.file)) === sessionId) return entry;
   }
@@ -1311,12 +1559,13 @@ function readDshSession(sessionId, { dshDir = defaultDshDir(), dshCli, limit = 4
   if (!entry) throw Object.assign(new Error('DSH session not found on this host.'), { status: 404 });
   const bin = dshCli === undefined ? resolveCliBinary('dsh') : dshCli;
   const buf = fs.readFileSync(entry.file);
-  const lines = decompressMultiFrameZstd(buf, 100);
+  const lines = decompressMultiFrameZstd(buf, 100, 8);
+  const projCache = readDshProjCacheMeta(dshDir, sessionId);
   const messages = [];
   const allFileChanges = [];
   const allTools = [];
-  let title = sessionId;
-  let cwd = '';
+  let title = projCache?.title || sessionId;
+  let cwd = projCache?.cwd || '';
   let pendingChanges = [];
   let pendingTools = [];
 
@@ -1375,10 +1624,12 @@ function readDshSession(sessionId, { dshDir = defaultDshDir(), dshCli, limit = 4
     }
   }
 
+  const live = detectLiveDiskActivity('dsh', sessionId, entry.file, entry.mtimeMs);
   return {
     messages: messages.slice(-limit),
-    status: 'idle',
-    turnStatus: 'completed',
+    status: live ? 'active' : 'idle',
+    turnStatus: live ? 'inProgress' : 'completed',
+    ...(live ? { running: true, doing: live.doing } : {}),
     fileChanges: mergeFileChanges(allFileChanges),
     tools: allTools.slice(-24),
     hostName: hostName(),
@@ -1397,11 +1648,11 @@ async function sendDshMessage({ threadId, prompt, cwd, permissionMode, signal, o
   if (existingSessionId) {
     const entry = findDshSessionFile(existingSessionId, dshDir);
     if (entry) {
-      const meta = summarizeDshFile(entry, true);
+      const meta = summarizeDshFile(entry, true, dshDir);
       if (meta?.cwd) resolvedCwd = meta.cwd;
     }
   }
-  const pred = name => name.endsWith('.jsonl.zstd');
+  const pred = name => name.endsWith('.jsonl.zstd') || name.endsWith('.jsonl');
   const beforeMap = existingSessionId ? null : snapshotSessionFiles(dshDir, pred);
 
   const args = ['--profile', 'headless'];

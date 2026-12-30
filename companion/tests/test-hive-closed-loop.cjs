@@ -981,3 +981,182 @@ test('Antigravity live activity ignores ERROR/SYSTEM DONE states and resolves de
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('DSH running session detection handles active turn events, 8-min windows, projcache titles, terminal states, and subagent rollup', () => {
+  const zlib = require('node:zlib');
+  const { listDshSessions, readDshSession } = require('../localAgents.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-dsh-running-'));
+
+  function writeZstdFrames(filePath, events, mtimeMs = Date.now()) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const frames = events.map(ev => zlib.zstdCompressSync(Buffer.from(JSON.stringify(ev) + '\n', 'utf8')));
+    fs.writeFileSync(filePath, Buffer.concat(frames));
+    const sec = mtimeMs / 1000;
+    fs.utimesSync(filePath, sec, sec);
+  }
+
+  function writeProjCache(dshRoot, sessionId, title, cwd) {
+    const cachePath = path.join(dshRoot, 'storages', 'session_projcache', 'sessions', `${sessionId}.json`);
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.writeFileSync(cachePath, JSON.stringify({
+      record: {
+        rows: {
+          title: { val: title },
+          workingDirectory: { val: cwd },
+        },
+      },
+    }), 'utf8');
+  }
+
+  try {
+    const dshRoot = path.join(tmpDir, 'dsh');
+    const dshDir = path.join(dshRoot, 'sessions');
+    const projAlpha = path.join(tmpDir, 'KugouVipPlugin');
+    fs.mkdirSync(projAlpha, { recursive: true });
+    const now = Date.now();
+
+    // 1. Long multi-frame (.jsonl.zstd > 28 frames) session paused on job/registered 8 min ago
+    const sLiveJob = '22222222-3333-4444-8555-666666666601';
+    const fillerFrames = Array.from({ length: 30 }, () => ({ type: 'step/start', data: {} }));
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sLiveJob, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sLiveJob, cwd: projAlpha },
+        { type: 'user/message', data: { content: '开始构建酷狗插件' } },
+        ...fillerFrames,
+        { type: 'turn/start', data: {} },
+        { type: 'step/start', data: {} },
+        { type: 'job/registered', data: { label: 'node build.js' } },
+      ],
+      now - 8 * 60_000,
+    );
+    writeProjCache(dshRoot, sLiveJob, '酷狗VIP插件开发', projAlpha);
+
+    // 2. Active sessions covering tool/result, step/end, turn/start, and reasoning-only assistant/message
+    const sReasoning = '22222222-3333-4444-8555-666666666602';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sReasoning, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sReasoning, cwd: projAlpha },
+        { type: 'user/message', data: { content: '分析推理过程' } },
+        { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'reasoning', text: '思考中' }] } } },
+      ],
+      now - 2_000,
+    );
+
+    const sToolResult = '22222222-3333-4444-8555-666666666603';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sToolResult, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sToolResult, cwd: projAlpha },
+        { type: 'tool/call', data: { name: 'bash' } },
+        { type: 'tool/result', data: { ok: true } },
+      ],
+      now - 3_000,
+    );
+
+    const sStepEnd = '22222222-3333-4444-8555-666666666604';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sStepEnd, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sStepEnd, cwd: projAlpha },
+        { type: 'turn/start', data: {} },
+        { type: 'step/end', data: {} },
+      ],
+      now - 4_000,
+    );
+
+    // 3. Terminal turn/end and header-only agent-preset/selected must NOT report running
+    const sDone = '22222222-3333-4444-8555-666666666605';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sDone, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sDone, cwd: projAlpha },
+        { type: 'user/message', data: { content: '已完成任务' } },
+        { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '完成。' }] } } },
+        { type: 'turn/end', data: {} },
+      ],
+      now - 1_000,
+    );
+
+    const sHeaderOnly = '22222222-3333-4444-8555-666666666606';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sHeaderOnly, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sHeaderOnly, cwd: projAlpha },
+        { type: 'agent-preset/selected', data: { preset: 'default' } },
+      ],
+      now - 500,
+    );
+
+    // 4. Subagent rollup onto idle parent + hiding idle subagents
+    const sParent = '22222222-3333-4444-8555-666666666607';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sParent, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sParent, cwd: projAlpha },
+        { type: 'session/title', data: { title: '主控编排会话' } },
+        { type: 'turn/end', data: {} },
+      ],
+      now - 30_000,
+    );
+
+    const sSubLive = '22222222-3333-4444-8555-666666666608';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sSubLive, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sSubLive, cwd: projAlpha, origin: 'subagent', delegationDepth: 1, parentSession: sParent },
+        { type: 'subagent/descriptor', data: { label: '代码审计员' } },
+        { type: 'tool/call', data: { name: 'read_file' } },
+      ],
+      now - 1_500,
+    );
+
+    const sSubIdle = '22222222-3333-4444-8555-666666666609';
+    writeZstdFrames(
+      path.join(dshDir, 'ws-a', sSubIdle, 'session.v4.jsonl.zstd'),
+      [
+        { type: 'session', id: sSubIdle, cwd: projAlpha, origin: 'subagent', delegationDepth: 1, parentSession: sParent },
+        { type: 'subagent/descriptor', data: { label: '已完成子代理' } },
+        { type: 'turn/end', data: {} },
+      ],
+      now - 10_000,
+    );
+
+    const listed = listDshSessions({ dshDir, dshCli: null, limit: 20 });
+    const jobItem = listed.find(s => s.id === sLiveJob);
+    assert.ok(jobItem, '8-min job/registered DSH session listed');
+    assert.equal(jobItem.running, true);
+    assert.equal(jobItem.status?.type, 'active');
+    assert.equal(jobItem.title, '酷狗VIP插件开发');
+    assert.equal(jobItem.project, 'KugouVipPlugin');
+    assert.match(jobItem.doing, /node build\.js/);
+
+    assert.equal(listed.find(s => s.id === sReasoning)?.running, true, 'reasoning-only assistant/message counts as running');
+    assert.equal(listed.find(s => s.id === sToolResult)?.running, true, 'tool/result counts as running');
+    assert.equal(listed.find(s => s.id === sStepEnd)?.running, true, 'step/end counts as running');
+
+    assert.equal(Boolean(listed.find(s => s.id === sDone)?.running), false, 'turn/end session must be idle');
+    assert.equal(Boolean(listed.find(s => s.id === sHeaderOnly)?.running), false, 'header-only session must be idle');
+
+    const parentItem = listed.find(s => s.id === sParent);
+    assert.ok(parentItem, 'parent DSH session listed');
+    assert.equal(parentItem.running, true);
+    assert.match(parentItem.doing, /正在协调 1 个子代理执行.*代码审计员/);
+    assert.equal(listed.some(s => s.id === sSubLive), false, 'active child subagent is rolled into parent instead of listed flat');
+    assert.equal(listed.some(s => s.id === sSubIdle), false, 'idle child subagent is hidden');
+
+    const liveDetail = readDshSession(sLiveJob, { dshDir, dshCli: null });
+    assert.equal(liveDetail.status, 'active');
+    assert.equal(liveDetail.turnStatus, 'inProgress');
+    assert.equal(liveDetail.running, true);
+    assert.equal(liveDetail.title, '酷狗VIP插件开发');
+
+    const doneDetail = readDshSession(sDone, { dshDir, dshCli: null });
+    assert.equal(doneDetail.status, 'idle');
+    assert.equal(doneDetail.turnStatus, 'completed');
+    assert.equal(Boolean(doneDetail.running), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

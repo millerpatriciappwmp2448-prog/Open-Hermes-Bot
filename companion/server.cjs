@@ -33,6 +33,7 @@ const {
   readWorkspaceTextFile,
   revertWorkspaceGitFile,
 } = require('./workspaces.cjs');
+const { ArtifactStore, mimeTypeForFileName } = require('./artifacts.cjs');
 
 const MAX_BODY = 64 * 1024;
 const MAX_UPLOAD_BODY = 16 * 1024 * 1024;
@@ -131,9 +132,13 @@ const authorized = (actual, expected) => {
 const LOCAL_AGENTS = new Set(['claude', 'dsh', 'antigravity']);
 const SENDABLE_AGENTS = new Set(['codex', 'claude', 'dsh', 'antigravity']);
 
-function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, codexSessionsDir, claudeCli, dshCli, codexCli, agyCli, antigravityService, hiveDirectory, uploadsDir }) {
+function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravityDir, codexSessionsDir, claudeCli, dshCli, codexCli, agyCli, antigravityService, hiveDirectory, uploadsDir, artifactsDir }) {
   if (!token) throw new Error('A companion authentication token is required.');
   const uploadRoot = uploadsDir || (hiveDirectory ? path.join(hiveDirectory, 'uploads') : path.join(stateDirectory(), 'uploads'));
+  const artifactStore = new ArtifactStore({
+    directory: hiveDirectory || stateDirectory(),
+    ...(artifactsDir !== undefined ? { stagingDir: artifactsDir } : {}),
+  });
   const agentOpts = {
     ...(hiveDirectory !== undefined ? { hiveDirectory } : {}),
     ...(codexSessionsDir !== undefined ? { codexSessionsDir } : {}),
@@ -550,7 +555,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
 
     // 6. DSH disk
     try {
-      for (const row of listDshSessions({ ...agentOpts, limit: 30 })) {
+      for (const row of listDshSessions({ ...agentOpts, limit: 60 })) {
         if (!row?.running && row?.status?.type !== 'active') continue;
         addEntry({
           id: row.id,
@@ -630,9 +635,80 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       response.end(JSON.stringify(value));
     }
     try {
+      const reqUrl = String(request.url || '');
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const dlMatch = /^\/hive\/artifacts\/dl\/([a-f0-9]{64})\/([^/?#]+)$/.exec(reqUrl);
+        if (dlMatch) {
+          const entry = artifactStore.resolveDownloadTicket(dlMatch[1]);
+          if (!entry) {
+            json(404, { error: { code: 'not_found', message: 'Download link expired or invalid.' } });
+            return;
+          }
+          let st;
+          try {
+            st = fs.statSync(entry.filePath);
+          } catch {
+            json(404, { error: { code: 'not_found', message: 'Artifact file no longer available.' } });
+            return;
+          }
+          const total = st.size;
+          const rawFileName = String(entry.fileName || 'artifact.bin');
+          const asciiFallbackName = rawFileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\\r\n]/g, '_') || 'artifact.bin';
+          const utf8EncodedName = encodeURIComponent(rawFileName).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+          const baseHeaders = {
+            'Content-Type': mimeTypeForFileName(rawFileName),
+            'Content-Disposition': `attachment; filename="${asciiFallbackName}"; filename*=UTF-8''${utf8EncodedName}`,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-store',
+            Connection: 'close',
+          };
+          const rangeHeader = String(request.headers.range || '').trim();
+          let start = 0;
+          let end = total - 1;
+          let statusCode = 200;
+          if (rangeHeader) {
+            const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+            if (!m || (!m[1] && !m[2])) {
+              response.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${total}` });
+              response.end();
+              return;
+            }
+            if (m[1]) {
+              start = Number(m[1]);
+              end = m[2] ? Math.min(total - 1, Number(m[2])) : total - 1;
+            } else {
+              const suffixLen = Number(m[2]);
+              start = Math.max(0, total - suffixLen);
+              end = total - 1;
+            }
+            if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || start >= total) {
+              response.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${total}` });
+              response.end();
+              return;
+            }
+            statusCode = 206;
+          }
+          const contentLength = total > 0 ? (end - start + 1) : 0;
+          const headers = {
+            ...baseHeaders,
+            'Content-Length': String(contentLength),
+            ...(statusCode === 206 ? { 'Content-Range': `bytes ${start}-${end}/${total}` } : {}),
+          };
+          response.writeHead(statusCode, headers);
+          if (request.method === 'HEAD' || contentLength === 0) {
+            response.end();
+            return;
+          }
+          const stream = fs.createReadStream(entry.filePath, { start, end });
+          response.on('close', () => { stream.destroy(); });
+          stream.on('error', () => { try { response.destroy(); } catch {} });
+          stream.pipe(response);
+          return;
+        }
+      }
       if (!authorized(request.headers.authorization, token)) { json(401, { error: { code: 'unauthorized', message: 'Companion authentication is required.' } }); return; }
       if (request.headers.origin) { json(403, { error: { code: 'origin', message: 'Use the paired Hermes bridge.' } }); return; }
-      const route = `${request.method} ${request.url}`;
+      const route = `${request.method} ${reqUrl}`;
       if (route === 'GET /status') { json(200, supervisor.status()); return; }
       if (route === 'GET /threads') {
         try {
@@ -646,6 +722,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       if (route === 'GET /agents') { json(200, await attachAgentRunningCounts(discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts }))); return; }
       if (route === 'GET /hive/running') { json(200, await collectAllRunningSessions()); return; }
       if (route === 'GET /hive/rooms') { json(200, { hostName: hostName(), rooms: hiveRooms.list() }); return; }
+      if (route === 'GET /hive/artifacts') { json(200, { hostName: hostName(), ...artifactStore.list() }); return; }
       if (route === 'GET /hive/workspaces') {
         const cwds = await collectDiscoveredCwds();
         json(200, { hostName: hostName(), homeDir: os.homedir(), workspaces: workspaceStore.list(cwds) });
@@ -657,7 +734,9 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task',
         'POST /hive/room/task-action', 'POST /hive/room/stop', 'POST /hive/room/seat', 'POST /hive/room/ask',
         'POST /hive/room/delete', 'POST /hive/workspaces', 'POST /hive/upload',
-        'POST /hive/files/list', 'POST /hive/files/read', 'POST /hive/files/revert',
+        'POST /hive/files/list', 'POST /hive/files/read', 'POST /hive/files/revert', 'POST /hive/files/ticket',
+        'POST /hive/artifacts/publish', 'POST /hive/artifacts/github-runs', 'POST /hive/artifacts/ticket',
+        'POST /hive/artifacts/mark-used', 'POST /hive/artifacts/delete', 'POST /hive/artifacts/policy',
       ].includes(route)) { json(404, { error: { code: 'not_found', message: 'Unknown companion operation.' } }); return; }
       const bodyLimit = route === 'POST /hive/upload' ? MAX_UPLOAD_BODY : MAX_BODY;
       let raw = '';
@@ -903,6 +982,49 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         json(200, revertWorkspaceGitFile({ cwd: body.cwd, relPath: body.relPath }));
         return;
       }
+      if (route === 'POST /hive/files/ticket') {
+        json(200, artifactStore.issueWorkspaceFileTicket({ cwd: body.cwd, relPath: body.relPath, ttlMs: body.ttlMs }));
+        return;
+      }
+      if (route === 'POST /hive/artifacts/publish') {
+        if (body.source === 'github') {
+          json(200, await artifactStore.importGithubArtifact(body));
+          return;
+        }
+        if (body.cwd && body.relPath) {
+          json(200, artifactStore.publishWorkspaceFile(body));
+          return;
+        }
+        if (body.filePath) {
+          json(200, artifactStore.publishLocalFile(body));
+          return;
+        }
+        throw Object.assign(new Error('Provide source=github, cwd+relPath, or filePath to publish an artifact.'), { status: 400 });
+      }
+      if (route === 'POST /hive/artifacts/github-runs') {
+        json(200, await artifactStore.listGithubRuns({ cwd: body.cwd, repo: body.repo, limit: body.limit }));
+        return;
+      }
+      if (route === 'POST /hive/artifacts/ticket') {
+        json(200, artifactStore.issueDownloadTicket(body.artifactId, { ttlMs: body.ttlMs }));
+        return;
+      }
+      if (route === 'POST /hive/artifacts/mark-used') {
+        json(200, artifactStore.markUsed(body.artifactId, { deleteHostCopy: body.deleteHostCopy === true }));
+        return;
+      }
+      if (route === 'POST /hive/artifacts/delete') {
+        json(200, artifactStore.deleteArtifacts({
+          artifactId: body.artifactId,
+          clearAll: body.clearAll === true,
+          clearUsedOnly: body.clearUsedOnly === true,
+        }));
+        return;
+      }
+      if (route === 'POST /hive/artifacts/policy') {
+        json(200, artifactStore.setPolicy(body.projectKey, body.policy));
+        return;
+      }
       if (route === 'POST /hive/rooms') {
         json(200, { room: hiveRooms.create(body) });
         return;
@@ -1032,6 +1154,7 @@ async function main() {
   if (process.argv.includes('--register-antigravity')) { registerAntigravity(directory); console.log('Antigravity desktop connection registered.'); return; }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   pruneUploadedHiveFiles(path.join(directory, 'uploads'));
+  try { new ArtifactStore({ directory }).pruneExpired(); } catch {}
   if (process.env.CODEX_APP_TOOLS_PIPE_PATH && process.env.CODEX_THREAD_ID) register(directory);
   if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) registerAntigravity(directory);
   const connection = readConnection(directory);

@@ -301,6 +301,22 @@ public final class HermesPilotModule: Module {
       return HermesSearchIndex.shared.stats()
     }
 
+    AsyncFunction("shareLocalFile") { (fileUri: String, promise: Promise) in
+      DispatchQueue.main.async {
+        HermesFileExporter.shared.shareLocalFile(fileUri: fileUri) { result in
+          promise.resolve(result)
+        }
+      }
+    }
+
+    AsyncFunction("previewLocalFile") { (fileUri: String, title: String?, promise: Promise) in
+      DispatchQueue.main.async {
+        HermesFileExporter.shared.previewLocalFile(fileUri: fileUri, title: title) { result in
+          promise.resolve(result)
+        }
+      }
+    }
+
     View(HermesNebulaOrbExpoView.self) {
       ViewName("HermesNebulaOrbView")
       Prop("active") { (view: HermesNebulaOrbExpoView, active: Bool) in

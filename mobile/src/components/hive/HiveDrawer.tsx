@@ -66,6 +66,8 @@ export function HiveDrawer({
   connected,
   roomCount,
   onOpenHiveRooms,
+  pendingArtifactCount = 0,
+  onOpenArtifacts,
   onOpenConnection,
 }: {
   visible: boolean;
@@ -95,6 +97,8 @@ export function HiveDrawer({
   connected: boolean;
   roomCount: number;
   onOpenHiveRooms: () => void;
+  pendingArtifactCount?: number;
+  onOpenArtifacts?: () => void;
   onOpenConnection: () => void;
 }) {
   const { styles, C, INK, scheme } = useStyles();
@@ -367,8 +371,10 @@ export function HiveDrawer({
           >
             {agents.map(agent => {
               const selected = agent.agentId === activeAgentId;
+              const crossCount = crossAgentRunning.filter(r => r.agentId === agent.agentId).length;
               const agentRunningCount = Math.max(
                 Number(agent.runningCount) || 0,
+                crossCount,
                 selected ? runningSessions.length : (activeJob?.agentId === agent.agentId ? 1 : 0),
               );
               return (
@@ -435,6 +441,37 @@ export function HiveDrawer({
               </Text>
             </View>
           </Pressable>
+
+          {onOpenArtifacts ? (
+            <Pressable
+              testID="hive-drawer-artifacts-btn"
+              accessibilityRole="button"
+              onPress={() => {
+                onClose();
+                onOpenArtifacts();
+              }}
+              style={({ pressed }) => [styles.hiveRoomBanner, pressed && styles.pressed]}
+            >
+              <View style={styles.hiveRoomIcon}>
+                <FolderIcon size={15} color={C.green} />
+              </View>
+              <View style={styles.hiveRoomCopy}>
+                <Text style={styles.hiveRoomTitle}>{t('产物收件箱')}</Text>
+                <Text style={styles.hiveRoomSub}>
+                  {pendingArtifactCount > 0
+                    ? t('{0} 个待传手机的安装包或插件', { '0': String(pendingArtifactCount) })
+                    : t('IPA 巨魔直链安装 · 插件用后自动删')}
+                </Text>
+              </View>
+              {pendingArtifactCount > 0 ? (
+                <View style={styles.artifactCountBadge}>
+                  <Text style={styles.artifactCountBadgeText}>
+                    {pendingArtifactCount > 9 ? '9+' : pendingArtifactCount}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
+          ) : null}
 
           {/* Workspace filter row ("全部对话 ⌄" — matches DSH Go Sidebar & Screenshot 3) */}
           <Pressable
@@ -847,6 +884,21 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   hiveRoomSub: {
     color: C.text2,
     fontSize: 11,
+  },
+  artifactCountBadge: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: C.blue,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 5,
+  },
+  artifactCountBadgeText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   workspaceRow: {
     flexDirection: 'row',

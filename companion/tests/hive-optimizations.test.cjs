@@ -244,13 +244,33 @@ test('GET /hive/running aggregates multi-agent concurrent runs and GET /agents a
   t.after(() => agyMock.close());
   const agyService = { address: `127.0.0.1:${agyMock.address().port}`, csrf: 'test-csrf', projectId: 'proj-agy-1' };
 
+  const zlib = require('node:zlib');
+  const dshRoot = path.join(tmpDir, 'dsh');
+  const dshDir = path.join(dshRoot, 'sessions');
+  const dshProj = path.join(tmpDir, 'DshProj');
+  const dshId = '33333333-4444-4555-8666-777777777701';
+  fs.mkdirSync(path.join(dshDir, 'ws-live', dshId), { recursive: true });
+  fs.mkdirSync(dshProj, { recursive: true });
+  const dshFrames = [
+    { type: 'session', id: dshId, cwd: dshProj },
+    { type: 'turn/start', data: {} },
+    { type: 'job/registered', data: { label: 'npm test' } },
+  ].map(ev => zlib.zstdCompressSync(Buffer.from(JSON.stringify(ev) + '\n', 'utf8')));
+  fs.writeFileSync(path.join(dshDir, 'ws-live', dshId, 'session.v4.jsonl.zstd'), Buffer.concat(dshFrames));
+  fs.mkdirSync(path.join(dshRoot, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dshRoot, 'storages', 'session_projcache', 'sessions', `${dshId}.json`),
+    JSON.stringify({ record: { rows: { title: { val: 'DSH 实时调度任务' }, workingDirectory: { val: dshProj } } } }),
+    'utf8',
+  );
+
   const server = createServer({
     token: 'test-running-secret',
     hiveDirectory: tmpDir,
     codexSessionsDir: path.join(tmpDir, 'empty-codex'),
     claudeDir,
     claudeCli: null,
-    dshDir: path.join(tmpDir, 'empty-dsh'),
+    dshDir,
     dshCli: null,
     antigravityDir: agyDir,
     antigravityService: agyService,
@@ -273,10 +293,12 @@ test('GET /hive/running aggregates multi-agent concurrent runs and GET /agents a
   const runningRes = await (await fetch(`${base}/hive/running`, { headers })).json();
   assert.equal(runningRes.counts.codex, 2);
   assert.equal(runningRes.counts.claude, 1);
+  assert.equal(runningRes.counts.dsh, 1);
   assert.equal(runningRes.counts.antigravity, 1);
   assert.equal(runningRes.desktop.codexPipe, true);
   assert.equal(runningRes.desktop.antigravityService, true);
   assert.ok(runningRes.running.some(r => r.agentId === 'antigravity' && r.id === 'agy-live-1' && r.title === 'Agy Desktop Running'));
+  assert.ok(runningRes.running.some(r => r.agentId === 'dsh' && r.id === dshId && r.project === 'DshProj' && r.title === 'DSH 实时调度任务'));
 
   const agentsRes = await (await fetch(`${base}/agents`, { headers })).json();
   const codexAg = agentsRes.agents.find(a => a.agentId === 'codex');

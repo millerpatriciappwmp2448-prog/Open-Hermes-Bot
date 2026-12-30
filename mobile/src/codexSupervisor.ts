@@ -119,6 +119,72 @@ export type HiveWorkspaceEntry = {
   mtime: number;
 };
 
+export type HiveArtifactKind = 'ipa' | 'deb' | 'dylib' | 'zip' | 'pdf' | 'doc' | 'image' | 'media' | 'file';
+
+export type HiveArtifactDeliveryPolicy = 'off' | 'inbox' | 'notify';
+
+export type HiveArtifactItem = {
+  id: string;
+  name: string;
+  kind: HiveArtifactKind;
+  project: string;
+  agentId: string;
+  source: string;
+  cwd?: string;
+  repo?: string;
+  runId?: string;
+  commitSha?: string;
+  note?: string;
+  size: number;
+  sha256?: string;
+  deliver: boolean;
+  installedAt: number | null;
+  createdAt: number;
+  expiresAt: number | null;
+};
+
+export type HiveArtifactsListResponse = {
+  hostName: string;
+  items: HiveArtifactItem[];
+  policies: Record<string, HiveArtifactDeliveryPolicy>;
+  stagingBytes: number;
+  pendingDeliverCount: number;
+};
+
+export type HiveArtifactTicketResponse = {
+  ticket: string;
+  artifactId: string;
+  fileName: string;
+  kind: HiveArtifactKind;
+  size: number;
+  expiresAt: number;
+  path: string;
+  downloadUrl: string;
+};
+
+export type HiveGithubRunArtifact = {
+  id: number;
+  name: string;
+  size: number;
+  archiveDownloadUrl: string;
+  createdAt: string;
+  expiresAt: string;
+};
+
+export type HiveGithubRunSummary = {
+  id: number;
+  name: string;
+  displayTitle: string;
+  conclusion: string;
+  branch: string;
+  commitSha: string;
+  createdAt: string;
+  updatedAt: string;
+  htmlUrl: string;
+  deliverTagDetected: boolean;
+  artifacts: HiveGithubRunArtifact[];
+};
+
 export type HiveFileReadResult = {
   cwd: string;
   relPath: string;

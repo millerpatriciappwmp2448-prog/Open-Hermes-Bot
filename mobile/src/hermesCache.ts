@@ -3,6 +3,7 @@ import type { ChatPreferences } from './chatPreferences';
 import type { Bot, Message, Thread } from './data';
 import type { ModelRef } from './modelSelection';
 import { museNative } from './museNative';
+import { clearHiveArtifactCache, getHiveArtifactCacheBytes } from './hiveArtifacts';
 
 const FILE_NAME = 'hermes-snapshot-v1.json';
 const MAX_CACHED_MESSAGES_PER_THREAD = 50;
@@ -158,7 +159,13 @@ export async function getLocalCacheBytes(): Promise<number> {
   } catch {
     mediaBytes = 0;
   }
-  return snapshotBytes + mediaBytes;
+  let artifactBytes = 0;
+  try {
+    artifactBytes = await getHiveArtifactCacheBytes();
+  } catch {
+    artifactBytes = 0;
+  }
+  return snapshotBytes + mediaBytes + artifactBytes;
 }
 
 export function selectRecentProtectedThreadIds(
@@ -229,6 +236,11 @@ export async function pruneLocalCacheKeepingRecent(
     await museNative.clearMediaCache?.();
   } catch {
     // Ignore optional native media cache clear errors
+  }
+  try {
+    await clearHiveArtifactCache();
+  } catch {
+    // Ignore optional hive artifact cache clear errors
   }
   const remainingBytes = await getLocalCacheBytes();
   return {

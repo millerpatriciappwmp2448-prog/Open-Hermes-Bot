@@ -190,6 +190,8 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   assert.ok(runningIdx > 0 && historyIdx > runningIdx, 'cross-agent running section must appear outside/before active-agent history header');
   assert.match(hiveDrawerSrc, /styles\.runningAgentChip/);
   assert.match(hiveDrawerSrc, /runningSessionProject\(item\)/);
+  assert.match(hiveDrawerSrc, /const crossCount = crossAgentRunning\.filter\(r => r\.agentId === agent\.agentId\)\.length;/);
+  assert.match(hiveDrawerSrc, /Math\.max\(\s*Number\(agent\.runningCount\)\s*\|\|\s*0,\s*crossCount,/);
   assert.match(hiveScreenSrc, /runningSessionProject\(item\)/);
 
   assert.equal(runningSessionProject({ cwd: 'D:\\work\\Open-Hermes-Bot', project: '' }), 'Open-Hermes-Bot');
@@ -197,4 +199,28 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   assert.equal(runningSessionProject({ cwd: '', project: 'CustomWorkspace' }), 'CustomWorkspace');
   assert.equal(chatProject({ id: '1', title: 't', cwd: '', project: 'Antigravity' }), '');
   assert.equal(chatProject({ id: '1', title: 't', cwd: 'D:\\work\\PLA OpsDesk', project: 'PLA OpsDesk' }), 'PLA OpsDesk');
+
+  // Artifacts Inbox & Auto-Cleanup integration checks
+  const hermesCacheSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'hermesCache.ts'), 'utf8');
+  const artifactsUtilSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'hiveArtifacts.ts'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'SettingsScreen.tsx'), 'utf8');
+  assert.match(artifactsUtilSrc, /apple-magnifier:\/\/install\?url=\$\{encodeURIComponent\(downloadUrl\)\}/);
+  assert.match(artifactsUtilSrc, /autoDeleteAfterExport/);
+  assert.match(artifactsUtilSrc, /previewCachedHiveArtifact/);
+  assert.match(artifactsUtilSrc, /isBinaryDeliverableFileName/);
+  assert.match(artifactsUtilSrc, /workspacePreviewCacheId/);
+  assert.match(artifactsUtilSrc, /findCachedHiveArtifact/);
+  assert.match(hiveScreenSrc, /issueDirectWorkspaceFileTicket/);
+  const exporterSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-core', 'Sources', 'HermesFileExporter.swift'), 'utf8');
+  const pilotSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-pilot', 'Sources', 'HermesPilotModule.swift'), 'utf8');
+  const corePodspec = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-core', 'HermesCore.podspec'), 'utf8');
+  assert.match(exporterSwift, /func previewLocalFile/);
+  assert.match(pilotSwift, /AsyncFunction\("previewLocalFile"\)/);
+  assert.match(corePodspec, /'QuickLook'/);
+  assert.match(hermesCacheSrc, /getHiveArtifactCacheBytes/);
+  assert.match(hermesCacheSrc, /clearHiveArtifactCache/);
+  assert.match(settingsSrc, /已下载的蜂巢产物/);
+  assert.match(hiveScreenSrc, /HiveArtifactsModal/);
+  assert.match(hiveScreenSrc, /testID="hive-composer-artifacts-pill"/);
+  assert.match(hiveDrawerSrc, /testID="hive-drawer-artifacts-btn"/);
 });

@@ -7,7 +7,12 @@ import type {
   CreateDesktopHiveRoomInput,
   DesktopHiveRoom,
   DesktopHiveRoomSummary,
+  HiveArtifactDeliveryPolicy,
+  HiveArtifactItem,
+  HiveArtifactTicketResponse,
+  HiveArtifactsListResponse,
   HiveFileReadResult,
+  HiveGithubRunSummary,
   HivePermissionMode,
   HiveReasoningEffort,
   HiveRunningResponse,
@@ -480,6 +485,112 @@ export async function revertDirectHiveFile(input: { cwd: string; relPath: string
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
+  });
+}
+
+export async function issueDirectWorkspaceFileTicket(input: {
+  cwd: string;
+  relPath: string;
+}): Promise<HiveArtifactTicketResponse> {
+  const config = await requireConfig();
+  const res = await request<Omit<HiveArtifactTicketResponse, 'downloadUrl'>>(config, '/hive/files/ticket', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return {
+    ...res,
+    downloadUrl: new URL(res.path, config.endpoint).toString(),
+  };
+}
+
+export async function listDirectHiveArtifacts(): Promise<HiveArtifactsListResponse> {
+  const config = await requireConfig();
+  return request(config, '/hive/artifacts');
+}
+
+export async function publishDirectHiveArtifact(input: {
+  source?: 'github' | 'workspace' | 'local';
+  cwd?: string;
+  relPath?: string;
+  filePath?: string;
+  repo?: string;
+  runId?: string | number;
+  artifactId?: string | number;
+  project?: string;
+  agentId?: string;
+  note?: string;
+  deliver?: boolean;
+  force?: boolean;
+}): Promise<{ skipped: boolean; reason?: string; item?: HiveArtifactItem }> {
+  const config = await requireConfig();
+  return request(config, '/hive/artifacts/publish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, 180000);
+}
+
+export async function listDirectGithubRuns(input: {
+  cwd?: string;
+  repo?: string;
+  limit?: number;
+}): Promise<{ repo: string; runs: HiveGithubRunSummary[] }> {
+  const config = await requireConfig();
+  return request(config, '/hive/artifacts/github-runs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, 30000);
+}
+
+export async function issueDirectHiveArtifactTicket(artifactId: string): Promise<HiveArtifactTicketResponse> {
+  const config = await requireConfig();
+  const res = await request<Omit<HiveArtifactTicketResponse, 'downloadUrl'>>(config, '/hive/artifacts/ticket', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ artifactId }),
+  });
+  return {
+    ...res,
+    downloadUrl: new URL(res.path, config.endpoint).toString(),
+  };
+}
+
+export async function markDirectHiveArtifactUsed(
+  artifactId: string,
+  deleteHostCopy = false,
+): Promise<{ ok: boolean; deleted: boolean; stagingBytes?: number }> {
+  const config = await requireConfig();
+  return request(config, '/hive/artifacts/mark-used', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ artifactId, deleteHostCopy }),
+  });
+}
+
+export async function deleteDirectHiveArtifact(input: {
+  artifactId?: string;
+  clearAll?: boolean;
+  clearUsedOnly?: boolean;
+}): Promise<{ ok: boolean; removedCount: number; stagingBytes: number }> {
+  const config = await requireConfig();
+  return request(config, '/hive/artifacts/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function setDirectHiveArtifactPolicy(
+  projectKey: string,
+  policy: HiveArtifactDeliveryPolicy,
+): Promise<{ projectKey: string; policy: HiveArtifactDeliveryPolicy; policies: Record<string, HiveArtifactDeliveryPolicy> }> {
+  const config = await requireConfig();
+  return request(config, '/hive/artifacts/policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectKey, policy }),
   });
 }
 

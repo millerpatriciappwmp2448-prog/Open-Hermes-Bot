@@ -287,7 +287,7 @@ export function SettingsScreen() {
               void Haptics.selectionAsync().catch(() => undefined);
               Alert.alert(
                 t('清理缓存'),
-                t('将清理旧消息、聊天图片与语音及临时媒体缓存（当前约 {0}），并自动保留最近 {1} 个活跃会话的最新消息，不会影响账号登录和设置。', {
+                t('将清理旧消息、聊天图片与语音、已下载的蜂巢产物及临时媒体缓存（当前约 {0}），并自动保留最近 {1} 个活跃会话的最新消息，不会影响账号登录和设置。', {
                   '0': formatCacheSize(cacheBytes),
                   '1': String(KEEP_RECENT_THREADS_ON_CLEAN),
                 }),

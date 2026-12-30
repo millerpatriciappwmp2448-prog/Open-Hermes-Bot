@@ -47,6 +47,7 @@ import {
 } from '../codexSupervisor';
 import { DiffViewerModal } from '../components/hive/DiffViewerModal';
 import { FileChangesCard } from '../components/hive/FileChangesCard';
+import { HiveArtifactsModal } from '../components/hive/HiveArtifactsModal';
 import { HiveConnectionModal } from '../components/hive/HiveConnectionModal';
 import { HiveDrawer } from '../components/hive/HiveDrawer';
 import { HiveRoomsModal } from '../components/hive/HiveRoomsModal';
@@ -104,14 +105,19 @@ import {
   disconnectHive,
   getDirectDesktopHiveRoom,
   hiveStatus,
+  issueDirectHiveArtifactTicket,
+  issueDirectWorkspaceFileTicket,
   listDirectAgentThreads,
   listDirectDesktopHiveRooms,
   listDirectHiveAgents,
+  listDirectHiveArtifacts,
   listDirectHiveFiles,
   listDirectHiveRunning,
   listDirectHiveWorkspaces,
   listHiveThreads,
+  markDirectHiveArtifactUsed,
   pollDirectAgentJob,
+  publishDirectHiveArtifact,
   readCustomHiveWorkspaces,
   readDirectAgentMessages,
   readDirectHiveFile,
@@ -139,6 +145,17 @@ import {
   type HivePendingAttachment,
   type HiveUploadedAttachment,
 } from '../hiveAttachments';
+import {
+  downloadHiveArtifactToCache,
+  exportCachedHiveArtifact,
+  findCachedHiveArtifact,
+  isPreviewableFileName,
+  openTrollStoreInstallUrl,
+  previewCachedHiveArtifact,
+  pruneStaleHiveArtifactCache,
+  readHiveArtifactPrefs,
+  workspacePreviewCacheId,
+} from '../hiveArtifacts';
 
 const DEFAULT_CODEX_AGENT: HostAgentInfo = {
   agentId: 'codex',
@@ -259,6 +276,8 @@ export function HiveScreen() {
   const [reasoningEffort, setReasoningEffort] = useState<HiveReasoningEffort | ''>('');
   const [effortPickerOpen, setEffortPickerOpen] = useState(false);
   const [filesModalOpen, setFilesModalOpen] = useState(false);
+  const [artifactsOpen, setArtifactsOpen] = useState(false);
+  const [pendingArtifactCount, setPendingArtifactCount] = useState(0);
   const [queuedBySession, setQueuedBySession] = useState<Record<string, Array<{ id: string; text: string }>>>({});
 
   // Workspaces (real PC companion workspaces + auto-discovered session cwds + local fallback)
@@ -367,7 +386,7 @@ export function HiveScreen() {
   }, []);
   modalActiveRef.current = Boolean(
     drawerOpen || connectionOpen || roomsOpen || secondLookOpen || workspacePickerOpen ||
-    overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || effortPickerOpen || filesModalOpen || diffModal.visible,
+    overviewOpen || modelPickerOpen || agentPickerOpen || permPickerOpen || effortPickerOpen || filesModalOpen || artifactsOpen || diffModal.visible,
   );
 
   const scheduleScrollToBottom = useCallback((animated = false) => {
@@ -725,6 +744,21 @@ export function HiveScreen() {
     }
   }, [transport, loadDesktopHiveRooms]);
 
+  const refreshArtifactCount = useCallback(async (modeOverride?: 'bridge' | 'direct') => {
+    const mode = modeOverride || transport;
+    if (mode !== 'direct') return;
+    try {
+      const res = await listDirectHiveArtifacts();
+      setPendingArtifactCount(Number(res.pendingDeliverCount) || 0);
+    } catch {
+      // Older companion versions may not expose /hive/artifacts yet.
+    }
+  }, [transport]);
+
+  useEffect(() => {
+    void pruneStaleHiveArtifactCache().catch(() => undefined);
+  }, []);
+
   const loadMessagesFor = useCallback(
     async (session: CodexChat, mode: 'bridge' | 'direct', silent = false) => {
       if (!session?.id || session.id === '__new__') return;
@@ -814,6 +848,7 @@ export function HiveScreen() {
       void refreshDesktopRooms(mode);
       void refreshHostWorkspaces(mode);
       void refreshHostRunning(mode);
+      void refreshArtifactCount(mode);
       const currentAgent = activeAgentIdRef.current;
       const rows = await loadAgentSessions(currentAgent, mode);
       setSelectedSession(prev => {
@@ -828,7 +863,7 @@ export function HiveScreen() {
     } finally {
       setLoading(false);
     }
-  }, [bridgeConnected, loadCodexAgents, loadAgentSessions, refreshDesktopRooms, refreshHostWorkspaces, refreshHostRunning]);
+  }, [bridgeConnected, loadCodexAgents, loadAgentSessions, refreshDesktopRooms, refreshHostWorkspaces, refreshHostRunning, refreshArtifactCount]);
 
   useEffect(() => {
     if (focused) void bootstrap();
@@ -2750,6 +2785,21 @@ export function HiveScreen() {
                   </Pressable>
                 ) : null}
 
+                {connected ? (
+                  <Pressable
+                    testID="hive-composer-artifacts-pill"
+                    accessibilityRole="button"
+                    onPress={() => setArtifactsOpen(true)}
+                    style={({ pressed }) => [styles.quickChip, pendingArtifactCount > 0 && styles.quickChipAccent, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.quickChipText, pendingArtifactCount > 0 && styles.quickChipAccentText]}>
+                      {pendingArtifactCount > 0
+                        ? t('产物箱 ({0})', { '0': String(pendingArtifactCount) })
+                        : t('产物箱')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
                 {!isWelcomeView && messages.length > 0 ? (
                   <Pressable
                     testID="hive-second-look-pill"
@@ -3035,6 +3085,8 @@ export function HiveScreen() {
           connected={connected}
           roomCount={desktopRooms.length}
           onOpenHiveRooms={() => setRoomsOpen(true)}
+          pendingArtifactCount={pendingArtifactCount}
+          onOpenArtifacts={connected ? () => setArtifactsOpen(true) : undefined}
           onOpenConnection={() => setConnectionOpen(true)}
         />
       ) : null}
@@ -3396,6 +3448,87 @@ export function HiveScreen() {
               ? readDesktopHiveFile({ cwd, relPath })
               : readDirectHiveFile({ cwd, relPath })
           }
+          onOpenDeliverableFile={transport === 'direct' ? (cwd, entry) => {
+            const lower = entry.name.toLowerCase();
+            const isIpa = lower.endsWith('.ipa') || lower.endsWith('.tipa');
+            const isPreviewable = !isIpa && isPreviewableFileName(entry.name);
+            const runPublish = async (action: 'troll' | 'preview' | 'export' | 'inbox') => {
+              try {
+                if (action === 'preview') {
+                  const cacheId = workspacePreviewCacheId(cwd, entry.relPath, entry.size, entry.mtime);
+                  const cached = await findCachedHiveArtifact(cacheId);
+                  let localUri = cached?.uri || '';
+                  if (!localUri) {
+                    const ticket = await issueDirectWorkspaceFileTicket({ cwd, relPath: entry.relPath });
+                    const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, cacheId, entry.name);
+                    localUri = dl.uri;
+                  }
+                  const prev = await previewCachedHiveArtifact(localUri, entry.name, cacheId, false);
+                  if (!prev.canPreview) {
+                    const prefs = await readHiveArtifactPrefs();
+                    await exportCachedHiveArtifact(localUri, cacheId, prefs.autoDeleteAfterExport);
+                  }
+                  return;
+                }
+                const pub = await publishDirectHiveArtifact({
+                  source: 'workspace',
+                  cwd,
+                  relPath: entry.relPath,
+                  agentId: activeAgentId,
+                  deliver: action === 'inbox',
+                  force: true,
+                });
+                const item = pub.item;
+                if (!item) return;
+                void refreshArtifactCount('direct');
+                if (action === 'inbox') {
+                  setFilesModalOpen(false);
+                  setArtifactsOpen(true);
+                  return;
+                }
+                const prefs = await readHiveArtifactPrefs();
+                const ticket = await issueDirectHiveArtifactTicket(item.id);
+                if (action === 'troll') {
+                  await openTrollStoreInstallUrl(ticket.downloadUrl);
+                  await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
+                } else {
+                  const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name);
+                  const exp = await exportCachedHiveArtifact(dl.uri, item.id, prefs.autoDeleteAfterExport);
+                  if (exp.completed) {
+                    await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
+                  }
+                }
+                void refreshArtifactCount('direct');
+              } catch (err) {
+                Alert.alert(t('操作失败'), err instanceof Error ? err.message : t('处理产物文件失败。'));
+              }
+            };
+            const buttons: Array<{ text: string; style?: 'cancel' | 'default' | 'destructive'; onPress?: () => void }> = [
+              { text: t('取消'), style: 'cancel' },
+            ];
+            if (isIpa) {
+              buttons.push({ text: t('巨魔直链安装'), onPress: () => { void runPublish('troll'); } });
+              buttons.push({ text: t('下载并导出（用后自动删）'), onPress: () => { void runPublish('export'); } });
+            } else if (isPreviewable) {
+              buttons.push({ text: t('手机预览（保留缓存）'), onPress: () => { void runPublish('preview'); } });
+              buttons.push({ text: t('导出/分享（用后自动删）'), onPress: () => { void runPublish('export'); } });
+            } else {
+              buttons.push({ text: t('下载并导出（用后自动删）'), onPress: () => { void runPublish('export'); } });
+            }
+            buttons.push({ text: t('收入产物收件箱'), onPress: () => { void runPublish('inbox'); } });
+            Alert.alert(entry.name, t('选择处理方式：'), buttons);
+          } : undefined}
+        />
+      ) : null}
+
+      {/* Hive Artifacts Inbox Sheet */}
+      {artifactsOpen ? (
+        <HiveArtifactsModal
+          visible={artifactsOpen}
+          onClose={() => setArtifactsOpen(false)}
+          activeWorkspaceCwd={activeWorkspaceCwd}
+          activeProjectName={selectedSession ? chatProject(selectedSession) : (activeWorkspaceCwd.split(/[\\/]+/).filter(Boolean).pop() || '')}
+          onPendingCountChange={setPendingArtifactCount}
         />
       ) : null}
 
