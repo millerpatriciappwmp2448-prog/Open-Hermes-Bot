@@ -528,6 +528,7 @@ class ArtifactStore {
     this.maxTotalBytes = maxTotalBytes;
     this.defaultTtlMs = defaultTtlMs;
     this.tickets = new Map();
+    this.deferredDeleteTimers = new Map();
     const loaded = this.load();
     this.items = loaded.items;
     this.policies = loaded.policies;
@@ -602,6 +603,42 @@ class ArtifactStore {
     }
   }
 
+  cancelDeferredDelete(artifactId) {
+    const timer = this.deferredDeleteTimers.get(artifactId);
+    if (timer) {
+      clearTimeout(timer);
+      this.deferredDeleteTimers.delete(artifactId);
+    }
+  }
+
+  scheduleDeferredDelete(artifactId, delayMs = 180_000) {
+    if (!artifactId) return;
+    this.cancelDeferredDelete(artifactId);
+    const ms = Math.max(50, Math.min(900_000, Number(delayMs) || 180_000));
+    const timer = setTimeout(() => {
+      this.deferredDeleteTimers.delete(artifactId);
+      try {
+        this.deleteArtifacts({ artifactId });
+      } catch {
+        // Ignore already-deleted or missing items.
+      }
+    }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.deferredDeleteTimers.set(artifactId, timer);
+  }
+
+  notifyDownloadCompleted(ticket, { statusCode = 200, end = 0, total = 0 } = {}) {
+    if (typeof ticket !== 'string' || !TICKET_RE.test(ticket)) return;
+    const entry = this.tickets.get(ticket);
+    if (!entry || !entry.artifactId) return;
+    const item = this.items.find(x => x.id === entry.artifactId);
+    if (!item || item.pendingHostDelete !== true) return;
+    const isComplete = statusCode === 200 || (statusCode === 206 && total > 0 && end >= total - 1);
+    if (isComplete) {
+      this.scheduleDeferredDelete(item.id, 5000);
+    }
+  }
+
   getPolicy(projectKey) {
     const key = normalizeProjectKey(projectKey);
     if (!key) return 'inbox';
@@ -642,6 +679,7 @@ class ArtifactStore {
       const itemSize = Number(item.size) || 0;
       const overBytes = item.managedFile && totalBytes + itemSize > this.maxTotalBytes;
       if (expired || missing || overCount || overBytes) {
+        this.cancelDeferredDelete(item.id);
         this.unlinkManaged(item);
         this.invalidateTicketsFor(item.id);
         changed = true;
@@ -983,7 +1021,7 @@ class ArtifactStore {
     return entry;
   }
 
-  markUsed(artifactId, { deleteHostCopy = false } = {}) {
+  markUsed(artifactId, { deleteHostCopy = false, deferDeleteMs = 0 } = {}) {
     if (typeof artifactId !== 'string' || !ARTIFACT_ID_RE.test(artifactId.trim())) {
       throw Object.assign(new Error('Invalid artifact id.'), { status: 400 });
     }
@@ -994,15 +1032,38 @@ class ArtifactStore {
     const item = this.items[idx];
     item.installedAt = Date.now();
     item.deliver = false;
+    const deferMs = Number(deferDeleteMs) || 0;
+    if (deleteHostCopy && deferMs > 0) {
+      item.pendingHostDelete = true;
+      this.scheduleDeferredDelete(item.id, deferMs);
+      this.save();
+      return {
+        ok: true,
+        deleted: false,
+        scheduledDelete: true,
+        item: this.toPublicItem(item),
+        stagingBytes: this.computeStagingBytes(),
+      };
+    }
     if (deleteHostCopy) {
+      this.cancelDeferredDelete(item.id);
       this.unlinkManaged(item);
       this.invalidateTicketsFor(item.id);
       this.items.splice(idx, 1);
+      this.save();
+      return {
+        ok: true,
+        deleted: true,
+        scheduledDelete: false,
+        item: this.toPublicItem(item),
+        stagingBytes: this.computeStagingBytes(),
+      };
     }
     this.save();
     return {
       ok: true,
-      deleted: Boolean(deleteHostCopy),
+      deleted: false,
+      scheduledDelete: false,
       item: this.toPublicItem(item),
       stagingBytes: this.computeStagingBytes(),
     };
@@ -1018,12 +1079,14 @@ class ArtifactStore {
       const idx = this.items.findIndex(x => x.id === cleanId);
       if (idx >= 0) {
         const [removed] = this.items.splice(idx, 1);
+        this.cancelDeferredDelete(removed.id);
         this.unlinkManaged(removed);
         this.invalidateTicketsFor(removed.id);
         removedCount = 1;
       }
     } else if (clearAll) {
       for (const item of this.items) {
+        this.cancelDeferredDelete(item.id);
         this.unlinkManaged(item);
         this.invalidateTicketsFor(item.id);
         removedCount += 1;
@@ -1033,6 +1096,7 @@ class ArtifactStore {
       const keep = [];
       for (const item of this.items) {
         if (item.installedAt) {
+          this.cancelDeferredDelete(item.id);
           this.unlinkManaged(item);
           this.invalidateTicketsFor(item.id);
           removedCount += 1;

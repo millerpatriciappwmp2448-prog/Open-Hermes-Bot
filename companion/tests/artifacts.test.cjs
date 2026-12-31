@@ -368,6 +368,84 @@ test('Companion HTTP artifact endpoints support ticket HEAD/GET/Range, policies,
     const afterList = await (await fetch(`${base}/hive/artifacts`, { headers: authHeaders })).json();
     assert.equal(afterList.items.length, beforeList.items.length, 'direct workspace ticket must not add inbox record');
     assert.equal(afterList.stagingBytes, beforeList.stagingBytes, 'direct workspace ticket must not duplicate into staging');
+
+    // CLI --notify --webhook posts JSON notification to configured webhook server
+    const http = require('node:http');
+    let webhookBody = null;
+    const hookServer = http.createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk.toString('utf8');
+      try { webhookBody = JSON.parse(raw); } catch { webhookBody = raw; }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+    await new Promise(resolve => hookServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => hookServer.close());
+    const hookUrl = `http://127.0.0.1:${hookServer.address().port}/notify`;
+    const { stdout: hookCliOut } = await execFileAsync(
+      process.execPath,
+      [
+        path.join(__dirname, '..', 'deliver-artifact.cjs'),
+        srcFile,
+        '--agent', 'codex',
+        '--project', 'HookDemo',
+        '--notify',
+        '--webhook', hookUrl,
+        '--port', String(port),
+      ],
+      { encoding: 'utf8', env: { ...process.env, HERMES_CODEX_HOME: stateDir } },
+    );
+    const hookCliJson = JSON.parse(hookCliOut.trim());
+    assert.equal(hookCliJson.webhookSent, true);
+    assert.ok(webhookBody && typeof webhookBody === 'object');
+    assert.match(webhookBody.title, /codex/);
+    assert.match(webhookBody.body, /Sample\.ipa/);
+    assert.equal(webhookBody.artifact?.project, 'HookDemo');
+
+    // Deferred host cleanup for TrollStore direct install avoids race 404
+    const trollPub = await (await fetch(`${base}/hive/artifacts/publish`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ filePath: srcFile, agentId: 'codex', project: 'TrollDemo', deliver: true, force: true }),
+    })).json();
+    const trollTicket = await (await fetch(`${base}/hive/artifacts/ticket`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ artifactId: trollPub.item.id }),
+    })).json();
+    const deferredMark = await (await fetch(`${base}/hive/artifacts/mark-used`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ artifactId: trollPub.item.id, deleteHostCopy: true, deferDeleteMs: 60000 }),
+    })).json();
+    assert.equal(deferredMark.ok, true);
+    assert.equal(deferredMark.deleted, false);
+    assert.equal(deferredMark.scheduledDelete, true);
+
+    const stillAlive = await fetch(`${base}${trollTicket.path}`);
+    assert.equal(stillAlive.status, 200, 'ticket must stay downloadable during deferred grace window');
+    assert.deepEqual(Buffer.from(await stillAlive.arrayBuffer()), payload);
+
+    // Short deferred delete timer removes staged copy and invalidates ticket after firing
+    const shortPub = await (await fetch(`${base}/hive/artifacts/publish`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ filePath: srcFile, agentId: 'codex', project: 'TrollShort', deliver: true, force: true }),
+    })).json();
+    const shortTicket = await (await fetch(`${base}/hive/artifacts/ticket`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ artifactId: shortPub.item.id }),
+    })).json();
+    const shortMark = await (await fetch(`${base}/hive/artifacts/mark-used`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ artifactId: shortPub.item.id, deleteHostCopy: true, deferDeleteMs: 80 }),
+    })).json();
+    assert.equal(shortMark.scheduledDelete, true);
+    await new Promise(resolve => setTimeout(resolve, 180));
+    const afterTimer = await fetch(`${base}${shortTicket.path}`);
+    assert.equal(afterTimer.status, 404, 'ticket must be invalidated once deferred delete fires');
   } finally {
     if (prevHome === undefined) delete process.env.HERMES_CODEX_HOME;
     else process.env.HERMES_CODEX_HOME = prevHome;

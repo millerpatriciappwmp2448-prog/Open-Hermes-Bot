@@ -28,6 +28,7 @@ node "D:\AI Projects\Open-Hermes-Bot\companion\deliver-artifact.cjs" --github --
 - `--force`：忽略该项目的 `off` 策略，本次强制入箱。
 - `--run <runId>` / `--artifact <artifactId>`：指定拉取某一次 GitHub Run 的产物。
 - `--ttl-hours <小时>`：覆盖电脑端中转文件的自动过期时间（默认 72 小时）。
+- `--webhook <URL>`（或环境变量 `HERMES_ARTIFACT_NOTIFY_URL`）：当本次产物标记为 `--notify` / `deliver: true` 时，自动向 Bark / ntfy / 任意 Webhook 发送后台提醒（失败不影响入箱）。
 
 如果电脑端 Companion 正在运行，脚本会直接通过 `127.0.0.1:8770` 入箱；如果未启动，会自动离线写入本机 `hive-artifacts.json` 与 `artifacts-staging/`。
 

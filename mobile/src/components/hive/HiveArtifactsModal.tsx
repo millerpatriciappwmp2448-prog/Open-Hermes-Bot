@@ -5,6 +5,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   Text,
   View,
@@ -60,6 +61,19 @@ function formatShortTime(ts?: number): string {
   if (diff < 86_400_000) return t('{0} 小时前', { '0': String(Math.floor(diff / 3_600_000)) });
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function inferArtifactKindFromName(fileName: string): HiveArtifactItem['kind'] {
+  const lower = String(fileName || '').trim().toLowerCase();
+  if (lower.endsWith('.ipa') || lower.endsWith('.tipa')) return 'ipa';
+  if (lower.endsWith('.deb')) return 'deb';
+  if (lower.endsWith('.dylib') || lower.endsWith('.framework')) return 'dylib';
+  if (/\.(zip|tar\.gz|tgz|7z|rar)$/.test(lower)) return 'zip';
+  if (lower.endsWith('.pdf')) return 'pdf';
+  if (/\.(ppt|pptx|key|doc|docx|pages|xls|xlsx|numbers|md|markdown|txt|csv|rtf|epub|html|htm)$/.test(lower)) return 'doc';
+  if (/\.(png|jpe?g|webp|gif|heic|bmp|svg)$/.test(lower)) return 'image';
+  if (/\.(mp4|mov|m4v|mkv|mp3|m4a|wav|flac|aac|ogg)$/.test(lower)) return 'media';
+  return 'file';
 }
 
 function kindBadgeLabel(kind: HiveArtifactItem['kind'], fileName = ''): string {
@@ -122,6 +136,8 @@ export function HiveArtifactsModal({
   const [filter, setFilter] = useState<'all' | 'pending' | 'cached'>('all');
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState('');
+  const [busyAction, setBusyAction] = useState<'primary' | 'secondary' | ''>('');
+  const [busyProgress, setBusyProgress] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -206,7 +222,7 @@ export function HiveArtifactsModal({
       const res = await setDirectHiveArtifactPolicy(currentPolicyKey, policy);
       setPolicies(res.policies || {});
       const label = policy === 'off' ? t('关闭') : policy === 'notify' ? t('成功提醒') : t('仅入箱');
-      setNotice(t('已将当前项目策略设为：{0}', { '0': label }));
+      setNotice(t('策略：{0}', { '0': label }));
     } catch (err) {
       setError(err instanceof Error ? err.message : t('更新策略失败。'));
     }
@@ -214,7 +230,7 @@ export function HiveArtifactsModal({
 
   async function handlePullGithubList() {
     if (!activeWorkspaceCwd) {
-      setError(t('请先在当前会话选择一个绑定 GitHub 的工作区。'));
+      setError(t('请先选择 GitHub 工作区'));
       return;
     }
     setGhOpen(true);
@@ -247,9 +263,9 @@ export function HiveArtifactsModal({
         force: true,
       });
       if (res.item) {
-        setNotice(t('已拉入收件箱：{0}', { '0': res.item.name }));
+        setNotice(t('已入箱：{0}', { '0': res.item.name }));
       } else {
-        setNotice(t('已拉入收件箱：{0}', { '0': artifactName }));
+        setNotice(t('已入箱：{0}', { '0': artifactName }));
       }
       await refresh();
     } catch (err) {
@@ -261,46 +277,59 @@ export function HiveArtifactsModal({
 
   async function handleTrollInstall(item: HiveArtifactItem) {
     setBusyId(item.id);
+    setBusyAction('primary');
     setError('');
     setNotice('');
     try {
       const ticket = await issueDirectHiveArtifactTicket(item.id);
       await openTrollStoreInstallUrl(ticket.downloadUrl);
-      await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
+      await markDirectHiveArtifactUsed(
+        item.id,
+        prefs.autoCleanHostAfterUse,
+        prefs.autoCleanHostAfterUse ? 180_000 : 0,
+      ).catch(() => undefined);
       setNotice(
         prefs.autoCleanHostAfterUse
-          ? t('已唤起巨魔商店直链安装，并已清理电脑端中转副本。')
-          : t('已唤起巨魔商店直链安装（手机沙盒零落盘）。'),
+          ? t('已唤起巨魔，下载完成后自动清理电脑中转')
+          : t('已唤起巨魔安装'),
       );
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('唤起巨魔安装失败。'));
     } finally {
       setBusyId('');
+      setBusyAction('');
     }
   }
 
   async function handlePreview(item: HiveArtifactItem) {
     setBusyId(item.id);
+    setBusyAction('primary');
+    setBusyProgress('');
     setError('');
     setNotice('');
     try {
       let localUri = cachedById.get(item.id)?.uri || '';
       if (!localUri) {
         const ticket = await issueDirectHiveArtifactTicket(item.id);
-        const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name);
+        const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name, pct => {
+          setBusyProgress(pct !== null ? `${pct}%` : '…');
+        });
         localUri = dl.uri;
+        setBusyProgress('');
         await loadCache();
       }
       const prev = await previewCachedHiveArtifact(localUri, item.name, item.id, false);
       if (!prev.canPreview) {
         setBusyId('');
-        await handleDownloadAndExport(item);
+        setBusyAction('');
+        setBusyProgress('');
+        await handleDownloadAndExport(item, 'primary');
         return;
       }
       if (prev.ok) {
         await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
-        setNotice(t('预览已关闭，文件保留在手机缓存中以便再次查看（可在顶部或「设置 → 清理缓存」手动清理）。'));
+        setNotice(t('已保留在缓存'));
         await refresh();
       } else if (prev.error) {
         setError(prev.error);
@@ -309,19 +338,26 @@ export function HiveArtifactsModal({
       setError(err instanceof Error ? err.message : t('下载或预览失败。'));
     } finally {
       setBusyId('');
+      setBusyAction('');
+      setBusyProgress('');
     }
   }
 
-  async function handleDownloadAndExport(item: HiveArtifactItem) {
+  async function handleDownloadAndExport(item: HiveArtifactItem, slot: 'primary' | 'secondary' = 'secondary') {
     setBusyId(item.id);
+    setBusyAction(slot);
+    setBusyProgress('');
     setError('');
     setNotice('');
     try {
       let localUri = cachedById.get(item.id)?.uri || '';
       if (!localUri) {
         const ticket = await issueDirectHiveArtifactTicket(item.id);
-        const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name);
+        const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name, pct => {
+          setBusyProgress(pct !== null ? `${pct}%` : '…');
+        });
         localUri = dl.uri;
+        setBusyProgress('');
         await loadCache();
       }
       const exp = await exportCachedHiveArtifact(localUri, item.id, prefs.autoDeleteAfterExport);
@@ -329,8 +365,8 @@ export function HiveArtifactsModal({
         await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
         setNotice(
           exp.autoDeleted
-            ? t('已导出，临时手机副本即将自动清理。')
-            : t('已导出，需要时可在顶部或设置里清理缓存。'),
+            ? t('已导出，稍后自动清理')
+            : t('已导出'),
         );
         if (exp.autoDeleted) {
           setTimeout(() => { void loadCache(); }, 2800);
@@ -339,12 +375,14 @@ export function HiveArtifactsModal({
       } else if (exp.error) {
         setError(exp.error);
       } else {
-        setNotice(t('已取消导出，文件暂存在手机缓存中。'));
+        setNotice(t('已取消导出'));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('下载或导出失败。'));
     } finally {
       setBusyId('');
+      setBusyAction('');
+      setBusyProgress('');
     }
   }
 
@@ -359,7 +397,7 @@ export function HiveArtifactsModal({
         onPress: () => {
           void clearHiveArtifactCache(item.id)
             .then(() => loadCache())
-            .then(() => setNotice(t('已清理该产物的手机缓存。')));
+            .then(() => setNotice(t('已清缓存')));
         },
       });
     }
@@ -373,7 +411,7 @@ export function HiveArtifactsModal({
           deleteDirectHiveArtifact({ artifactId: item.id }),
         ])
           .then(() => refresh())
-          .then(() => setNotice(t('已删除产物记录及电脑中转副本。')))
+          .then(() => setNotice(t('已删除')))
           .catch(err => setError(err instanceof Error ? err.message : t('删除失败。')))
           .finally(() => setBusyId(''));
       },
@@ -385,7 +423,7 @@ export function HiveArtifactsModal({
     void Haptics.selectionAsync?.().catch(() => undefined);
     await clearHiveArtifactCache();
     await loadCache();
-    setNotice(t('已清空手机端下载的产物缓存。'));
+    setNotice(t('已清空手机缓存'));
   }
 
   async function handleClearHostUsed() {
@@ -393,7 +431,7 @@ export function HiveArtifactsModal({
     setError('');
     try {
       const res = await deleteDirectHiveArtifact({ clearUsedOnly: true });
-      setNotice(t('已清理电脑端 {0} 个已用中转文件。', { '0': String(res.removedCount) }));
+      setNotice(t('已清理 {0} 个中转', { '0': String(res.removedCount) }));
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('清理电脑端中转失败。'));
@@ -416,9 +454,6 @@ export function HiveArtifactsModal({
         <View style={styles.header}>
           <View style={styles.headerCopy}>
             <Text style={styles.headerTitle}>{t('产物收件箱')}</Text>
-            <Text style={styles.headerSub}>
-              {t('按需投递 · 巨魔直链 / 文档缓存预览 · 插件导出自动清')}
-            </Text>
           </View>
           <Pressable
             accessibilityRole="button"
@@ -438,16 +473,23 @@ export function HiveArtifactsModal({
           </Pressable>
         </View>
 
-        <ScrollView style={styles.flex} contentContainerStyle={styles.body}>
+        <ScrollView
+          style={styles.flex}
+          contentContainerStyle={styles.body}
+          refreshControl={
+            <RefreshControl
+              refreshing={loading && items.length > 0}
+              onRefresh={() => { void refresh(); }}
+              tintColor={C.text2}
+            />
+          }
+        >
           {/* Phone cache & auto-cleanup card */}
           <View style={styles.card}>
             <View style={styles.cardTopRow}>
               <View style={styles.flex}>
                 <Text style={styles.cardTitle}>
                   {t('手机缓存：{0} 个 · {1}', { '0': String(cachedItems.length), '1': formatSize(cacheBytes) })}
-                </Text>
-                <Text style={styles.cardHint}>
-                  {t('导出后会自动清理，也可在「设置 → 清理缓存」中一并清空')}
                 </Text>
               </View>
               <Pressable
@@ -474,7 +516,7 @@ export function HiveArtifactsModal({
               >
                 {prefs.autoDeleteAfterExport ? <CheckIcon size={12} color={INK.onPaper} /> : null}
                 <Text style={[styles.toggleText, prefs.autoDeleteAfterExport && styles.toggleTextOn]}>
-                  {t('导出后自动删除手机副本')}
+                  {t('导出自动删缓存')}
                 </Text>
               </Pressable>
 
@@ -487,7 +529,7 @@ export function HiveArtifactsModal({
               >
                 {prefs.autoCleanHostAfterUse ? <CheckIcon size={12} color={INK.onPaper} /> : null}
                 <Text style={[styles.toggleText, prefs.autoCleanHostAfterUse && styles.toggleTextOn]}>
-                  {t('用完清理电脑中转')}
+                  {t('用完删电脑中转')}
                 </Text>
               </Pressable>
             </View>
@@ -500,9 +542,6 @@ export function HiveArtifactsModal({
                 <View style={styles.flex}>
                   <Text style={styles.cardTitle} numberOfLines={1}>
                     {t('项目策略：{0}', { '0': activeProjectName || currentPolicyKey })}
-                  </Text>
-                  <Text style={styles.cardHint}>
-                    {t('决定 Agent 或构建完成后是否默认标记送到手机')}
                   </Text>
                 </View>
               </View>
@@ -535,7 +574,7 @@ export function HiveArtifactsModal({
                   onPress={() => { void handlePullGithubList(); }}
                   style={({ pressed }) => [styles.ghPullBtn, pressed && styles.pressed]}
                 >
-                  <Text style={styles.ghPullBtnText}>{t('拉取 GitHub 最新构建')}</Text>
+                  <Text style={styles.ghPullBtnText}>{t('拉取 GitHub 构建')}</Text>
                 </Pressable>
               ) : null}
 
@@ -552,7 +591,7 @@ export function HiveArtifactsModal({
                   {ghLoading ? (
                     <ActivityIndicator color={C.text2} style={styles.ghSpinner} />
                   ) : ghRuns.length === 0 ? (
-                    <Text style={styles.cardHint}>{t('暂无已完成的 GitHub 构建产物。')}</Text>
+                    <Text style={styles.cardHint}>{t('暂无构建产物')}</Text>
                   ) : (
                     ghRuns.map(run => (
                       <View key={run.id} style={styles.ghRunRow}>
@@ -638,10 +677,7 @@ export function HiveArtifactsModal({
             </View>
           ) : filteredItems.length === 0 && (filter !== 'cached' || localOnlyCachedItems.length === 0) ? (
             <View style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>{t('收件箱暂时为空')}</Text>
-              <Text style={styles.emptySub}>
-                {t('无需经过 GitHub，Codex / DSH / 反重力 / Claude 生成的 IPA、插件、PDF、PPT、Word、Excel、图片或音视频均可一键入箱；也可在上方拉取 GitHub 构建或在「工作区文件」里直接点选。')}
-              </Text>
+              <Text style={styles.emptyTitle}>{t('暂无产物')}</Text>
             </View>
           ) : (
             <>
@@ -650,7 +686,7 @@ export function HiveArtifactsModal({
                   <View style={styles.itemTop}>
                     <View style={[styles.kindBadge, styles.kindBadgeIpa]}>
                       <Text style={[styles.kindText, styles.kindTextIpa]}>
-                        {kindBadgeLabel('doc', cached.name)}
+                        {kindBadgeLabel(inferArtifactKindFromName(cached.name), cached.name)}
                       </Text>
                     </View>
                     <View style={styles.itemCopy}>
@@ -684,7 +720,7 @@ export function HiveArtifactsModal({
                       onPress={() => {
                         void clearHiveArtifactCache(cached.artifactId)
                           .then(() => loadCache())
-                          .then(() => setNotice(t('已删除本地缓存文件。')));
+                          .then(() => setNotice(t('已删缓存')));
                       }}
                       style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
                     >
@@ -759,7 +795,7 @@ export function HiveArtifactsModal({
                           onPress={() => { void handleTrollInstall(item); }}
                           style={({ pressed }) => [styles.primaryBtn, isBusy && styles.disabled, pressed && styles.pressed]}
                         >
-                          {isBusy ? (
+                          {isBusy && busyAction === 'primary' ? (
                             <ActivityIndicator size="small" color={INK.onPaper} />
                           ) : (
                             <Text style={styles.primaryBtnText}>{t('巨魔直链安装')}</Text>
@@ -768,10 +804,18 @@ export function HiveArtifactsModal({
                         <Pressable
                           accessibilityRole="button"
                           disabled={isBusy}
-                          onPress={() => { void handleDownloadAndExport(item); }}
+                          onPress={() => { void handleDownloadAndExport(item, 'secondary'); }}
                           style={({ pressed }) => [styles.secondaryBtn, isBusy && styles.disabled, pressed && styles.pressed]}
                         >
-                          <Text style={styles.secondaryBtnText}>{t('下载导出')}</Text>
+                          {isBusy && busyAction === 'secondary' ? (
+                            busyProgress ? (
+                              <Text style={styles.secondaryBtnText}>{t('下载中 {0}', { '0': busyProgress })}</Text>
+                            ) : (
+                              <ActivityIndicator size="small" color={C.text} />
+                            )
+                          ) : (
+                            <Text style={styles.secondaryBtnText}>{t('下载导出')}</Text>
+                          )}
                         </Pressable>
                       </>
                     ) : isPreviewable ? (
@@ -782,8 +826,12 @@ export function HiveArtifactsModal({
                           onPress={() => { void handlePreview(item); }}
                           style={({ pressed }) => [styles.primaryBtn, isBusy && styles.disabled, pressed && styles.pressed]}
                         >
-                          {isBusy ? (
-                            <ActivityIndicator size="small" color={INK.onPaper} />
+                          {isBusy && busyAction === 'primary' ? (
+                            busyProgress ? (
+                              <Text style={styles.primaryBtnText}>{t('下载中 {0}', { '0': busyProgress })}</Text>
+                            ) : (
+                              <ActivityIndicator size="small" color={INK.onPaper} />
+                            )
                           ) : (
                             <Text style={styles.primaryBtnText}>{t('快速预览')}</Text>
                           )}
@@ -791,21 +839,33 @@ export function HiveArtifactsModal({
                         <Pressable
                           accessibilityRole="button"
                           disabled={isBusy}
-                          onPress={() => { void handleDownloadAndExport(item); }}
+                          onPress={() => { void handleDownloadAndExport(item, 'secondary'); }}
                           style={({ pressed }) => [styles.secondaryBtn, isBusy && styles.disabled, pressed && styles.pressed]}
                         >
-                          <Text style={styles.secondaryBtnText}>{t('导出/分享')}</Text>
+                          {isBusy && busyAction === 'secondary' ? (
+                            busyProgress ? (
+                              <Text style={styles.secondaryBtnText}>{t('下载中 {0}', { '0': busyProgress })}</Text>
+                            ) : (
+                              <ActivityIndicator size="small" color={C.text} />
+                            )
+                          ) : (
+                            <Text style={styles.secondaryBtnText}>{t('导出/分享')}</Text>
+                          )}
                         </Pressable>
                       </>
                     ) : (
                       <Pressable
                         accessibilityRole="button"
                         disabled={isBusy}
-                        onPress={() => { void handleDownloadAndExport(item); }}
+                        onPress={() => { void handleDownloadAndExport(item, 'primary'); }}
                         style={({ pressed }) => [styles.primaryBtn, isBusy && styles.disabled, pressed && styles.pressed]}
                       >
-                        {isBusy ? (
-                          <ActivityIndicator size="small" color={INK.onPaper} />
+                        {isBusy && busyAction === 'primary' ? (
+                          busyProgress ? (
+                            <Text style={styles.primaryBtnText}>{t('下载中 {0}', { '0': busyProgress })}</Text>
+                          ) : (
+                            <ActivityIndicator size="small" color={INK.onPaper} />
+                          )
                         ) : (
                           <Text style={styles.primaryBtnText}>{t('下载并导出')}</Text>
                         )}
@@ -822,7 +882,7 @@ export function HiveArtifactsModal({
         {/* Bottom host staging cleanup bar */}
         <View style={styles.footer}>
           <Text style={styles.footerText} numberOfLines={1}>
-            {t('电脑中转占用：{0}', { '0': formatSize(hostStagingBytes) })}
+            {t('电脑中转：{0}', { '0': formatSize(hostStagingBytes) })}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -835,7 +895,7 @@ export function HiveArtifactsModal({
             ]}
           >
             <Text style={styles.smallBtnText}>
-              {t('清理已用中转 ({0})', { '0': String(usedCount) })}
+              {t('清已用 ({0})', { '0': String(usedCount) })}
             </Text>
           </Pressable>
         </View>

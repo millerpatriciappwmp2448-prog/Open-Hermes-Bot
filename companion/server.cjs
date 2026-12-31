@@ -700,8 +700,17 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
             return;
           }
           const stream = fs.createReadStream(entry.filePath, { start, end });
-          response.on('close', () => { stream.destroy(); });
-          stream.on('error', () => { try { response.destroy(); } catch {} });
+          let aborted = false;
+          response.on('close', () => {
+            if (!response.writableEnded) aborted = true;
+            stream.destroy();
+          });
+          response.on('finish', () => {
+            if (!aborted) {
+              artifactStore.notifyDownloadCompleted(dlMatch[1], { statusCode, end, total });
+            }
+          });
+          stream.on('error', () => { aborted = true; try { response.destroy(); } catch {} });
           stream.pipe(response);
           return;
         }
@@ -1010,7 +1019,10 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         return;
       }
       if (route === 'POST /hive/artifacts/mark-used') {
-        json(200, artifactStore.markUsed(body.artifactId, { deleteHostCopy: body.deleteHostCopy === true }));
+        json(200, artifactStore.markUsed(body.artifactId, {
+          deleteHostCopy: body.deleteHostCopy === true,
+          deferDeleteMs: Number(body.deferDeleteMs) || 0,
+        }));
         return;
       }
       if (route === 'POST /hive/artifacts/delete') {

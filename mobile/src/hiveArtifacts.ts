@@ -72,15 +72,22 @@ function sanitizeSegment(raw: string): string {
   return cleaned || 'artifact';
 }
 
-function sanitizeFileNamePreservingExt(raw: string): string {
-  const clean = String(raw || '').trim();
+export function sanitizeFileNamePreservingExt(raw: string): string {
+  const clean = String(raw || '').trim().replace(/^.*[\\/]/, '');
+  const cleanBase = (value: string) =>
+    value
+      .replace(/[<>:"/\\|?*#%^\x00-\x1f]/g, '_')
+      .replace(/\s+/g, '_')
+      .replace(/^\.+/, '')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 100);
   const dotIdx = clean.lastIndexOf('.');
   if (dotIdx > 0 && dotIdx < clean.length - 1) {
     const ext = clean.slice(dotIdx).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 16);
-    const base = clean.slice(0, dotIdx).replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').replace(/_+$/g, '').slice(0, 100);
+    const base = cleanBase(clean.slice(0, dotIdx));
     return `${base || 'file'}${ext || ''}`;
   }
-  return sanitizeSegment(clean);
+  return cleanBase(clean) || 'artifact';
 }
 
 function artifactsCacheDir(): Directory | null {
@@ -302,10 +309,122 @@ export async function pruneStaleHiveArtifactCache(): Promise<void> {
   }
 }
 
+export type HiveMessageFileRef = {
+  name: string;
+  relPath?: string;
+  filePath?: string;
+  kind: 'ipa' | 'preview' | 'export';
+};
+
+const INLINE_REF_EXT_RE = /\.(ipa|tipa|deb|dylib|zip|pdf|ppt|pptx|key|doc|docx|pages|xls|xlsx|numbers|md|png|jpe?g|webp|gif|heic|mp4|mov|mp3|m4a|wav)$/i;
+
+function normalizePathSlashes(raw: string): string {
+  return String(raw || '').replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+}
+
+function cleanCandidatePath(raw: string): string {
+  let s = String(raw || '').trim();
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/{2,3}/i, '');
+    try { s = decodeURIComponent(s); } catch {}
+  }
+  s = s.replace(/^["'`(<\[{]+/, '').replace(/["'`>\]}).,;:!?。，；：！？】》」]+$/, '').trim();
+  s = s.replace(/[?#][^\s]*$/, '');
+  s = s.replace(/["'`>\]}).,;:!?。，；：！？】》」]+$/, '').trim();
+  if (!s || /^(?:https?|mailto|apple-magnifier|data|blob):/i.test(s)) return '';
+  return s;
+}
+
+export function extractHiveMessageFileRefs(text: string, workspaceCwd = ''): HiveMessageFileRef[] {
+  if (!text || typeof text !== 'string') return [];
+  const rawMatches: Array<{ index: number; end: number; value: string }> = [];
+  const overlapsExisting = (start: number, end: number) =>
+    rawMatches.some(r => start < r.end && end > r.index);
+  const pushMatch = (index: number | undefined, rawToken: string, val?: string, skipOverlap = false) => {
+    const start = index ?? 0;
+    const end = start + rawToken.length;
+    if (skipOverlap && overlapsExisting(start, end)) return;
+    const cleaned = cleanCandidatePath(val ?? rawToken);
+    if (cleaned) rawMatches.push({ index: start, end, value: cleaned });
+  };
+
+  for (const m of text.matchAll(/\[[^\]]*\]\((file:\/\/[^)\s]+)\)/gi)) pushMatch(m.index, m[0], m[1]);
+  for (const m of text.matchAll(/`([^`\r\n]{3,260})`/g)) pushMatch(m.index, m[0], m[1]);
+  for (const m of text.matchAll(/"([^"\r\n]{3,260})"/g)) pushMatch(m.index, m[0], m[1]);
+  for (const m of text.matchAll(/'([^'\r\n]{3,260})'/g)) pushMatch(m.index, m[0], m[1]);
+  for (const m of text.matchAll(/file:\/\/\/[^\s)"'<>]+/gi)) pushMatch(m.index, m[0], m[0], true);
+  for (const m of text.matchAll(/[a-zA-Z]:[\\/][^\r\n"'`<>|*?:,;，；、]{1,220}?\.(?:ipa|tipa|deb|dylib|zip|pdf|ppt|pptx|key|doc|docx|pages|xls|xlsx|numbers|md|png|jpe?g|webp|gif|heic|mp4|mov|mp3|m4a|wav)(?=$|[\s"'`<>()[\]{}.,;:!?。，；：！？】》」])/gi)) {
+    const idx = m.index ?? 0;
+    const before = idx > 0 ? text.slice(Math.max(0, idx - 12), idx) : '';
+    if (/(?:https?|file|mailto|apple-magnifier):\/{0,3}$/i.test(before) || /[a-zA-Z0-9_.:\\/]$/.test(before)) continue;
+    pushMatch(idx, m[0], m[0], true);
+  }
+  for (const m of text.matchAll(/(?:[a-zA-Z]:[\\/][^\s"'`<>|*?()]+|\.{0,2}\/[^\s"'`<>|*?()]+|(?:[\w.-]+[\\/])+[\w\u4e00-\u9fff.-]+\.[a-zA-Z0-9]{2,8})/g)) {
+    const idx = m.index ?? 0;
+    const before = idx > 0 ? text.slice(Math.max(0, idx - 12), idx) : '';
+    if (/(?:https?|file|mailto|apple-magnifier):\/{0,3}$/i.test(before) || /[a-zA-Z0-9_.:\\/]$/.test(before)) continue;
+    pushMatch(idx, m[0], m[0], true);
+  }
+  rawMatches.sort((a, b) => a.index - b.index);
+  const rawCandidates = rawMatches.map(item => item.value);
+
+  const normCwd = normalizePathSlashes(workspaceCwd).replace(/\/+$/g, '');
+  const isWinCwd = /^[a-zA-Z]:\//.test(normCwd);
+  const normCwdCmp = isWinCwd ? normCwd.toLowerCase() : normCwd;
+
+  const out: HiveMessageFileRef[] = [];
+  const seen = new Set<string>();
+  for (const cand of rawCandidates) {
+    let norm = normalizePathSlashes(cand);
+    // Keep bare Windows drive paths normalized without leading slash
+    if (/^\/[a-zA-Z]:\//.test(norm)) norm = norm.slice(1);
+    const segments = norm.split('/');
+    const baseName = segments[segments.length - 1] || '';
+    if (!baseName || !INLINE_REF_EXT_RE.test(baseName)) continue;
+    if (segments.some(seg => seg === '..')) continue;
+
+    let ref: HiveMessageFileRef | null = null;
+    const isAbs = /^[a-zA-Z]:\//.test(norm) || norm.startsWith('/');
+    if (isAbs) {
+      if (normCwd) {
+        const cmp = isWinCwd ? norm.toLowerCase() : norm;
+        if (cmp.startsWith(`${normCwdCmp}/`)) {
+          const rel = norm.slice(normCwd.length + 1);
+          if (rel && !rel.split('/').some(seg => seg === '..')) {
+            ref = { name: baseName, relPath: rel, kind: 'export' };
+          }
+        }
+      }
+      if (!ref) {
+        ref = { name: baseName, filePath: cand, kind: 'export' };
+      }
+    } else {
+      const rel = norm.replace(/^\.\//, '');
+      if (!rel || rel.split('/').some(seg => seg === '..')) continue;
+      ref = { name: baseName, relPath: rel, kind: 'export' };
+    }
+
+    const lower = baseName.toLowerCase();
+    ref.kind = (lower.endsWith('.ipa') || lower.endsWith('.tipa'))
+      ? 'ipa'
+      : isPreviewableFileName(baseName)
+        ? 'preview'
+        : 'export';
+
+    const dedupKey = (ref.relPath || ref.filePath || ref.name).toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push(ref);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
 export async function downloadHiveArtifactToCache(
   downloadUrl: string,
   artifactId: string,
   fileName: string,
+  onProgress?: (percent: number | null, bytesWritten: number, totalBytes: number) => void,
 ): Promise<{ uri: string; size: number; name: string }> {
   const root = artifactsCacheDir();
   if (!root) throw new Error(t('下载或导出失败。'));
@@ -314,7 +433,17 @@ export async function downloadHiveArtifactToCache(
   const subDir = new Directory(root, safeId);
   subDir.create({ intermediates: true, idempotent: true });
   const target = new File(subDir, safeName);
-  const downloaded = await File.downloadFileAsync(downloadUrl, target, { idempotent: true });
+  const downloaded = await File.downloadFileAsync(downloadUrl, target, {
+    idempotent: true,
+    ...(onProgress ? {
+      onProgress: (data: { bytesWritten: number; totalBytes: number }) => {
+        const pct = data.totalBytes > 0
+          ? Math.min(100, Math.max(0, Math.round((data.bytesWritten / data.totalBytes) * 100)))
+          : null;
+        onProgress(pct, data.bytesWritten, data.totalBytes);
+      },
+    } : {}),
+  });
   return {
     uri: downloaded.uri,
     size: Math.max(0, Number(downloaded.size ?? 0) || 0),

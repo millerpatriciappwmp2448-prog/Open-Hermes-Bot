@@ -488,6 +488,13 @@ export async function revertDirectHiveFile(input: { cwd: string; relPath: string
   });
 }
 
+export function joinHiveEndpoint(endpoint: string, pathname: string): string {
+  const base = String(endpoint || '').trim().replace(/\/+$/, '');
+  const suffix = String(pathname || '').trim();
+  if (!suffix) return base;
+  return `${base}${suffix.startsWith('/') ? suffix : `/${suffix}`}`;
+}
+
 export async function issueDirectWorkspaceFileTicket(input: {
   cwd: string;
   relPath: string;
@@ -500,7 +507,7 @@ export async function issueDirectWorkspaceFileTicket(input: {
   });
   return {
     ...res,
-    downloadUrl: new URL(res.path, config.endpoint).toString(),
+    downloadUrl: joinHiveEndpoint(config.endpoint, res.path),
   };
 }
 
@@ -553,19 +560,24 @@ export async function issueDirectHiveArtifactTicket(artifactId: string): Promise
   });
   return {
     ...res,
-    downloadUrl: new URL(res.path, config.endpoint).toString(),
+    downloadUrl: joinHiveEndpoint(config.endpoint, res.path),
   };
 }
 
 export async function markDirectHiveArtifactUsed(
   artifactId: string,
   deleteHostCopy = false,
-): Promise<{ ok: boolean; deleted: boolean; stagingBytes?: number }> {
+  deferDeleteMs = 0,
+): Promise<{ ok: boolean; deleted: boolean; scheduledDelete?: boolean; stagingBytes?: number }> {
   const config = await requireConfig();
   return request(config, '/hive/artifacts/mark-used', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ artifactId, deleteHostCopy }),
+    body: JSON.stringify({
+      artifactId,
+      deleteHostCopy,
+      ...(deferDeleteMs > 0 ? { deferDeleteMs } : {}),
+    }),
   });
 }
 

@@ -1,5 +1,20 @@
-import { useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Alert,
+  Animated,
+  Easing,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type StyleProp,
+  type TextStyle,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { chatProject, groupChatsByProject, runningSessionProject, type CodexChat, type HiveRunningSession, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
@@ -16,6 +31,127 @@ import {
   TrashIcon,
 } from '../Icons';
 import { AgentBrandBadge, hiveStatusColors } from './HiveVisuals';
+
+const MARQUEE_GAP = 36;
+
+function RunningTitleMarquee({
+  text,
+  style,
+}: {
+  text: string;
+  style?: StyleProp<TextStyle>;
+}) {
+  const [containerW, setContainerW] = useState(0);
+  const [textW, setTextW] = useState(0);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const translateX = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo?.isReduceMotionEnabled?.()
+      .then(enabled => { if (mounted) setReduceMotion(Boolean(enabled)); })
+      .catch(() => undefined);
+    return () => { mounted = false; };
+  }, []);
+
+  const shouldScroll = !reduceMotion && containerW > 0 && textW > containerW + 6;
+
+  useEffect(() => {
+    translateX.setValue(0);
+    if (!shouldScroll) return;
+    const distance = textW + MARQUEE_GAP;
+    const duration = Math.max(2600, Math.round(distance * 28));
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.delay(1000),
+        Animated.timing(translateX, {
+          toValue: -distance,
+          duration,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    anim.start();
+    return () => {
+      anim.stop();
+      translateX.setValue(0);
+    };
+  }, [shouldScroll, textW, text, translateX]);
+
+  if (reduceMotion) {
+    return (
+      <View style={marqueeStyles.viewport}>
+        <Text numberOfLines={1} ellipsizeMode="tail" style={[style, marqueeStyles.staticText]}>
+          {text}
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      style={marqueeStyles.viewport}
+      onLayout={e => {
+        const w = Math.ceil(e.nativeEvent.layout.width);
+        setContainerW(prev => (prev === w ? prev : w));
+      }}
+    >
+      <ScrollView
+        horizontal
+        scrollEnabled={false}
+        showsHorizontalScrollIndicator={false}
+        pointerEvents="none"
+        contentContainerStyle={marqueeStyles.trackContent}
+      >
+        <Animated.View style={[marqueeStyles.row, { transform: [{ translateX }] }]}>
+          <Text
+            numberOfLines={1}
+            style={style}
+            onLayout={e => {
+              const w = Math.ceil(e.nativeEvent.layout.width);
+              setTextW(prev => (prev === w ? prev : w));
+            }}
+          >
+            {text}
+          </Text>
+          {shouldScroll ? (
+            <>
+              <View style={{ width: MARQUEE_GAP }} />
+              <Text
+                numberOfLines={1}
+                style={style}
+                accessibilityElementsHidden
+                importantForAccessibility="no"
+              >
+                {text}
+              </Text>
+            </>
+          ) : null}
+        </Animated.View>
+      </ScrollView>
+    </View>
+  );
+}
+
+const marqueeStyles = StyleSheet.create({
+  viewport: {
+    flex: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    justifyContent: 'center',
+  },
+  trackContent: {
+    alignItems: 'center',
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  staticText: {
+    flexShrink: 1,
+  },
+});
 
 function formatSessionTime(updatedAt?: number): string {
   if (!updatedAt || !Number.isFinite(updatedAt)) return '';
@@ -105,6 +241,7 @@ export function HiveDrawer({
   const statusPalette = useMemo(() => hiveStatusColors(scheme), [scheme]);
   const [query, setQuery] = useState('');
   const [groupByProject, setGroupByProject] = useState(true);
+  const [runningCollapsed, setRunningCollapsed] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [deletingId, setDeletingId] = useState('');
 
@@ -420,212 +557,209 @@ export function HiveDrawer({
             })}
           </ScrollView>
 
-          {/* Dedicated Hive Rooms shortcut row (like DSH Go's 伙伴小屋 / 蜂巢群) */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              onClose();
-              onOpenHiveRooms();
-            }}
-            style={({ pressed }) => [styles.hiveRoomBanner, pressed && styles.pressed]}
-          >
-            <View style={styles.hiveRoomIcon}>
-              <HiveIcon size={15} color={C.blue} />
-            </View>
-            <View style={styles.hiveRoomCopy}>
-              <Text style={styles.hiveRoomTitle}>{t('蜂巢协作群')}</Text>
-              <Text style={styles.hiveRoomSub}>
-                {roomCount > 0
-                  ? t('{0} 个电脑 Agent 协作群', { '0': String(roomCount) })
-                  : t('拉起多 Agent 分工协作或各答各的')}
-              </Text>
-            </View>
-          </Pressable>
-
-          {onOpenArtifacts ? (
-            <Pressable
-              testID="hive-drawer-artifacts-btn"
-              accessibilityRole="button"
-              onPress={() => {
-                onClose();
-                onOpenArtifacts();
-              }}
-              style={({ pressed }) => [styles.hiveRoomBanner, pressed && styles.pressed]}
-            >
-              <View style={styles.hiveRoomIcon}>
-                <FolderIcon size={15} color={C.green} />
-              </View>
-              <View style={styles.hiveRoomCopy}>
-                <Text style={styles.hiveRoomTitle}>{t('产物收件箱')}</Text>
-                <Text style={styles.hiveRoomSub}>
-                  {pendingArtifactCount > 0
-                    ? t('{0} 个待传手机的安装包或插件', { '0': String(pendingArtifactCount) })
-                    : t('IPA 巨魔直链安装 · 插件用后自动删')}
-                </Text>
-              </View>
-              {pendingArtifactCount > 0 ? (
-                <View style={styles.artifactCountBadge}>
-                  <Text style={styles.artifactCountBadgeText}>
-                    {pendingArtifactCount > 9 ? '9+' : pendingArtifactCount}
-                  </Text>
-                </View>
-              ) : null}
-            </Pressable>
-          ) : null}
-
-          {/* Workspace filter row ("全部对话 ⌄" — matches DSH Go Sidebar & Screenshot 3) */}
-          <Pressable
-            testID="hive-drawer-workspace-filter"
-            accessibilityRole="button"
-            onPress={() => {
-              onClose();
-              onOpenWorkspacePicker();
-            }}
-            style={({ pressed }) => [styles.workspaceRow, pressed && styles.pressed]}
-          >
-            <FolderIcon size={15} color={C.text2} />
-            <Text style={styles.workspaceRowText} numberOfLines={1}>
-              {activeWorkspaceName}
-            </Text>
-            <Text style={styles.workspaceChevron}>⌄</Text>
-            <View style={styles.workspaceSpacer} />
-            <Text style={styles.workspaceCount}>{filtered.length}</Text>
-          </Pressable>
-
-          {/* Cross-agent running monitor panel: strictly separated ABOVE "{activeAgent} 的历史会话" */}
-          {connected && crossAgentRunning.length > 0 ? (
-            <View style={styles.runningSection} testID="hive-drawer-running-section">
-              <View style={styles.runningSectionHead}>
-                <View style={[styles.runningLiveDot, { backgroundColor: statusPalette.online }]} />
-                <Text style={[styles.runningSectionTitle, { color: statusPalette.online }]} numberOfLines={1}>
-                  {t('全部 Agent 正在运行')} · {crossAgentRunning.length}
-                </Text>
-              </View>
-              <ScrollView
-                style={styles.runningSectionScroll}
-                contentContainerStyle={styles.runningSectionList}
-                nestedScrollEnabled
-                keyboardShouldPersistTaps="handled"
-              >
-                {crossAgentRunning.map(item => {
-                  const isCurrentAgent = item.agentId === activeAgentId;
-                  const active = isCurrentAgent && item.id === selectedSessionId;
-                  const agentLabel = agents.find(a => a.agentId === item.agentId)?.displayName || item.agentId;
-                  const projName = runningSessionProject(item);
-                  return (
-                    <Pressable
-                      key={`running:${item.agentId}:${item.id}`}
-                      testID={`hive-session-running-${item.id}`}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      onPress={() => {
-                        if (onSelectRunningSession) {
-                          onSelectRunningSession(item);
-                        } else {
-                          if (!isCurrentAgent) onSelectAgent(item.agentId);
-                          onSelectSession({
-                            id: item.id,
-                            title: item.title || item.id,
-                            cwd: item.cwd,
-                            project: projName || undefined,
-                            agentId: item.agentId,
-                            status: { type: 'active' },
-                            running: true,
-                            doing: item.doing,
-                            updatedAt: item.updatedAt,
-                          });
-                        }
-                        onClose();
-                      }}
-                      style={({ pressed }) => [
-                        styles.sessionRow,
-                        styles.sessionRowRunning,
-                        active && styles.sessionRowActive,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <View style={styles.sessionCopy}>
-                        <View style={styles.sessionTitleRow}>
-                          <View style={styles.runningTitleLeft}>
-                            <AgentBrandBadge agentId={item.agentId} size={16} />
-                            <View style={styles.runningAgentChip}>
-                              <Text style={styles.runningAgentChipText} numberOfLines={1}>
-                                {agentLabel}
-                              </Text>
-                            </View>
-                            <Text
-                              style={[styles.sessionTitle, active && styles.sessionTitleActive]}
-                              numberOfLines={2}
-                            >
-                              {item.title || item.id}
-                            </Text>
-                          </View>
-                          <View style={styles.runningBadge}>
-                            <ActivityIndicator size="small" color={statusPalette.online} style={styles.runningSpinner} />
-                            <Text style={[styles.runningBadgeText, { color: statusPalette.online }]}>{t('运行中')}</Text>
-                          </View>
-                        </View>
-                        <View style={styles.sessionMetaRow}>
-                          <View style={[styles.projectBadge, active && styles.projectBadgeActive]}>
-                            <FolderIcon size={10} color={active ? C.blue : C.text2} />
-                            <Text
-                              style={[styles.projectBadgeText, active && styles.projectBadgeTextActive]}
-                              numberOfLines={1}
-                            >
-                              {projName || t('未指定项目')}
-                            </Text>
-                          </View>
-                          <Text style={[styles.sessionDoingText, styles.runningDoingInline, { color: statusPalette.online }]} numberOfLines={1}>
-                            {item.doing || t('正在执行…')}
-                          </Text>
-                        </View>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          ) : null}
-
-          {/* Session list header with By-Project / By-Time toggle */}
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle} numberOfLines={1}>
-              {activeAgent?.readOnly
-                ? t('{0} 的历史会话（只读）', { '0': activeAgent.displayName })
-                : t('{0} 的历史会话', { '0': activeAgent?.displayName || 'Codex' })}
-            </Text>
-            <View style={styles.groupToggle}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setGroupByProject(true)}
-                style={[styles.groupToggleBtn, groupByProject && styles.groupToggleBtnActive]}
-              >
-                <Text style={[styles.groupToggleText, groupByProject && styles.groupToggleTextActive]}>
-                  {t('按项目')}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setGroupByProject(false)}
-                style={[styles.groupToggleBtn, !groupByProject && styles.groupToggleBtnActive]}
-              >
-                <Text style={[styles.groupToggleText, !groupByProject && styles.groupToggleTextActive]}>
-                  {t('按时间')}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-
+          {/* Unified scrollable body: maximizes history space & keeps 全部对话 paired with 历史会话 */}
           <ScrollView
             style={styles.listScroll}
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
           >
+            {/* Compact 2-column quick-action row (replaces two tall stacked banners) */}
+            <View style={styles.quickShortcutRow}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  onClose();
+                  onOpenHiveRooms();
+                }}
+                style={({ pressed }) => [styles.quickShortcutTile, pressed && styles.pressed]}
+              >
+                <HiveIcon size={14} color={C.blue} />
+                <Text style={styles.quickShortcutText} numberOfLines={1}>
+                  {t('蜂巢协作群')}
+                </Text>
+                {roomCount > 0 ? (
+                  <View style={styles.quickShortcutCount}>
+                    <Text style={styles.quickShortcutCountText}>
+                      {roomCount > 9 ? '9+' : roomCount}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+
+              {onOpenArtifacts ? (
+                <Pressable
+                  testID="hive-drawer-artifacts-btn"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    onClose();
+                    onOpenArtifacts();
+                  }}
+                  style={({ pressed }) => [styles.quickShortcutTile, pressed && styles.pressed]}
+                >
+                  <FolderIcon size={14} color={C.green} />
+                  <Text style={styles.quickShortcutText} numberOfLines={1}>
+                    {t('产物收件箱')}
+                  </Text>
+                  {pendingArtifactCount > 0 ? (
+                    <View style={styles.artifactCountBadge}>
+                      <Text style={styles.artifactCountBadgeText}>
+                        {pendingArtifactCount > 9 ? '9+' : pendingArtifactCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              ) : null}
+            </View>
+
+            {/* Cross-agent running monitor panel: collapsible & strictly ABOVE history section */}
+            {connected && crossAgentRunning.length > 0 ? (
+              <View style={styles.runningSection} testID="hive-drawer-running-section">
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setRunningCollapsed(prev => !prev)}
+                  style={({ pressed }) => [styles.runningSectionHead, pressed && styles.pressed]}
+                >
+                  <View style={[styles.runningLiveDot, { backgroundColor: statusPalette.online }]} />
+                  <Text style={[styles.runningSectionTitle, { color: statusPalette.online }]} numberOfLines={1}>
+                    {t('全部 Agent 正在运行')} · {crossAgentRunning.length}
+                  </Text>
+                  <View style={styles.workspaceSpacer} />
+                  <Text style={styles.projectGroupChevron}>{runningCollapsed ? '›' : '⌄'}</Text>
+                </Pressable>
+                {!runningCollapsed ? (
+                  <View style={styles.runningSectionList}>
+                    {crossAgentRunning.map(item => {
+                      const isCurrentAgent = item.agentId === activeAgentId;
+                      const active = isCurrentAgent && item.id === selectedSessionId;
+                      const agentLabel = agents.find(a => a.agentId === item.agentId)?.displayName || item.agentId;
+                      const projName = runningSessionProject(item);
+                      return (
+                        <Pressable
+                          key={`running:${item.agentId}:${item.id}`}
+                          testID={`hive-session-running-${item.id}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => {
+                            if (onSelectRunningSession) {
+                              onSelectRunningSession(item);
+                            } else {
+                              if (!isCurrentAgent) onSelectAgent(item.agentId);
+                              onSelectSession({
+                                id: item.id,
+                                title: item.title || item.id,
+                                cwd: item.cwd,
+                                project: projName || undefined,
+                                agentId: item.agentId,
+                                status: { type: 'active' },
+                                running: true,
+                                doing: item.doing,
+                                updatedAt: item.updatedAt,
+                              });
+                            }
+                            onClose();
+                          }}
+                          style={({ pressed }) => [
+                            styles.sessionRow,
+                            styles.sessionRowRunning,
+                            styles.sessionRowRunningCompact,
+                            active && styles.sessionRowActive,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <View style={styles.sessionCopy}>
+                            <View style={styles.sessionTitleRow}>
+                              <View style={styles.runningTitleLeft}>
+                                <AgentBrandBadge agentId={item.agentId} size={15} />
+                                <View style={styles.runningAgentChip}>
+                                  <Text style={styles.runningAgentChipText} numberOfLines={1}>
+                                    {agentLabel}
+                                  </Text>
+                                </View>
+                                <RunningTitleMarquee
+                                  text={item.title || item.id}
+                                  style={[styles.sessionTitle, styles.runningTitleCompact, active && styles.sessionTitleActive]}
+                                />
+                              </View>
+                              <View style={styles.runningBadge}>
+                                <ActivityIndicator size="small" color={statusPalette.online} style={styles.runningSpinner} />
+                                <Text style={[styles.runningBadgeText, { color: statusPalette.online }]}>{t('运行中')}</Text>
+                              </View>
+                            </View>
+                            <View style={styles.sessionMetaRow}>
+                              <View style={[styles.projectBadge, active && styles.projectBadgeActive]}>
+                                <FolderIcon size={10} color={active ? C.blue : C.text2} />
+                                <Text
+                                  style={[styles.projectBadgeText, active && styles.projectBadgeTextActive]}
+                                  numberOfLines={1}
+                                >
+                                  {projName || t('未指定项目')}
+                                </Text>
+                              </View>
+                              <Text style={[styles.sessionDoingText, styles.runningDoingInline, { color: statusPalette.online }]} numberOfLines={1}>
+                                {item.doing || t('正在执行…')}
+                              </Text>
+                            </View>
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Unified History header + workspace filter ("全部对话 ⌄") kept directly together */}
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle} numberOfLines={1}>
+                {activeAgent?.readOnly
+                  ? t('{0} 的历史会话（只读）', { '0': activeAgent.displayName })
+                  : t('{0} 的历史会话', { '0': activeAgent?.displayName || 'Codex' })}
+              </Text>
+              <View style={styles.groupToggle}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setGroupByProject(true)}
+                  style={[styles.groupToggleBtn, groupByProject && styles.groupToggleBtnActive]}
+                >
+                  <Text style={[styles.groupToggleText, groupByProject && styles.groupToggleTextActive]}>
+                    {t('按项目')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setGroupByProject(false)}
+                  style={[styles.groupToggleBtn, !groupByProject && styles.groupToggleBtnActive]}
+                >
+                  <Text style={[styles.groupToggleText, !groupByProject && styles.groupToggleTextActive]}>
+                    {t('按时间')}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            <Pressable
+              testID="hive-drawer-workspace-filter"
+              accessibilityRole="button"
+              onPress={() => {
+                onClose();
+                onOpenWorkspacePicker();
+              }}
+              style={({ pressed }) => [styles.workspaceRow, pressed && styles.pressed]}
+            >
+              <FolderIcon size={14} color={C.text2} />
+              <Text style={styles.workspaceRowText} numberOfLines={1}>
+                {activeWorkspaceName}
+              </Text>
+              <Text style={styles.workspaceChevron}>⌄</Text>
+              <View style={styles.workspaceSpacer} />
+              <Text style={styles.workspaceCount}>{nonRunningFiltered.length}</Text>
+            </Pressable>
+
             {!connected ? (
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyText}>{t('请先连接电脑端服务以浏览 Agent 会话。')}</Text>
               </View>
-            ) : filtered.length ? (
+            ) : nonRunningFiltered.length ? (
               <>
                 {showGrouped
                   ? projectGroups.map(group => {
@@ -674,7 +808,9 @@ export function HiveDrawer({
                     ? t('正在读取电脑会话…')
                     : query
                       ? t('没有匹配的会话')
-                      : t('暂无历史会话')}
+                      : filtered.length > 0
+                        ? t('全部会话均在上方运行中')
+                        : t('暂无历史会话')}
                 </Text>
               </View>
             )}
@@ -851,52 +987,58 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     height: 6,
     borderRadius: 3,
   },
-  hiveRoomBanner: {
+  quickShortcutRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginHorizontal: 14,
-    marginBottom: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 14,
+    gap: 8,
+    marginBottom: 8,
+  },
+  quickShortcutTile: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
     backgroundColor: C.cardRaised,
     borderWidth: 1,
     borderColor: C.hairline,
   },
-  hiveRoomIcon: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
+  quickShortcutText: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  quickShortcutCount: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: C.field,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 4,
   },
-  hiveRoomCopy: {
-    flex: 1,
-    gap: 1,
-  },
-  hiveRoomTitle: {
-    color: C.text,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  hiveRoomSub: {
+  quickShortcutCountText: {
     color: C.text2,
-    fontSize: 11,
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   artifactCountBadge: {
-    minWidth: 20,
-    height: 20,
-    borderRadius: 10,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: C.blue,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 5,
+    paddingHorizontal: 4,
   },
   artifactCountBadgeText: {
     color: '#ffffff',
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -904,19 +1046,21 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    marginBottom: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 6,
+    borderRadius: 10,
+    backgroundColor: C.field,
   },
   workspaceRowText: {
     color: C.text,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     maxWidth: 185,
   },
   workspaceChevron: {
     color: C.text2,
-    fontSize: 14,
+    fontSize: 13,
     marginTop: -2,
   },
   workspaceSpacer: {
@@ -924,7 +1068,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   workspaceCount: {
     color: C.text2,
-    fontSize: 12,
+    fontSize: 11.5,
     fontVariant: ['tabular-nums'],
   },
   sectionHeader: {
@@ -932,8 +1076,8 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingHorizontal: 14,
-    paddingTop: 2,
+    paddingHorizontal: 2,
+    paddingTop: 4,
     paddingBottom: 6,
   },
   sectionTitle: {
@@ -1110,7 +1254,6 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     fontWeight: '700',
   },
   runningSection: {
-    marginHorizontal: 10,
     marginBottom: 8,
     padding: 6,
     borderRadius: 14,
@@ -1119,8 +1262,15 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     borderColor: C.hairline,
     gap: 4,
   },
-  runningSectionScroll: {
-    maxHeight: 210,
+  sessionRowRunningCompact: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  runningTitleCompact: {
+    flex: 0,
+    flexShrink: 0,
+    fontSize: 13,
+    lineHeight: 17,
   },
   runningSectionList: {
     gap: 4,
@@ -1211,7 +1361,7 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
   },
   footer: {
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderTopWidth: 1,
     borderTopColor: C.hairline,
     backgroundColor: C.sidebar,

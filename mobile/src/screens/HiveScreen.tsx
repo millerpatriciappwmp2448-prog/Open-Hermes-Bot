@@ -148,6 +148,7 @@ import {
 import {
   downloadHiveArtifactToCache,
   exportCachedHiveArtifact,
+  extractHiveMessageFileRefs,
   findCachedHiveArtifact,
   isPreviewableFileName,
   openTrollStoreInstallUrl,
@@ -278,6 +279,10 @@ export function HiveScreen() {
   const [filesModalOpen, setFilesModalOpen] = useState(false);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [pendingArtifactCount, setPendingArtifactCount] = useState(0);
+  const [artifactTransferStatus, setArtifactTransferStatus] = useState('');
+  const [artifactArrivalNotice, setArtifactArrivalNotice] = useState('');
+  const prevPendingArtifactCountRef = useRef<number | null>(null);
+  const artifactPollTickRef = useRef(0);
   const [queuedBySession, setQueuedBySession] = useState<Record<string, Array<{ id: string; text: string }>>>({});
 
   // Workspaces (real PC companion workspaces + auto-discovered session cwds + local fallback)
@@ -746,14 +751,144 @@ export function HiveScreen() {
 
   const refreshArtifactCount = useCallback(async (modeOverride?: 'bridge' | 'direct') => {
     const mode = modeOverride || transport;
-    if (mode !== 'direct') return;
+    if (mode !== 'direct') {
+      setPendingArtifactCount(0);
+      return;
+    }
     try {
       const res = await listDirectHiveArtifacts();
-      setPendingArtifactCount(Number(res.pendingDeliverCount) || 0);
+      const nextCount = Number(res.pendingDeliverCount) || 0;
+      if (prevPendingArtifactCountRef.current !== null && nextCount > prevPendingArtifactCountRef.current) {
+        setArtifactArrivalNotice(t('收到新产物（待传 {0} 个）', { '0': String(nextCount) }));
+      }
+      prevPendingArtifactCountRef.current = nextCount;
+      setPendingArtifactCount(nextCount);
     } catch {
       // Older companion versions may not expose /hive/artifacts yet.
     }
   }, [transport]);
+
+  const openDeliverableActionSheet = useCallback((target: {
+    cwd?: string;
+    name: string;
+    relPath?: string;
+    filePath?: string;
+    size?: number;
+    mtime?: number;
+  }) => {
+    if (transport !== 'direct' || artifactTransferStatus) return;
+    const lower = target.name.toLowerCase();
+    const isIpa = lower.endsWith('.ipa') || lower.endsWith('.tipa');
+    const isPreviewable = !isIpa && isPreviewableFileName(target.name);
+    const runPublish = async (action: 'troll' | 'preview' | 'export' | 'inbox') => {
+      try {
+        setArtifactTransferStatus(t('正在准备 {0}…', { '0': target.name }));
+        if (action === 'preview' && target.relPath && target.cwd) {
+          const cacheId = workspacePreviewCacheId(target.cwd, target.relPath, target.size || 0, target.mtime || 0);
+          const cached = await findCachedHiveArtifact(cacheId);
+          let localUri = cached?.uri || '';
+          if (!localUri) {
+            const ticket = await issueDirectWorkspaceFileTicket({ cwd: target.cwd, relPath: target.relPath });
+            const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, cacheId, target.name, pct => {
+              setArtifactTransferStatus(t('正在下载 {0} ({1})…', { '0': target.name, '1': pct !== null ? `${pct}%` : '…' }));
+            });
+            localUri = dl.uri;
+          }
+          setArtifactTransferStatus('');
+          const prev = await previewCachedHiveArtifact(localUri, target.name, cacheId, false);
+          if (!prev.canPreview) {
+            const prefs = await readHiveArtifactPrefs();
+            await exportCachedHiveArtifact(localUri, cacheId, prefs.autoDeleteAfterExport);
+          }
+          return;
+        }
+        const pub = await publishDirectHiveArtifact(
+          target.relPath && target.cwd
+            ? {
+                source: 'workspace',
+                cwd: target.cwd,
+                relPath: target.relPath,
+                agentId: activeAgentId,
+                deliver: action === 'inbox',
+                force: true,
+              }
+            : {
+                source: 'local',
+                filePath: target.filePath || '',
+                cwd: target.cwd || '',
+                agentId: activeAgentId,
+                deliver: action === 'inbox',
+                force: true,
+              },
+        );
+        const item = pub.item;
+        if (!item) return;
+        void refreshArtifactCount('direct');
+        if (action === 'inbox') {
+          setFilesModalOpen(false);
+          setArtifactsOpen(true);
+          return;
+        }
+        const prefs = await readHiveArtifactPrefs();
+        const ticket = await issueDirectHiveArtifactTicket(item.id);
+        if (action === 'troll') {
+          await openTrollStoreInstallUrl(ticket.downloadUrl);
+          await markDirectHiveArtifactUsed(
+            item.id,
+            prefs.autoCleanHostAfterUse,
+            prefs.autoCleanHostAfterUse ? 180_000 : 0,
+          ).catch(() => undefined);
+        } else if (action === 'preview') {
+          const cached = await findCachedHiveArtifact(item.id);
+          let localUri = cached?.uri || '';
+          if (!localUri) {
+            const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name, pct => {
+              setArtifactTransferStatus(t('正在下载 {0} ({1})…', { '0': item.name, '1': pct !== null ? `${pct}%` : '…' }));
+            });
+            localUri = dl.uri;
+          }
+          setArtifactTransferStatus('');
+          const prev = await previewCachedHiveArtifact(localUri, item.name, item.id, false);
+          if (!prev.canPreview) {
+            const exp = await exportCachedHiveArtifact(localUri, item.id, prefs.autoDeleteAfterExport);
+            if (exp.completed) {
+              await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
+            }
+          } else if (prev.ok) {
+            await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
+          }
+        } else {
+          const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name, pct => {
+            setArtifactTransferStatus(t('正在下载 {0} ({1})…', { '0': item.name, '1': pct !== null ? `${pct}%` : '…' }));
+          });
+          setArtifactTransferStatus('');
+          const exp = await exportCachedHiveArtifact(dl.uri, item.id, prefs.autoDeleteAfterExport);
+          if (exp.completed) {
+            await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
+          }
+        }
+        void refreshArtifactCount('direct');
+      } catch (err) {
+        Alert.alert(t('操作失败'), err instanceof Error ? err.message : t('处理产物文件失败。'));
+      } finally {
+        setArtifactTransferStatus('');
+      }
+    };
+    const buttons: Array<{ text: string; style?: 'cancel' | 'default' | 'destructive'; onPress?: () => void }> = [
+      { text: t('取消'), style: 'cancel' },
+    ];
+    if (isIpa) {
+      buttons.push({ text: t('巨魔直链安装'), onPress: () => { void runPublish('troll'); } });
+      buttons.push({ text: t('下载并导出（用后自动删）'), onPress: () => { void runPublish('export'); } });
+    } else if (isPreviewable) {
+      buttons.push({ text: t('手机预览（保留缓存）'), onPress: () => { void runPublish('preview'); } });
+      buttons.push({ text: t('导出/分享（用后自动删）'), onPress: () => { void runPublish('export'); } });
+    } else {
+      buttons.push({ text: t('下载并导出（用后自动删）'), onPress: () => { void runPublish('export'); } });
+    }
+    buttons.push({ text: t('收入产物收件箱'), onPress: () => { void runPublish('inbox'); } });
+    Alert.alert(target.name, t('选择处理方式：'), buttons);
+  }, [transport, artifactTransferStatus, activeAgentId, refreshArtifactCount]);
 
   useEffect(() => {
     void pruneStaleHiveArtifactCache().catch(() => undefined);
@@ -923,9 +1058,13 @@ export function HiveScreen() {
     if (!focused || transport === 'none') return;
     const timer = setInterval(() => {
       void refreshHostRunning(transport);
+      artifactPollTickRef.current += 1;
+      if (transport === 'direct' && artifactPollTickRef.current % 3 === 0) {
+        void refreshArtifactCount('direct');
+      }
     }, 8000);
     return () => clearInterval(timer);
-  }, [focused, transport, refreshHostRunning]);
+  }, [focused, transport, refreshHostRunning, refreshArtifactCount]);
 
   // Live refresh sessions & agent running counts whenever the left drawer is opened
   useEffect(() => {
@@ -937,6 +1076,7 @@ export function HiveScreen() {
           transport === 'bridge' ? loadCodexAgents() : listDirectHiveAgents(),
           loadAgentSessions(activeAgentId, transport),
           refreshHostRunning(transport),
+          ...(transport === 'direct' ? [refreshArtifactCount('direct')] : []),
         ]);
         if (!cancelled && agentInfo.status === 'fulfilled' && Array.isArray(agentInfo.value?.agents) && agentInfo.value.agents.length) {
           setAgents(agentInfo.value.agents);
@@ -953,7 +1093,7 @@ export function HiveScreen() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [drawerOpen, transport, activeAgentId, loadCodexAgents, loadAgentSessions, refreshHostRunning]);
+  }, [drawerOpen, transport, activeAgentId, loadCodexAgents, loadAgentSessions, refreshHostRunning, refreshArtifactCount]);
 
   async function handleSelectAgent(agentId: string, keepWelcome = false) {
     setActiveAgentId(agentId);
@@ -2236,6 +2376,44 @@ export function HiveScreen() {
         </View>
       ) : null}
 
+      {/* New artifact arrival banner while inside Hive */}
+      {artifactArrivalNotice && transport === 'direct' ? (
+        <View style={styles.artifactNoticeBar} testID="hive-artifact-arrival-banner">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setArtifactArrivalNotice('');
+              setArtifactsOpen(true);
+            }}
+            style={({ pressed }) => [styles.artifactNoticeMain, pressed && styles.pressed]}
+          >
+            <Text style={styles.artifactNoticeText} numberOfLines={1}>
+              {artifactArrivalNotice}
+            </Text>
+            <Text style={styles.artifactNoticeAction}>{t('查看')}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
+            onPress={() => setArtifactArrivalNotice('')}
+            hitSlop={8}
+            style={({ pressed }) => [styles.artifactNoticeClose, pressed && styles.pressed]}
+          >
+            <CloseIcon size={11} color={C.text2} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Active download progress banner when WorkspaceFilesModal is closed */}
+      {artifactTransferStatus && !filesModalOpen ? (
+        <View style={styles.artifactProgressBar} testID="hive-artifact-progress-banner">
+          <ActivityIndicator size="small" color={C.blue} />
+          <Text style={styles.artifactProgressText} numberOfLines={1}>
+            {artifactTransferStatus}
+          </Text>
+        </View>
+      ) : null}
+
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -2539,6 +2717,37 @@ export function HiveScreen() {
                         onOpenDiff={fileIndex => openDiffViewer(msgChanges, fileIndex)}
                       />
                     ) : null}
+
+                    {transport === 'direct' && displayText ? (() => {
+                      const inlineFileRefs = extractHiveMessageFileRefs(displayText, activeWorkspaceCwd)
+                        .filter(ref => Boolean(ref.filePath || activeWorkspaceCwd));
+                      if (!inlineFileRefs.length) return null;
+                      return (
+                        <View style={styles.inlineFileRefRow}>
+                          {inlineFileRefs.map(ref => (
+                            <Pressable
+                              key={ref.relPath || ref.filePath || ref.name}
+                              testID="hive-inline-file-chip"
+                              accessibilityRole="button"
+                              onPress={() => openDeliverableActionSheet({
+                                cwd: activeWorkspaceCwd,
+                                name: ref.name,
+                                relPath: ref.relPath,
+                                filePath: ref.filePath,
+                              })}
+                              style={({ pressed }) => [styles.inlineFileChip, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.inlineFileChipIcon}>
+                                {ref.kind === 'ipa' || ref.kind === 'export' ? '📦' : '📄'}
+                              </Text>
+                              <Text style={styles.inlineFileChipText} numberOfLines={1}>
+                                {ref.name}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      );
+                    })() : null}
                   </View>
                 );
               })}
@@ -2785,11 +2994,14 @@ export function HiveScreen() {
                   </Pressable>
                 ) : null}
 
-                {connected ? (
+                {transport === 'direct' ? (
                   <Pressable
                     testID="hive-composer-artifacts-pill"
                     accessibilityRole="button"
-                    onPress={() => setArtifactsOpen(true)}
+                    onPress={() => {
+                      setArtifactArrivalNotice('');
+                      setArtifactsOpen(true);
+                    }}
                     style={({ pressed }) => [styles.quickChip, pendingArtifactCount > 0 && styles.quickChipAccent, pressed && styles.pressed]}
                   >
                     <Text style={[styles.quickChipText, pendingArtifactCount > 0 && styles.quickChipAccentText]}>
@@ -3086,7 +3298,10 @@ export function HiveScreen() {
           roomCount={desktopRooms.length}
           onOpenHiveRooms={() => setRoomsOpen(true)}
           pendingArtifactCount={pendingArtifactCount}
-          onOpenArtifacts={connected ? () => setArtifactsOpen(true) : undefined}
+          onOpenArtifacts={transport === 'direct' ? () => {
+            setArtifactArrivalNotice('');
+            setArtifactsOpen(true);
+          } : undefined}
           onOpenConnection={() => setConnectionOpen(true)}
         />
       ) : null}
@@ -3437,6 +3652,7 @@ export function HiveScreen() {
         <WorkspaceFilesModal
           visible={filesModalOpen}
           cwd={activeWorkspaceCwd}
+          transferStatus={artifactTransferStatus}
           onClose={() => setFilesModalOpen(false)}
           onListDir={(cwd, relPath) =>
             transport === 'bridge'
@@ -3449,74 +3665,13 @@ export function HiveScreen() {
               : readDirectHiveFile({ cwd, relPath })
           }
           onOpenDeliverableFile={transport === 'direct' ? (cwd, entry) => {
-            const lower = entry.name.toLowerCase();
-            const isIpa = lower.endsWith('.ipa') || lower.endsWith('.tipa');
-            const isPreviewable = !isIpa && isPreviewableFileName(entry.name);
-            const runPublish = async (action: 'troll' | 'preview' | 'export' | 'inbox') => {
-              try {
-                if (action === 'preview') {
-                  const cacheId = workspacePreviewCacheId(cwd, entry.relPath, entry.size, entry.mtime);
-                  const cached = await findCachedHiveArtifact(cacheId);
-                  let localUri = cached?.uri || '';
-                  if (!localUri) {
-                    const ticket = await issueDirectWorkspaceFileTicket({ cwd, relPath: entry.relPath });
-                    const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, cacheId, entry.name);
-                    localUri = dl.uri;
-                  }
-                  const prev = await previewCachedHiveArtifact(localUri, entry.name, cacheId, false);
-                  if (!prev.canPreview) {
-                    const prefs = await readHiveArtifactPrefs();
-                    await exportCachedHiveArtifact(localUri, cacheId, prefs.autoDeleteAfterExport);
-                  }
-                  return;
-                }
-                const pub = await publishDirectHiveArtifact({
-                  source: 'workspace',
-                  cwd,
-                  relPath: entry.relPath,
-                  agentId: activeAgentId,
-                  deliver: action === 'inbox',
-                  force: true,
-                });
-                const item = pub.item;
-                if (!item) return;
-                void refreshArtifactCount('direct');
-                if (action === 'inbox') {
-                  setFilesModalOpen(false);
-                  setArtifactsOpen(true);
-                  return;
-                }
-                const prefs = await readHiveArtifactPrefs();
-                const ticket = await issueDirectHiveArtifactTicket(item.id);
-                if (action === 'troll') {
-                  await openTrollStoreInstallUrl(ticket.downloadUrl);
-                  await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
-                } else {
-                  const dl = await downloadHiveArtifactToCache(ticket.downloadUrl, item.id, item.name);
-                  const exp = await exportCachedHiveArtifact(dl.uri, item.id, prefs.autoDeleteAfterExport);
-                  if (exp.completed) {
-                    await markDirectHiveArtifactUsed(item.id, prefs.autoCleanHostAfterUse).catch(() => undefined);
-                  }
-                }
-                void refreshArtifactCount('direct');
-              } catch (err) {
-                Alert.alert(t('操作失败'), err instanceof Error ? err.message : t('处理产物文件失败。'));
-              }
-            };
-            const buttons: Array<{ text: string; style?: 'cancel' | 'default' | 'destructive'; onPress?: () => void }> = [
-              { text: t('取消'), style: 'cancel' },
-            ];
-            if (isIpa) {
-              buttons.push({ text: t('巨魔直链安装'), onPress: () => { void runPublish('troll'); } });
-              buttons.push({ text: t('下载并导出（用后自动删）'), onPress: () => { void runPublish('export'); } });
-            } else if (isPreviewable) {
-              buttons.push({ text: t('手机预览（保留缓存）'), onPress: () => { void runPublish('preview'); } });
-              buttons.push({ text: t('导出/分享（用后自动删）'), onPress: () => { void runPublish('export'); } });
-            } else {
-              buttons.push({ text: t('下载并导出（用后自动删）'), onPress: () => { void runPublish('export'); } });
-            }
-            buttons.push({ text: t('收入产物收件箱'), onPress: () => { void runPublish('inbox'); } });
-            Alert.alert(entry.name, t('选择处理方式：'), buttons);
+            openDeliverableActionSheet({
+              cwd,
+              name: entry.name,
+              relPath: entry.relPath,
+              size: entry.size,
+              mtime: entry.mtime,
+            });
           } : undefined}
         />
       ) : null}
@@ -4212,6 +4367,86 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
   },
   runningStripTextActive: {
     color: C.blue,
+  },
+  artifactNoticeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 14,
+    marginBottom: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.blue,
+  },
+  artifactNoticeMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  artifactNoticeText: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  artifactNoticeAction: {
+    color: C.blue,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  artifactNoticeClose: {
+    padding: 2,
+  },
+  artifactProgressBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 14,
+    marginBottom: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  artifactProgressText: {
+    flex: 1,
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  inlineFileRefRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  inlineFileChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: '100%',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: C.cardRaised,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  inlineFileChipIcon: {
+    fontSize: 12,
+  },
+  inlineFileChipText: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+    maxWidth: 220,
   },
   forkBanner: {
     paddingHorizontal: 14,

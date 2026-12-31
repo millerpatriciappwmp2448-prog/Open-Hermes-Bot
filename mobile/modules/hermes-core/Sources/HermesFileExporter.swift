@@ -26,8 +26,12 @@ public final class HermesFileExporter: NSObject, QLPreviewControllerDataSource, 
     let clean = fileUri.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !clean.isEmpty else { return nil }
     let resolvedUrl: URL?
-    if let parsed = URL(string: clean), parsed.scheme != nil {
+    if let parsed = URL(string: clean), parsed.isFileURL {
       resolvedUrl = parsed
+    } else if clean.lowercased().hasPrefix("file://") {
+      let rawPath = String(clean.dropFirst("file://".count))
+      let decoded = rawPath.removingPercentEncoding ?? rawPath
+      resolvedUrl = URL(fileURLWithPath: decoded)
     } else if clean.hasPrefix("/") {
       resolvedUrl = URL(fileURLWithPath: clean)
     } else {

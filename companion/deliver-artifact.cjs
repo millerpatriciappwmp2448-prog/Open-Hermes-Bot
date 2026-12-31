@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { ArtifactStore } = require('./artifacts.cjs');
@@ -32,6 +33,7 @@ function parseArgs(argv) {
     deliver: undefined,
     force: false,
     ttlHours: undefined,
+    webhook: (process.env.HERMES_ARTIFACT_NOTIFY_URL || '').trim(),
     port: Number(process.env.HERMES_CODEX_PORT || 8770),
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -54,6 +56,7 @@ function parseArgs(argv) {
     if (arg === '--cwd') { opts.cwd = next(); continue; }
     if (arg === '--note') { opts.note = next(); continue; }
     if (arg === '--ttl-hours') { opts.ttlHours = Number(next()); continue; }
+    if (arg === '--webhook') { opts.webhook = next().trim(); continue; }
     if (arg === '--port') { opts.port = Number(next()); continue; }
     if (!arg.startsWith('-') && !opts.filePath) {
       opts.filePath = arg;
@@ -99,6 +102,64 @@ function postJson(port, token, payload) {
     req.on('error', reject);
     req.on('timeout', () => req.destroy(new Error('Request to Companion timed out.')));
     req.end(body);
+  });
+}
+
+function sendArtifactNotifyWebhook(webhookUrl, item) {
+  return new Promise(resolve => {
+    let parsed;
+    try {
+      parsed = new URL(webhookUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        resolve(false);
+        return;
+      }
+    } catch {
+      resolve(false);
+      return;
+    }
+    const sizeLabel = item.size >= 1024 * 1024
+      ? `${(item.size / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round((Number(item.size) || 0) / 1024))} KB`;
+    const title = `Hermes 产物已入箱 (${item.agentId || 'local'})`;
+    const body = `${item.name} · ${item.project || ''} · ${sizeLabel}`;
+    const isBark = /day\.app|bark/i.test(parsed.hostname + parsed.pathname);
+    const isNtfy = /ntfy/i.test(parsed.hostname + parsed.pathname);
+
+    let payload;
+    let contentType = 'application/json';
+    const extraHeaders = {};
+    if (isBark) {
+      payload = Buffer.from(JSON.stringify({ title, body, group: 'Hermes Bot' }), 'utf8');
+    } else if (isNtfy) {
+      payload = Buffer.from(body, 'utf8');
+      contentType = 'text/plain; charset=utf-8';
+      extraHeaders.Title = title.replace(/[^\x20-\x7e]/g, ' ');
+    } else {
+      payload = Buffer.from(JSON.stringify({ title, body, artifact: item }), 'utf8');
+    }
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': contentType,
+          'Content-Length': payload.length,
+          ...extraHeaders,
+        },
+        timeout: 5000,
+      },
+      res => {
+        res.resume();
+        resolve(Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 300));
+      },
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.end(payload);
   });
 }
 
@@ -168,6 +229,10 @@ async function main() {
     return;
   }
   const item = result.item || {};
+  let webhookSent = false;
+  if (opts.webhook && item.deliver === true) {
+    webhookSent = await sendArtifactNotifyWebhook(opts.webhook, item);
+  }
   console.log(JSON.stringify({
     ok: true,
     id: item.id,
@@ -177,6 +242,7 @@ async function main() {
     agentId: item.agentId,
     size: item.size,
     deliver: Boolean(item.deliver),
+    ...(opts.webhook && item.deliver === true ? { webhookSent } : {}),
   }));
 }
 

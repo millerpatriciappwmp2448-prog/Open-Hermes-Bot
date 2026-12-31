@@ -117,7 +117,9 @@ import type {
 } from './store/types';
 import { useBotAdmin } from './store/useBotAdmin';
 import { useCodexBridge } from './store/useCodexBridge';
+import { useGroupActions } from './store/useGroupActions';
 import { useMusePrompts } from './store/useMusePrompts';
+import { useNativeRelaySync } from './store/useNativeRelaySync';
 import { useNativeTargets } from './store/useNativeTargets';
 import { usePhoneGroupSync } from './store/usePhoneGroupSync';
 import { useVoiceCallStore } from './store/useVoiceCallStore';
@@ -2154,174 +2156,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   });
   syncNativeBotsRef.current = syncAllNativeBotsInBackground;
 
-  const executeRelayedNativeRequest = useCallback(async (request: NativeRelayRequest): Promise<string> => {
-    const bot = botsRef.current.find(row => row.id === request.agentId);
-    const binding = bot?.nativeBinding;
-    if (!binding || !binding.sessionId) {
-      throw new Error('Phone-native agent is not bound to an active session.');
-    }
-    if (binding.crossSpace === false) {
-      throw new Error('Cross-space communication is disabled for this phone-native agent.');
-    }
-    const prompt = formatCrossSpacePromptForNative(request.sender, request.message);
-    const relayAssistantId = `relay:${request.requestId}`;
-    let replyText = '';
-    if (binding.provider === 'cue') {
-      replyText = await withNativeSessionQueue(binding.accountId, binding.sessionId, () =>
-        sendCueMessageWithWatchdog({
-          accountId: binding.accountId,
-          sessionId: binding.sessionId!,
-          threadId: '',
-          botId: binding.id,
-          prompt,
-          assistantId: relayAssistantId,
-          label: binding.name,
-          idleMs: 110_000,
-        }),
-      );
-      if (replyText.trim()) refreshNativeQuotaInBackground('cue', binding.accountId);
-    } else if (binding.provider === 'muse') {
-      const initialSessionId = await readCrossSpaceMuseSessionId(binding.accountId);
-      replyText = await withNativeSessionQueue(binding.accountId, initialSessionId || `cross-space:${binding.accountId}`, async () => {
-        const { createMuseAccountSession, isMuseLazySessionId, MUSE_LAZY_SESSION_ID, museNative: museGateway } = await import('./museNative');
-        let sessionId = await readCrossSpaceMuseSessionId(binding.accountId);
-        if (!sessionId) {
-          const created = await createMuseAccountSession(binding.accountId, museGateway.gatewayRequest).catch(() => '');
-          if (created && created !== binding.accountId && !isMuseLazySessionId(created)) {
-            sessionId = created;
-            await saveCrossSpaceMuseSessionId(binding.accountId, sessionId);
-          }
-        }
-        const requestId = `muse-relay-${request.requestId}`;
-        let stopWatchdog: () => void = () => undefined;
-        const reply = new Promise<string>((resolve, reject) => {
-          stopWatchdog = createLivenessWatchdog(
-            () => musePendingRef.current[requestId]?.lastDeltaAt || 0,
-            () => {
-              delete musePendingRef.current[requestId];
-              reject(new Error(`${binding.name} 回复超时。`));
-            },
-            110_000,
-            300_000,
-          );
-          musePendingRef.current[requestId] = {
-            threadId: '',
-            botId: binding.id,
-            assistantId: relayAssistantId,
-            text: '',
-            accountId: binding.accountId,
-            sessionId: sessionId || MUSE_LAZY_SESSION_ID,
-            lastDeltaAt: Date.now(),
-            resolve: value => { stopWatchdog(); resolve(value); },
-            reject: error => { stopWatchdog(); reject(error); },
-          };
-        });
-        void reply.catch(() => undefined);
-        try {
-          const relayPayload: Record<string, unknown> = {
-            ...(sessionId && !isMuseLazySessionId(sessionId) ? { session_id: sessionId } : {}),
-            node_id: museNodeId(binding.accountId),
-            items: [{ type: 'text', text: prompt }],
-            capabilities: MUSE_CHAT_CAPABILITIES,
-          };
-          const result = await sendMuseStreamWithRetry({
-            requestId,
-            accountId: binding.accountId,
-            payload: relayPayload,
-          });
-          if (result.status < 200 || result.status >= 300) throw new Error(`Muse 请求失败（HTTP ${result.status}）`);
-          const ackError = museStreamAckError(result.body);
-          if (ackError) throw new Error(ackError);
-          const ack = museStreamAck(result.body) || museJson(result.body);
-          const ackResult = ack.result && typeof ack.result === 'object' ? ack.result as Record<string, any> : {};
-          const ackSessionId = String(ack.session_id || ack.sessionId || ackResult.session_id || ackResult.sessionId || '').trim();
-          if ((!sessionId || isMuseLazySessionId(sessionId)) && ackSessionId && ackSessionId !== binding.accountId) {
-            sessionId = ackSessionId;
-            await saveCrossSpaceMuseSessionId(binding.accountId, ackSessionId);
-          }
-          const pending = musePendingRef.current[requestId];
-          if (pending) {
-            if (sessionId) pending.sessionId = sessionId;
-            pending.userMessageId = String(ack.user_message_id || ack.userMessageId || ack.message_id || ackResult.user_message_id || ackResult.userMessageId || ackResult.message_id || '');
-            pending.acknowledged = true;
-            const earlyEvents = pending.earlyEvents || [];
-            pending.earlyEvents = [];
-            for (const event of earlyEvents) museEventHandlerRef.current(event);
-          }
-          if (pending?.userMessageId && !pending.text.trim() && sessionId && !isMuseLazySessionId(sessionId)) {
-            scheduleMuseHistoryBackfill(requestId, binding.accountId, sessionId, pending.userMessageId, 2500);
-          }
-          return await reply;
-        } finally {
-          stopWatchdog();
-          const pending = musePendingRef.current[requestId];
-          if (pending?.doneTimer) clearTimeout(pending.doneTimer);
-          if (pending?.fallbackTimer) clearTimeout(pending.fallbackTimer);
-          delete musePendingRef.current[requestId];
-        }
-      });
-      if (replyText.trim()) {
-        refreshNativeQuotaInBackground('muse', binding.accountId);
-        if (looksLikeMuseAvatarRedesign(prompt) || looksLikeMuseAvatarRedesign(replyText)) {
-          scheduleMuseAvatarRefresh(binding.accountId, 3500);
-        }
-      }
-    } else {
-      throw new Error('Unsupported phone-native provider.');
-    }
-    const cleanReply = replyText.trim();
-    const targetThreadId = `bot:${binding.id}`;
-    if (cleanReply && threadsRef.current.some(row => row.id === targetThreadId)) {
-      const noticeText = t('已自动回复来自「{0}」的跨空间消息。', { '0': request.sender });
-      setMessages(current => ({
-        ...current,
-        [targetThreadId]: [
-          ...(current[targetThreadId] || []),
-          { id: `${relayAssistantId}:notice`, from: '', text: noticeText, notice: true },
-        ],
-      }));
-    }
-    return cleanReply;
-  }, [ensureMuseSubscription, refreshNativeQuotaInBackground, scheduleMuseHistoryBackfill]);
-
-  const relayAgents = useMemo(() => {
-    const bindings = bots
-      .map(bot => bot.nativeBinding)
-      .filter((binding): binding is NativeBinding => Boolean(binding));
-    return buildNativeRelayAgents(bindings);
-  }, [bots]);
-  const relayAgentsSignature = useMemo(() => JSON.stringify(relayAgents), [relayAgents]);
-
-  useEffect(() => {
-    const active = client.current;
-    if (connection.status !== 'connected' || !appActive || !active?.nativeRelay) return;
-    if (
-      typeof active.nativeRelay.register !== 'function' ||
-      typeof active.nativeRelay.poll !== 'function' ||
-      typeof active.nativeRelay.reply !== 'function'
-    ) {
-      return;
-    }
-    const agents = JSON.parse(relayAgentsSignature) as ReturnType<typeof buildNativeRelayAgents>;
-    const deviceId = relayDeviceIdFor(connection.device, active.token);
-    if (agents.length === 0) {
-      if (relayWasActiveRef.current) {
-        relayWasActiveRef.current = false;
-        void active.nativeRelay.register(deviceId, []).catch(() => undefined);
-      }
-      return;
-    }
-    relayWasActiveRef.current = true;
-    const loop = createNativeRelayLoop({
-      deviceId,
-      agents,
-      transport: active.nativeRelay,
-      execute: executeRelayedNativeRequest,
-    });
-    return () => {
-      loop.stop(false);
-    };
-  }, [connection.status, connection.url, connection.device, appActive, relayAgentsSignature, executeRelayedNativeRequest]);
+  useNativeRelaySync({
+    bots,
+    connection,
+    appActive,
+    clientRef: client,
+    botsRef,
+    threadsRef,
+    musePendingRef,
+    museEventHandlerRef,
+    relayWasActiveRef,
+    setMessages,
+    sendCueMessageWithWatchdog,
+    sendMuseStreamWithRetry,
+    refreshNativeQuotaInBackground,
+    scheduleMuseHistoryBackfill,
+    scheduleMuseAvatarRefresh,
+    museHelpers: useMemo(() => ({
+      gatewayRequest: (...args: Parameters<typeof museNative.gatewayRequest>) => museNative.gatewayRequest(...args),
+      createMuseAccountSession,
+      isMuseLazySessionId,
+      MUSE_LAZY_SESSION_ID: '__muse_lazy__',
+      museNodeId,
+      museJson,
+      museStreamAck,
+      museStreamAckError,
+    }), []),
+  });
 
   usePhoneGroupSync({
     clientRef: client, connectionStatus: connection.status, connectionUrl: connection.url, appActive, hydrated: nativeGroupsHydrated,
@@ -2815,177 +2676,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   /* ----------------------------------------------------------- the groups */
 
-  const addGroup = useCallback<Store['addGroup']>(
-    async ({ name, members, model, nativeMembers }) => {
-      const label = name.trim() || t("团队");
-      const active = client.current;
-      // A group containing direct Cue/Muse accounts is a local native group.
-      // It must never be sent to the Hermes bridge, which cannot impersonate
-      // those accounts and would otherwise produce a misleading API group.
-      if ((nativeMembers?.length || 0) > 0 || members.some(memberId => botsRef.current.find(bot => bot.id === memberId)?.nativeBinding)) {
-        if (members.length && (!active || syncedRef.current === null)) throw new BridgeError(t('混合群还包含 Hermes 智能体，请先连接 Hermes 服务。'));
-        const id = uniqueId(`${slug(label)}-group`, threadsRef.current.map(thread => thread.id));
-        const firstNative = nativeMembers?.[0];
-        const firstHermes = bots.find(bot => bot.id === members[0]);
-        const subtitle = t("{0} 个智能体 · 原生账号群组", { '0': members.length + (nativeMembers?.length || 0) });
-        const thread: Thread = {
-          id,
-          kind: 'group',
-          botId: firstHermes?.id || firstNative?.id || '',
-          name: label,
-          preview: t('已创建原生账号群组。'),
-          time: t('刚刚'),
-          threadModel: model,
-          members,
-          nativeMembers,
-          localGroup: true,
-          nativeGroupMode: 'auto',
-          subtitle,
-        };
-        threadsRef.current = [thread, ...threadsRef.current];
-        setThreads(threadsRef.current);
-        setMessages(current => ({ ...current, [id]: [] }));
-        if (nativeGroupsRestored.current) {
-          void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messages, botsRef.current)).catch(() => undefined);
-        }
-        return id;
-      }
-      if (active || savedRef.current) {
-        if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
-        const group = await active.createGroup({ name: label, members });
-        if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
-        invalidateSync();
-        revisionsRef.current[group.id] = (revisionsRef.current[group.id] || 0) + 1;
-        const revision = revisionsRef.current[group.id];
-        threadsRef.current = [groupThread(group, []), ...threadsRef.current.filter(row => row.id !== group.id)];
-        setThreads(threadsRef.current);
-        setMessages(current => ({ ...current, [group.id]: [] }));
-        // Acceptance is authoritative even if the follow-up history read is
-        // temporarily unavailable. Never invite a duplicate create after success.
-        const rows = await active.groupMessages(group.id).catch(() => undefined);
-        if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
-        if (rows && revisionsRef.current[group.id] === revision && threadsRef.current.some(row => row.id === group.id)) {
-          setThreads(current => current.map(row => row.id === group.id ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
-          setMessages(current => ({ ...current, [group.id]: rows }));
-        }
-        return group.id;
-      }
-      const id = uniqueId(
-        `${slug(label)}-group`,
-        threads.map((thread) => thread.id),
-      );
-      const first = bots.find((bot) => bot.id === members[0]);
-      setThreads((current) => [
-        {
-          id,
-          kind: 'group',
-          botId: members[0] ?? '',
-          name: label,
-          preview: t("{0} · 已创建演示群组。", {"0": first?.name ?? t("智能体")}),
-          time: t("刚刚"),
-          threadModel: model,
-          members,
-          subtitle: t("{0} 个智能体 · 各自独立会话", {"0": members.length}),
-        },
-        ...current,
-      ]);
-      setMessages((current) => ({ ...current, [id]: [] }));
-      return id;
-    },
-    [bots, threads, invalidateSync],
-  );
-
-  const updateGroup = useCallback<Store['updateGroup']>(async (id, patch) => {
-    const thread = threadsRef.current.find(row => row.id === id);
-    if (!thread) throw new BridgeError(t('此会话已不存在'));
-    if (thread.groupId) {
-      const active = client.current;
-      if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
-      const group = await active.updateGroup(thread.groupId, patch);
-      if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
-      invalidateSync();
-      retireThread(id);
-      if (group.id !== id) retireThread(group.id);
-      const revision = revisionsRef.current[group.id];
-      threadsRef.current = threadsRef.current.map(row => row.id === id
-        ? { ...groupThread(group, []), pinned: row.pinned, preview: row.preview, time: row.time } : row);
-      setThreads(threadsRef.current);
-      setMessages(current => { const next = { ...current }; delete next[id]; next[group.id] = current[id] || []; return next; });
-      const rows = await active.groupMessages(group.id).catch(() => undefined);
-      if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
-      if (rows && revisionsRef.current[group.id] === revision && threadsRef.current.some(row => row.id === group.id)) {
-        setThreads(current => current.map(row => row.id === group.id ? { ...row, preview: previewOf(rows, t('暂无会话')) } : row));
-        setMessages(current => ({ ...current, [group.id]: rows }));
-      }
-      return group.id;
-    }
-    if (thread.localGroup || thread.nativeMembers?.length || patch.nativeMembers !== undefined || patch.nativeGroupMode !== undefined) {
-      const nextMembers = patch.members ?? thread.members ?? [];
-      const nextNative = patch.nativeMembers ?? thread.nativeMembers ?? [];
-      if (nextMembers.length + nextNative.length < 2) throw new BridgeError(t('群组至少需要两个智能体。'));
-      const updated: Thread = {
-        ...thread,
-        ...patch,
-        ...(patch.members !== undefined || patch.nativeMembers !== undefined ? { nativeGroupPendingMembers: [] } : {}),
-        members: nextMembers,
-        nativeMembers: nextNative,
-        localGroup: true,
-        botId: nextMembers[0] || nextNative[0]?.id || '',
-        subtitle: t('{0} 个智能体 · 原生账号群组', { '0': nextMembers.length + nextNative.length }),
-      };
-      threadsRef.current = threadsRef.current.map(row => row.id === id ? updated : row);
-      setThreads(threadsRef.current);
-      if (thread.localGroup && nativeGroupsRestored.current) {
-        void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messagesRef.current, botsRef.current)).catch(() => undefined);
-      }
-      return id;
-    }
-    setThreads((current) =>
-      current.map((thread) =>
-        thread.id === id
-          ? {
-              ...thread,
-              ...patch,
-              subtitle:
-                patch.members && patch.members.length > 0
-                  ? t("{0} 个智能体 · 各自独立会话", {"0": patch.members.length})
-                  : thread.subtitle,
-            }
-          : thread,
-      ),
-    );
-    return id;
-  }, [invalidateSync, retireThread]);
-
-  useEffect(() => {
-    if (!nativeGroupsRestored.current || !nativeGroupsHydrated) return;
-    const groups = threads.filter(thread => thread.kind === 'group' && thread.nativeGroupPendingMembers?.length);
-    if (!groups.length) return;
-    const repaired = new Map(groups.map(group => [group.id, clearInterruptedGroupTurns(group)]));
-    threadsRef.current = threadsRef.current.map(thread => repaired.get(thread.id) || thread);
-    setThreads(threadsRef.current);
-    void writeNativeGroupSnapshot(buildNativeGroupSnapshotPayload(threadsRef.current, messagesRef.current, botsRef.current)).catch(() => undefined);
-  }, [threads, nativeGroupsHydrated]);
-
-  const leaveGroup = useCallback<Store['leaveGroup']>(async (id) => {
-    const thread = threadsRef.current.find(row => row.id === id);
-    if (thread?.localGroup) await removeNativeGroupSnapshot(id);
-    if (thread?.groupId) {
-      const active = client.current;
-      if (!active || syncedRef.current === null) throw new BridgeError(t('请先连接服务器。'));
-      await active.deleteGroup(thread.groupId);
-      if (client.current !== active) throw new BridgeError(t('连接已改变，请重试。'));
-    }
-    invalidateSync();
-    retireThread(id);
-    threadsRef.current = threadsRef.current.filter(thread => thread.id !== id);
-    setThreads(threadsRef.current);
-    setMessages((current) => {
-      const next = { ...current };
-      delete next[id];
-      return next;
-    });
-  }, [invalidateSync, retireThread]);
+  const { addGroup, updateGroup, leaveGroup } = useGroupActions({
+    bots,
+    threads,
+    messages,
+    clientRef: client,
+    syncedRef,
+    savedRef,
+    revisionsRef,
+    threadsRef,
+    messagesRef,
+    botsRef,
+    nativeGroupsRestoredRef: nativeGroupsRestored,
+    nativeGroupsHydrated,
+    setThreads,
+    setMessages,
+    invalidateSync,
+    retireThread,
+    writeNativeGroupSnapshot,
+    removeNativeGroupSnapshot,
+  });
 
   /* -------------------------------------------------------- the threads */
 

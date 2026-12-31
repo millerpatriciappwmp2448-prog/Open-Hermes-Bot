@@ -185,9 +185,15 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   assert.match(hiveDrawerSrc, /onSelectRunningSession/);
 
   // Cross-agent running section must sit ABOVE Codex/active-agent history header and show both agent & project!
+  const listScrollIdx = hiveDrawerSrc.indexOf('style={styles.listScroll}');
   const runningIdx = hiveDrawerSrc.indexOf('testID="hive-drawer-running-section"');
   const historyIdx = hiveDrawerSrc.indexOf('style={styles.sectionHeader}');
+  const wsFilterIdx = hiveDrawerSrc.indexOf('testID="hive-drawer-workspace-filter"');
+  assert.ok(listScrollIdx > 0 && listScrollIdx < runningIdx, 'drawer body must scroll together so history is not squeezed');
   assert.ok(runningIdx > 0 && historyIdx > runningIdx, 'cross-agent running section must appear outside/before active-agent history header');
+  assert.ok(wsFilterIdx > historyIdx, 'workspace filter (全部对话) must stay unified under history header');
+  assert.match(hiveDrawerSrc, /function RunningTitleMarquee/);
+  assert.match(hiveDrawerSrc, /<RunningTitleMarquee/);
   assert.match(hiveDrawerSrc, /styles\.runningAgentChip/);
   assert.match(hiveDrawerSrc, /runningSessionProject\(item\)/);
   assert.match(hiveDrawerSrc, /const crossCount = crossAgentRunning\.filter\(r => r\.agentId === agent\.agentId\)\.length;/);
@@ -210,7 +216,36 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   assert.match(artifactsUtilSrc, /isBinaryDeliverableFileName/);
   assert.match(artifactsUtilSrc, /workspacePreviewCacheId/);
   assert.match(artifactsUtilSrc, /findCachedHiveArtifact/);
+  assert.match(artifactsUtilSrc, /onProgress/);
   assert.match(hiveScreenSrc, /issueDirectWorkspaceFileTicket/);
+  assert.match(hiveScreenSrc, /testID="hive-inline-file-chip"/);
+  assert.match(hiveScreenSrc, /transport === 'direct' \? \(\s*<Pressable\s+testID="hive-composer-artifacts-pill"/);
+  const wsFilesSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'hive', 'WorkspaceFilesModal.tsx'), 'utf8');
+  assert.match(wsFilesSrc, /transferStatus/);
+
+  const { extractHiveMessageFileRefs } = require('../src/hiveArtifacts.ts');
+  const refs = extractHiveMessageFileRefs(
+    [
+      '已生成 `D:\\work\\Demo\\build\\App.ipa` 和 ./docs/汇报.pptx',
+      '详情见 [report](file:///D:/work/Demo/reports/summary.pdf) 与 https://example.com/fake.pdf',
+      '跳过越界 ../secret.pdf 以及重复 ./docs/汇报.pptx',
+      '额外文件 `D:\\other\\clip.mp4`、`out/one.png`、`out/two.png`',
+    ].join('\n'),
+    'D:\\work\\Demo',
+  );
+  assert.equal(refs.length, 4, 'capped at 4 inline file chips');
+  assert.equal(refs[0].name, 'App.ipa');
+  assert.equal(refs[0].relPath, 'build/App.ipa');
+  assert.equal(refs[0].kind, 'ipa');
+  assert.equal(refs[1].name, '汇报.pptx');
+  assert.equal(refs[1].relPath, 'docs/汇报.pptx');
+  assert.equal(refs[1].kind, 'preview');
+  assert.equal(refs[2].name, 'summary.pdf');
+  assert.equal(refs[2].relPath, 'reports/summary.pdf');
+  assert.equal(refs[2].kind, 'preview');
+  assert.equal(refs[3].name, 'clip.mp4');
+  assert.equal(refs[3].kind, 'preview');
+  assert.ok(refs.every(r => !r.name.includes('secret.pdf') && !r.name.includes('fake.pdf')));
   const exporterSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-core', 'Sources', 'HermesFileExporter.swift'), 'utf8');
   const pilotSwift = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-pilot', 'Sources', 'HermesPilotModule.swift'), 'utf8');
   const corePodspec = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-core', 'HermesCore.podspec'), 'utf8');
@@ -223,4 +258,51 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   assert.match(hiveScreenSrc, /HiveArtifactsModal/);
   assert.match(hiveScreenSrc, /testID="hive-composer-artifacts-pill"/);
   assert.match(hiveDrawerSrc, /testID="hive-drawer-artifacts-btn"/);
+
+  // Detail audit regression checks (subpath URL, CJK filename, spaces/#L anchors, UI busyAction/cache/refresh)
+  const { joinHiveEndpoint } = require('../src/hive.ts');
+  assert.equal(
+    joinHiveEndpoint('https://dshgo.oxneu.com/hive/', '/hive/artifacts/dl/abc/App.ipa'),
+    'https://dshgo.oxneu.com/hive/hive/artifacts/dl/abc/App.ipa',
+  );
+  assert.equal(
+    joinHiveEndpoint('https://dshgo.oxneu.com', '/hive/artifacts/dl/abc/App.ipa'),
+    'https://dshgo.oxneu.com/hive/artifacts/dl/abc/App.ipa',
+  );
+
+  const { sanitizeFileNamePreservingExt } = require('../src/hiveArtifacts.ts');
+  assert.equal(sanitizeFileNamePreservingExt('项目架构方案.pdf'), '项目架构方案.pdf');
+  assert.equal(sanitizeFileNamePreservingExt('季度 汇报.PPTX'), '季度_汇报.pptx');
+  assert.equal(sanitizeFileNamePreservingExt('../secret/../../方案?.pdf'), '方案.pdf');
+
+  const spacedRefs = extractHiveMessageFileRefs(
+    [
+      '构建输出 D:\\AI Projects\\Open-Hermes-Bot\\mobile\\artifacts\\App.ipa 已完成',
+      '另见 "D:\\My Docs\\季度 汇报.pptx"',
+      '代码文档 [notes.md](file:///D:/AI%20Projects/Demo/notes.md#L10-L20)',
+    ].join('\n'),
+    'D:\\AI Projects\\Open-Hermes-Bot',
+  );
+  assert.equal(spacedRefs.length, 3);
+  assert.equal(spacedRefs[0].name, 'App.ipa');
+  assert.equal(spacedRefs[0].relPath, 'mobile/artifacts/App.ipa');
+  assert.equal(spacedRefs[0].kind, 'ipa');
+  assert.equal(spacedRefs[1].name, '季度 汇报.pptx');
+  assert.equal(spacedRefs[1].kind, 'preview');
+  assert.equal(spacedRefs[2].name, 'notes.md');
+  assert.equal(spacedRefs[2].kind, 'preview');
+
+  const artifactsModalSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'hive', 'HiveArtifactsModal.tsx'), 'utf8');
+  assert.match(artifactsModalSrc, /busyAction/);
+  assert.match(artifactsModalSrc, /inferArtifactKindFromName/);
+  assert.match(artifactsModalSrc, /RefreshControl/);
+  assert.match(artifactsModalSrc, /180_000/);
+  assert.match(wsFilesSrc, /activeEntryMeta/);
+  assert.match(wsFilesSrc, /RefreshControl/);
+  assert.match(hiveDrawerSrc, /ellipsizeMode="tail"/);
+  assert.match(hiveDrawerSrc, /全部会话均在上方运行中/);
+  assert.match(hiveScreenSrc, /refreshArtifactCount\('direct'\)/);
+  const refreshLiveIdx = hiveScreenSrc.indexOf('const refreshDrawerLive =');
+  const refreshLiveBlock = hiveScreenSrc.slice(refreshLiveIdx, refreshLiveIdx + 500);
+  assert.match(refreshLiveBlock, /refreshArtifactCount\('direct'\)/);
 });

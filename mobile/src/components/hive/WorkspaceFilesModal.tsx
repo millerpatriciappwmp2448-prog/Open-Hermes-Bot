@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, ActivityIndicator, Modal, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -32,6 +32,7 @@ function formatBytes(bytes: number): string {
 export function WorkspaceFilesModal({
   visible,
   cwd,
+  transferStatus = '',
   onClose,
   onListDir,
   onReadFile,
@@ -39,6 +40,7 @@ export function WorkspaceFilesModal({
 }: {
   visible: boolean;
   cwd: string;
+  transferStatus?: string;
   onClose: () => void;
   onListDir: (cwd: string, relPath?: string) => Promise<{ cwd: string; relPath: string; parentRelPath: string; entries: HiveWorkspaceEntry[] }>;
   onReadFile: (cwd: string, relPath: string) => Promise<HiveFileReadResult>;
@@ -52,6 +54,7 @@ export function WorkspaceFilesModal({
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   const [activeFile, setActiveFile] = useState<HiveFileReadResult | null>(null);
+  const [activeEntryMeta, setActiveEntryMeta] = useState<{ size: number; mtime: number } | null>(null);
   const [copied, setCopied] = useState(false);
 
   const loadDir = useCallback(async (nextRel = '') => {
@@ -63,6 +66,7 @@ export function WorkspaceFilesModal({
     setLoading(true);
     setError('');
     setActiveFile(null);
+    setActiveEntryMeta(null);
     try {
       const res = await onListDir(cwd, nextRel);
       setRelPath(res.relPath || '');
@@ -79,6 +83,7 @@ export function WorkspaceFilesModal({
     if (visible) {
       setFilter('');
       setActiveFile(null);
+      setActiveEntryMeta(null);
       setCopied(false);
       void loadDir('');
     }
@@ -112,6 +117,7 @@ export function WorkspaceFilesModal({
       return;
     }
     if (isBinaryDeliverableFileName(entry.name) && onOpenDeliverableFile) {
+      if (transferStatus) return;
       await onOpenDeliverableFile(cwd, entry);
       return;
     }
@@ -124,6 +130,7 @@ export function WorkspaceFilesModal({
     try {
       const file = await onReadFile(cwd, entry.relPath);
       setActiveFile(file);
+      setActiveEntryMeta({ size: entry.size, mtime: entry.mtime });
     } catch (err) {
       setError(err instanceof Error ? err.message : t('读取文件失败。'));
     } finally {
@@ -154,7 +161,10 @@ export function WorkspaceFilesModal({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('返回')}
-              onPress={() => setActiveFile(null)}
+              onPress={() => {
+                setActiveFile(null);
+                setActiveEntryMeta(null);
+              }}
               style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
             >
               <BackIcon size={16} />
@@ -174,16 +184,17 @@ export function WorkspaceFilesModal({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('发手机')}
+                  disabled={Boolean(transferStatus)}
                   onPress={() => {
                     void onOpenDeliverableFile(cwd, {
                       name: activeFile.name,
                       relPath: activeFile.relPath,
                       isDir: false,
-                      size: activeFile.content.length,
-                      mtime: Date.now(),
+                      size: activeEntryMeta?.size ?? activeFile.content.length,
+                      mtime: activeEntryMeta?.mtime ?? 0,
                     });
                   }}
-                  style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
+                  style={({ pressed }) => [styles.copyBtn, Boolean(transferStatus) && { opacity: 0.5 }, pressed && styles.pressed]}
                 >
                   <Text style={styles.copyText}>{t('发手机')}</Text>
                 </Pressable>
@@ -240,6 +251,13 @@ export function WorkspaceFilesModal({
           </>
         ) : null}
 
+        {transferStatus ? (
+          <View style={styles.transferBar}>
+            <ActivityIndicator size="small" color={C.blue} />
+            <Text numberOfLines={1} style={styles.transferText}>{transferStatus}</Text>
+          </View>
+        ) : null}
+
         {error ? (
           <View style={styles.errorBox}>
             <Text style={styles.errorText}>{error}</Text>
@@ -267,7 +285,17 @@ export function WorkspaceFilesModal({
             </ScrollView>
           </ScrollView>
         ) : (
-          <ScrollView style={styles.flex} contentContainerStyle={styles.listContent}>
+          <ScrollView
+            style={styles.flex}
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={loading && entries.length > 0}
+                onRefresh={() => { void loadDir(relPath); }}
+                tintColor={C.text2}
+              />
+            }
+          >
             {relPath ? (
               <Pressable
                 accessibilityRole="button"
@@ -397,6 +425,17 @@ const useStyles = themedStyles(({ C }) => ({
   },
   codeLine: { color: C.text, fontSize: 11.5, lineHeight: 16, fontFamily: MONO },
   truncHint: { color: C.text2, fontSize: 11, paddingHorizontal: 8, paddingBottom: 8 },
+  transferBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
+    backgroundColor: C.cardRaised,
+  },
+  transferText: { flex: 1, color: C.text, fontSize: 12, fontWeight: '600' },
   errorBox: { margin: 12, padding: 10, borderRadius: 10, backgroundColor: C.field },
   errorText: { color: C.red, fontSize: 12 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 },
