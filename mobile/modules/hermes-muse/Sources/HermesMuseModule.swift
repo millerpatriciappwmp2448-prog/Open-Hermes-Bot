@@ -462,6 +462,10 @@ public final class HermesMuseModule: Module {
       return await self.diagnoseAccount(accountId: accountId)
     }
 
+    AsyncFunction("recoverAccountSession") { (accountId: String) async -> [String: Any] in
+      return await self.recoverAccountSession(accountId: accountId)
+    }
+
     AsyncFunction("setWarmPoolLimit") { (limit: Int) async -> [String: Any] in
       let nextLimit = await self.gatewayPool.setMaxWarmAccounts(limit)
       await self.enforceWarmPool()

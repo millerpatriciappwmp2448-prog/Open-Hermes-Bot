@@ -94,7 +94,12 @@ function isRawMuseCallMarkerText(text?: string): boolean {
 
 function isNativeAuthFailure(text?: string): boolean {
   if (!text) return false;
-  return /401|403|sign in|unauthorized|session not found|no cue website session|no active muse|credential|cookie|过期|重新登录|重新授权|未登录/i.test(text);
+  return /401|403|sign in|unauthorized|session not found|no cue website session|no active muse|credential|cookie|过期|重新登录|重新授权|未登录|muse vm is unavailable|don't have access yet|access is currently limited|explicit_unavailable|lease_rejected|hatch_vm_auth/i.test(text);
+}
+
+function isMuseVmAccessFailure(text?: string): boolean {
+  if (!text) return false;
+  return /muse vm is unavailable|don't have access yet|access is currently limited|explicit_unavailable|lease_rejected/i.test(text);
 }
 
 function isImageAttachment(attachment?: Attachment): boolean {
@@ -262,6 +267,9 @@ export function ChatScreen({ route, navigation }: Props) {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [avatarReaction, setAvatarReaction] = useState(0);
+  const [reauthorizingNative, setReauthorizingNative] = useState(false);
+  const [reauthFeedback, setReauthFeedback] = useState('');
+  const mountedRef = useRef(true);
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const scroll = useRef<ScrollViewInstance>(null);
   const nearBottomRef = useRef(true);
@@ -278,8 +286,11 @@ export function ChatScreen({ route, navigation }: Props) {
     [threads],
   );
 
-  useEffect(() => () => {
-    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(scrollRafRef.current);
       scrollRafRef.current = null;
     }
@@ -291,6 +302,7 @@ export function ChatScreen({ route, navigation }: Props) {
       clearTimeout(jumpScrollTimerRef.current);
       jumpScrollTimerRef.current = null;
     }
+    };
   }, []);
 
   useEffect(() => {
@@ -328,6 +340,8 @@ export function ChatScreen({ route, navigation }: Props) {
     setVisibleTurnLimit(CHAT_HISTORY_PAGE_SIZE);
     messageOffsetsRef.current = {};
     setReplyTarget(null);
+    setReauthorizingNative(false);
+    setReauthFeedback('');
     knownMessageIdsRef.current = null;
   }, [markRead, threadId]);
 
@@ -904,6 +918,11 @@ export function ChatScreen({ route, navigation }: Props) {
     !lastTurn.notice &&
     lastTurn.failed &&
     isNativeAuthFailure(lastTurn.text),
+  );
+  const isMuseVmAccessIssue = Boolean(
+    nativeBinding?.provider === 'muse' &&
+    lastTurn &&
+    isMuseVmAccessFailure(lastTurn.text),
   );
   const lastUserMessage = (() => {
     for (let i = turns.length - 1; i >= 0; i--) {
@@ -2731,26 +2750,83 @@ export function ChatScreen({ route, navigation }: Props) {
                 <PlatformIconTile kind={nativeBinding.provider} size={38} status="warning" ringColor={C.cardRaised} />
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={styles.checkpointTitle}>
-                    {t('{0} 会话需要重新验证', { '0': nativeBinding.provider === 'cue' ? 'Cue' : 'Muse' })}
+                    {isMuseVmAccessIssue
+                      ? t('Muse 云端工作区受限或会话需要重新授权')
+                      : t('{0} 会话需要重新验证', { '0': nativeBinding.provider === 'cue' ? 'Cue' : 'Muse' })}
                   </Text>
                   <Text style={styles.checkpointCopy}>
-                    {t('完成验证后返回此页，点「重试发送」即可续发上一条消息。')}
+                    {nativeBinding.provider === 'muse'
+                      ? t('点击下方按钮会先在后台清理凭证并自动重连恢复；若仍受限，再自动打开重新授权页。')
+                      : t('完成验证后返回此页，点「重试发送」即可续发上一条消息。')}
                   </Text>
                 </View>
               </View>
+              {reauthFeedback ? (
+                <Text testID="native-reauth-feedback" style={styles.checkpointCopy}>
+                  {reauthFeedback}
+                </Text>
+              ) : null}
               <View style={styles.checkpointActions}>
                 <Pressable
+                  testID="native-reauth-btn"
                   accessibilityRole="button"
+                  disabled={reauthorizingNative}
                   onPress={() => {
                     if (nativeBinding.provider === 'cue') {
                       navigation.navigate('CueAgents', { accountId: nativeBinding.accountId });
-                    } else {
-                      navigation.navigate('MuseAgents', { accountId: nativeBinding.accountId });
+                      return;
                     }
+                    if (reauthorizingNative) return;
+                    setReauthorizingNative(true);
+                    setReauthFeedback(t('正在后台刷新登录凭证并重连 Muse…'));
+                    void Promise.resolve(museNative.recoverAccountSession?.(nativeBinding.accountId))
+                      .then(rec => {
+                        if (!mountedRef.current) return;
+                        if (rec?.ok) {
+                          void refreshThreadMessages?.(thread.id).catch(() => undefined);
+                          const retryPayload = retryPayloadFor(lastUserMessage, lastTurn);
+                          if (retryPayload) {
+                            setReauthFeedback('');
+                            delivery(retryPayload);
+                          } else {
+                            setReauthFeedback(rec.message || t('已自动恢复 Muse 连接，可继续发送。'));
+                          }
+                          return;
+                        }
+                        const isAccessDenied = Boolean(
+                          rec?.reason === 'vm_unavailable' ||
+                          (rec?.message && /don't have access|access is currently limited/i.test(rec.message)),
+                        );
+                        setReauthFeedback(
+                          isAccessDenied
+                            ? t('官网仍返回访问受限，正在打开账号页供核对账号或切换节点…')
+                            : (rec?.message || t('后台恢复未通过，正在打开重新授权页面…')),
+                        );
+                        navigation.navigate('MuseAgents', {
+                          accountId: nativeBinding.accountId,
+                          reauthorize: true,
+                          ...(rec?.reason === 'auth_expired' ? { loginMethod: 'web' } : {}),
+                        });
+                      })
+                      .catch(err => {
+                        if (!mountedRef.current) return;
+                        setReauthFeedback(err instanceof Error ? err.message : t('后台恢复失败，请检查账号或网络。'));
+                        navigation.navigate('MuseAgents', {
+                          accountId: nativeBinding.accountId,
+                          reauthorize: true,
+                        });
+                      })
+                      .finally(() => {
+                        if (mountedRef.current) setReauthorizingNative(false);
+                      });
                   }}
-                  style={styles.checkpointPrimary}
+                  style={[styles.checkpointPrimary, reauthorizingNative && { opacity: 0.55 }]}
                 >
-                  <Text style={styles.checkpointPrimaryText}>{t('重新验证账号')}</Text>
+                  <Text style={styles.checkpointPrimaryText}>
+                    {nativeBinding.provider === 'muse'
+                      ? (reauthorizingNative ? t('正在后台重连…') : t('重新授权登录'))
+                      : t('重新验证账号')}
+                  </Text>
                 </Pressable>
                 {nativeBinding.provider === 'cue' ? (
                   <Pressable

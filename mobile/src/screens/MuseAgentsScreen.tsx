@@ -181,7 +181,11 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         if (!active) return;
         setAccount(saved);
         setSessionAuthorized(authState === 'authorized');
-        if (authState === 'inconclusive') setError(t('暂时无法验证账号登录状态，已保留现有登录会话。请检查网络后重试。'));
+        if (route.params?.reauthorize && authState === 'authorized') {
+          setError(t('当前账号登录 Cookie 有效，但云端工作区访问受限。请核对下方账号是否为有权限的账号、切换手机代理节点，或点「重新网页授权」。'));
+        } else if (authState === 'inconclusive') {
+          setError(t('暂时无法验证账号登录状态，已保留现有登录会话。请检查网络后重试。'));
+        }
         await SecureStore.setItemAsync(KEY, JSON.stringify(saved));
         setLoginStoreId(storeId);
       } else {
@@ -668,6 +672,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         </View> : null}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => void sync()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: C.text, opacity: busy ? 0.5 : pressed ? 0.72 : 1 })}><Text style={{ color: C.bg, fontSize: 12, fontWeight: '600' }}>{busy ? t('正在同步…') : t('同步 Muse 账号')}</Text></Pressable>
+          <Pressable testID="muse-reauth-web-btn" accessibilityRole="button" disabled={busy} onPress={() => void addAnotherAccount()} style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 99, backgroundColor: bluePillBg, opacity: busy ? 0.5 : pressed ? 0.72 : 1 })}><Text style={{ color: bluePillInk, fontSize: 12, fontWeight: '600' }}>{t('重新网页授权 / 换号')}</Text></Pressable>
           <Pressable accessibilityRole="button" onPress={() => {
             const hasAccountsInStack = Boolean(navigation.getState?.()?.routes?.some((r: { name?: string }) => r.name === 'NativeAccounts'));
             if (hasAccountsInStack) navigation.popTo('NativeAccounts');

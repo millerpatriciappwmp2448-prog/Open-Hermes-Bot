@@ -51,7 +51,7 @@ export type RootStackParamList = {
   NativeAccounts: { provider?: 'cue' | 'muse'; accountId?: string } | undefined;
   LinkedAccounts: { accountId: string } | undefined;
   CueAgents: { agentId?: string; accountId?: string; storeId?: string; addAccount?: boolean; loginMethod?: 'web' | 'safari' | 'import' } | undefined;
-  MuseAgents: { accountId?: string; storeId?: string; addAccount?: boolean; loginMethod?: 'web' | 'import' } | undefined;
+  MuseAgents: { accountId?: string; storeId?: string; addAccount?: boolean; loginMethod?: 'web' | 'import'; reauthorize?: boolean } | undefined;
   CueGroups: { groupId?: string } | undefined;
   ServerStatus: undefined;
   CodexSupervisor: { threadId?: string; connectionUrl?: string } | undefined;

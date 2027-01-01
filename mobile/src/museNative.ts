@@ -41,6 +41,15 @@ export type MuseNativeDiagnosisPayload = {
   errorMessage?: string;
 };
 
+export type MuseSessionRecoveryResult = {
+  ok: boolean;
+  recovered?: boolean;
+  requiresReauth?: boolean;
+  reason?: string;
+  overallStatus?: string;
+  message?: string;
+};
+
 export type MuseAccountAvatarPayload = {
   accountId?: string;
   resolved?: boolean;
@@ -74,6 +83,7 @@ export type MuseModule = {
   importSessionCookies(storeId: string, entries: MuseCookieEntry[]): Promise<void>;
   exportSessionCookies?: (accountId: string) => Promise<MuseCookieEntry[]>;
   diagnoseAccount?: (accountId: string) => Promise<MuseNativeDiagnosisPayload>;
+  recoverAccountSession?: (accountId: string) => Promise<MuseSessionRecoveryResult>;
   setWarmPoolLimit?: (limit: number) => Promise<MuseWarmPoolStatus>;
   getWarmPoolStatus?: () => Promise<MuseWarmPoolStatus>;
   setOfficialVoicePreferTcp?: (enabled: boolean) => Promise<boolean>;
@@ -195,6 +205,7 @@ const native: MuseModule = Platform.OS === 'ios' ? requireNativeModule<MuseModul
   request: unavailable as MuseModule['request'], currentRequest: unavailable as MuseModule['currentRequest'], stagedRequest: unavailable as MuseModule['stagedRequest'], selectLoginSession: unavailable as MuseModule['selectLoginSession'], clearLoginSession: async () => undefined, removeLoginStore: async () => undefined, hasLoginSession: async () => false, hasAuthCookie: async () => false, importSessionCookies: unavailable as MuseModule['importSessionCookies'],
   exportSessionCookies: async () => [],
   diagnoseAccount: async (accountId: string) => ({ ok: false, overallStatus: 'network_error', cookieStatus: 'unknown', errorMessage: `Diagnostics unavailable (${accountId})` }),
+  recoverAccountSession: async (accountId: string) => ({ ok: false, requiresReauth: true, reason: 'unavailable', message: `Session recovery unavailable (${accountId})` }),
   setWarmPoolLimit: async (limit: number) => ({ limit: Math.max(1, Math.min(6, limit)), warmAccountIds: [], warmCount: 0 }),
   getWarmPoolStatus: async () => ({ limit: 2, warmAccountIds: [], warmCount: 0 }),
   setOfficialVoicePreferTcp: async (enabled: boolean) => Boolean(enabled),

@@ -337,3 +337,84 @@ test('native bot chat surfaces inline auth recovery checkpoint and resends last 
     harness.navigation.navigate = oldNavigate;
   }
 });
+
+test('Muse VM access-limited errors show inline re-authorize card, auto-recover in background or route to MuseAgents', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { museNative } = require('../src/museNative.ts');
+  const museBot = {
+    id: 'native:muse:acc-muse-1', name: 'Muse', shape: 'cercle', color: '#2563eb', role: 'Muse', session: 's1',
+    nativeBinding: { id: 'native:muse:acc-muse-1', provider: 'muse', accountId: 'acc-muse-1', agentId: 'a1', sessionId: 's1', name: 'Muse' },
+  };
+  const museThread = { id: 'bot:native:muse:acc-muse-1', botId: museBot.id, kind: 'bot', name: museBot.name, preview: '', time: '', threadModel: '' };
+  const origRecover = museNative.recoverAccountSession;
+  const oldNavigate = harness.navigation.navigate;
+
+  try {
+    // 1. Background recovery succeeds -> automatically resends failed prompt without navigating away.
+    const sentOk = [];
+    const navOk = [];
+    harness.navigation.navigate = (...args) => navOk.push(args);
+    museNative.recoverAccountSession = async accId => {
+      assert.equal(accId, 'acc-muse-1');
+      return { ok: true, recovered: true, reason: 'healthy' };
+    };
+    fixture({
+      bots: [museBot],
+      threads: [museThread],
+      botById: id => (id === museBot.id ? museBot : undefined),
+      threadById: id => (id === museThread.id ? museThread : undefined),
+      loadNativeHistory: async () => {},
+      refreshThreadMessages: async () => {},
+      messages: {
+        [museThread.id]: [
+          { id: 'm1', from: 'user', text: '你好 Muse' },
+          {
+            id: 'm2',
+            from: museBot.id,
+            text: "Muse VM is unavailable (/api/session: You don't have access yet — Access is currently limited. We hope to expand availability soon.)",
+            failed: true,
+          },
+        ],
+      },
+      send: (tid, payload) => sentOk.push([tid, payload]),
+    });
+    const tree1 = await mount(chat(museThread.id));
+    const reauthBtn1 = tree1.root.findByProps({ testID: 'native-reauth-btn' });
+    await act(async () => {
+      reauthBtn1.props.onPress();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    assert.deepEqual(navOk, []);
+    assert.deepEqual(sentOk, [[museThread.id, { text: '你好 Muse', retryMessageId: 'm1', retryFailedMessageId: 'm2' }]]);
+
+    // 2. Background recovery hits server access limitation -> navigates to MuseAgents reauthorize flow.
+    const navFail = [];
+    harness.navigation.navigate = (...args) => navFail.push(args);
+    museNative.recoverAccountSession = async () => ({
+      ok: false,
+      requiresReauth: true,
+      reason: 'vm_unavailable',
+      message: "You don't have access yet — Access is currently limited.",
+    });
+    const tree2 = await mount(chat(museThread.id));
+    const reauthBtn2 = tree2.root.findByProps({ testID: 'native-reauth-btn' });
+    await act(async () => {
+      reauthBtn2.props.onPress();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    assert.deepEqual(navFail, [['MuseAgents', { accountId: 'acc-muse-1', reauthorize: true }]]);
+    assert.ok(tree2.root.findByProps({ testID: 'native-reauth-feedback' }));
+
+    const swiftMod = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'HermesMuseModule.swift'), 'utf8');
+    const swiftOps = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'), 'utf8');
+    const agentsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');
+    assert.match(swiftMod, /AsyncFunction\("recoverAccountSession"\)/);
+    assert.match(swiftOps, /func recoverAccountSession\(/);
+    assert.match(swiftOps, /explicitUnavailableMessage/);
+    assert.match(agentsScreen, /muse-reauth-web-btn/);
+  } finally {
+    museNative.recoverAccountSession = origRecover;
+    harness.navigation.navigate = oldNavigate;
+  }
+});

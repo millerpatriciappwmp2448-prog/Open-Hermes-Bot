@@ -929,6 +929,7 @@ extension HermesMuseModule {
     var discoveredVmType = ""
     var sessionStatusNone = false
     var sessionRetryableUnavailable = false
+    var explicitUnavailableMessage = ""
     var bootstrapAuthToken = ""
     var bootstrapNotaryToken = ""
     var ready = false
@@ -980,7 +981,8 @@ extension HermesMuseModule {
           let issueTitle = (issue["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
           let issueSummary = (issue["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
           let msg = [issueTitle, issueSummary].filter { !$0.isEmpty }.joined(separator: " — ")
-          throw error(msg.isEmpty ? "Muse VM workspace is explicitly unavailable." : msg, 503)
+          explicitUnavailableMessage = msg.isEmpty ? "Muse VM workspace is explicitly unavailable." : msg
+          throw error(explicitUnavailableMessage, 503)
         }
         if kind == "retryable" {
           sessionRetryableUnavailable = true
@@ -1133,8 +1135,8 @@ extension HermesMuseModule {
         }
       } catch {
         let ns = error as NSError
-        if ns.code == 401 || ns.code == 403 || (ns.domain == "HermesMuse" && ns.code == 503 && ns.localizedDescription.contains("explicitly")) { throw error }
-        if ns.domain == "HermesMuse", let explicitMsg = (error as? MuseError)?.message, !explicitMsg.isEmpty, leaseError == nil {
+        if ns.code == 401 || ns.code == 403 || !explicitUnavailableMessage.isEmpty || (ns.domain == "HermesMuse" && ns.code == 503 && ns.localizedDescription.contains("explicitly")) { throw error }
+        if ns.domain == "HermesMuse", !ns.localizedDescription.isEmpty, leaseError == nil {
           leaseError = error
         }
         leaseAttempts.append("\(sessionPath): \(error.localizedDescription)")
@@ -1559,6 +1561,119 @@ extension HermesMuseModule {
     if !discoveredVmId.isEmpty { out["vmId"] = discoveredVmId }
     if !gatewayError.isEmpty { out["errorMessage"] = gatewayError }
     return out
+  }
+
+  func recoverAccountSession(accountId: String) async -> [String: Any] {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else {
+      return [
+        "ok": false,
+        "requiresReauth": true,
+        "reason": "missing_account",
+        "message": "缺少 Muse 账号信息，请重新授权登录。",
+      ]
+    }
+    await recoverAccountConnectionState(for: cleanId)
+    await gatewayPool.reset(accountId: cleanId)
+    clearClientProfile(for: cleanId)
+    var webIdentityRejected = false
+    await cookieMutationGate.withLock {
+      if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(cleanId)),
+         UUID(uuidString: storeId) != nil {
+        invalidateCookieCache(storeId: storeId, accountId: cleanId)
+        let storeCookies = await cookies(storeId: storeId)
+        if Self.hasValidSessionCookie(storeCookies) {
+          let identity = await verifyAccountIdentity(accountId: cleanId, storeId: storeId)
+          if identity == .matching {
+            try? self.save(cleanId, storeCookies, staged: false)
+            invalidateCookieCache(storeId: storeId, accountId: cleanId)
+          } else if identity == .rejected {
+            webIdentityRejected = true
+          }
+        }
+      } else {
+        invalidateCookieCache(accountId: cleanId)
+      }
+    }
+    if webIdentityRejected {
+      return [
+        "ok": false,
+        "requiresReauth": true,
+        "reason": "auth_expired",
+        "message": "Muse 登录态已失效，正在打开重新授权登录页。",
+      ]
+    }
+
+    do {
+      let authRes = try await http(accountId: cleanId, path: "/api/auth/check", method: "POST", body: "{}", timeoutInterval: 10)
+      let authStatus = authRes["status"] as? Int ?? 0
+      let authObj = (try? json(authRes["body"] as? String ?? "{}")) ?? [:]
+      let authOk = authStatus >= 200 && authStatus < 300 && (authObj["ok"] as? Bool != false) && (authObj["authenticated"] as? Bool != false)
+      if authStatus == 401 || authStatus == 403 || !authOk {
+        return [
+          "ok": false,
+          "requiresReauth": true,
+          "reason": "auth_expired",
+          "message": "Muse 登录凭证已失效（HTTP \(authStatus)），正在打开重新授权登录页。",
+        ]
+      }
+    } catch {
+      let ns = error as NSError
+      if ns.code == 401 || ns.code == 403 {
+        return [
+          "ok": false,
+          "requiresReauth": true,
+          "reason": "auth_expired",
+          "message": error.localizedDescription,
+        ]
+      }
+      return [
+        "ok": false,
+        "requiresReauth": false,
+        "reason": "network_error",
+        "message": error.localizedDescription,
+      ]
+    }
+
+    do {
+      _ = try await resolveTicket(accountId: cleanId, forceRefresh: true)
+      var pingRes = try await gateway(accountId: cleanId, path: "/api/ping", method: "POST", body: "{\"presence\":\"visible\"}", requestId: nil, timeoutSeconds: 10)
+      var pingStatus = pingRes["status"] as? Int ?? 0
+      if pingStatus == 404 || pingStatus == 405 || pingStatus == 501 {
+        pingRes = try await gateway(accountId: cleanId, path: "/connection/ping", method: "POST", body: "{}", requestId: nil, timeoutSeconds: 10)
+        pingStatus = pingRes["status"] as? Int ?? 0
+      }
+      if pingStatus >= 200 && pingStatus < 300 {
+        return [
+          "ok": true,
+          "recovered": true,
+          "reason": "healthy",
+          "overallStatus": "healthy",
+          "message": "已在后台重新同步 Muse 凭证并恢复工作区连接。",
+        ]
+      }
+      return [
+        "ok": false,
+        "requiresReauth": pingStatus == 401 || pingStatus == 403,
+        "reason": pingStatus == 401 || pingStatus == 403 ? "auth_expired" : "gateway_error",
+        "message": "Muse 网关握手失败（HTTP \(pingStatus)）",
+      ]
+    } catch {
+      let ns = error as NSError
+      let msg = error.localizedDescription
+      let lower = msg.lowercased()
+      let isAccessOrAuth = ns.code == 401 || ns.code == 403 || ns.code == 412
+        || lower.contains("don't have access")
+        || lower.contains("access is currently limited")
+        || lower.contains("explicit_unavailable")
+        || lower.contains("cvm_")
+      return [
+        "ok": false,
+        "requiresReauth": true,
+        "reason": (ns.code == 401 || ns.code == 403) ? "auth_expired" : (isAccessOrAuth ? "vm_unavailable" : "vm_error"),
+        "message": msg,
+      ]
+    }
   }
 
   func exportCookiesForAccount(_ accountId: String) async throws -> [[String: Any]] {
