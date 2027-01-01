@@ -13,7 +13,7 @@ import { markPrimaryCueAgents, parseCueAgents, parseCueHistory, parseCueOrchestr
 import { parseCueCredentialCookies } from '../nativeCredentials';
 import { ensureNativeBindingForAccount, nativeQuotaRemainingPercent, updateNativeAgentPresentation, updateNativeBindingsForAccount } from '../nativeAgents';
 import { nativeAccountEmail, nativeAccountIdentity, nativeAccountMatches } from '../nativeAccountIdentity';
-import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
+import { classifyNativeLoginAuth, createNativeLoginCheckpoint, isProxyOrWafBlockResponse, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
 import { Bloub } from '../components/Bloub';
 import { BotAvatar } from '../components/BotAvatar';
@@ -227,7 +227,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
                 for (const [path, method] of CUE_IDENTITY_ENDPOINTS) {
                   const response = await cueNative.request(saved.accountId, path, method, method === 'POST' ? '{}' : null);
                   if (response.status === 404 || response.status === 405) continue;
-                  authStatuses.push(response.status);
+                  authStatuses.push(isProxyOrWafBlockResponse(response.status, response.body) ? 503 : response.status);
                   if (response.status >= 200 && response.status < 300) {
                     try {
                       const parsed = JSON.parse(response.body) as Record<string, any>;

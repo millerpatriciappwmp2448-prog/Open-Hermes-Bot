@@ -8,10 +8,19 @@ public enum HermesKeychainVault {
       kSecAttrService as String: service,
       kSecAttrAccount as String: account,
     ]
-    let updated = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    let updateAttrs: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+    ]
+    let updated = SecItemUpdate(base as CFDictionary, updateAttrs as CFDictionary)
     if updated == errSecSuccess { return true }
+    if updated == errSecInteractionNotAllowed { return false }
+    if updated != errSecItemNotFound {
+      SecItemDelete(base as CFDictionary)
+    }
     var item = base
     item[kSecValueData as String] = data
+    item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
     return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
   }
 

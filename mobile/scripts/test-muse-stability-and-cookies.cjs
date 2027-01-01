@@ -11,6 +11,9 @@ const {
 } = require('../src/nativeCredentials.ts');
 const { reconnectMuseConnector } = require('../src/museNative.ts');
 const { diagnoseCueAccount, diagnoseMuseAccount } = require('../src/accountDiagnostics.ts');
+const { syncNativeAccountDirectoryItem } = require('../src/nativeAgents.ts');
+const { selectWarmMuseAccounts } = require('../src/store/useNativeBackgroundSync.ts');
+const harness = require('./helpers/native-screen-harness.cjs');
 
 test('Multi-format Cookie import and export round-trip for Muse and Cue (JSON, Header, Netscape cookies.txt)', () => {
   const sampleMuseCookies = [
@@ -143,6 +146,19 @@ test('diagnoseMuseAccount and diagnoseCueAccount classify healthy, auth_expired,
   });
   assert.equal(expiredMuse.status, 'auth_expired');
 
+  const wafBlockedMuse = await diagnoseMuseAccount('muse-1', {
+    request: async () => ({ status: 403, body: '<!DOCTYPE html><html><title>Just a moment...</title></html>' }),
+    gatewayRequest: async () => ({ status: 500, body: '{}' }),
+  });
+  assert.equal(wafBlockedMuse.status, 'network_error');
+  assert.equal(wafBlockedMuse.cookieStatus, 'blocked');
+
+  const wafBlockedCue = await diagnoseCueAccount('cue-1', {
+    request: async () => ({ status: 403, body: '<!DOCTYPE html><html>Attention Required! | Cloudflare</html>' }),
+  });
+  assert.equal(wafBlockedCue.status, 'network_error');
+  assert.equal(wafBlockedCue.cookieStatus, 'blocked');
+
   const healthyCue = await diagnoseCueAccount('cue-1', {
     request: async () => ({ status: 200, body: JSON.stringify({ limitCredits: 1000, usedCredits: 250, remainingCredits: 750 }) }),
   });
@@ -190,4 +206,84 @@ test('Swift native stability contracts: warm-pool LRU cap, first-502 VM wake, co
   assert.equal(voiceSrc.includes('restartIce('), false);
   assert.match(museModSrc, /AsyncFunction\("setOfficialVoicePreferTcp"\)/);
   assert.match(museModSrc, /AsyncFunction\("getOfficialVoicePreferTcp"\)/);
+
+  // Item 6: Keychain AfterFirstUnlock & 403 WAF separation contracts
+  const keychainSrc = readSwiftFile('hermes-core', 'HermesKeychainVault.swift');
+  assert.match(keychainSrc, /kSecAttrAccessibleAfterFirstUnlock/);
+  assert.match(keychainSrc, /errSecInteractionNotAllowed/);
+  assert.match(opsSrc, /static func isExplicitAuthRejection\(/);
+  assert.match(opsSrc, /static func isProxyOrWafBlock\(/);
+  assert.match(opsSrc, /"reason": "waf_blocked"/);
+  assert.match(cueModSrc, /if http\.statusCode == 403[\s\S]*?return \.inconclusive/);
+});
+
+test('selectWarmMuseAccounts respects warmPoolLimit and prioritizes active, pending, and already-warm accounts', () => {
+  const res = selectWarmMuseAccounts({
+    candidateAccounts: ['acc-1', 'acc-2', 'acc-3', 'acc-4', 'acc-5'],
+    activeAccountId: 'acc-4',
+    pendingAccountIds: ['acc-2'],
+    warmAccountIds: ['acc-3', 'acc-1'],
+    lastActivityByAccount: { 'acc-5': 900, 'acc-1': 500 },
+    limit: 2,
+  });
+  assert.deepEqual(res.warmAccounts, ['acc-4', 'acc-2']);
+  assert.equal(res.warmAccountSet.has('acc-5'), false);
+
+  // Pending accounts are never dropped even if limit=1 and another account is active
+  const pendingKept = selectWarmMuseAccounts({
+    candidateAccounts: ['acc-1', 'acc-2', 'acc-3'],
+    activeAccountId: 'acc-1',
+    pendingAccountIds: ['acc-3'],
+    limit: 1,
+  });
+  assert.deepEqual(pendingKept.warmAccounts, ['acc-1', 'acc-3']);
+
+  // Already-warm accounts keep priority over idle cold accounts
+  const keepWarm = selectWarmMuseAccounts({
+    candidateAccounts: ['acc-1', 'acc-2', 'acc-3'],
+    warmAccountIds: ['acc-2'],
+    lastActivityByAccount: { 'acc-3': 9999 },
+    limit: 2,
+  });
+  assert.deepEqual(keepWarm.warmAccounts, ['acc-2', 'acc-3']);
+});
+
+test('syncNativeAccountDirectoryItem keeps session on 403 WAF block and marks signedOut only on real 401', async () => {
+  const { museNative } = require('../src/museNative.ts');
+  const origRequest = museNative.request;
+  const origSaved = harness.savedPreferences.get('hermes.muse.accounts');
+  try {
+    harness.savedPreferences.set('hermes.muse.accounts', JSON.stringify([
+      {
+        accountId: 'muse-acc-1',
+        displayName: 'Muse 1',
+        sessionStoreId: 'store-muse-1',
+        signedOut: false,
+        sessions: [{ id: 'sess-1', title: 'S1' }],
+      },
+    ]));
+
+    // 1. Cloudflare 403 HTML block must NOT clear sessionStoreId or mark signedOut
+    museNative.request = async () => ({ status: 403, body: '<!DOCTYPE html><html>Just a moment...</html>' });
+    const blockedRes = await syncNativeAccountDirectoryItem('muse', 'muse-acc-1');
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.blocked, true);
+    assert.equal(blockedRes.authExpired, undefined);
+    const savedAfterBlock = JSON.parse(harness.savedPreferences.get('hermes.muse.accounts'));
+    assert.equal(savedAfterBlock[0].signedOut, false);
+    assert.equal(savedAfterBlock[0].sessionStoreId, 'store-muse-1');
+
+    // 2. Real 401 must mark signedOut=true
+    museNative.request = async () => ({ status: 401, body: JSON.stringify({ ok: false }) });
+    const expiredRes = await syncNativeAccountDirectoryItem('muse', 'muse-acc-1');
+    assert.equal(expiredRes.ok, false);
+    assert.equal(expiredRes.authExpired, true);
+    const savedAfter401 = JSON.parse(harness.savedPreferences.get('hermes.muse.accounts'));
+    assert.equal(savedAfter401[0].signedOut, true);
+    assert.equal(savedAfter401[0].sessionStoreId, undefined);
+  } finally {
+    museNative.request = origRequest;
+    if (origSaved === undefined) harness.savedPreferences.delete('hermes.muse.accounts');
+    else harness.savedPreferences.set('hermes.muse.accounts', origSaved);
+  }
 });

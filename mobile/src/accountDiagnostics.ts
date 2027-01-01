@@ -1,6 +1,7 @@
 import { cueNative, fetchCueCredits, type CueCreditsInfo } from './cueNative';
 import { t } from './i18n';
 import { museJson, museNative, type MuseNativeDiagnosisPayload } from './museNative';
+import { classifyAuthCheckResponse } from './nativeLogin';
 import { parseMuseQuota } from './museQuota';
 
 export type AccountHealthStatus = 'healthy' | 'degraded' | 'auth_expired' | 'vm_sleeping' | 'network_error';
@@ -68,8 +69,20 @@ export async function diagnoseMuseAccount(
     try {
       const authRes = await reqFn(cleanId, '/api/auth/check', 'POST', '{}');
       const authLatencyMs = Math.max(1, Date.now() - authStart);
-      const authObj = museJson(authRes.body);
-      if (authRes.status === 401 || authRes.status === 403 || authObj.ok === false || authObj.authenticated === false) {
+      const authState = classifyAuthCheckResponse(authRes.status, authRes.body);
+      if (authState === 'blocked_or_waf') {
+        nativePayload = {
+          ok: false,
+          overallStatus: 'network_error',
+          cookieStatus: 'blocked',
+          authHttpStatus: authRes.status,
+          authLatencyMs,
+          vmStatus: 'unknown',
+          gatewayOk: false,
+          isWarm: false,
+          errorMessage: t('当前代理节点被拦截或受限（HTTP 403），已保留登录 Cookie，请切换节点后重试。'),
+        };
+      } else if (authState === 'expired') {
         nativePayload = {
           ok: false,
           overallStatus: 'auth_expired',
@@ -80,6 +93,18 @@ export async function diagnoseMuseAccount(
           gatewayOk: false,
           isWarm: false,
           errorMessage: t('Muse 登录态已失效，请重新登录或导入新 Cookie。'),
+        };
+      } else if (authState === 'transient') {
+        nativePayload = {
+          ok: false,
+          overallStatus: 'network_error',
+          cookieStatus: 'error',
+          authHttpStatus: authRes.status,
+          authLatencyMs,
+          vmStatus: 'unknown',
+          gatewayOk: false,
+          isWarm: false,
+          errorMessage: `HTTP ${authRes.status}`,
         };
       } else {
         let vmStatus = 'unknown';
@@ -215,6 +240,19 @@ export async function diagnoseMuseAccount(
     };
   }
   if (status === 'network_error') {
+    if (nativePayload.cookieStatus === 'blocked') {
+      return {
+        provider: 'muse',
+        accountId: cleanId,
+        status,
+        checkedAt,
+        cookieStatus: nativePayload.cookieStatus,
+        authLatencyMs: nativePayload.authLatencyMs,
+        summary: t('代理节点或网络被拦截（HTTP 403）'),
+        advice: t('Cookie 仍已保留，请切换代理节点后重新诊断。'),
+        detail: nativePayload.errorMessage,
+      };
+    }
     return {
       provider: 'muse',
       accountId: cleanId,
@@ -257,7 +295,20 @@ export async function diagnoseCueAccount(
   try {
     const res = await reqFn(cleanId, '/user.v1.SubscriptionService/GetAgentsAvailableCredits', 'POST', '{}');
     const latencyMs = Math.max(1, Date.now() - startedAt);
-    if (res.status === 401 || res.status === 403) {
+    const cueAuthState = classifyAuthCheckResponse(res.status, res.body);
+    if (cueAuthState === 'blocked_or_waf') {
+      return {
+        provider: 'cue',
+        accountId: cleanId,
+        status: 'network_error',
+        checkedAt,
+        cookieStatus: 'blocked',
+        authLatencyMs: latencyMs,
+        summary: t('代理节点或网络被拦截（HTTP 403）'),
+        advice: t('已保留现有凭据，请切换代理节点后重试。'),
+      };
+    }
+    if (cueAuthState === 'expired') {
       return {
         provider: 'cue',
         accountId: cleanId,
@@ -317,7 +368,7 @@ export async function diagnoseCueAccount(
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - startedAt);
     const msg = err instanceof Error ? err.message : String(err);
-    const expired = /401|403|sign in|session.*not found|expired/i.test(msg);
+    const expired = /\b401\b|sign in|session.*not found|expired/i.test(msg);
     return {
       provider: 'cue',
       accountId: cleanId,

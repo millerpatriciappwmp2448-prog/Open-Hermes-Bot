@@ -406,6 +406,24 @@ test('Muse VM access-limited errors show inline re-authorize card, auto-recover 
     assert.deepEqual(navFail, [['MuseAgents', { accountId: 'acc-muse-1', reauthorize: true }]]);
     assert.ok(tree2.root.findByProps({ testID: 'native-reauth-feedback' }));
 
+    // 3. Background recovery hits WAF 403 block (requiresReauth=false) -> shows feedback in chat without navigating away.
+    const navWaf = [];
+    harness.navigation.navigate = (...args) => navWaf.push(args);
+    museNative.recoverAccountSession = async () => ({
+      ok: false,
+      requiresReauth: false,
+      reason: 'waf_blocked',
+      message: '当前代理节点被拦截或受限（HTTP 403），已保留登录 Cookie，请切换节点后重试。',
+    });
+    const tree3 = await mount(chat(museThread.id));
+    const reauthBtn3 = tree3.root.findByProps({ testID: 'native-reauth-btn' });
+    await act(async () => {
+      reauthBtn3.props.onPress();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    assert.deepEqual(navWaf, []);
+    assert.ok(tree3.root.findByProps({ testID: 'native-reauth-feedback' }));
+
     const swiftMod = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'HermesMuseModule.swift'), 'utf8');
     const swiftOps = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'), 'utf8');
     const agentsScreen = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseAgentsScreen.tsx'), 'utf8');

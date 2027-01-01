@@ -1052,7 +1052,14 @@ public final class HermesCueModule: Module {
       }
       if endpoint.method == "POST" { request.httpBody = Data("{}".utf8) }
       guard let (data, response) = try? await performAccountData(for: request), let http = response as? HTTPURLResponse else { continue }
-      if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
+      if http.statusCode == 401 { return .rejected }
+      if http.statusCode == 403 {
+        let lower = String(decoding: data, as: UTF8.self).lowercased()
+        if lower.contains("unauthenticated") || lower.contains("session_expired") || lower.contains("invalid_session") {
+          return .rejected
+        }
+        return .inconclusive
+      }
       guard http.statusCode == 200,
             Self.apiCookieHeader(await cookies(storeId: storeId), host: "api.manus.im", path: "/") != nil,
             let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }

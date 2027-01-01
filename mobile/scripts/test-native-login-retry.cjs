@@ -7,7 +7,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
 ).outputText, filename);
 
-const { classifyNativeLoginAuth, createNativeLoginCheckpoint, nativeLoginFailureDisposition, nativeLoginRetryDelayMs, parseNativeLoginCheckpoint, retryNativeLoginCheck } = require('../src/nativeLogin.ts');
+const { classifyAuthCheckResponse, classifyNativeLoginAuth, createNativeLoginCheckpoint, isProxyOrWafBlockResponse, nativeLoginFailureDisposition, nativeLoginRetryDelayMs, parseNativeLoginCheckpoint, retryNativeLoginCheck } = require('../src/nativeLogin.ts');
 
 (async () => {
   assert.deepEqual(parseNativeLoginCheckpoint(createNativeLoginCheckpoint('verify cookies', 1234)), { stage: 'verify cookies', timestamp: 1234 });
@@ -21,6 +21,18 @@ const { classifyNativeLoginAuth, createNativeLoginCheckpoint, nativeLoginFailure
   assert.equal(classifyNativeLoginAuth([200], true), 'authorized');
   assert.equal(classifyNativeLoginAuth([401, 200], true), 'authorized', 'a verified account identity wins over a transient earlier auth rejection');
   assert.equal(classifyNativeLoginAuth([200], false, true), 'rejected', 'a verified different account must not be accepted');
+  assert.equal(isProxyOrWafBlockResponse(403, '<!DOCTYPE html><title>Just a moment...</title>'), true);
+  assert.equal(isProxyOrWafBlockResponse(403, JSON.stringify({ error: 'access_denied' })), true);
+  assert.equal(isProxyOrWafBlockResponse(403, JSON.stringify({ authenticated: false })), false);
+  assert.equal(isProxyOrWafBlockResponse(403, JSON.stringify({ code: 'session_expired' })), false);
+  assert.equal(isProxyOrWafBlockResponse(401, 'Unauthorized'), false);
+  assert.equal(classifyAuthCheckResponse(200, JSON.stringify({ ok: true })), 'valid');
+  assert.equal(classifyAuthCheckResponse(200, JSON.stringify({ ok: false, authenticated: false })), 'expired');
+  assert.equal(classifyAuthCheckResponse(401, '{}'), 'expired');
+  assert.equal(classifyAuthCheckResponse(401, JSON.stringify({ error: 'hatch_vm_auth_no_match' })), 'transient');
+  assert.equal(classifyAuthCheckResponse(403, '<html>Cloudflare Attention Required</html>'), 'blocked_or_waf');
+  assert.equal(classifyAuthCheckResponse(403, JSON.stringify({ authenticated: false })), 'expired');
+  assert.equal(classifyAuthCheckResponse(503, ''), 'transient');
   assert.equal(nativeLoginFailureDisposition([401, 401]), 'reauthorize');
   assert.equal(nativeLoginFailureDisposition([401, 503]), 'retry');
   assert.equal(nativeLoginFailureDisposition([503]), 'retry');

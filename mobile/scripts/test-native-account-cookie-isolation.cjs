@@ -89,10 +89,8 @@ assert.match(muse, /AsyncFunction\("signOut"\)[\s\S]*?delete\(accountId\)[\s\S]*
 assert.match(muse, /func accountCookieHeader\(accountId: String, host: String, path: String, staged: Bool = false\) async -> String\?[\s\S]*?let values = await cookies\(storeId: storeId\)[\s\S]*?try\? self\.save\(accountId, values, staged: false\)/);
 assert.match(muse, /let cookieMutationGate = HermesAsyncMutex\(\)/);
 assert.match(core, /public enum HermesAccountIdentityCheck[\s\S]*?case rejected[\s\S]*?case inconclusive/);
-assert.match(cue, /private func verifyAccountIdentity\(accountId: String, storeId: String\) async -> HermesAccountIdentityCheck[\s\S]*?http\.statusCode == 401 \|\| http\.statusCode == 403[\s\S]*?\.rejected/);
-assert.match(muse, /func verifyAccountIdentity\(accountId: String, storeId: String\) async -> HermesAccountIdentityCheck[\s\S]*?http\.statusCode == 401 \|\| http\.statusCode == 403[\s\S]*?\.rejected/);
-assert.match(cue, /private func verifyAccountIdentity[\s\S]*?if http\.statusCode == 401 \|\| http\.statusCode == 403 \{ return \.rejected \}/);
-assert.match(muse, /func verifyAccountIdentity[\s\S]*?if http\.statusCode == 401 \|\| http\.statusCode == 403 \{ return \.rejected \}/);
+assert.match(cue, /private func verifyAccountIdentity\(accountId: String, storeId: String\) async -> HermesAccountIdentityCheck[\s\S]*?http\.statusCode == 401[\s\S]*?\.rejected[\s\S]*?http\.statusCode == 403[\s\S]*?return \.inconclusive/);
+assert.match(muse, /func verifyAccountIdentity\(accountId: String, storeId: String\) async -> HermesAccountIdentityCheck[\s\S]*?isExplicitAuthRejection\(status: http\.statusCode, body: bodyText\)[\s\S]*?\.rejected[\s\S]*?http\.statusCode == 401 \|\| http\.statusCode == 403[\s\S]*?\.inconclusive/);
 assert.doesNotMatch(core + cue + muse, /try!/, 'Muse/Cue/Core native request and encryption paths must propagate errors instead of terminating the app');
 assert.match(muse, /mutating func encrypt\(_ data: Data, aad: Data\) throws -> Data[\s\S]*?let box = try AES\.GCM\.seal/);
 assert.match(muse, /let msg1 = try state\.writeMessage1/);

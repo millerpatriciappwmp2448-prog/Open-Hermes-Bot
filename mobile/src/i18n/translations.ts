@@ -3450,4 +3450,10 @@ export const english: Readonly<Record<string, string>> = {
   "后台恢复失败，请检查账号或网络。": "Background recovery failed. Please check your account or network.",
   "正在后台重连…": "Reconnecting in background…",
   "重新授权登录": "Re-authorize & Login",
+  "代理节点或网络被拦截（HTTP 403），已保留当前登录会话，请切换节点后重试。": "Proxy node or network blocked (HTTP 403). Your session was kept; switch proxy node and retry.",
+  "当前代理节点被拦截或受限（HTTP 403），已保留登录 Cookie，请切换节点后重试。": "Current proxy node is blocked or restricted (HTTP 403). Login cookies were preserved; switch proxy node and retry.",
+  "代理节点或网络被拦截（HTTP 403）": "Proxy node or network blocked (HTTP 403)",
+  "Cookie 仍已保留，请切换代理节点后重新诊断。": "Cookies are still preserved; switch proxy node and run diagnostics again.",
+  "已保留现有凭据，请切换代理节点后重试。": "Existing credentials were preserved; switch proxy node and retry.",
+  "当前代理节点或网络暂时受限，已保留现有会话，请切换节点后重试。": "Current proxy node or network is temporarily restricted. Your session was kept; switch proxy node and retry.",
 };

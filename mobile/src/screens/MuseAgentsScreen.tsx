@@ -14,7 +14,7 @@ import { parseMuseQuota } from '../museQuota';
 import { discoverMuseAccountEmail, ensureNativeBindingForAccount, nativeQuotaRemainingPercent, preserveMuseSessionPresentation, updateNativeBindingsForAccount, type NativeAccountSnapshot } from '../nativeAgents';
 import { isMuseCheckpointUrl, isMuseLoginNavigationAllowed } from '../museLogin';
 import { isGenericNativeLabel, nativeAccountEmail, nativeAccountHeadingInfo, nativeAccountIdentity, nativeAccountMatches, pickPreferredAccountEmail } from '../nativeAccountIdentity';
-import { classifyNativeLoginAuth, createNativeLoginCheckpoint, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
+import { classifyNativeLoginAuth, createNativeLoginCheckpoint, isProxyOrWafBlockResponse, parseNativeLoginCheckpoint, retryNativeLoginCheck, stageVerifiedNativeLogin } from '../nativeLogin';
 import { createNativeLoginStoreId } from '../nativeLoginStore';
 import { useStore } from '../store';
 import { BackIcon } from '../components/Icons';
@@ -151,7 +151,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           await museNative.activateAccount(saved.accountId, storeId);
           const verified = await retryNativeLoginCheck(async () => {
             const authResult = await museNative.request(saved.accountId, '/api/auth/check', 'POST', '{}');
-            authStatuses.push(authResult.status);
+            authStatuses.push(isProxyOrWafBlockResponse(authResult.status, authResult.body) ? 503 : authResult.status);
             if (authResult.status < 200 || authResult.status >= 300) return null;
             auth = museJson(authResult.body);
             return auth;

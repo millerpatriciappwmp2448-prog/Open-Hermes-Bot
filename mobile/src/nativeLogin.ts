@@ -22,7 +22,56 @@ export function nativeLoginRetryDelayMs(failedAttempts: number, baseDelayMs = 25
 }
 
 export type NativeLoginAuthState = 'authorized' | 'rejected' | 'inconclusive';
+export type NativeAuthCheckClassification = 'valid' | 'expired' | 'blocked_or_waf' | 'transient';
 export type NativeLoginCheckpoint = { stage: string; timestamp: number };
+
+export function isProxyOrWafBlockResponse(status: number, body?: string | null): boolean {
+  if (status !== 403) return false;
+  const text = String(body || '').trim();
+  if (!text) return true;
+  if (/<(?:!doctype|html|head|body)\b/i.test(text)) return true;
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object') {
+      const code = String(parsed.code ?? parsed.error ?? parsed.reason ?? '').toLowerCase();
+      if (
+        parsed.authenticated === false ||
+        /unauthenticated|invalid_session|session_expired|token_expired|not_authenticated|auth_required/.test(code)
+      ) {
+        return false;
+      }
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  return true;
+}
+
+export function classifyAuthCheckResponse(status: number, body?: string | null): NativeAuthCheckClassification {
+  if (status >= 200 && status < 300) {
+    const text = String(body || '').trim();
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && (parsed.authenticated === false || parsed.ok === false)) {
+          return 'expired';
+        }
+      } catch {}
+    }
+    return 'valid';
+  }
+  if (status === 401) {
+    if (String(body || '').toLowerCase().includes('hatch_vm_auth_no_match')) {
+      return 'transient';
+    }
+    return 'expired';
+  }
+  if (status === 403) {
+    return isProxyOrWafBlockResponse(status, body) ? 'blocked_or_waf' : 'expired';
+  }
+  return 'transient';
+}
 
 export function createNativeLoginCheckpoint(stage: string, timestamp = Date.now()): string {
   return JSON.stringify({ stage: stage.slice(0, 120), timestamp });

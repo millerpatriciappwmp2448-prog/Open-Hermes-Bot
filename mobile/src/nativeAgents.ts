@@ -4,6 +4,7 @@ import { parseCueQuota } from './cueAdapter';
 import { parseMuseQuota } from './museQuota';
 import { isGenericNativeLabel, nativeAccountEmail, pickPreferredAccountEmail } from './nativeAccountIdentity';
 import { probeMuseVoiceCallCapability, type MuseVoiceCapabilityResult } from './museVoiceCapability';
+import { classifyAuthCheckResponse } from './nativeLogin';
 
 export type NativeProvider = 'cue' | 'muse';
 
@@ -1110,7 +1111,7 @@ export async function readNativeAccountDirectory(): Promise<Array<NativeAccountS
   return rows;
 }
 
-export async function syncNativeAccountDirectoryItem(provider: NativeProvider, accountId: string): Promise<{ ok: boolean; authExpired?: boolean; warning?: string }> {
+export async function syncNativeAccountDirectoryItem(provider: NativeProvider, accountId: string): Promise<{ ok: boolean; authExpired?: boolean; blocked?: boolean; warning?: string }> {
   const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
   const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
   const accounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
@@ -1120,9 +1121,13 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
     const { cueNative } = await import('./cueNative');
     const { markPrimaryCueAgents, parseCueAgents, parseCueOrchestratorAgent, preserveCueAgentPresentation } = await import('./cueAdapter');
     const agentsRes = await cueNative.request(accountId, '/agents.v1.AgentsService/ListAgents', 'POST', JSON.stringify({ limit: 100 }));
-    if (agentsRes.status === 401 || agentsRes.status === 403) {
+    const cueAuthState = classifyAuthCheckResponse(agentsRes.status, agentsRes.body);
+    if (cueAuthState === 'expired') {
       await markNativeAccountSignedOut('cue', accountId);
       return { ok: false, authExpired: true };
+    }
+    if (cueAuthState === 'blocked_or_waf') {
+      return { ok: false, blocked: true, warning: '代理节点或网络被拦截（HTTP 403），已保留当前登录会话，请切换节点后重试。' };
     }
     if (agentsRes.status < 200 || agentsRes.status >= 300) return { ok: false };
     const [userInfoRes, membershipRes, creditsRes, orchestratorRes] = await Promise.all([
@@ -1160,9 +1165,13 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
   }
   const { museNative, museJson, createMuseAccountSession, listMuseAccountSessions } = await import('./museNative');
   const authRes = await museNative.request(accountId, '/api/auth/check', 'POST', '{}');
-  if (authRes.status === 401 || authRes.status === 403) {
+  const museAuthState = classifyAuthCheckResponse(authRes.status, authRes.body);
+  if (museAuthState === 'expired') {
     await markNativeAccountSignedOut('muse', accountId);
     return { ok: false, authExpired: true };
+  }
+  if (museAuthState === 'blocked_or_waf') {
+    return { ok: false, blocked: true, warning: '代理节点或网络被拦截（HTTP 403），已保留当前登录会话，请切换节点后重试。' };
   }
   if (authRes.status < 200 || authRes.status >= 300) return { ok: false };
   const authData = museJson(authRes.body);

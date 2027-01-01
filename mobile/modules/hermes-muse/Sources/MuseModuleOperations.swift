@@ -1417,6 +1417,40 @@ extension HermesMuseModule {
     }
   }
 
+  static func isExplicitAuthRejection(status: Int, body: String) -> Bool {
+    let lower = body.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if status == 401 {
+      return !lower.contains("hatch_vm_auth_no_match")
+    }
+    if status == 403 {
+      if let data = body.data(using: .utf8),
+         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if (obj["authenticated"] as? Bool) == false { return true }
+        let code = String(describing: obj["code"] ?? obj["error"] ?? obj["reason"] ?? "").lowercased()
+        if code.contains("unauthenticated")
+          || code.contains("invalid_session")
+          || code.contains("session_expired")
+          || code.contains("token_expired")
+          || code.contains("auth_required") {
+          return true
+        }
+      }
+      return false
+    }
+    if status >= 200 && status < 300,
+       let data = body.data(using: .utf8),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+      if (obj["authenticated"] as? Bool) == false || (obj["ok"] as? Bool) == false {
+        return true
+      }
+    }
+    return false
+  }
+
+  static func isProxyOrWafBlock(status: Int, body: String) -> Bool {
+    return status == 403 && !isExplicitAuthRejection(status: status, body: body)
+  }
+
   func diagnoseAccount(accountId: String) async -> [String: Any] {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty else {
@@ -1451,8 +1485,20 @@ extension HermesMuseModule {
       authLatencyMs = max(1, Int(Date().timeIntervalSince(authStart) * 1000))
       authHttpStatus = authRes["status"] as? Int ?? 0
       let authBody = authRes["body"] as? String ?? "{}"
-      let authObj = (try? json(authBody)) ?? [:]
-      if authHttpStatus == 401 || authHttpStatus == 403 || authObj["ok"] as? Bool == false || authObj["authenticated"] as? Bool == false {
+      if Self.isProxyOrWafBlock(status: authHttpStatus, body: authBody) {
+        return [
+          "ok": false,
+          "overallStatus": "network_error",
+          "cookieStatus": "blocked",
+          "authHttpStatus": authHttpStatus,
+          "authLatencyMs": authLatencyMs,
+          "vmStatus": "unknown",
+          "gatewayOk": false,
+          "isWarm": false,
+          "errorMessage": "当前代理节点被拦截或受限（HTTP 403），已保留登录 Cookie，请切换节点后重试。",
+        ]
+      }
+      if Self.isExplicitAuthRejection(status: authHttpStatus, body: authBody) {
         cookieStatus = "expired"
         return [
           "ok": false,
@@ -1607,9 +1653,16 @@ extension HermesMuseModule {
     do {
       let authRes = try await http(accountId: cleanId, path: "/api/auth/check", method: "POST", body: "{}", timeoutInterval: 10)
       let authStatus = authRes["status"] as? Int ?? 0
-      let authObj = (try? json(authRes["body"] as? String ?? "{}")) ?? [:]
-      let authOk = authStatus >= 200 && authStatus < 300 && (authObj["ok"] as? Bool != false) && (authObj["authenticated"] as? Bool != false)
-      if authStatus == 401 || authStatus == 403 || !authOk {
+      let authBody = authRes["body"] as? String ?? "{}"
+      if Self.isProxyOrWafBlock(status: authStatus, body: authBody) {
+        return [
+          "ok": false,
+          "requiresReauth": false,
+          "reason": "waf_blocked",
+          "message": "当前代理节点被拦截或受限（HTTP 403），已保留登录 Cookie，请切换节点后重试。",
+        ]
+      }
+      if Self.isExplicitAuthRejection(status: authStatus, body: authBody) {
         return [
           "ok": false,
           "requiresReauth": true,
@@ -1617,9 +1670,17 @@ extension HermesMuseModule {
           "message": "Muse 登录凭证已失效（HTTP \(authStatus)），正在打开重新授权登录页。",
         ]
       }
+      if authStatus < 200 || authStatus >= 300 {
+        return [
+          "ok": false,
+          "requiresReauth": false,
+          "reason": "network_error",
+          "message": "Muse 暂时无法验证登录状态（HTTP \(authStatus)），请稍后重试。",
+        ]
+      }
     } catch {
       let ns = error as NSError
-      if ns.code == 401 || ns.code == 403 {
+      if ns.code == 401 {
         return [
           "ok": false,
           "requiresReauth": true,
@@ -1630,7 +1691,7 @@ extension HermesMuseModule {
       return [
         "ok": false,
         "requiresReauth": false,
-        "reason": "network_error",
+        "reason": ns.code == 403 ? "waf_blocked" : "network_error",
         "message": error.localizedDescription,
       ]
     }
@@ -1654,8 +1715,8 @@ extension HermesMuseModule {
       }
       return [
         "ok": false,
-        "requiresReauth": pingStatus == 401 || pingStatus == 403,
-        "reason": pingStatus == 401 || pingStatus == 403 ? "auth_expired" : "gateway_error",
+        "requiresReauth": pingStatus == 401,
+        "reason": pingStatus == 401 ? "auth_expired" : (pingStatus == 403 ? "vm_unavailable" : "gateway_error"),
         "message": "Muse 网关握手失败（HTTP \(pingStatus)）",
       ]
     } catch {
@@ -1670,7 +1731,7 @@ extension HermesMuseModule {
       return [
         "ok": false,
         "requiresReauth": true,
-        "reason": (ns.code == 401 || ns.code == 403) ? "auth_expired" : (isAccessOrAuth ? "vm_unavailable" : "vm_error"),
+        "reason": ns.code == 401 ? "auth_expired" : (isAccessOrAuth ? "vm_unavailable" : "vm_error"),
         "message": msg,
       ]
     }
@@ -3193,7 +3254,9 @@ extension HermesMuseModule {
     applyMuseRequestHeaders(&request, accountId: accountId, cookieHeader: cookieHeader)
     request.httpBody = Data("{}".utf8)
     guard let (data, response) = try? await performAccountData(for: accountId, request: request), let http = response as? HTTPURLResponse else { return .inconclusive }
-    if http.statusCode == 401 || http.statusCode == 403 { return .rejected }
+    let bodyText = String(decoding: data, as: UTF8.self)
+    if Self.isExplicitAuthRejection(status: http.statusCode, body: bodyText) { return .rejected }
+    if http.statusCode == 401 || http.statusCode == 403 { return .inconclusive }
     guard http.statusCode == 200,
           Self.cookieHeader(await cookies(storeId: storeId), host: "muse.ai", path: "/") != nil,
           let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .inconclusive }

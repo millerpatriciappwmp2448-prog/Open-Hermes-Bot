@@ -2793,6 +2793,12 @@ export function ChatScreen({ route, navigation }: Props) {
                           }
                           return;
                         }
+                        if (rec?.requiresReauth === false) {
+                          setReauthFeedback(
+                            rec.message || t('当前代理节点或网络暂时受限，已保留现有会话，请切换节点后重试。'),
+                          );
+                          return;
+                        }
                         const isAccessDenied = Boolean(
                           rec?.reason === 'vm_unavailable' ||
                           (rec?.message && /don't have access|access is currently limited/i.test(rec.message)),

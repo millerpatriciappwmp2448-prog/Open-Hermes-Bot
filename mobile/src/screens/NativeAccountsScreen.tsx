@@ -727,6 +727,8 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       setAccounts(await readNativeAccountDirectory());
       if (result.authExpired) {
         setAccountStatusMessage(t('{0} 登录已过期，请点击「重新登录」。', { '0': account.displayName || (provider === 'cue' ? 'Cue' : 'Muse') }));
+      } else if (result.blocked) {
+        setAccountStatusMessage(result.warning ? t(result.warning) : t('代理节点或网络被拦截（HTTP 403），已保留当前登录会话，请切换节点后重试。'));
       } else if (!result.ok) {
         setAccountStatusMessage(t('暂时无法同步 {0}，请稍后重试。', { '0': account.displayName || (provider === 'cue' ? 'Cue' : 'Muse') }));
       } else if (result.warning) {

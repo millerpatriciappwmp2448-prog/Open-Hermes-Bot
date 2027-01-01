@@ -11,7 +11,7 @@ import {
   notificationAccess,
 } from '../notificationDevice';
 import { parseCueSocketEvent } from '../cueAdapter';
-import { listMuseTaskRuns } from '../museNative';
+import { listMuseTaskRuns, museNative } from '../museNative';
 import { detectNewNativeAssistantReply, type ReplyNotice } from '../replyNotifications';
 import {
   resumeNativePendingOnForeground,
@@ -24,6 +24,64 @@ function isBotNotificationEnabled(
   botId: string,
 ): boolean {
   return chatPreferences[botId]?.notifications !== false;
+}
+
+export function selectWarmMuseAccounts(opts: {
+  candidateAccounts: readonly string[];
+  activeAccountId?: string;
+  pendingAccountIds?: readonly string[];
+  warmAccountIds?: readonly string[];
+  lastActivityByAccount?: Readonly<Record<string, number>>;
+  limit?: number;
+}): {
+  warmAccounts: string[];
+  warmAccountSet: Set<string>;
+} {
+  const seen = new Set<string>();
+  const uniqueCandidates: string[] = [];
+  for (const raw of opts.candidateAccounts) {
+    const id = String(raw || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    uniqueCandidates.push(id);
+  }
+  if (!uniqueCandidates.length) {
+    return { warmAccounts: [], warmAccountSet: new Set() };
+  }
+  const rawLimit = Number.isFinite(opts.limit) ? Number(opts.limit) : 2;
+  const cap = Math.max(1, Math.min(6, Math.floor(rawLimit)));
+  const pendingList = Array.from(
+    new Set((opts.pendingAccountIds || []).map(id => String(id || '').trim()).filter(id => id && seen.has(id))),
+  );
+
+  const prioritized: string[] = [];
+  const added = new Set<string>();
+  const push = (id?: string) => {
+    const clean = String(id || '').trim();
+    if (!clean || !seen.has(clean) || added.has(clean)) return;
+    added.add(clean);
+    prioritized.push(clean);
+  };
+
+  push(opts.activeAccountId);
+  for (const id of pendingList) push(id);
+  for (const id of opts.warmAccountIds || []) push(id);
+
+  const activity = opts.lastActivityByAccount || {};
+  const remaining = uniqueCandidates
+    .filter(id => !added.has(id))
+    .sort((a, b) => (activity[b] || 0) - (activity[a] || 0));
+  for (const id of remaining) push(id);
+
+  const warmAccounts = prioritized.slice(0, cap);
+  const warmAccountSet = new Set(warmAccounts);
+  for (const id of pendingList) {
+    if (!warmAccountSet.has(id)) {
+      warmAccounts.push(id);
+      warmAccountSet.add(id);
+    }
+  }
+  return { warmAccounts, warmAccountSet };
 }
 
 export function useNativeBackgroundSync(opts: {
@@ -77,6 +135,65 @@ export function useNativeBackgroundSync(opts: {
   const museTaskSyncAtRef = useRef<Record<string, number>>({});
   const museTaskBaselineRef = useRef<Record<string, number>>({});
   const pendingSyncTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const warmPoolSnapshotRef = useRef<{ limit: number; warmAccountIds: string[]; fetchedAt: number }>({
+    limit: 2,
+    warmAccountIds: [],
+    fetchedAt: 0,
+  });
+
+  const refreshWarmPoolSnapshot = useCallback((force = false) => {
+    const getStatus = museNative?.getWarmPoolStatus;
+    if (typeof getStatus !== 'function') return;
+    const now = Date.now();
+    if (!force && now - warmPoolSnapshotRef.current.fetchedAt < 2500) return;
+    warmPoolSnapshotRef.current.fetchedAt = now;
+    void getStatus()
+      .then(status => {
+        if (!status || typeof status !== 'object') return;
+        const nextLimit = typeof status.limit === 'number' && Number.isFinite(status.limit)
+          ? Math.max(1, Math.min(6, Math.floor(status.limit)))
+          : warmPoolSnapshotRef.current.limit;
+        const nextWarmIds = Array.isArray(status.warmAccountIds)
+          ? status.warmAccountIds.map(id => String(id || '').trim()).filter(Boolean)
+          : warmPoolSnapshotRef.current.warmAccountIds;
+        warmPoolSnapshotRef.current = {
+          limit: nextLimit,
+          warmAccountIds: nextWarmIds,
+          fetchedAt: Date.now(),
+        };
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const getAllowedMuseAccounts = useCallback((candidateAccounts: readonly string[], activeAccountId?: string) => {
+    const pendingAccountIds = Object.values(musePendingRef.current)
+      .map(item => item?.accountId || '')
+      .filter(Boolean);
+    const botAccountById = new Map<string, string>();
+    for (const bot of botsRef.current) {
+      if (bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId) {
+        botAccountById.set(bot.id, bot.nativeBinding.accountId);
+      }
+    }
+    const lastActivityByAccount: Record<string, number> = {};
+    for (const th of threadsRef.current) {
+      if (th.kind !== 'bot') continue;
+      const accId = botAccountById.get(th.botId);
+      if (!accId) continue;
+      const ts = th.lastActivityAt || 0;
+      if (ts > (lastActivityByAccount[accId] || 0)) {
+        lastActivityByAccount[accId] = ts;
+      }
+    }
+    return selectWarmMuseAccounts({
+      candidateAccounts,
+      activeAccountId,
+      pendingAccountIds,
+      warmAccountIds: warmPoolSnapshotRef.current.warmAccountIds,
+      lastActivityByAccount,
+      limit: warmPoolSnapshotRef.current.limit,
+    });
+  }, [botsRef, musePendingRef, threadsRef]);
 
   const clearPendingSyncTimers = useCallback(() => {
     for (const timer of pendingSyncTimersRef.current) clearTimeout(timer);
@@ -93,6 +210,7 @@ export function useNativeBackgroundSync(opts: {
 
   const syncAllNativeBotsInBackground = useCallback((force = false, allowBackground = false, opts?: { skipSubscriptions?: boolean }) => {
     if (force) clearPendingSyncTimers();
+    refreshWarmPoolSnapshot(force);
     const now = Date.now();
     const prefs = chatPreferencesRef.current;
 
@@ -116,17 +234,16 @@ export function useNativeBackgroundSync(opts: {
     const activeBinding = activeThread?.kind === 'bot'
       ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding
       : undefined;
+    const activeMuseAccountId = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
+    const allMuseAccountIds = Array.from(new Set(museBots.map(bot => bot.nativeBinding!.accountId)));
+    const selectedMuse = getAllowedMuseAccounts(allMuseAccountIds, activeMuseAccountId);
 
     if (museBots.length && !opts?.skipSubscriptions) {
-      const uniqueAccounts = Array.from(new Set(museBots.map(bot => bot.nativeBinding!.accountId)));
-      const priorityAcc = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
-      const orderedAccounts = priorityAcc && uniqueAccounts.includes(priorityAcc)
-        ? [priorityAcc, ...uniqueAccounts.filter(id => id !== priorityAcc)]
-        : uniqueAccounts;
-      orderedAccounts.forEach((accId, index) => {
+      selectedMuse.warmAccounts.forEach((accId, index) => {
         const delayMs = index === 0 ? 150 : 150 + index * 500;
         scheduleSyncTimer(() => {
           if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
+          if (!getAllowedMuseAccounts(allMuseAccountIds, activeMuseAccountId).warmAccountSet.has(accId)) return;
           void ensureMuseSubscription(accId).catch(() => undefined);
         }, delayMs);
       });
@@ -152,6 +269,7 @@ export function useNativeBackgroundSync(opts: {
       const seenAcc = new Set<string>();
       museBots.forEach((bot, index) => {
         const accId = bot.nativeBinding!.accountId;
+        if (!selectedMuse.warmAccountSet.has(accId)) return;
         if (seenAcc.has(accId)) return;
         seenAcc.add(accId);
         const lastTaskCheck = museTaskSyncAtRef.current[accId] || 0;
@@ -159,6 +277,7 @@ export function useNativeBackgroundSync(opts: {
         museTaskSyncAtRef.current[accId] = now;
         scheduleSyncTimer(() => {
           if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
+          if (!getAllowedMuseAccounts(allMuseAccountIds, activeMuseAccountId).warmAccountSet.has(accId)) return;
           void listMuseTaskRuns(accId).then(taskRuns => {
             if (!taskRuns.length) return;
             const maxEpoch = taskRuns.reduce((m, r) => Math.max(m, r.lastActive || 0), 0);
@@ -193,6 +312,9 @@ export function useNativeBackgroundSync(opts: {
       const binding = botsRef.current.find(bot => bot.id === row.botId)?.nativeBinding;
       if (!binding || (binding.provider !== 'muse' && binding.provider !== 'cue')) return false;
       if (!binding.accountId || !binding.sessionId) return false;
+      if (binding.provider === 'muse' && row.id !== viewingThreadRef.current && !selectedMuse.warmAccountSet.has(binding.accountId)) {
+        return false;
+      }
       if (allowBackground && !isBotNotificationEnabled(prefs, row.botId)) return false;
       const lastAt = threadBgSyncAtRef.current[row.id] || 0;
       return force || now - lastAt >= 12_000;
@@ -204,6 +326,14 @@ export function useNativeBackgroundSync(opts: {
         if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
         const latest = threadsRef.current.find(row => row.id === th.id);
         if (!latest || latest.typing) return;
+        const latestBinding = botsRef.current.find(bot => bot.id === latest.botId)?.nativeBinding;
+        if (
+          latestBinding?.provider === 'muse' &&
+          latest.id !== viewingThreadRef.current &&
+          !getAllowedMuseAccounts(allMuseAccountIds, activeMuseAccountId).warmAccountSet.has(latestBinding.accountId)
+        ) {
+          return;
+        }
         void nativeHistoryLoader.current(th.id).catch(() => undefined);
       }, delayMs);
     });
@@ -234,7 +364,7 @@ export function useNativeBackgroundSync(opts: {
         }, delayMs);
       });
     }
-  }, [botsRef, chatPreferencesRef, clearPendingSyncTimers, complete, ensureMuseSubscription, hermesThreadRefresher, nativeHistoryLoader, scheduleSyncTimer, startCueSocket, threadsRef, viewingThreadRef]);
+  }, [botsRef, chatPreferencesRef, clearPendingSyncTimers, complete, ensureMuseSubscription, getAllowedMuseAccounts, hermesThreadRefresher, nativeHistoryLoader, refreshWarmPoolSnapshot, scheduleSyncTimer, startCueSocket, threadsRef, viewingThreadRef]);
 
   const syncedBotSignature = useMemo(
     () =>
@@ -341,6 +471,7 @@ export function useNativeBackgroundSync(opts: {
           cueRequest,
           isLazySessionId,
         });
+        refreshWarmPoolSnapshot(true);
         const boundMuseAccounts = botsRef.current
           .filter(bot => bot.nativeBinding?.provider === 'muse' && bot.nativeBinding.accountId)
           .map(bot => bot.nativeBinding!.accountId);
@@ -352,13 +483,18 @@ export function useNativeBackgroundSync(opts: {
           const activeThread = viewingThreadRef.current ? threadsRef.current.find(row => row.id === viewingThreadRef.current) : undefined;
           const activeBinding = activeThread?.kind === 'bot' ? botsRef.current.find(bot => bot.id === activeThread.botId)?.nativeBinding : undefined;
           const priorityAccountId = activeBinding?.provider === 'muse' ? activeBinding.accountId : '';
-          const orderedAccounts = priorityAccountId && uniqueAccounts.includes(priorityAccountId)
-            ? [priorityAccountId, ...uniqueAccounts.filter(id => id !== priorityAccountId)]
-            : uniqueAccounts;
-          orderedAccounts.forEach((accId, index) => {
+          const selected = getAllowedMuseAccounts(uniqueAccounts, priorityAccountId);
+          for (const subId of Array.from(museSubscriptionsRef.current)) {
+            const subAccId = subId.startsWith('muse-sub:') ? subId.slice(9) : '';
+            if (subAccId && !selected.warmAccountSet.has(subAccId)) {
+              museSubscriptionsRef.current.delete(subId);
+            }
+          }
+          selected.warmAccounts.forEach((accId, index) => {
             const delayMs = index === 0 ? 250 : 250 + index * 650 + Math.floor(Math.random() * 500);
             const timer = setTimeout(() => {
               if (AppState.currentState && AppState.currentState !== 'active') return;
+              if (!getAllowedMuseAccounts(uniqueAccounts, priorityAccountId).warmAccountSet.has(accId)) return;
               void ensureMuseSubscription(accId).catch(() => undefined);
             }, delayMs);
             foregroundTimers.push(timer);
@@ -379,8 +515,8 @@ export function useNativeBackgroundSync(opts: {
       subscription.remove();
     };
   }, [
-    botsRef, chatPreferencesRef, clearPendingSyncTimers, cueRequest, ensureMuseSubscription, isLazySessionId, musePendingRef,
-    museSubscriptionsRef, nativePendingRef, replySpeaker, retry, savedRef,
+    botsRef, chatPreferencesRef, clearPendingSyncTimers, cueRequest, ensureMuseSubscription, getAllowedMuseAccounts, isLazySessionId, musePendingRef,
+    museSubscriptionsRef, nativePendingRef, refreshWarmPoolSnapshot, replySpeaker, retry, savedRef,
     scheduleMuseHistoryBackfill, setAppActive, startCueSocket, syncAllNativeBotsInBackground,
     threadsRef, viewingThreadRef, watchesRef,
   ]);
