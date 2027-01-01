@@ -10,7 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import type {
   HiveArtifactDeliveryPolicy,
@@ -41,7 +41,8 @@ import {
 } from '../../hiveArtifacts';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
-import { CheckIcon, CloseIcon, RefreshIcon, TrashIcon } from '../Icons';
+import { BackIcon, CheckIcon, CloseIcon, FolderIcon, RefreshIcon, TrashIcon } from '../Icons';
+import { ThemeBackdrop } from '../ThemeBackdrop';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
@@ -124,6 +125,7 @@ export function HiveArtifactsModal({
   onPendingCountChange?: (count: number) => void;
 }) {
   const { styles, C, INK } = useStyles();
+  const insets = useSafeAreaInsets();
   const [items, setItems] = useState<HiveArtifactItem[]>([]);
   const [policies, setPolicies] = useState<Record<string, HiveArtifactDeliveryPolicy>>({});
   const [hostStagingBytes, setHostStagingBytes] = useState(0);
@@ -446,30 +448,36 @@ export function HiveArtifactsModal({
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      presentationStyle="fullScreen"
       onRequestClose={onClose}
     >
-      <SafeAreaView style={styles.root} edges={['top', 'bottom']} testID="hive-artifacts-modal">
+      <View
+        style={[styles.root, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 6) }]}
+        testID="hive-artifacts-modal"
+      >
+        <ThemeBackdrop />
         {/* Header */}
         <View style={styles.header}>
-          <View style={styles.headerCopy}>
-            <Text style={styles.headerTitle}>{t('产物收件箱')}</Text>
-          </View>
           <Pressable
+            testID="hive-artifacts-back-btn"
+            accessibilityRole="button"
+            accessibilityLabel={t('返回')}
+            onPress={onClose}
+            hitSlop={8}
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+          >
+            <BackIcon size={17} color={C.text} />
+          </Pressable>
+          <Text numberOfLines={1} style={styles.headerTitle}>{t('产物收件箱')}</Text>
+          <Pressable
+            testID="hive-artifacts-refresh-btn"
             accessibilityRole="button"
             accessibilityLabel={t('刷新')}
             onPress={() => { void refresh(); }}
+            hitSlop={8}
             style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
           >
             <RefreshIcon size={15} color={C.text} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('关闭')}
-            onPress={onClose}
-            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-          >
-            <CloseIcon size={14} color={C.text} />
           </Pressable>
         </View>
 
@@ -677,6 +685,9 @@ export function HiveArtifactsModal({
             </View>
           ) : filteredItems.length === 0 && (filter !== 'cached' || localOnlyCachedItems.length === 0) ? (
             <View style={styles.emptyBox}>
+              <View style={styles.emptyIconWrap}>
+                <FolderIcon size={22} color={C.text2} />
+              </View>
               <Text style={styles.emptyTitle}>{t('暂无产物')}</Text>
             </View>
           ) : (
@@ -899,50 +910,62 @@ export function HiveArtifactsModal({
             </Text>
           </Pressable>
         </View>
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   flex: { flex: 1 },
   header: {
+    minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   headerCopy: { flex: 1, gap: 2 },
-  headerTitle: { color: C.text, fontSize: 16, fontWeight: '700' },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    color: C.text,
+    fontSize: 16.5,
+    fontWeight: '700',
+    letterSpacing: -0.25,
+  },
   headerSub: { color: C.text3, fontSize: 11 },
   iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: C.field,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  body: { padding: 14, gap: 12, paddingBottom: 28 },
+  body: { padding: 16, gap: 13, paddingBottom: 32 },
   card: {
-    borderRadius: 14,
-    backgroundColor: C.cardRaised,
+    borderRadius: 18,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
-    padding: 12,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
+    padding: 14,
     gap: 10,
   },
   cardTopRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardTitle: { color: C.text, fontSize: 13.5, fontWeight: '600' },
   cardHint: { color: C.text3, fontSize: 11.5, marginTop: 2 },
   smallBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
     backgroundColor: C.field,
     borderWidth: 1,
     borderColor: C.border,
@@ -1015,38 +1038,50 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.text,
   },
   ghArtBtnText: { color: INK.onPaper, fontSize: 11.5, fontWeight: '600', maxWidth: 260 },
-  errorBox: { padding: 10, borderRadius: 10, backgroundColor: C.field, borderWidth: 1, borderColor: C.red },
+  errorBox: { padding: 12, borderRadius: 12, backgroundColor: `${C.red}14`, borderWidth: 1, borderColor: `${C.red}44` },
   errorText: { color: C.red, fontSize: 12 },
-  noticeBox: { padding: 10, borderRadius: 10, backgroundColor: C.field, borderWidth: 1, borderColor: C.green },
+  noticeBox: { padding: 12, borderRadius: 12, backgroundColor: `${C.green}14`, borderWidth: 1, borderColor: `${C.green}44` },
   noticeText: { color: C.green, fontSize: 12 },
   filterRow: { flexDirection: 'row', gap: 8 },
   filterTab: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: C.field,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.field,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
   },
-  filterTabActive: { backgroundColor: C.text },
+  filterTabActive: { backgroundColor: C.text, borderColor: C.text },
   filterTabText: { color: C.text2, fontSize: 12, fontWeight: '600' },
   filterTabTextActive: { color: INK.onPaper },
   center: { padding: 28, alignItems: 'center' },
   emptyBox: {
-    borderRadius: 14,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: C.hairline,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    paddingVertical: 32,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    gap: 10,
+  },
+  emptyIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: C.field,
-    padding: 18,
-    gap: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyTitle: { color: C.text, fontSize: 14, fontWeight: '600', textAlign: 'center' },
   emptySub: { color: C.text2, fontSize: 12, lineHeight: 18, textAlign: 'center' },
   itemCard: {
-    borderRadius: 14,
-    backgroundColor: C.cardRaised,
+    borderRadius: 18,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
-    padding: 12,
-    gap: 8,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
+    padding: 14,
+    gap: 9,
   },
   itemTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   kindBadge: {
@@ -1075,8 +1110,8 @@ const useStyles = themedStyles(({ C, INK }) => ({
   actionsRow: { flexDirection: 'row', gap: 8 },
   primaryBtn: {
     flex: 1,
-    minHeight: 36,
-    borderRadius: 10,
+    minHeight: 40,
+    borderRadius: 12,
     backgroundColor: C.text,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1084,11 +1119,11 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   primaryBtnText: { color: INK.onPaper, fontSize: 12.5, fontWeight: '700' },
   secondaryBtn: {
-    minHeight: 36,
-    borderRadius: 10,
-    backgroundColor: C.field,
+    minHeight: 40,
+    borderRadius: 12,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.field,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 14,
@@ -1099,11 +1134,11 @@ const useStyles = themedStyles(({ C, INK }) => ({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
     borderTopWidth: 1,
     borderTopColor: C.hairline,
-    backgroundColor: C.bg,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   footerText: { color: C.text2, fontSize: 11.5, flex: 1 },
   disabled: { opacity: 0.45 },

@@ -391,9 +391,9 @@ export async function sendDirectHiveMessage(threadId: string, prompt: string, al
   }, 60000);
 }
 
-export async function listDirectHiveAgents(): Promise<HostAgentsResponse> {
+export async function listDirectHiveAgents(forceRefresh = false): Promise<HostAgentsResponse> {
   const config = await requireConfig();
-  return request<HostAgentsResponse>(config, '/agents');
+  return request<HostAgentsResponse>(config, forceRefresh ? '/agents?refresh=1' : '/agents');
 }
 
 export async function listDirectHiveRunning(): Promise<HiveRunningResponse> {

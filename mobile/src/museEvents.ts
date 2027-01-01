@@ -1214,13 +1214,22 @@ function parseMuseRichCardPresentation(
     const imageUrl = String(
       data.image_url || data.imageUrl || data.og_image || data.ogImage || data.preview_image_url || data.thumbnail_url || '',
     ).trim() || undefined;
-    const description = String(data.description || data.subtitle || '').trim() || undefined;
+    const faviconUrl = String(
+      data.favicon_url || data.faviconUrl || data.icon_url || data.iconUrl || '',
+    ).trim() || undefined;
+    const rawDesc = String(data.description || data.subtitle || '').trim();
+    const description = rawDesc
+      && rawDesc.toLowerCase() !== title.toLowerCase()
+      && (!domain || rawDesc.toLowerCase() !== domain.toLowerCase())
+      ? rawDesc
+      : undefined;
     if (!title && !targetUrl) return null;
     return base('link_preview', title, {
       ...(targetUrl ? { url: targetUrl } : {}),
       ...(domain ? { domain } : {}),
       ...(description ? { description } : {}),
       ...(imageUrl ? { imageUrl } : {}),
+      ...(faviconUrl ? { faviconUrl } : {}),
     }, {
       ...(targetUrl ? { url: targetUrl } : {}),
       ...(imageUrl ? { imageUrl } : {}),
@@ -1915,13 +1924,21 @@ export function museEventArtifacts(value: Record<string, any>): MessageArtifact[
     const stateData = nestedObject(stateObj.data);
 
     if (kind === 'internal_link_action_card' || kind === 'external_link' || (kind === 'text_with_button' && (data.action || (data.type && data.data)))) {
-      const hasRichOgPreview = kind === 'external_link'
-        && Boolean(data.image_url || data.imageUrl || data.og_image || data.ogImage || data.preview_image_url)
+      const rawExtUrl = String(data.url || data.href || data.action?.url || '').trim();
+      const rawExtType = String(data.action?.type || data.type || '').trim().toLowerCase();
+      const isPlainExternalLink = (
+        kind === 'external_link'
+        || (kind === 'internal_link_action_card' && rawExtType === 'external_link' && !data.button_label && !data.buttonLabel && !data.action?.label && !data.action?.actionLabel && !data.action?.action_label)
+      )
         && !data.action?.connector_id
         && !data.connector_id
-        && !parseMuseApiKeyLinkUrl(String(data.url || data.action?.url || ''))
-        && !parseMuseCredentialLinkUrl(String(data.url || data.action?.url || ''));
-      if (hasRichOgPreview) {
+        && !data.action?.connectorId
+        && !data.connectorId
+        && !/connector|api_key|credential|traveler/i.test(rawExtType)
+        && !parseMuseApiKeyLinkUrl(rawExtUrl)
+        && !parseMuseCredentialLinkUrl(rawExtUrl)
+        && !/\/traveler-profile\b/i.test(rawExtUrl);
+      if (isPlainExternalLink) {
         const previewCard = parseMuseRichCardPresentation('link_preview', data, w, widgetId, hostMsgId);
         if (previewCard && !seenWidgetIds.has(widgetId)) {
           seenWidgetIds.add(widgetId);

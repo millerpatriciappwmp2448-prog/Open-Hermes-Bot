@@ -40,6 +40,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
   private let lock = NSLock()
   private let queue = DispatchQueue(label: "hermes.muse.space.loopback", qos: .userInitiated)
   private var listener: NWListener?
+  private var listenerReady = false
   private var startingListenerTask: Task<UInt16, Error>?
   private var port: UInt16 = 0
   private var sessions: [String: SpaceSession] = [:]
@@ -78,6 +79,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     let oldListener = shouldStop ? listener : nil
     if shouldStop {
       listener = nil
+      listenerReady = false
       port = 0
     }
     lock.unlock()
@@ -119,6 +121,9 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
       }
       let text = String(decoding: res.data, as: UTF8.self)
       guard Self.looksLikeHtmlDocument(text) else { continue }
+      if Self.isUncompiledSourceHtml(text) {
+        continue
+      }
       if Self.requiresHostBridge(text) {
         return ["ok": false, "fallbackReason": "requires_host_bridge"]
       }
@@ -195,7 +200,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
 
   private func ensureListenerStarted() async throws -> UInt16 {
     lock.lock()
-    if listener != nil, port > 0 {
+    if listener != nil, port > 0, listenerReady {
       let currentPort = port
       lock.unlock()
       return currentPort
@@ -203,6 +208,15 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     if let inFlight = startingListenerTask {
       lock.unlock()
       return try await inFlight.value
+    }
+    let staleListener: NWListener?
+    if let existing = listener, !listenerReady {
+      staleListener = existing
+      listener = nil
+      listenerReady = false
+      port = 0
+    } else {
+      staleListener = nil
     }
     let startup = Task<UInt16, Error> { [weak self] in
       guard let self else {
@@ -237,6 +251,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
             if let assigned = nwListener?.port?.rawValue, assigned > 0 {
               self.lock.lock()
               self.listener = nwListener
+              self.listenerReady = true
               self.port = assigned
               self.lock.unlock()
               finish(.success(assigned))
@@ -244,16 +259,30 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
               nwListener?.cancel()
               finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 500, userInfo: [NSLocalizedDescriptionKey: "Loopback port unavailable"])))
             }
+          case .waiting(_):
+            self.lock.lock()
+            if self.listener === nwListener {
+              self.listenerReady = false
+            }
+            self.lock.unlock()
           case .failed(let err):
             self.lock.lock()
             if self.listener === nwListener {
               self.listener = nil
+              self.listenerReady = false
               self.port = 0
             }
             self.lock.unlock()
             nwListener?.cancel()
             finish(.failure(err))
           case .cancelled:
+            self.lock.lock()
+            if self.listener === nwListener {
+              self.listener = nil
+              self.listenerReady = false
+              self.port = 0
+            }
+            self.lock.unlock()
             finish(.failure(NSError(domain: "MuseSpaceLocalServer", code: 499, userInfo: [NSLocalizedDescriptionKey: "Loopback listener cancelled"])))
           default:
             break
@@ -278,6 +307,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     }
     startingListenerTask = startup
     lock.unlock()
+    staleListener?.cancel()
 
     do {
       let readyPort = try await startup.value
@@ -425,7 +455,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
       queryPart = ""
     }
 
-    // Authenticate via `/s/<token>/...` path prefix OR `Referer` containing `/s/<token>/`.
+    // Authenticate via `/s/<token>/...` path prefix, `Referer` containing `/s/<token>/`, OR cookie `hermes_space_tok`.
     var token = ""
     var subpath = ""
     if let match = Self.extractTokenAndSubpath(fromPath: pathPart) {
@@ -433,6 +463,9 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
       subpath = match.subpath
     } else if let ref = req.headers["referer"], let refToken = Self.extractTokenFromReferer(ref) {
       token = refToken
+      subpath = pathPart.hasPrefix("/") ? String(pathPart.dropFirst()) : pathPart
+    } else if let cookieHeader = req.headers["cookie"], let cookieToken = Self.extractTokenFromCookie(cookieHeader) {
+      token = cookieToken
       subpath = pathPart.hasPrefix("/") ? String(pathPart.dropFirst()) : pathPart
     }
 
@@ -457,12 +490,14 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     let isRead = (req.method == "GET" || headOnly)
     let normalizedSub = Self.normalizeSubpath(subpath, slug: session.slug)
 
+    let sessionCookieHeader = "Set-Cookie: hermes_space_tok=\(token); Path=/; HttpOnly; SameSite=Lax"
     if isRead && (normalizedSub.isEmpty || normalizedSub == "index.html") && queryPart.isEmpty {
       sendWithOptionalRange(
         on: connection,
         contentType: "text/html; charset=utf-8",
         data: session.entryHtml,
         rangeHeader: req.headers["range"],
+        extraHeaders: [sessionCookieHeader],
         headOnly: headOnly
       )
       return
@@ -526,6 +561,20 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
       }
     }
 
+    let acceptHeader = (req.headers["accept"] ?? "").lowercased()
+    let lastSegment = normalizedSub.split(separator: "/").last.map(String.init) ?? ""
+    if isRead && lastStatus == 404 && acceptHeader.contains("text/html") && !lastSegment.contains(".") {
+      sendWithOptionalRange(
+        on: connection,
+        contentType: "text/html; charset=utf-8",
+        data: session.entryHtml,
+        rangeHeader: req.headers["range"],
+        extraHeaders: [sessionCookieHeader],
+        headOnly: headOnly
+      )
+      return
+    }
+
     sendResponse(
       on: connection,
       status: lastStatus,
@@ -541,15 +590,17 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     contentType: String,
     data: Data,
     rangeHeader: String?,
+    extraHeaders: [String] = [],
     headOnly: Bool
   ) {
     let total = data.count
     if let rangeHeader, let range = Self.parseByteRange(rangeHeader, total: total) {
       let slice = range.lowerBound <= range.upperBound ? data.subdata(in: range.lowerBound..<(range.upperBound + 1)) : Data()
-      let extra = [
+      var extra = [
         "Accept-Ranges: bytes",
         "Content-Range: bytes \(range.lowerBound)-\(range.upperBound)/\(total)",
       ]
+      extra.append(contentsOf: extraHeaders)
       sendResponse(
         on: connection,
         status: 206,
@@ -561,13 +612,15 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
       )
       return
     }
+    var extra = ["Accept-Ranges: bytes"]
+    extra.append(contentsOf: extraHeaders)
     sendResponse(
       on: connection,
       status: 200,
       statusText: "OK",
       contentType: contentType,
       body: data,
-      extraHeaders: ["Accept-Ranges: bytes"],
+      extraHeaders: extra,
       headOnly: headOnly
     )
   }
@@ -596,9 +649,26 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     if !headOnly && !body.isEmpty {
       payload.append(body)
     }
-    connection.send(content: payload, completion: .contentProcessed { _ in
-      connection.cancel()
-    })
+    let q = self.queue
+    connection.send(
+      content: payload,
+      contentContext: .finalMessage,
+      isComplete: true,
+      completion: .contentProcessed { sendError in
+        if sendError != nil {
+          connection.cancel()
+          return
+        }
+        let cleanup = DispatchWorkItem {
+          connection.cancel()
+        }
+        q.asyncAfter(deadline: .now() + 1.5, execute: cleanup)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64) { _, _, _, _ in
+          cleanup.cancel()
+          connection.cancel()
+        }
+      }
+    )
   }
 
   // MARK: - Cache Helpers
@@ -650,10 +720,12 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     } else if !slug.isEmpty {
       let encSlug = encodeSegment(slug)
       let buildPrefix = "/fs/raw/workspace/ts-spaces/\(encSlug)/.space-build/"
+      let distPrefix = "/fs/raw/workspace/ts-spaces/\(encSlug)/dist/"
       let tsPrefix = "/fs/raw/workspace/ts-spaces/\(encSlug)/"
       let cvmPrefix = "/spaces/cvm/\(encSlug)/"
       let legacyPrefix = "/fs/raw/workspace/spaces/\(encSlug)/"
       list.append(("\(buildPrefix)index.html", buildPrefix))
+      list.append(("\(distPrefix)index.html", distPrefix))
       list.append(("\(tsPrefix)index.html", tsPrefix))
       list.append(("/spaces/\(encSlug)/export.html", cvmPrefix))
       list.append(("\(legacyPrefix)index.html", legacyPrefix))
@@ -693,6 +765,7 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
           pushUnique("\(session.resolvedRootPrefix)\(clean)")
         }
         pushUnique("/fs/raw/workspace/ts-spaces/\(encSlug)/.space-build/\(clean)")
+        pushUnique("/fs/raw/workspace/ts-spaces/\(encSlug)/dist/\(clean)")
         pushUnique("/fs/raw/workspace/ts-spaces/\(encSlug)/\(clean)")
         pushUnique("/fs/raw/workspace/spaces/\(encSlug)/\(clean)")
       }
@@ -742,6 +815,28 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
     return parsed.token
   }
 
+  private static func extractTokenFromCookie(_ cookieHeader: String) -> String? {
+    let parts = cookieHeader.split(separator: ";")
+    for part in parts {
+      let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.hasPrefix("hermes_space_tok=") {
+        let value = String(trimmed.dropFirst("hermes_space_tok=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+      }
+    }
+    return nil
+  }
+
+  private static func isUncompiledSourceHtml(_ text: String) -> Bool {
+    if text.lowercased().contains("/@vite/client") {
+      return true
+    }
+    return text.range(
+      of: "<script[^>]+src=[\"'][^\"']*\\.(?:tsx|ts|jsx)(?:[?#][^\"']*)?[\"']",
+      options: [.regularExpression, .caseInsensitive]
+    ) != nil
+  }
+
   private static func looksLikeHtmlDocument(_ text: String) -> Bool {
     let sample = text.prefix(2048).lowercased()
     return sample.contains("<!doctype html")
@@ -773,13 +868,19 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
   private static func prepareEntryHtml(_ rawHtml: String, token: String, dark: Bool) -> String {
     let bg = dark ? "#0b101b" : "#ffffff"
     let fg = dark ? "#f3f4f6" : "#111827"
+    let hasColorSchemeMeta = rawHtml.range(
+      of: "<meta[^>]+name=[\"']color-scheme[\"']",
+      options: [.regularExpression, .caseInsensitive]
+    ) != nil
+    let colorSchemeCss = hasColorSchemeMeta ? "" : ":root{color-scheme:\(dark ? "dark" : "light");}"
     let baseTag = "<base href=\"/s/\(token)/\" />"
     let viewport = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=3,viewport-fit=cover,user-scalable=yes\" />"
-    let css = "<style id=\"__hermes_local_space_css\">:root{color-scheme:\(dark ? "dark" : "light");}*,*::before,*::after{box-sizing:border-box;}html{min-height:100%;height:auto;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;}body{margin:0;min-height:100%;overflow-x:hidden;padding-bottom:max(16px,env(safe-area-inset-bottom));background:\(bg);color:\(fg);}img,video,svg,canvas{max-width:100%;}img,video{height:auto;}table,pre{max-width:100%;overflow-x:auto;}</style>"
+    let css = "<style id=\"__hermes_local_space_css\">\(colorSchemeCss)*,*::before,*::after{box-sizing:border-box;}html{min-height:100%;height:auto;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;}body{margin:0;min-height:100%;overflow-x:hidden;--bottom-padding:env(safe-area-inset-bottom,0px);padding-bottom:max(16px,env(safe-area-inset-bottom));background:\(bg);color:\(fg);}img,video,svg,canvas{max-width:100%;}img,video{height:auto;}table,pre{max-width:100%;overflow-x:auto;}</style>"
     let script = """
     <script>(function(){
       function post(obj){try{if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.museBrowserBridge){window.webkit.messageHandlers.museBrowserBridge.postMessage(obj);}}catch(_){}}
       var sentReady=false;
+      var readyObserver=null;
       function hasContent(){
         try{
           if(!document.body)return false;
@@ -791,11 +892,19 @@ final class MuseSpaceLocalServer: @unchecked Sendable {
       function notifyReady(){
         if(!sentReady&&hasContent()){
           sentReady=true;
+          if(readyObserver){try{readyObserver.disconnect();}catch(_){}readyObserver=null;}
           post({type:'space_content_ready',localProxy:true});
         }
       }
       if(document.readyState!=='loading')notifyReady();
       document.addEventListener('DOMContentLoaded',notifyReady,{once:true});
+      try{
+        var obsTarget=document.body||document.documentElement;
+        if(obsTarget&&typeof MutationObserver==='function'&&!sentReady){
+          readyObserver=new MutationObserver(notifyReady);
+          readyObserver.observe(obsTarget,{childList:true,subtree:true});
+        }
+      }catch(_){}
       window.addEventListener('load',function(){
         notifyReady();
         setTimeout(function(){

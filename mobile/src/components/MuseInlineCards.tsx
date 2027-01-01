@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import Svg, { Circle, Defs, Line, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import type { MessageArtifact } from '../data';
 import { t, useTranslation } from '../i18n';
 import type { MuseYoloAuditEntry } from '../museApprovalPolicy';
@@ -10,6 +10,115 @@ import { speakCallReply, stopReplySpeech } from '../speechDevice';
 import { fetchMuseDocThumbnail, inferDocumentExtBadge, isVisualOfficeOrPdfDocument } from '../utils/museDocPreview';
 import { themedStyles } from '../theme';
 import { CheckIcon, ChevronDownIcon, ShieldIcon } from './Icons';
+
+function ActionPlugIcon({ size = 20, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Line x1="9" y1="3.5" x2="9" y2="8" stroke={color} strokeWidth="1.9" strokeLinecap="round" />
+      <Line x1="15" y1="3.5" x2="15" y2="8" stroke={color} strokeWidth="1.9" strokeLinecap="round" />
+      <Path d="M6.5 8H17.5V12C17.5 15.0376 15.0376 17.5 12 17.5C8.96243 17.5 6.5 15.0376 6.5 12V8Z" stroke={color} strokeWidth="1.9" strokeLinejoin="round" />
+      <Line x1="12" y1="17.5" x2="12" y2="21" stroke={color} strokeWidth="1.9" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+function ActionLockIcon({ size = 19, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x="5" y="10.5" width="14" height="10" rx="3" stroke={color} strokeWidth="1.9" />
+      <Path d="M8.5 10.5V7.5C8.5 5.567 10.067 4 12 4C13.933 4 15.5 5.567 15.5 7.5V10.5" stroke={color} strokeWidth="1.9" strokeLinecap="round" />
+      <Circle cx="12" cy="15.5" r="1.4" fill={color} />
+    </Svg>
+  );
+}
+
+function ActionShieldLockIcon({ size = 19, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M12 3.2L19 6V11.8C19 16.2 15.9 19.7 12 21C8.1 19.7 5 16.2 5 11.8V6L12 3.2Z" stroke={color} strokeWidth="1.85" strokeLinejoin="round" />
+      <Rect x="9.3" y="11" width="5.4" height="4.4" rx="1.2" stroke={color} strokeWidth="1.6" />
+      <Path d="M10.4 11V9.6C10.4 8.7 11.1 8 12 8C12.9 8 13.6 8.7 13.6 9.6V11" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+function ActionMailIcon({ size = 19, color }: { size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x="3.5" y="5.5" width="17" height="13" rx="2.5" stroke={color} strokeWidth="1.9" />
+      <Path d="M4.5 7L12 12.6L19.5 7" stroke={color} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+export const MuseActionCard = memo(function MuseActionCard({
+  artifact,
+  testID,
+  onPress,
+}: {
+  artifact: MessageArtifact;
+  accountId?: string;
+  testID?: string;
+  onPress: () => void;
+}) {
+  useTranslation();
+  const { styles, C } = useStyles();
+  const btnLabel = artifact.completed
+    ? t('已完成')
+    : (artifact.actionLabel || (
+      artifact.actionType === 'traveler_profile'
+        ? t('添加')
+        : artifact.actionType === 'api_key'
+          ? t('填写 API Key')
+          : artifact.actionType === 'credentials_vault'
+            ? t('立即填写')
+            : t('连接')
+    ));
+  const subLabel = artifact.subtitle || (
+    artifact.actionType === 'traveler_profile'
+      ? t('安全凭证存储')
+      : artifact.actionType === 'api_key'
+        ? t('连接器')
+        : t('安全操作')
+  );
+  const titleLower = `${artifact.name || ''} ${artifact.actionType || ''}`.toLowerCase();
+  const isMail = /mail|email|邮箱|邮件/.test(titleLower);
+  const isConnector = artifact.actionType === 'api_key' || artifact.actionType === 'connector';
+  const isTraveler = artifact.actionType === 'traveler_profile';
+
+  return (
+    <Pressable
+      testID={testID || `muse-action-card-${artifact.widgetId || artifact.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={`${artifact.name} ${btnLabel}`}
+      onPress={onPress}
+      style={({ pressed }) => [styles.actionCardShell, pressed && styles.pressed]}
+    >
+      <View style={styles.actionCardHead}>
+        <View style={styles.actionCardIconTile}>
+          {isMail ? (
+            <ActionMailIcon size={19} color={C.text2} />
+          ) : isConnector ? (
+            <ActionPlugIcon size={20} color={C.text2} />
+          ) : isTraveler ? (
+            <ActionShieldLockIcon size={19} color={C.text2} />
+          ) : (
+            <ActionLockIcon size={19} color={C.text2} />
+          )}
+        </View>
+        <View style={styles.actionCardMeta}>
+          <Text numberOfLines={1} style={styles.actionCardTitle}>{artifact.name}</Text>
+          <Text numberOfLines={1} style={styles.actionCardSub}>{subLabel}</Text>
+        </View>
+      </View>
+      <View style={[styles.actionCardBtn, artifact.completed && styles.actionCardBtnDone]}>
+        <Text style={[styles.actionCardBtnText, artifact.completed && styles.actionCardBtnTextDone]}>
+          {btnLabel}
+        </Text>
+      </View>
+    </Pressable>
+  );
+});
 
 function VoicePlayGlyph({ size = 16, color }: { size?: number; color: string }) {
   return (
@@ -330,7 +439,8 @@ export const MuseInlineOptionsCard = memo(function MuseInlineOptionsCard({
   onOpenVoiceLibrary?: () => void;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, scheme } = useStyles();
+  const docFadeColor = scheme === 'dark' ? '#1c1d21' : '#ffffff';
   const [customDraft, setCustomDraft] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [pickedVoiceIdx, setPickedVoiceIdx] = useState<number | null>(null);
@@ -778,7 +888,8 @@ export const MuseDocumentPreviewCard = memo(function MuseDocumentPreviewCard({
   fetchPreview?: (accountId: string, filePath: string) => Promise<string | null>;
 }) {
   useTranslation();
-  const { styles, C } = useStyles();
+  const { styles, C, scheme } = useStyles();
+  const docFadeColor = scheme === 'dark' ? '#1c1d21' : '#ffffff';
   const inlineText = typeof artifact.subtitle === 'string' && artifact.subtitle.trim() ? artifact.subtitle.trim() : '';
   const canFetchText = !inlineText && Boolean(accountId && artifact.path) && isMuseTextPreviewableFile(artifact.path || artifact.name, artifact.mimeType);
   const [previewText, setPreviewText] = useState<string>(inlineText);
@@ -874,7 +985,17 @@ export const MuseDocumentPreviewCard = memo(function MuseDocumentPreviewCard({
                 })}
               </View>
             )}
-            <View pointerEvents="none" style={styles.docFadeScrim} />
+            <View pointerEvents="none" style={styles.docFadeScrim}>
+              <Svg width="100%" height={34} viewBox="0 0 100 34" preserveAspectRatio="none">
+                <Defs>
+                  <LinearGradient id="docFadeGrad" x1="0" y1="0" x2="0" y2="1">
+                    <Stop offset="0" stopColor={docFadeColor} stopOpacity="0" />
+                    <Stop offset="1" stopColor={docFadeColor} stopOpacity="1" />
+                  </LinearGradient>
+                </Defs>
+                <Rect x="0" y="0" width="100" height="34" fill="url(#docFadeGrad)" />
+              </Svg>
+            </View>
           </View>
         </View>
       ) : null}
@@ -947,12 +1068,79 @@ export const MuseYoloAuditCapsule = memo(function MuseYoloAuditCapsule({
 
 const useStyles = themedStyles(({ C, atmosphere }) => {
   const dark = /^#[0-3]/i.test(C.bg);
-  const approvalBg = atmosphere ? atmosphere.glassSurface : (dark ? '#262629' : '#f4f5f7');
+  const cardBg = atmosphere ? atmosphere.glassSurface : (dark ? '#232428' : '#f4f5f7');
+  const cardBorder = atmosphere ? atmosphere.glassBorder : (dark ? 'rgba(255,255,255,0.08)' : C.line);
+  const softBtnBg = dark ? 'rgba(255,255,255,0.13)' : 'rgba(15,23,42,0.07)';
+  const docPreviewBg = dark ? '#1c1d21' : '#ffffff';
+  const approvalBg = cardBg;
   const approvalDetailBg = dark ? (atmosphere ? 'rgba(255,255,255,0.08)' : '#343438') : '#e8eaef';
   const approvalBtnFill = dark ? '#1f3654' : '#e0edff';
   const approvalDenyBg = dark ? (atmosphere ? 'rgba(255,255,255,0.10)' : '#37373b') : '#e5e7ec';
-  const dashedBorder = dark ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,67,0.22)';
+  const dashedBorder = dark ? 'rgba(255,255,255,0.20)' : 'rgba(60,60,67,0.22)';
   return {
+    actionCardShell: {
+      width: '100%',
+      maxWidth: 276,
+      borderRadius: 22,
+      backgroundColor: cardBg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: cardBorder,
+      padding: 13,
+      gap: 12,
+      shadowColor: '#0f172a',
+      shadowOpacity: atmosphere ? 0.08 : 0.05,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 3 },
+    },
+    actionCardHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingHorizontal: 2,
+    },
+    actionCardIconTile: {
+      width: 40,
+      height: 40,
+      borderRadius: 10,
+      backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.055)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    actionCardMeta: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    actionCardTitle: {
+      color: C.text,
+      fontSize: 14.5,
+      fontWeight: '700',
+      lineHeight: 19,
+    },
+    actionCardSub: {
+      color: C.text2,
+      fontSize: 12,
+      lineHeight: 16,
+    },
+    actionCardBtn: {
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: softBtnBg,
+    },
+    actionCardBtnDone: {
+      backgroundColor: '#10b98118',
+    },
+    actionCardBtnText: {
+      color: C.text,
+      fontSize: 13.5,
+      fontWeight: '600',
+    },
+    actionCardBtnTextDone: {
+      color: '#10b981',
+    },
     approvalSection: {
       paddingHorizontal: 14,
       paddingTop: 8,
@@ -1141,33 +1329,33 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
     },
     optionsList: {
       marginTop: 10,
-      gap: 8,
+      gap: 9,
       alignSelf: 'stretch',
     },
     optionsListContained: {
-      marginTop: 10,
-      paddingTop: 2,
+      marginTop: 11,
+      paddingBottom: 2,
     },
     optionsCardShell: {
       marginTop: 6,
       width: '100%',
-      maxWidth: 320,
-      padding: 13,
-      borderRadius: 20,
-      backgroundColor: approvalBg,
-      borderWidth: 1,
-      borderColor: atmosphere ? atmosphere.glassBorder : (dark ? 'rgba(255,255,255,0.08)' : C.line),
+      maxWidth: 316,
+      padding: 14,
+      borderRadius: 22,
+      backgroundColor: cardBg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: cardBorder,
     },
     voiceCard: {
       marginTop: 6,
       width: '100%',
-      maxWidth: 320,
-      borderRadius: 20,
-      padding: 15,
-      gap: 13,
-      backgroundColor: approvalBg,
-      borderWidth: 1,
-      borderColor: atmosphere ? atmosphere.glassBorder : (dark ? 'rgba(255,255,255,0.08)' : C.line),
+      maxWidth: 316,
+      borderRadius: 22,
+      padding: 16,
+      gap: 14,
+      backgroundColor: cardBg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: cardBorder,
     },
     voiceGrid: {
       flexDirection: 'row',
@@ -1212,15 +1400,15 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
       fontWeight: '600',
     },
     voiceConfirmBtn: {
-      height: 36,
-      borderRadius: 999,
+      height: 38,
+      borderRadius: 19,
       alignItems: 'center',
       justifyContent: 'center',
       paddingHorizontal: 14,
-      backgroundColor: dark ? 'rgba(255,255,255,0.10)' : C.field,
+      backgroundColor: softBtnBg,
     },
     voiceConfirmBtnReady: {
-      backgroundColor: dark ? 'rgba(255,255,255,0.16)' : C.blue,
+      backgroundColor: dark ? 'rgba(255,255,255,0.20)' : C.blue,
     },
     voiceConfirmBtnDisabled: {
       opacity: 0.45,
@@ -1238,13 +1426,13 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: 10,
-      paddingHorizontal: 13,
+      paddingHorizontal: 12,
       paddingVertical: 10,
       borderRadius: 11,
       borderWidth: 1,
       borderStyle: 'dashed',
       borderColor: dashedBorder,
-      backgroundColor: 'transparent',
+      backgroundColor: dark ? 'rgba(255,255,255,0.02)' : 'rgba(15,23,42,0.015)',
     },
     optionItemFilled: {
       flexDirection: 'row',
@@ -1390,11 +1578,11 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
     },
     docCard: {
       width: '100%',
-      maxWidth: 320,
-      borderRadius: 20,
-      backgroundColor: dark ? '#242529' : '#f4f5f7',
-      borderWidth: 1,
-      borderColor: dark ? 'rgba(255,255,255,0.1)' : C.line,
+      maxWidth: 316,
+      borderRadius: 22,
+      backgroundColor: cardBg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: cardBorder,
       overflow: 'hidden',
     },
     docPreviewInset: {
@@ -1403,21 +1591,21 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
     },
     docPreviewBox: {
       position: 'relative',
-      maxHeight: 164,
+      maxHeight: 168,
       overflow: 'hidden',
-      borderRadius: 16,
-      paddingHorizontal: 12,
-      paddingTop: 11,
-      paddingBottom: 14,
-      backgroundColor: dark ? '#18191d' : '#ffffff',
+      borderRadius: 18,
+      borderTopLeftRadius: 6,
+      paddingHorizontal: 14,
+      paddingTop: 13,
+      paddingBottom: 18,
+      backgroundColor: docPreviewBg,
     },
     docFadeScrim: {
       position: 'absolute',
       left: 0,
       right: 0,
       bottom: 0,
-      height: 18,
-      backgroundColor: dark ? 'rgba(24,25,29,0.72)' : 'rgba(255,255,255,0.72)',
+      height: 34,
     },
     docLoadingRow: {
       flexDirection: 'row',
@@ -1508,8 +1696,8 @@ const useStyles = themedStyles(({ C, atmosphere }) => {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
+      paddingHorizontal: 13,
+      paddingVertical: 11,
     },
     docFooterMeta: {
       flex: 1,

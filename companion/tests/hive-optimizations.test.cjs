@@ -396,3 +396,66 @@ test('POST /agent/send returns HTTP 409 session_fork_required when Codex thread 
   assert.equal(allowedBody.reply, 'fresh reply');
   assert.equal(allowedBody.continuedFrom, '01900000-0000-7000-8000-000000000001');
 });
+
+test('localAgents dynamic CLI cache invalidation and /agents refresh endpoints', async t => {
+  const { resolveCliBinary, invalidateToolDiscoveryCache } = require('../localAgents.cjs');
+  const { createServer } = require('../server.cjs');
+
+  const tmpDir = makeTempDir('hermes-cli-refresh-');
+  const binDir = path.join(tmpDir, 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const cliName = 'hermes-probe-dummy';
+  const ext = process.platform === 'win32' ? '.cmd' : '';
+  const cliFile = path.join(binDir, `${cliName}${ext}`);
+
+  const prevPath = process.env.PATH || '';
+  process.env.PATH = `${binDir}${path.delimiter}${prevPath}`;
+  t.after(() => {
+    process.env.PATH = prevPath;
+    invalidateToolDiscoveryCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  invalidateToolDiscoveryCache();
+  assert.equal(resolveCliBinary(cliName, { forceRefresh: true }), null);
+
+  fs.writeFileSync(cliFile, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', 'utf8');
+  if (process.platform !== 'win32') fs.chmodSync(cliFile, 0o755);
+
+  // Cached miss stays null until cache is invalidated or forceRefresh is true.
+  assert.equal(resolveCliBinary(cliName), null);
+  assert.equal(resolveCliBinary(cliName, { forceRefresh: true }), cliFile);
+
+  // Missing cached binary auto-invalidates.
+  fs.unlinkSync(cliFile);
+  assert.equal(resolveCliBinary(cliName), null);
+
+  const server = createServer({
+    token: 'refresh-secret',
+    hiveDirectory: tmpDir,
+    codexSessionsDir: path.join(tmpDir, 'empty-codex'),
+    claudeDir: path.join(tmpDir, 'empty-claude'),
+    claudeCli: null,
+    dshDir: path.join(tmpDir, 'empty-dsh'),
+    dshCli: null,
+    antigravityDir: path.join(tmpDir, 'empty-agy'),
+    agyCli: null,
+    supervisor: {},
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer refresh-secret', 'Content-Type': 'application/json' };
+
+  const getRes = await fetch(`${base}/agents?refresh=1`, { headers });
+  assert.equal(getRes.status, 200);
+  const getBody = await getRes.json();
+  assert.ok(Array.isArray(getBody.agents));
+  assert.ok(typeof getBody.refreshedAt === 'number' && getBody.refreshedAt > 0);
+
+  const postRes = await fetch(`${base}/agents/refresh`, { method: 'POST', headers });
+  assert.equal(postRes.status, 200);
+  const postBody = await postRes.json();
+  assert.ok(Array.isArray(postBody.agents));
+  assert.ok(typeof postBody.refreshedAt === 'number' && postBody.refreshedAt > 0);
+});

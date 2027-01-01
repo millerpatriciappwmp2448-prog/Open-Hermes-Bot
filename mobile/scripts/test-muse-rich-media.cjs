@@ -602,5 +602,131 @@ test('museEventArtifacts and MuseRichCard/MuseInlineOptionsCard support web pari
   } finally {
     await act(async () => tree.unmount());
   }
+
+  // 7. Muse Web parity visual overhaul checks (generic_list, local_map, browser_task, MuseActionCard, embedded dashed options)
+  const { MuseActionCard } = require('../src/components/MuseInlineCards.tsx');
+  const listArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-list-1',
+      kind: 'generic_list',
+      data: {
+        title: '推荐列表',
+        items: [
+          { title: '打开官网', subtitle: '外部网页', url: 'https://example.com' },
+          { title: '快捷回复', subtitle: '点击发一句话', send_text: '你好' },
+        ],
+      },
+    },
+  });
+  const mapArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-map-imm-1',
+      kind: 'local_map',
+      data: {
+        title: '深圳示例标记',
+        latitude: 22.5431,
+        longitude: 114.0579,
+      },
+    },
+  });
+  const browserArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-br-1',
+      kind: 'browser_task',
+      data: { status: 'completed', title: 'example.com' },
+    },
+  });
+  let parityTree;
+  await act(async () => {
+    parityTree = create(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(MuseRichCard, {
+          artifact: listArts[0],
+          onOpenUrl: noop,
+          onOpenHtml: noop,
+          onSendMessage: noop,
+        }),
+        React.createElement(MuseRichCard, {
+          artifact: mapArts[0],
+          onOpenUrl: noop,
+          onOpenHtml: noop,
+          onSendMessage: noop,
+        }),
+        browserArts[0]
+          ? React.createElement(MuseRichCard, {
+              artifact: browserArts[0],
+              onOpenUrl: noop,
+              onOpenHtml: noop,
+              onSendMessage: noop,
+            })
+          : null,
+        React.createElement(MuseActionCard, {
+          artifact: travArts[0],
+          onPress: noop,
+        }),
+      ),
+    );
+  });
+  try {
+    const pTexts = parityTree.root.findAllByType('Text').flatMap(n => (Array.isArray(n.props.children) ? n.props.children : [n.props.children]));
+    const pFlat = pTexts.filter(x => typeof x === 'string').join(' | ');
+    assert.ok(pFlat.includes('推荐列表') && pFlat.includes('打开官网') && pFlat.includes('快捷回复'));
+    assert.ok(!pTexts.some(x => x === '列表' || x === 'List'), 'generic_list should not render cluttered [列表] badge');
+    assert.ok(parityTree.root.findByProps({ testID: `muse-rich-action-${mapArts[0].id}` }));
+    assert.ok(parityTree.root.findByProps({ testID: `muse-action-card-${travArts[0].widgetId}` }));
+  } finally {
+    await act(async () => parityTree.unmount());
+  }
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  assert.match(chatSrc, /embedOptionsInBubble/);
+  assert.match(chatSrc, /inlineBubbleOptions\.map\(art => renderOptionGroupCard\(art, true\)\)/);
+  assert.match(chatSrc, /standaloneOptionCards/);
+  const richSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseRichCards.tsx'), 'utf8');
+  assert.match(richSrc, /t\('浏览器'\)/);
+  assert.doesNotMatch(richSrc, /styles\.browserBrand\}>Browser</);
+
+  // 8. No-image external_link website card (e.g. kkapi.work) stays a compact monogram link_preview card — never an action_card with "连接"
+  const plainExtArts = museEventArtifacts({
+    event_name: 'message.widget',
+    payload: {
+      widget_id: 'w-ext-kkapi',
+      kind: 'external_link',
+      data: {
+        title: 'kkapi.work',
+        url: 'https://kkapi.work',
+      },
+    },
+  });
+  assert.equal(plainExtArts.length, 1);
+  assert.equal(plainExtArts[0].kind, 'rich_card');
+  assert.equal(plainExtArts[0].cardType, 'link_preview');
+  const openedExtUrls = [];
+  let extTree;
+  await act(async () => {
+    extTree = create(
+      React.createElement(MuseRichCard, {
+        artifact: plainExtArts[0],
+        onOpenUrl: url => openedExtUrls.push(url),
+        onOpenHtml: noop,
+        onSendMessage: noop,
+      }),
+    );
+  });
+  try {
+    const extTexts = extTree.root.findAllByType('Text').flatMap(n => (Array.isArray(n.props.children) ? n.props.children : [n.props.children]));
+    assert.ok(extTexts.includes('KK'), 'renders 2-letter domain monogram');
+    assert.ok(extTexts.includes('kkapi.work'), 'renders domain/title');
+    assert.ok(!extTexts.some(x => x === '连接' || x === '立即连接'), 'must not render connect button on plain website links');
+    await act(async () => extTree.root.findByProps({ testID: `muse-rich-card-${plainExtArts[0].id}` }).props.onPress());
+    assert.deepEqual(openedExtUrls, ['https://kkapi.work']);
+  } finally {
+    await act(async () => extTree.unmount());
+  }
 });
 

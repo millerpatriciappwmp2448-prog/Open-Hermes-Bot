@@ -297,6 +297,18 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   assert.match(artifactsModalSrc, /inferArtifactKindFromName/);
   assert.match(artifactsModalSrc, /RefreshControl/);
   assert.match(artifactsModalSrc, /180_000/);
+  assert.match(artifactsModalSrc, /presentationStyle="fullScreen"/);
+  assert.doesNotMatch(artifactsModalSrc, /pageSheet/);
+  assert.match(artifactsModalSrc, /testID="hive-artifacts-back-btn"/);
+  assert.match(artifactsModalSrc, /<BackIcon/);
+  assert.match(artifactsModalSrc, /<ThemeBackdrop/);
+  for (const modalFile of ['WorkspaceFilesModal.tsx', 'HiveConnectionModal.tsx', 'DiffViewerModal.tsx']) {
+    const modalSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'hive', modalFile), 'utf8');
+    assert.match(modalSrc, /presentationStyle="fullScreen"/, `${modalFile} must use fullScreen`);
+    assert.doesNotMatch(modalSrc, /pageSheet/, `${modalFile} must not use pageSheet`);
+    assert.match(modalSrc, /<BackIcon/, `${modalFile} must use top-left BackIcon`);
+    assert.match(modalSrc, /<ThemeBackdrop/, `${modalFile} must render ThemeBackdrop`);
+  }
   assert.match(wsFilesSrc, /activeEntryMeta/);
   assert.match(wsFilesSrc, /RefreshControl/);
   assert.match(hiveDrawerSrc, /ellipsizeMode="tail"/);
@@ -305,4 +317,119 @@ test('HiveHttpError preserves session_fork_required metadata and HiveScreen supp
   const refreshLiveIdx = hiveScreenSrc.indexOf('const refreshDrawerLive =');
   const refreshLiveBlock = hiveScreenSrc.slice(refreshLiveIdx, refreshLiveIdx + 500);
   assert.match(refreshLiveBlock, /refreshArtifactCount\('direct'\)/);
+});
+
+test('hiveSessionStore isolates per-session drafts, aliases, offline snapshots, branching, and reconnect dedup', async () => {
+  const store = require('../src/hiveSessionStore.ts');
+  const hive = require('../src/hive.ts');
+  const fs = require('node:fs');
+  const path = require('node:path');
+
+  store.resetHiveSessionStoreForTests();
+  await store.hydrateHiveSessionStore();
+
+  const k1 = store.hiveSessionKey('codex', 'sess-1');
+  const k2 = store.hiveSessionKey('codex', 'sess-2');
+  const k3 = store.hiveSessionKey('claude', 'sess-1');
+  assert.equal(k1, 'codex:sess-1');
+  assert.notEqual(k1, k3);
+
+  store.setHiveDraft(k1, 'draft in sess 1');
+  store.setHiveDraft(k2, 'draft in sess 2');
+  store.setHiveDraftAttachments(k1, [{ id: 'a1', name: 'spec.png', mimeType: 'image/png', sizeBytes: 128 }]);
+  assert.equal(store.getHiveDraft(k1), 'draft in sess 1');
+  assert.equal(store.getHiveDraft(k2), 'draft in sess 2');
+  assert.equal(store.getHiveDraftAttachments(k1).length, 1);
+  assert.equal(store.getHiveDraftAttachments(k2).length, 0);
+
+  store.setHiveSessionAlias('codex', 'sess-1', '自定义别名 A');
+  assert.equal(store.getHiveSessionAlias('codex', 'sess-1'), '自定义别名 A');
+  assert.equal(store.resolveHiveSessionTitle('codex', 'sess-1', '原标题'), '自定义别名 A');
+  store.setHiveSessionAlias('codex', 'sess-1', '');
+  assert.equal(store.resolveHiveSessionTitle('codex', 'sess-1', '原标题'), '原标题');
+
+  const merged = store.mergeAndDedupeHiveMessages(
+    [
+      { id: 'u1', role: 'user', content: '检查报错', createdAt: 1000 },
+      { id: 'a1', role: 'assistant', content: '已修复', createdAt: 1010 },
+      { id: 'a1-dup', role: 'assistant', content: '已修复', createdAt: 1015, tools: [{ name: 'read', status: 'done' }] },
+    ],
+    [{ id: 'u-opt', role: 'user', content: '追问一句', createdAt: 1020 }],
+    { preserveOptimisticPending: true },
+  );
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].content, '检查报错');
+  assert.equal(merged[1].tools?.length, 1);
+  assert.equal(merged[2].content, '追问一句');
+
+  const branchPrompt = store.buildHiveBranchPrompt(
+    [
+      { role: 'user', text: '第一问' },
+      { role: 'assistant', text: '第一答' },
+      { role: 'user', text: '第二问' },
+    ],
+    '基于第一答继续优化',
+    { sourceTitle: '原神脚本', limitTurns: 6 },
+  );
+  assert.match(branchPrompt, /第一答/);
+  assert.match(branchPrompt, /基于第一答继续优化/);
+
+  const snap = await store.saveHiveOfflineSnapshot({
+    agentId: 'codex',
+    agentName: 'Codex',
+    sessionId: 'sess-1',
+    title: '离线标题',
+    cwd: 'D:\\AI Projects\\App',
+    messages: [
+      { role: 'user', text: '帮我看下日志' },
+      { role: 'assistant', text: '日志已核对完成' },
+    ],
+  });
+  assert.ok(snap.id);
+  const snaps = await store.listHiveOfflineSnapshots();
+  assert.equal(snaps.length, 1);
+  assert.match(snaps[0].markdown, /离线标题/);
+  assert.match(snaps[0].markdown, /日志已核对完成/);
+  await store.deleteHiveOfflineSnapshot(snap.id);
+  assert.equal((await store.listHiveOfflineSnapshots()).length, 0);
+
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const u = String(url);
+    calls.push(u);
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(u.endsWith('/status') ? { state: 'connected' } : { agents: [] }),
+    };
+  };
+  try {
+    await hive.connectHive({ endpoint: 'https://example.ts.net', token: 'secret-token-1234567890-abcdef123456' });
+    await hive.listDirectHiveAgents(true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.ok(calls.some(u => u.includes('/agents?refresh=1')), 'forceRefresh must append ?refresh=1');
+
+  const hiveScreenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'HiveScreen.tsx'), 'utf8');
+  const hiveDrawerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'hive', 'HiveDrawer.tsx'), 'utf8');
+  const overviewSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'hive', 'SessionOverviewModal.tsx'), 'utf8');
+  const connSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'hive', 'HiveConnectionModal.tsx'), 'utf8');
+
+  assert.match(hiveScreenSrc, /hiveSessionKey/);
+  assert.match(hiveScreenSrc, /hive-composer-jump-pill/);
+  assert.match(hiveScreenSrc, /hive-fold-toggle-/);
+  assert.match(hiveScreenSrc, /hive-branch-btn-/);
+  assert.match(hiveScreenSrc, /hive-branch-context-banner/);
+  assert.match(hiveScreenSrc, /mergeAndDedupeHiveMessages/);
+  assert.match(hiveScreenSrc, /directFailStreakRef/);
+  assert.match(hiveDrawerSrc, /resolveHiveSessionTitle/);
+  assert.match(hiveDrawerSrc, /handleLongPressSession/);
+  assert.match(overviewSrc, /hive-overview-rename-btn/);
+  assert.match(overviewSrc, /hive-overview-alias-input/);
+  assert.match(overviewSrc, /hive-overview-snapshot-btn/);
+  assert.match(overviewSrc, /hive-overview-question-jump/);
+  assert.match(overviewSrc, /hive-overview-snapshots/);
+  assert.match(connSrc, /hive-connection-refresh-agents/);
 });

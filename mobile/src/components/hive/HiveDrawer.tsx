@@ -18,6 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { chatProject, groupChatsByProject, runningSessionProject, type CodexChat, type HiveRunningSession, type HiveWorkspace, type HostAgentInfo } from '../../codexSupervisor';
+import { resolveHiveSessionTitle } from '../../hiveSessionStore';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
 import {
@@ -188,6 +189,8 @@ export function HiveDrawer({
   onSelectRunningSession,
   onSelectSession,
   onDeleteSession,
+  onRenameSession,
+  aliasRev = 0,
   onNewChat,
   canNewChat,
   workspaces,
@@ -219,6 +222,8 @@ export function HiveDrawer({
   onSelectRunningSession?: (item: HiveRunningSession) => void;
   onSelectSession: (session: CodexChat) => void;
   onDeleteSession?: (session: CodexChat) => Promise<void> | void;
+  onRenameSession?: (agentId: string, sessionId: string, currentTitle: string) => void;
+  aliasRev?: number;
   onNewChat: () => void;
   canNewChat: boolean;
   workspaces: HiveWorkspace[];
@@ -348,8 +353,36 @@ export function HiveDrawer({
 
   const showGrouped = groupByProject && !query.trim() && !selectedWorkspacePath && projectGroups.length > 0;
 
+  function handleLongPressSession(item: CodexChat) {
+    const itemAgent = item.agentId || activeAgentId;
+    const displayTitle = resolveHiveSessionTitle(itemAgent, item.id, item.title || item.id);
+    if (onRenameSession && onDeleteSession && !isSessionRunning(item)) {
+      Alert.alert(displayTitle, t('选择会话操作'), [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('设置别名'),
+          onPress: () => setTimeout(() => onRenameSession(itemAgent, item.id, item.title || item.id), 140),
+        },
+        {
+          text: t('删除会话'),
+          style: 'destructive',
+          onPress: () => confirmDeleteSession(item),
+        },
+      ]);
+      return;
+    }
+    if (onRenameSession) {
+      onRenameSession(itemAgent, item.id, item.title || item.id);
+      return;
+    }
+    confirmDeleteSession(item);
+  }
+
   function renderSessionRow(item: CodexChat, showProjectBadge: boolean) {
+    void aliasRev;
     const active = item.id === selectedSessionId;
+    const itemAgent = item.agentId || activeAgentId;
+    const displayTitle = resolveHiveSessionTitle(itemAgent, item.id, item.title || item.id);
     const proj = chatProject(item);
     const when = formatSessionTime(item.updatedAt);
     const isRunning = isSessionRunning(item);
@@ -371,7 +404,7 @@ export function HiveDrawer({
           onSelectSession(item);
           onClose();
         }}
-        onLongPress={() => confirmDeleteSession(item)}
+        onLongPress={() => handleLongPressSession(item)}
         style={({ pressed }) => [
           styles.sessionRow,
           isRunning && styles.sessionRowRunning,
@@ -386,7 +419,7 @@ export function HiveDrawer({
               style={[styles.sessionTitle, active && styles.sessionTitleActive]}
               numberOfLines={2}
             >
-              {item.title || item.id}
+              {displayTitle}
             </Text>
             {isRunning ? (
               <View style={styles.runningBadge}>
@@ -676,7 +709,7 @@ export function HiveDrawer({
                                   </Text>
                                 </View>
                                 <RunningTitleMarquee
-                                  text={item.title || item.id}
+                                  text={resolveHiveSessionTitle(item.agentId, item.id, item.title || item.id)}
                                   style={[styles.sessionTitle, styles.runningTitleCompact, active && styles.sessionTitleActive]}
                                 />
                               </View>

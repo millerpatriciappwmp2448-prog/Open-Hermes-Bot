@@ -619,3 +619,102 @@ test('autoReturnToHermes returns to Hermes Bot on done and stuckHint fires on re
   assert.equal(executed[executed.length - 1].type, 'open_app');
   assert.equal(executed[executed.length - 1].app, 'com.hermesbot.mobile');
 });
+
+test('PhonePilot enforces unified persistent permissions and native screen orientation rotation', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {
+    sanitizePhonePilotConfig,
+    checkPilotActionPermission,
+  } = require('../src/phonePilot.ts');
+  const { runPhonePilotTask } = require('../src/phonePilotRunner.ts');
+
+  const defaults = sanitizePhonePilotConfig({});
+  assert.equal(defaults.allowTouch, true);
+  assert.equal(defaults.allowTypeText, true);
+  assert.equal(defaults.allowOpenApp, true);
+  assert.equal(defaults.allowSelfControl, false);
+  assert.equal(defaults.requireConfirmSensitive, true);
+
+  const custom = sanitizePhonePilotConfig({
+    allowTouch: false,
+    allowTypeText: false,
+    allowOpenApp: false,
+    allowSelfControl: true,
+    requireConfirmSensitive: false,
+  });
+  assert.equal(checkPilotActionPermission({ type: 'tap', x: 500, y: 500 }, custom).allowed, false);
+  assert.equal(checkPilotActionPermission({ type: 'type_text', text: 'hi' }, custom).allowed, false);
+  assert.equal(checkPilotActionPermission({ type: 'open_app', app: 'com.apple.Preferences' }, custom).allowed, false);
+  assert.equal(checkPilotActionPermission({ type: 'press_key', key: 'home' }, custom).allowed, false);
+  assert.equal(checkPilotActionPermission({ type: 'press_key', key: 'app_switcher' }, custom).allowed, false);
+  assert.equal(checkPilotActionPermission({ type: 'open_app', app: 'com.hermesbot.mobile' }, defaults).allowed, false);
+  assert.equal(checkPilotActionPermission({ type: 'open_app', app: 'Hermes Bot' }, defaults).allowed, false);
+  assert.equal(checkPilotActionPermission({ type: 'open_app', app: 'com.hermesbot.mobile' }, { ...defaults, allowSelfControl: true }).allowed, true);
+  assert.equal(checkPilotActionPermission({ type: 'done', summary: 'ok' }, custom).allowed, true);
+
+  let askIdx = 0;
+  let pauseSeen = null;
+  const executed = [];
+  const res = await runPhonePilotTask({
+    accountId: 'acc-perm',
+    task: 'Type search text',
+    config: sanitizePhonePilotConfig({
+      engineMode: 'trollvnc',
+      allowTypeText: false,
+      smartSettle: false,
+      autoReturnToHermes: false,
+    }),
+    signal: new AbortController().signal,
+    callbacks: {
+      waitForUserDecision: async pauseInfo => {
+        pauseSeen = pauseInfo;
+        return 'approve';
+      },
+    },
+    deps: {
+      createSession: async () => 'pilot-perm-sess',
+      startKeepAlive: async () => true,
+      stopKeepAlive: async () => true,
+      notifyEvent: async () => true,
+      sleep: async () => undefined,
+      captureScreen: async () => ({
+        ok: true,
+        engine: 'trollvnc',
+        width: 1179,
+        height: 2556,
+        jpegBase64: 'ZnJhbWU=',
+      }),
+      executeAction: async (_cfg, action) => {
+        executed.push(action);
+        return { ok: true, engine: 'trollvnc', detail: 'ok' };
+      },
+      askMuse: async () => {
+        askIdx += 1;
+        if (askIdx === 1) {
+          return '{"thought":"Type query","action":{"type":"type_text","text":"hello"}}';
+        }
+        return '{"thought":"Finished","action":{"type":"done","summary":"Typed"}}';
+      },
+    },
+  });
+
+  assert.equal(res.status, 'done');
+  assert.ok(pauseSeen, 'disabled permission must pause with waitForUserDecision');
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, 'type_text');
+
+  const screenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'PhonePilotScreen.tsx'), 'utf8');
+  assert.match(screenSrc, /phone-pilot-permissions-card/);
+  assert.match(screenSrc, /allowTouch/);
+  assert.match(screenSrc, /allowTypeText/);
+  assert.match(screenSrc, /allowOpenApp/);
+  assert.match(screenSrc, /allowSelfControl/);
+  assert.equal((screenSrc.match(/pilot\.config\.requireConfirmSensitive/g) || []).length, 2, 'requireConfirmSensitive should only appear once (toggle + callback, no duplicate row)');
+
+  const swiftSrc = fs.readFileSync(path.join(__dirname, '..', 'modules', 'hermes-pilot', 'Sources', 'NativeTouchCaptureEngine.swift'), 'utf8');
+  assert.match(swiftSrc, /currentInterfaceOrientation/);
+  assert.match(swiftSrc, /rotateBgraBuffer/);
+  assert.match(swiftSrc, /mapNormalizedTouchPoint/);
+  assert.match(swiftSrc, /"orientation":\s*Self\.orientationLabel/);
+});

@@ -13,6 +13,7 @@ const {
   deleteAgentSession,
   discoverLocalAgents,
   hostName,
+  invalidateToolDiscoveryCache,
   listAgentSessions,
   listAntigravitySessions,
   listAntigravitySessionsAsync,
@@ -717,7 +718,9 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       }
       if (!authorized(request.headers.authorization, token)) { json(401, { error: { code: 'unauthorized', message: 'Companion authentication is required.' } }); return; }
       if (request.headers.origin) { json(403, { error: { code: 'origin', message: 'Use the paired Hermes bridge.' } }); return; }
-      const route = `${request.method} ${reqUrl}`;
+      const parsedReqUrl = new URL(reqUrl || '/', 'http://localhost');
+      const pathname = parsedReqUrl.pathname;
+      const route = `${request.method} ${pathname}`;
       if (route === 'GET /status') { json(200, supervisor.status()); return; }
       if (route === 'GET /threads') {
         try {
@@ -728,7 +731,12 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
         }
         return;
       }
-      if (route === 'GET /agents') { json(200, await attachAgentRunningCounts(discoverLocalAgents({ desktopAvailable: Boolean(desktop), ...agentOpts }))); return; }
+      if (route === 'GET /agents') {
+        const forceRefresh = parsedReqUrl.searchParams.get('refresh') === '1' || parsedReqUrl.searchParams.get('force') === '1';
+        if (forceRefresh) invalidateToolDiscoveryCache();
+        json(200, await attachAgentRunningCounts(discoverLocalAgents({ desktopAvailable: Boolean(desktop), forceRefresh, ...agentOpts })));
+        return;
+      }
       if (route === 'GET /hive/running') { json(200, await collectAllRunningSessions()); return; }
       if (route === 'GET /hive/rooms') { json(200, { hostName: hostName(), rooms: hiveRooms.list() }); return; }
       if (route === 'GET /hive/artifacts') { json(200, { hostName: hostName(), ...artifactStore.list() }); return; }
@@ -739,6 +747,7 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       }
       if (![
         'POST /threads', 'POST /watch', 'POST /pause', 'POST /read', 'POST /messages', 'POST /send',
+        'POST /agents/refresh',
         'POST /agent/threads', 'POST /agent/messages', 'POST /agent/delete', 'POST /agent/send', 'POST /agent/job', 'POST /agent/stop', 'POST /agent/second-look',
         'POST /hive/rooms', 'POST /hive/room/get', 'POST /hive/room/say', 'POST /hive/room/task',
         'POST /hive/room/task-action', 'POST /hive/room/stop', 'POST /hive/room/seat', 'POST /hive/room/ask',
@@ -756,6 +765,11 @@ function createServer({ token, desktop, supervisor, claudeDir, dshDir, antigravi
       let body;
       try { body = JSON.parse(raw || '{}'); } catch { throw Object.assign(new Error('Send a JSON object.'), { status: 400 }); }
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('Send a JSON object.'), { status: 400 });
+      if (route === 'POST /agents/refresh') {
+        invalidateToolDiscoveryCache();
+        json(200, await attachAgentRunningCounts(discoverLocalAgents({ desktopAvailable: Boolean(desktop), forceRefresh: true, ...agentOpts })));
+        return;
+      }
       if (route === 'POST /threads') {
         if (typeof body.cursor !== 'string' || !body.cursor || body.cursor.length > 16000 ||
             Object.keys(body).some(key => key !== 'cursor')) throw Object.assign(new Error('Use the next cursor returned by the chat list.'), { status: 400 });

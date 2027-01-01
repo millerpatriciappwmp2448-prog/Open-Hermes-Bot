@@ -2842,8 +2842,8 @@ extension HermesMuseModule {
             })
           }
         )
-        let isFsPath = path.hasPrefix("/fs/") || path.hasPrefix("/api/fs/")
-        if attempt == 0 && (result.status == 401 || (result.status == 403 && !isFsPath)) {
+        let isNonAuthForbiddenPath = path.hasPrefix("/fs/") || path.hasPrefix("/api/fs/") || path.hasPrefix("/spaces/") || path.hasPrefix("/peer-spaces/")
+        if attempt == 0 && (result.status == 401 || (result.status == 403 && !isNonAuthForbiddenPath)) {
           await recoverAccountConnectionState(for: accountId)
           await gw.disconnect(reason: "unauthorized")
           continue
@@ -2903,8 +2903,8 @@ extension HermesMuseModule {
             self?.sendEvent("onMuseGatewayEvent", ["accountId": accountId, "requestId": requestId, "line": line])
           }
         )
-        let isFsPath = path.hasPrefix("/fs/") || path.hasPrefix("/api/fs/")
-        if attempt == 0 && (result.status == 401 || (result.status == 403 && !isFsPath)) {
+        let isNonAuthForbiddenPath = path.hasPrefix("/fs/") || path.hasPrefix("/api/fs/") || path.hasPrefix("/spaces/") || path.hasPrefix("/peer-spaces/")
+        if attempt == 0 && (result.status == 401 || (result.status == 403 && !isNonAuthForbiddenPath)) {
           await recoverAccountConnectionState(for: accountId)
           await gw.disconnect(reason: "unauthorized")
           continue

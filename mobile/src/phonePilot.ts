@@ -16,6 +16,10 @@ export type PhonePilotConfig = {
   maxLongEdge: number;
   jpegQuality: number;
   requireConfirmSensitive: boolean;
+  allowTouch: boolean;
+  allowTypeText: boolean;
+  allowOpenApp: boolean;
+  allowSelfControl: boolean;
   isolateSession: boolean;
   enableOcr: boolean;
   smartSettle: boolean;
@@ -33,6 +37,10 @@ export const DEFAULT_PHONE_PILOT_CONFIG: PhonePilotConfig = {
   maxLongEdge: 960,
   jpegQuality: 0.72,
   requireConfirmSensitive: true,
+  allowTouch: true,
+  allowTypeText: true,
+  allowOpenApp: true,
+  allowSelfControl: false,
   isolateSession: true,
   enableOcr: true,
   smartSettle: true,
@@ -79,6 +87,7 @@ export type PhonePilotCaptureResult = {
   imageWidth?: number;
   imageHeight?: number;
   jpegBase64?: string;
+  orientation?: string;
   frameGrid?: string;
   ocrElements?: PhonePilotOcrElement[];
   ocrLatencyMs?: number;
@@ -412,6 +421,10 @@ export function sanitizePhonePilotConfig(raw?: Partial<PhonePilotConfig> | null)
     maxLongEdge,
     jpegQuality,
     requireConfirmSensitive: raw?.requireConfirmSensitive !== false,
+    allowTouch: raw?.allowTouch !== false,
+    allowTypeText: raw?.allowTypeText !== false,
+    allowOpenApp: raw?.allowOpenApp !== false,
+    allowSelfControl: raw?.allowSelfControl === true,
     isolateSession: raw?.isolateSession !== false,
     enableOcr: raw?.enableOcr !== false,
     smartSettle: raw?.smartSettle !== false,
@@ -872,6 +885,66 @@ export function classifySensitivePilotAction(
     };
   }
   return { sensitive: false, isCaptcha: false, reason: '' };
+}
+
+export function checkPilotActionPermission(
+  action: PhonePilotAction,
+  config: PhonePilotConfig,
+): { allowed: boolean; reason?: string } {
+  if (
+    action.type === 'tap' ||
+    action.type === 'tap_text' ||
+    action.type === 'double_tap' ||
+    action.type === 'long_press' ||
+    action.type === 'swipe'
+  ) {
+    if (config.allowTouch === false) {
+      return {
+        allowed: false,
+        reason: t('已在操控权限中关闭「触控点击与滑动」'),
+      };
+    }
+    return { allowed: true };
+  }
+  if (action.type === 'type_text' && config.allowTypeText === false) {
+    return {
+      allowed: false,
+      reason: t('已在操控权限中关闭「文本输入与粘贴」'),
+    };
+  }
+  if (action.type === 'press_key') {
+    const key = String(action.key || '').trim().toLowerCase();
+    if ((key === 'home' || key === 'app_switcher') && config.allowOpenApp === false) {
+      return {
+        allowed: false,
+        reason: t('已在操控权限中关闭「打开与切换应用」'),
+      };
+    }
+    return { allowed: true };
+  }
+  if (action.type === 'open_app') {
+    if (config.allowOpenApp === false) {
+      return {
+        allowed: false,
+        reason: t('已在操控权限中关闭「打开与切换应用」'),
+      };
+    }
+    const targetLower = String(action.app || '').trim().toLowerCase();
+    const resolvedTarget = resolveAppTarget(action.app).toLowerCase();
+    const targetsSelf =
+      targetLower.includes('com.hermesbot.mobile') ||
+      resolvedTarget.includes('com.hermesbot.mobile') ||
+      targetLower.startsWith('hermesbot://') ||
+      targetLower === 'hermes' ||
+      targetLower.includes('hermes bot');
+    if (targetsSelf && config.allowSelfControl !== true) {
+      return {
+        allowed: false,
+        reason: t('已在操控权限中关闭「操作 Hermes Bot 自身」'),
+      };
+    }
+  }
+  return { allowed: true };
 }
 
 export function formatPilotActionLabel(action: PhonePilotAction): string {

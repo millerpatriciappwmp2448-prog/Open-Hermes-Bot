@@ -47,7 +47,7 @@ import {
   isMessageCoveredByVoiceCallSummary,
   useVoiceCallSummaries,
 } from '../voiceCallSummaryStore';
-import { MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard, MuseYoloAuditCapsule } from '../components/MuseInlineCards';
+import { MuseActionCard, MuseDocumentPreviewCard, MuseInlineApprovalCard, MuseInlineOptionsCard, MuseYoloAuditCapsule } from '../components/MuseInlineCards';
 import { clearMuseYoloAudit, getMuseYoloAuditLog, subscribeMuseYoloAudit, type MuseYoloAuditEntry } from '../museApprovalPolicy';
 import { MusePromptModal } from '../components/MusePromptModal';
 import { MuseConnectorAuthOverlay } from '../components/MuseConnectorAuthOverlay';
@@ -1351,6 +1351,8 @@ export function ChatScreen({ route, navigation }: Props) {
     const richCardArtifacts = visibleArtifacts.filter(art => art.kind === 'rich_card');
     const actionCardArtifacts = visibleArtifacts.filter(art => art.kind === 'action_card');
     const optionGroupArtifacts = visibleArtifacts.filter(art => art.kind === 'option_group' && art.options && art.options.length > 0);
+    const inlineBubbleOptions = optionGroupArtifacts.filter(art => art.buttonStyle !== 'voice_circles');
+    const standaloneOptionCards = optionGroupArtifacts.filter(art => art.buttonStyle === 'voice_circles');
     const chipArtifacts = visibleArtifacts.filter(art => (
       art.kind !== 'image' &&
       art.kind !== 'audio' &&
@@ -1586,6 +1588,59 @@ export function ChatScreen({ route, navigation }: Props) {
       setActive(message);
     };
 
+    const usePlainBotLayout = !mine && chatDisplayPrefs.chatLayoutMode === 'plain' && !failed && !attachmentIsImage && message.kind !== 'voice';
+    const useDecoratedBubble = !failed && !attachmentIsImage && !usePlainBotLayout;
+    const embedOptionsInBubble = Boolean(
+      showBubbleFrame
+      && message.text.trim()
+      && inlineBubbleOptions.length > 0
+      && !failed
+      && !attachmentIsImage
+      && message.kind !== 'voice',
+    );
+    const renderOptionGroupCard = (art: MessageArtifact, contained: boolean) => {
+      const widgetKey = art.widgetId || art.id;
+      const senderBot = isGroup ? botById(message.from) : bot;
+      const cardAccId = senderBot?.nativeBinding?.accountId || nativeBinding?.accountId || nativeHistoryAccountId || '';
+      return (
+        <MuseInlineOptionsCard
+          key={art.id}
+          artifact={art}
+          accountId={cardAccId}
+          containedInBubble={contained}
+          disabled={Boolean(thread?.typing)}
+          locallySelectedText={selectedOptionByWidgetId[widgetKey]}
+          onOpenVoiceLibrary={art.url ? () => {
+            const url = art.url!;
+            void openSmartUrl(url, {
+              hasMuseAccount: Boolean(cardAccId),
+              onOpenMuseWebView: resolved => {
+                setConnectorAuthModal({
+                  accountId: cardAccId,
+                  connectorId: 'voices',
+                  name: t('语音音色库'),
+                  url: resolved.startsWith('/') ? `https://muse.ai${resolved}` : resolved,
+                  mode: 'web_setup',
+                });
+              },
+            });
+          } : undefined}
+          onSelectOption={(choice, pickedArt) => {
+            const key = pickedArt.widgetId || pickedArt.id;
+            setSelectedOptionByWidgetId(curr => ({ ...curr, [key]: choice }));
+            if (cardAccId && pickedArt.widgetId) {
+              dismissMusePrompt?.(cardAccId, `widget:${pickedArt.widgetId}`);
+              void setMuseWidgetState(cardAccId, pickedArt.widgetId, { selectedText: choice }, pickedArt.stateVersion || 0).catch(() => undefined);
+            }
+            const outgoing = isGroup && senderBot?.name && !choice.trim().startsWith('@')
+              ? `@${senderBot.name} ${choice}`
+              : choice;
+            delivery({ text: outgoing });
+          }}
+        />
+      );
+    };
+
     const bubbleBodyContent = (
       <>
         {failed ? (
@@ -1675,11 +1730,10 @@ export function ChatScreen({ route, navigation }: Props) {
             hideLocalMediaMarkdown={mediaArtifacts.length > 0}
           />
         )}
+        {embedOptionsInBubble ? inlineBubbleOptions.map(art => renderOptionGroupCard(art, true)) : null}
       </>
     );
 
-    const usePlainBotLayout = !mine && chatDisplayPrefs.chatLayoutMode === 'plain' && !failed && !attachmentIsImage && message.kind !== 'voice';
-    const useDecoratedBubble = !failed && !attachmentIsImage && !usePlainBotLayout;
     const bubblePressHandler =
       message.kind === 'voice' && message.attachment?.uri && typeof museNative.togglePlayAudioFile === 'function'
         ? () => {
@@ -1986,57 +2040,15 @@ export function ChatScreen({ route, navigation }: Props) {
 
             {actionCardArtifacts.length > 0 ? (
               <View style={styles.actionCardList}>
-                {actionCardArtifacts.map(art => {
-                  const btnLabel = art.completed
-                    ? t('已完成')
-                    : (art.actionLabel || (
-                      art.actionType === 'traveler_profile'
-                        ? t('添加')
-                        : art.actionType === 'api_key'
-                          ? t('填写 API Key')
-                          : art.actionType === 'credentials_vault'
-                            ? t('立即填写')
-                            : t('连接')
-                    ));
-                  const subLabel = art.subtitle || (
-                    art.actionType === 'traveler_profile'
-                      ? t('安全凭证存储')
-                      : art.actionType === 'api_key'
-                        ? t('连接器')
-                        : t('安全操作')
-                  );
-                  return (
-                    <Pressable
-                      key={art.id}
-                      testID={`muse-action-card-${art.widgetId || art.id}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${art.name} ${btnLabel}`}
-                      onPress={() => openActionCard(art)}
-                      style={({ pressed }) => [styles.actionCard, pressed && styles.navPressed]}
-                    >
-                      <View style={styles.actionCardHead}>
-                        <View style={styles.actionCardIcon}>
-                          {art.actionType === 'api_key' || art.actionType === 'connector' ? (
-                            <BoltIcon size={16} color={C.blue} />
-                          ) : (
-                            <ShieldIcon size={16} color={C.blue} />
-                          )}
-                        </View>
-                        <View style={styles.actionCardMeta}>
-                          <Text numberOfLines={1} style={styles.actionCardTitle}>{art.name}</Text>
-                          <Text numberOfLines={1} style={styles.actionCardSub}>
-                            {subLabel}
-                          </Text>
-                        </View>
-                      </View>
-                      <View style={[styles.actionCardBtn, art.completed && styles.actionCardBtnDone]}>
-                        <Text style={[styles.actionCardBtnText, art.completed && styles.actionCardBtnTextDone]}>
-                          {btnLabel}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
+                {actionCardArtifacts.map(art => (
+                  <MuseActionCard
+                    key={art.id}
+                    testID={`muse-action-card-${art.widgetId || art.id}`}
+                    artifact={art}
+                    accountId={nativeBinding?.accountId || nativeHistoryAccountId || ''}
+                    onPress={() => openActionCard(art)}
+                  />
+                ))}
               </View>
             ) : null}
 
@@ -2070,48 +2082,7 @@ export function ChatScreen({ route, navigation }: Props) {
               </View>
             ) : null}
 
-            {optionGroupArtifacts.length > 0 ? optionGroupArtifacts.map(art => {
-              const widgetKey = art.widgetId || art.id;
-              const senderBot = isGroup ? botById(message.from) : bot;
-              const cardAccId = senderBot?.nativeBinding?.accountId || nativeBinding?.accountId || nativeHistoryAccountId || '';
-              return (
-                <MuseInlineOptionsCard
-                  key={art.id}
-                  artifact={art}
-                  accountId={cardAccId}
-                  containedInBubble={Boolean(showBubbleFrame && message.text.trim())}
-                  disabled={Boolean(thread?.typing)}
-                  locallySelectedText={selectedOptionByWidgetId[widgetKey]}
-                  onOpenVoiceLibrary={art.url ? () => {
-                    const url = art.url!;
-                    void openSmartUrl(url, {
-                      hasMuseAccount: Boolean(cardAccId),
-                      onOpenMuseWebView: resolved => {
-                        setConnectorAuthModal({
-                          accountId: cardAccId,
-                          connectorId: 'voices',
-                          name: t('语音音色库'),
-                          url: resolved.startsWith('/') ? `https://muse.ai${resolved}` : resolved,
-                          mode: 'web_setup',
-                        });
-                      },
-                    });
-                  } : undefined}
-                  onSelectOption={(choice, pickedArt) => {
-                    const key = pickedArt.widgetId || pickedArt.id;
-                    setSelectedOptionByWidgetId(curr => ({ ...curr, [key]: choice }));
-                    if (cardAccId && pickedArt.widgetId) {
-                      dismissMusePrompt?.(cardAccId, `widget:${pickedArt.widgetId}`);
-                      void setMuseWidgetState(cardAccId, pickedArt.widgetId, { selectedText: choice }, pickedArt.stateVersion || 0).catch(() => undefined);
-                    }
-                    const outgoing = isGroup && senderBot?.name && !choice.trim().startsWith('@')
-                      ? `@${senderBot.name} ${choice}`
-                      : choice;
-                    delivery({ text: outgoing });
-                  }}
-                />
-              );
-            }) : null}
+            {(embedOptionsInBubble ? standaloneOptionCards : optionGroupArtifacts).map(art => renderOptionGroupCard(art, false))}
 
             {failed && index === turns.length - 1 && !showAuthCheckpoint && !thread?.typing && lastUserPrompt ? (
               <Pressable

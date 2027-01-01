@@ -146,8 +146,10 @@ export function resolveMuseSpaceWebUrl(opts: {
 function buildStaticSpaceDocument(rawHtml: string, dark: boolean, enableSpaceTunnel: boolean): string {
   const bg = dark ? '#0b101b' : '#ffffff';
   const fg = dark ? '#f3f4f6' : '#111827';
+  const hasColorSchemeMeta = /<meta[^>]+name=["']color-scheme["']/i.test(rawHtml);
+  const colorSchemeCss = hasColorSchemeMeta ? '' : `:root{color-scheme:${dark ? 'dark' : 'light'};}`;
   const viewportMeta = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=3,viewport-fit=cover,user-scalable=yes" />';
-  const mobileCss = `<style id="__hermes_static_space_css">:root{color-scheme:${dark ? 'dark' : 'light'};}*,*::before,*::after{box-sizing:border-box;}html{min-height:100%!important;height:auto!important;overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;-webkit-text-size-adjust:100%!important;}body{margin:0;min-height:100%!important;height:auto!important;overflow-x:hidden!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y pinch-zoom!important;background:${bg};color:${fg};padding-bottom:max(20px,env(safe-area-inset-bottom));}img,video,svg,canvas{max-width:100%;}img,video{height:auto;}table,pre{max-width:100%;overflow-x:auto;}</style>`;
+  const mobileCss = `<style id="__hermes_static_space_css">${colorSchemeCss}*,*::before,*::after{box-sizing:border-box;}html{min-height:100%!important;height:auto!important;overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;-webkit-text-size-adjust:100%!important;}body{margin:0;min-height:100%!important;height:auto!important;--bottom-padding:env(safe-area-inset-bottom,0px);overflow-x:hidden!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y pinch-zoom!important;background:${bg};color:${fg};padding-bottom:max(20px,env(safe-area-inset-bottom));}img,video,svg,canvas{max-width:100%;}img,video{height:auto;}table,pre{max-width:100%;overflow-x:auto;}</style>`;
   const tunnel = enableSpaceTunnel ? `
     var pending={},seq=1;
     window.__hermesSpaceResolve=function(id,res){
@@ -248,14 +250,11 @@ function buildStaticSpaceDocument(rawHtml: string, dark: boolean, enableSpaceTun
 
   if (/<!doctype|<html/i.test(rawHtml)) {
     const cleaned = rawHtml.replace(/<meta[^>]+name=["']viewport["'][^>]*>/gi, '');
-    if (/<\/head>/i.test(cleaned)) {
-      const withViewport = /<head[^>]*>/i.test(cleaned)
-        ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}`)
-        : `${viewportMeta}${cleaned}`;
-      return `${withViewport.replace(/<\/head>/i, `${mobileCss}</head>`)}${bridgeScript}`;
-    }
     if (/<head[^>]*>/i.test(cleaned)) {
       return `${cleaned.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}${mobileCss}`)}${bridgeScript}`;
+    }
+    if (/<\/head>/i.test(cleaned)) {
+      return `${viewportMeta}${mobileCss}${cleaned}${bridgeScript}`;
     }
     return `${viewportMeta}${mobileCss}${cleaned}${bridgeScript}`;
   }
@@ -337,8 +336,19 @@ export function MuseSpaceWebModal({
     && (!resolvedRuntime || resolvedRuntime.toLowerCase() === 'static'),
   );
 
-  const [renderMode, setRenderMode] = useState<'static' | 'local' | 'live'>('live');
-  const [staticHtml, setStaticHtml] = useState('');
+  const [renderMode, setRenderMode] = useState<'static' | 'local' | 'live'>(() => {
+    if (canTryStaticFastPath && effectiveSlug && getCachedMuseStaticSpaceHtml(accountId, effectiveSlug)?.html) {
+      return 'static';
+    }
+    if (canTryLocalDirect) return 'local';
+    return 'live';
+  });
+  const [staticHtml, setStaticHtml] = useState(() => {
+    if (canTryStaticFastPath && effectiveSlug) {
+      return getCachedMuseStaticSpaceHtml(accountId, effectiveSlug)?.html || '';
+    }
+    return '';
+  });
   const [localSession, setLocalSession] = useState<{ url: string; token: string } | null>(null);
   const localTokenRef = useRef('');
   const [localAttemptNonce, setLocalAttemptNonce] = useState(0);
@@ -455,7 +465,7 @@ export function MuseSpaceWebModal({
 
   // Boot the native 127.0.0.1 loopback Space proxy backed by the existing Noise gateway.
   useEffect(() => {
-    if (!visible || renderMode !== 'local' || !canTryLocalDirect) return undefined;
+    if (!visible || renderMode !== 'local' || !canTryLocalDirect || localAttemptNonce <= 0) return undefined;
     let active = true;
     const openFn = museNative.openLocalSpaceSession;
     if (!openFn) {
@@ -870,24 +880,26 @@ export function MuseSpaceWebModal({
               />
               {!liveContentReady ? (
                 <View pointerEvents={slowHint ? 'auto' : 'none'} style={styles.loadingVeil}>
-                  <ActivityIndicator size="small" color={C.blue} />
-                  <Text style={styles.fallbackText}>{stageLabel}</Text>
-                  {slowHint ? (
-                    <View style={styles.fallbackRow}>
-                      <Pressable
-                        onPress={fallbackToLive}
-                        style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.primaryBtnText}>{t('网页模式')}</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={handleReload}
-                        style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.secondaryBtnText}>{t('重新加载')}</Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
+                  <View style={styles.loadingCard}>
+                    <ActivityIndicator size="small" color={C.blue} />
+                    <Text style={styles.fallbackText}>{stageLabel}</Text>
+                    {slowHint ? (
+                      <View style={styles.fallbackRow}>
+                        <Pressable
+                          onPress={fallbackToLive}
+                          style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.primaryBtnText}>{t('网页模式')}</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={handleReload}
+                          style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.secondaryBtnText}>{t('重新加载')}</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </View>
                 </View>
               ) : null}
             </View>
@@ -1018,27 +1030,29 @@ export function MuseSpaceWebModal({
             />
             {!liveContentReady ? (
               <View pointerEvents={slowHint ? 'auto' : 'none'} style={styles.loadingVeil}>
-                <ActivityIndicator size="small" color={C.blue} />
-                <Text style={styles.fallbackText}>{stageLabel}</Text>
-                {slowHint ? (
-                  <>
-                    <Text style={styles.slowHintText}>{t('页面加载较慢？')}</Text>
-                    <View style={styles.fallbackRow}>
-                      <Pressable
-                        onPress={handleReload}
-                        style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.secondaryBtnText}>{t('重新加载')}</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => void openSmartUrl(currentUrl || sourceUrl, { preferInAppSafari: true })}
-                        style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.primaryBtnText}>{t('在浏览器中打开')}</Text>
-                      </Pressable>
-                    </View>
-                  </>
-                ) : null}
+                <View style={styles.loadingCard}>
+                  <ActivityIndicator size="small" color={C.blue} />
+                  <Text style={styles.fallbackText}>{stageLabel}</Text>
+                  {slowHint ? (
+                    <>
+                      <Text style={styles.slowHintText}>{t('页面加载较慢？')}</Text>
+                      <View style={styles.fallbackRow}>
+                        <Pressable
+                          onPress={handleReload}
+                          style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.secondaryBtnText}>{t('重新加载')}</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => void openSmartUrl(currentUrl || sourceUrl, { preferInAppSafari: true })}
+                          style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.primaryBtnText}>{t('在浏览器中打开')}</Text>
+                        </Pressable>
+                      </View>
+                    </>
+                  ) : null}
+                </View>
               </View>
             ) : null}
           </View>
@@ -1056,7 +1070,7 @@ export function MuseSpaceWebModal({
   );
 }
 
-const useStyles = themedStyles(({ C, INK }) => ({
+const useStyles = themedStyles(({ C, INK, atmosphere }) => ({
   root: {
     flex: 1,
     backgroundColor: C.bg,
@@ -1071,36 +1085,41 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.bg,
   },
   header: {
+    minHeight: 50,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: C.line,
+    borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.bg,
   },
   iconBtn: {
-    width: 31,
-    height: 31,
-    borderRadius: 15.5,
-    backgroundColor: C.field,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   title: {
     flex: 1,
     color: C.text,
-    fontSize: 15,
+    fontSize: 15.5,
     fontWeight: '700',
+    letterSpacing: -0.2,
     textAlign: 'center',
   },
   modePill: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: C.field,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.line,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
   },
   modePillText: {
     color: C.text2,
@@ -1109,12 +1128,13 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   pressed: { opacity: 0.72 },
   progressTrack: {
-    height: 2,
+    height: 2.5,
     width: '100%',
     backgroundColor: 'transparent',
   },
   progressFill: {
-    height: 2,
+    height: 2.5,
+    borderRadius: 2,
     backgroundColor: C.blue,
   },
   webStage: {
@@ -1137,8 +1157,20 @@ const useStyles = themedStyles(({ C, INK }) => ({
     backgroundColor: C.bg,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    padding: 24,
     zIndex: 4,
+  },
+  loadingCard: {
+    width: '100%',
+    maxWidth: 300,
+    borderRadius: 20,
+    paddingHorizontal: 22,
+    paddingVertical: 20,
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
   },
   fallback: {
     flex: 1,

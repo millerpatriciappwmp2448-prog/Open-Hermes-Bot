@@ -713,8 +713,8 @@ test('GroupAvatar and Sheet keyboard avoidance keep group bot avatars consistent
   assert.match(chatLayoutSrc, /bubbleWrapGroupStretch:\s*\{\s*flex:\s*1\s*\}/);
   assert.match(chatLayoutSrc, /art\.kind\s*!==\s*'widget'/);
   const mediaGridSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'MuseChatMedia.tsx'), 'utf8');
-  assert.match(mediaGridSrc, /gridCard:\s*\{\s*width:\s*280/);
-  assert.match(mediaGridSrc, /gridImageTile:\s*\{\s*width:\s*126/);
+  assert.match(mediaGridSrc, /gridCard:\s*\{\s*width:\s*316/);
+  assert.match(mediaGridSrc, /gridImageTile:\s*\{\s*width:\s*'48\.2%',\s*aspectRatio:\s*1/);
 
   const credQuerySpec = parseMuseCredentialLinkUrl(
     'https://muse.ai/connect/browser-credentials?page_url=https%3A%2F%2Fexample.com%2Fsignin&capture=sign_in',
@@ -1252,9 +1252,9 @@ test('Muse System Files normalizes paths, retries HTTP 403, reads chunked/empty 
     path.join(__dirname, '..', 'modules', 'hermes-muse', 'Sources', 'MuseModuleOperations.swift'),
     'utf8',
   );
-  const fsGuardMatches = swiftOps.match(/let isFsPath = path\.hasPrefix\("\/fs\/"\) \|\| path\.hasPrefix\("\/api\/fs\/"\)/g) || [];
-  assert.equal(fsGuardMatches.length, 2, 'Both gatewayRaw and gateway must skip disconnect/retry on /fs/* 403');
-  assert.match(swiftOps, /result\.status == 401 \|\| \(result\.status == 403 && !isFsPath\)/);
+  const fsGuardMatches = swiftOps.match(/let isNonAuthForbiddenPath = path\.hasPrefix\("\/fs\/"\) \|\| path\.hasPrefix\("\/api\/fs\/"\) \|\| path\.hasPrefix\("\/spaces\/"\) \|\| path\.hasPrefix\("\/peer-spaces\/"\)/g) || [];
+  assert.equal(fsGuardMatches.length, 2, 'Both gatewayRaw and gateway must skip disconnect/retry on /fs/* and /spaces/* 403');
+  assert.match(swiftOps, /result\.status == 401 \|\| \(result\.status == 403 && !isNonAuthForbiddenPath\)/);
 
   // 5. MuseLibraryScreen defaults dirPath to '/' with 'workspace' fallback and raw-download MD fallback
   const libSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'MuseLibraryScreen.tsx'), 'utf8');

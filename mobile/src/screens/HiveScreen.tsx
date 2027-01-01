@@ -157,6 +157,24 @@ import {
   readHiveArtifactPrefs,
   workspacePreviewCacheId,
 } from '../hiveArtifacts';
+import {
+  buildHiveBranchPrompt,
+  deleteHiveOfflineSnapshot,
+  getHiveDraft,
+  getHiveDraftAttachments,
+  getHiveSessionAlias,
+  hiveSessionKey,
+  hydrateHiveSessionStore,
+  listHiveOfflineSnapshots,
+  mergeAndDedupeHiveMessages,
+  resolveHiveSessionTitle,
+  saveHiveOfflineSnapshot,
+  setHiveDraft,
+  setHiveDraftAttachments,
+  setHiveSessionAlias,
+  subscribeHiveSessionStore,
+  type HiveOfflineSnapshot,
+} from '../hiveSessionStore';
 
 const DEFAULT_CODEX_AGENT: HostAgentInfo = {
   agentId: 'codex',
@@ -325,8 +343,15 @@ export function HiveScreen() {
     index: 0,
   });
   const [quickOpen, setQuickOpen] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [pendingAttachments, setPendingAttachments] = useState<HivePendingAttachment[]>([]);
+  const [draft, setDraftState] = useState('');
+  const [pendingAttachments, setPendingAttachmentsState] = useState<HivePendingAttachment[]>([]);
+  const [storeRev, setStoreRev] = useState(0);
+  const [offlineSnapshots, setOfflineSnapshots] = useState<HiveOfflineSnapshot[]>(() => listHiveOfflineSnapshots());
+  const [expandedLong, setExpandedLong] = useState<Record<string, boolean>>({});
+  const [branchContext, setBranchContext] = useState<{
+    sourceTitle: string;
+    turns: Array<{ role: 'user' | 'assistant'; text: string }>;
+  } | null>(null);
   const [sending, setSending] = useState(false);
   const [stoppingJob, setStoppingJob] = useState(false);
   const [liveJobDoing, setLiveJobDoing] = useState('');
@@ -370,6 +395,10 @@ export function HiveScreen() {
   const loadTokenRef = useRef(0);
   const msgPendingRef = useRef(false);
   const msgSigRef = useRef('');
+  const messagesRef = useRef<CodexChatMessage[]>([]);
+  messagesRef.current = messages;
+  const directFailStreakRef = useRef(0);
+  const turnYMapRef = useRef<Record<string, number>>({});
   const bootstrapAtRef = useRef(0);
   const modalActiveRef = useRef(false);
   const sendLockRef = useRef(false);
@@ -405,12 +434,59 @@ export function HiveScreen() {
     if (!animated) setTimeout(run, 240);
   }, []);
 
+  const activeSessionKey = hiveSessionKey(activeAgentId, selectedSession?.id);
+  const activeSessionKeyRef = useRef(activeSessionKey);
+  activeSessionKeyRef.current = activeSessionKey;
+
+  const setDraft = useCallback((next: string | ((prev: string) => string)) => {
+    setDraftState(prev => {
+      const value = typeof next === 'function' ? next(prev) : next;
+      setHiveDraft(activeSessionKeyRef.current, value);
+      return value;
+    });
+  }, []);
+
+  const setPendingAttachments = useCallback((next: HivePendingAttachment[] | ((prev: HivePendingAttachment[]) => HivePendingAttachment[])) => {
+    setPendingAttachmentsState(prev => {
+      const value = typeof next === 'function' ? next(prev) : next;
+      setHiveDraftAttachments(activeSessionKeyRef.current, value);
+      return value;
+    });
+  }, []);
+
+  useEffect(() => {
+    setDraftState(getHiveDraft(activeSessionKey));
+    setPendingAttachmentsState(getHiveDraftAttachments(activeSessionKey));
+  }, [activeSessionKey]);
+
+  useEffect(() => {
+    let alive = true;
+    const unsub = subscribeHiveSessionStore(() => {
+      if (!alive) return;
+      setStoreRev(n => n + 1);
+      setOfflineSnapshots(listHiveOfflineSnapshots());
+    });
+    void hydrateHiveSessionStore().then(() => {
+      if (!alive) return;
+      setDraftState(getHiveDraft(activeSessionKeyRef.current));
+      setPendingAttachmentsState(getHiveDraftAttachments(activeSessionKeyRef.current));
+      setOfflineSnapshots(listHiveOfflineSnapshots());
+      setStoreRev(n => n + 1);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
+
   const directConnected = directStatus?.connected === true;
   const transport: 'bridge' | 'direct' | 'none' = directConnected
     ? 'direct'
     : bridgeConnected
       ? 'bridge'
       : 'none';
+  const transportRef = useRef(transport);
+  transportRef.current = transport;
   const connected = transport !== 'none';
 
   const currentSessions = useMemo(
@@ -421,6 +497,7 @@ export function HiveScreen() {
     () => agents.find(a => a.agentId === activeAgentId) || DEFAULT_CODEX_AGENT,
     [agents, activeAgentId],
   );
+
   const activeJob = useMemo<ActiveHiveJob | null>(() => {
     const jobs = Object.values(activeJobs);
     if (!jobs.length) return null;
@@ -582,6 +659,24 @@ export function HiveScreen() {
     flush();
     return out;
   }, [messages]);
+
+  const userTurnAnchors = useMemo(
+    () => groupedTurns
+      .filter((turn): turn is Extract<GroupedTurn, { kind: 'user' }> => turn.kind === 'user')
+      .map((turn, idx) => ({
+        key: turn.key,
+        index: idx + 1,
+        preview: turn.text.replace(/\s+/g, ' ').trim().slice(0, 90),
+      })),
+    [groupedTurns],
+  );
+
+  const lastAssistantTurnKey = useMemo(() => {
+    for (let i = groupedTurns.length - 1; i >= 0; i -= 1) {
+      if (groupedTurns[i].kind === 'assistant') return groupedTurns[i].key;
+    }
+    return '';
+  }, [groupedTurns]);
 
   useEffect(() => {
     void readCustomHiveWorkspaces().then(setCustomWorkspaces).catch(() => undefined);
@@ -912,7 +1007,11 @@ export function HiveScreen() {
               ? await loadCodexAgentMessages(agentId, session.id)
               : await readDirectAgentMessages(agentId, session.id);
         if (loadTokenRef.current !== tokenId) return;
-        const nextMessages = Array.isArray(res.messages) ? res.messages : [];
+        if (mode === 'direct') directFailStreakRef.current = 0;
+        const rawNextMessages = Array.isArray(res.messages) ? res.messages : [];
+        const nextMessages = mergeAndDedupeHiveMessages(rawNextMessages, messagesRef.current, {
+          preserveOptimisticPending: isActiveJobForCurrentSession || sendLockRef.current,
+        });
         const nextChanges = Array.isArray(res.fileChanges) ? res.fileChanges : [];
         const nextTools = Array.isArray(res.tools) ? res.tools : [];
         const nextTurn = res.turnStatus ?? null;
@@ -941,17 +1040,26 @@ export function HiveScreen() {
         if (loadTokenRef.current === tokenId && !silent) {
           setError(err instanceof Error ? err.message : t('无法读取会话内容。'));
         }
+        const errStatus = (err as { status?: number })?.status;
+        const isTransportDrop = mode === 'direct' && (errStatus === undefined || errStatus >= 500 || errStatus === 401);
+        if (isTransportDrop) {
+          directFailStreakRef.current += 1;
+          if (!silent || directFailStreakRef.current >= 2) {
+            setAgents(prev => prev.map(a => ({ ...a, online: false })));
+            setDirectStatus(prev => (prev ? { ...prev, connected: false, ok: false, state: 'offline' } : prev));
+          }
+        }
       } finally {
         msgPendingRef.current = false;
         if (loadTokenRef.current === tokenId && !silent) setLoadingMessages(false);
       }
     },
-    [loadCodexMessages, loadCodexAgentMessages],
+    [loadCodexMessages, loadCodexAgentMessages, isActiveJobForCurrentSession],
   );
 
-  const bootstrap = useCallback(async (force = false) => {
+  const bootstrap = useCallback(async (force = false): Promise<'bridge' | 'direct' | 'none'> => {
     const now = Date.now();
-    if (!force && now - bootstrapAtRef.current < 2500) return;
+    if (!force && now - bootstrapAtRef.current < 2500) return transportRef.current;
     bootstrapAtRef.current = now;
     setLoading(true);
     setError('');
@@ -959,6 +1067,7 @@ export function HiveScreen() {
       const [config, dStatus] = await Promise.all([readHiveConfig(), hiveStatus()]);
       setEndpoint(config.endpoint);
       setDirectStatus(dStatus);
+      if (dStatus.connected) directFailStreakRef.current = 0;
 
       const mode: 'bridge' | 'direct' | 'none' = dStatus.connected
         ? 'direct'
@@ -967,17 +1076,17 @@ export function HiveScreen() {
           : 'none';
       if (mode === 'none') {
         setAgents([{ ...DEFAULT_CODEX_AGENT, online: false }]);
-        return;
+        return 'none';
       }
 
       try {
-        const agentInfo = mode === 'bridge' ? await loadCodexAgents() : await listDirectHiveAgents();
+        const agentInfo = mode === 'bridge' ? await loadCodexAgents() : await listDirectHiveAgents(force);
         if (agentInfo?.hostName) setHostName(agentInfo.hostName);
         if (Array.isArray(agentInfo?.agents) && agentInfo.agents.length) {
           setAgents(agentInfo.agents);
         }
       } catch {
-        setAgents([DEFAULT_CODEX_AGENT]);
+        setAgents([{ ...DEFAULT_CODEX_AGENT, online: false }]);
       }
 
       void refreshDesktopRooms(mode);
@@ -993,8 +1102,10 @@ export function HiveScreen() {
         }
         return prev;
       });
+      return mode;
     } catch (err) {
       setError(err instanceof Error ? err.message : t('蜂巢读取失败，请重试。'));
+      return 'none';
     } finally {
       setLoading(false);
     }
@@ -1006,10 +1117,17 @@ export function HiveScreen() {
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', next => {
-      if (next === 'active' && focused) void bootstrap();
+      if (next === 'active' && focused) {
+        void bootstrap(true).then(resolvedMode => {
+          const cur = selectedSessionRef.current;
+          if (cur?.id && cur.id !== '__new__' && resolvedMode !== 'none') {
+            void loadMessagesFor(cur, resolvedMode, true);
+          }
+        });
+      }
     });
     return () => sub.remove();
-  }, [focused, bootstrap]);
+  }, [focused, bootstrap, loadMessagesFor]);
 
   // Effect 1: Load session transcript ONLY when switching/opening a session (never on sending/turnStatus toggles!)
   useEffect(() => {
@@ -1017,6 +1135,8 @@ export function HiveScreen() {
     msgSigRef.current = '';
     setExpandedTools({});
     setExpandedProcess({});
+    setExpandedLong({});
+    turnYMapRef.current = {};
     setCopiedIndex(null);
     setShowScrollBottom(false);
     setFailedPrompt('');
@@ -1122,6 +1242,7 @@ export function HiveScreen() {
 
   function handleStartNewChat() {
     setReturnRoom(null);
+    setBranchContext(null);
     setSelectedSession({
       id: '__new__',
       title: t('新对话'),
@@ -1135,6 +1256,113 @@ export function HiveScreen() {
     setNotice('');
     setError('');
   }
+
+  const handleSaveSessionAlias = useCallback((agentId: string, sessionId: string, nextAlias: string) => {
+    if (!sessionId || sessionId === '__new__') return;
+    const cleaned = String(nextAlias || '').trim();
+    setHiveSessionAlias(agentId, sessionId, cleaned);
+    setNotice(cleaned ? t('已设置会话别名') : t('已恢复默认标题'));
+  }, []);
+
+  const handleRenameSession = useCallback((agentId: string, sessionId: string, currentTitle: string) => {
+    if (!sessionId || sessionId === '__new__') return;
+    const existingAlias = getHiveSessionAlias(agentId, sessionId);
+    if (typeof Alert.prompt !== 'function') return;
+    Alert.prompt(
+      t('设置会话别名'),
+      t('输入自定义名称，留空恢复默认标题'),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('确定'),
+          onPress: value => {
+            handleSaveSessionAlias(agentId, sessionId, String(value || ''));
+          },
+        },
+      ],
+      'plain-text',
+      existingAlias || currentTitle,
+    );
+  }, [handleSaveSessionAlias]);
+
+  const jumpToTurn = useCallback((turnKey: string) => {
+    const y = turnYMapRef.current[turnKey];
+    if (typeof y === 'number' && Number.isFinite(y)) {
+      scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+    }
+  }, []);
+
+  const handleSaveOfflineSnapshot = useCallback(async () => {
+    const exportTurns: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    for (const turn of groupedTurns) {
+      if (turn.kind === 'user') {
+        if (turn.text.trim()) exportTurns.push({ role: 'user', text: turn.text.trim() });
+      } else {
+        const body = turn.finalTexts.length > 0
+          ? turn.finalTexts.join('\n\n')
+          : turn.progressItems[turn.progressItems.length - 1] || '';
+        if (body.trim()) exportTurns.push({ role: 'assistant', text: body.trim() });
+      }
+    }
+    if (exportTurns.length === 0) {
+      setNotice(t('当前会话暂无可保存的消息。'));
+      return;
+    }
+    const displayTitle = resolveHiveSessionTitle(
+      activeAgentId,
+      selectedSession?.id,
+      selectedSession?.title || t('新对话'),
+    );
+    const snapshotCwd = selectedSession?.cwd || selectedWorkspacePath || undefined;
+    await saveHiveOfflineSnapshot({
+      agentId: activeAgentId,
+      agentName: activeAgent.displayName,
+      sessionId: selectedSession?.id || '__new__',
+      title: displayTitle,
+      cwd: snapshotCwd,
+      messages: exportTurns,
+    });
+    setNotice(t('已保存本机离线副本'));
+  }, [activeAgent.displayName, activeAgentId, groupedTurns, selectedSession?.cwd, selectedSession?.id, selectedSession?.title, selectedWorkspacePath]);
+
+  const handleBranchAtTurn = useCallback((turnKey: string) => {
+    const idx = groupedTurns.findIndex(turn => turn.key === turnKey);
+    if (idx < 0) return;
+    const prefixTurns: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    for (let i = 0; i <= idx; i += 1) {
+      const turn = groupedTurns[i];
+      if (turn.kind === 'user') {
+        if (turn.text.trim()) prefixTurns.push({ role: 'user', text: turn.text.trim() });
+      } else {
+        const body = turn.finalTexts.length > 0
+          ? turn.finalTexts.join('\n\n')
+          : turn.progressItems[turn.progressItems.length - 1] || '';
+        if (body.trim()) prefixTurns.push({ role: 'assistant', text: body.trim() });
+      }
+    }
+    if (prefixTurns.length === 0) return;
+    const sourceTitle = resolveHiveSessionTitle(
+      activeAgentId,
+      selectedSession?.id,
+      selectedSession?.title || t('新对话'),
+    );
+    setReturnRoom(null);
+    setForkPromptState(null);
+    setBranchContext({ sourceTitle, turns: prefixTurns });
+    setSelectedSession({
+      id: '__new__',
+      title: `${sourceTitle.slice(0, 18)} · ${t('分叉')}`,
+      agentId: activeAgentId,
+      cwd: selectedSession?.cwd || selectedWorkspacePath || undefined,
+      readOnly: activeAgent.readOnly,
+    });
+    setMessages([]);
+    setSessionFileChanges([]);
+    setSessionTools([]);
+    setTurnStatus(null);
+    setNotice('');
+    setError('');
+  }, [activeAgent.readOnly, activeAgentId, groupedTurns, selectedSession?.cwd, selectedSession?.id, selectedSession?.title, selectedWorkspacePath]);
 
   async function handlePullRefresh() {
     if (refreshing || transport === 'none') return;
@@ -1361,7 +1589,12 @@ export function HiveScreen() {
     Keyboard.dismiss();
     void Haptics.selectionAsync?.().catch(() => undefined);
     const agentId = opts?.forceNewSession ? activeAgentId : (selectedSession?.agentId || activeAgentId);
+    const sentSessionKey = activeSessionKey;
     const allowFork = opts?.allowFork === true;
+    const outgoingBranch = branchContext;
+    const outgoingPrompt = (!prompt.startsWith('/') && outgoingBranch && outgoingBranch.turns.length > 0)
+      ? buildHiveBranchPrompt(outgoingBranch.turns, prompt)
+      : prompt;
 
     const appendOptimisticUser = (text: string) => {
       setMessages(prev => {
@@ -1615,13 +1848,14 @@ export function HiveScreen() {
         const prevCount = messages.length;
         appendOptimisticUser(optimisticUserText);
         if (clearDraft) setDraft('');
+        if (outgoingBranch) setBranchContext(null);
         setQuickOpen(false);
         userNearBottomRef.current = true;
         scheduleScrollToBottom(true);
 
         const res = transport === 'bridge'
-          ? await sendCodexMessage(targetSession.id, prompt, allowFork)
-          : await sendDirectHiveMessage(targetSession.id, prompt, allowFork);
+          ? await sendCodexMessage(targetSession.id, outgoingPrompt, allowFork)
+          : await sendDirectHiveMessage(targetSession.id, outgoingPrompt, allowFork);
         if (res?.status === 'pending' && res.jobId) {
           startPendingJobWatcher({
             jobId: res.jobId,
@@ -1692,6 +1926,7 @@ export function HiveScreen() {
           setDraft('');
           if (attachmentsToSend.length > 0) setPendingAttachments([]);
         }
+        if (outgoingBranch) setBranchContext(null);
         setQuickOpen(false);
         userNearBottomRef.current = true;
         scheduleScrollToBottom(true);
@@ -1699,7 +1934,7 @@ export function HiveScreen() {
         const payload = {
           agent: agentId,
           ...(activeSess.id && activeSess.id !== '__new__' ? { threadId: activeSess.id } : { threadId: '__new__' }),
-          prompt,
+          prompt: outgoingPrompt,
           ...(currentModel && currentModel !== 'default' ? { model: currentModel } : {}),
           ...(activeSess.cwd || selectedWorkspacePath ? { cwd: activeSess.cwd || selectedWorkspacePath } : {}),
           ...(permissionMode !== 'default' ? { permissionMode } : {}),
@@ -1781,9 +2016,16 @@ export function HiveScreen() {
           return;
         }
       }
+      if (outgoingBranch) setBranchContext(outgoingBranch);
       if (clearDraft) {
-        if (prompt) setDraft(prompt);
-        if (attachmentsToSend.length > 0) setPendingAttachments(attachmentsToSend);
+        if (prompt) {
+          setHiveDraft(sentSessionKey, prompt);
+          if (activeSessionKeyRef.current === sentSessionKey) setDraftState(prompt);
+        }
+        if (attachmentsToSend.length > 0) {
+          setHiveDraftAttachments(sentSessionKey, attachmentsToSend);
+          if (activeSessionKeyRef.current === sentSessionKey) setPendingAttachmentsState(attachmentsToSend);
+        }
       }
       if (prompt) setFailedPrompt(prompt);
       setError(err instanceof Error ? err.message : t('消息发送失败，请重试。'));
@@ -2260,7 +2502,7 @@ export function HiveScreen() {
           style={({ pressed }) => [styles.titleCapsule, pressed && styles.pressed]}
         >
           <Text style={styles.capsuleTitle} numberOfLines={1}>
-            {selectedSession?.title || t('新对话')}
+            {resolveHiveSessionTitle(activeAgentId, selectedSession?.id, selectedSession?.title || t('新对话'))}
           </Text>
           <View style={styles.capsuleSubRow}>
             <View
@@ -2347,7 +2589,7 @@ export function HiveScreen() {
                     style={[styles.runningStripText, isCurrent && styles.runningStripTextActive]}
                     numberOfLines={1}
                   >
-                    {item.title || item.id}
+                    {resolveHiveSessionTitle(item.agentId, item.id, item.title || item.id)}
                   </Text>
                 </View>
               </Pressable>
@@ -2420,7 +2662,7 @@ export function HiveScreen() {
         keyboardVerticalOffset={0}
       >
         <View style={styles.flex}>
-          {!connected ? (
+          {!connected && (!selectedSession || messages.length === 0) ? (
             <View style={styles.emptyStage}>
               <View style={styles.emptyIconWrap}>
                 <HiveIcon size={28} color={INK.onPaper} />
@@ -2444,6 +2686,17 @@ export function HiveScreen() {
                 >
                   <Text style={styles.secondaryPillText}>{t('重试连接')}</Text>
                 </Pressable>
+                {offlineSnapshots.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setOverviewOpen(true)}
+                    style={({ pressed }) => [styles.secondaryPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.secondaryPillText}>
+                      {t('查看离线副本 ({0})', { '0': String(offlineSnapshots.length) })}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             </View>
           ) : isWelcomeView ? (
@@ -2579,12 +2832,33 @@ export function HiveScreen() {
 
               {groupedTurns.map(turn => {
                 if (turn.kind === 'user') {
+                  const isLongUser = turn.text.length > 600 || turn.text.split('\n').length > 12;
+                  const userExpanded = Boolean(expandedLong[turn.key]);
+                  const shownUserText = isLongUser && !userExpanded
+                    ? `${turn.text.slice(0, 320).trimEnd()}…`
+                    : turn.text;
                   return (
-                    <View key={turn.key} style={styles.userRow}>
+                    <View
+                      key={turn.key}
+                      onLayout={ev => { turnYMapRef.current[turn.key] = ev.nativeEvent.layout.y; }}
+                      style={styles.userRow}
+                    >
                       <View style={styles.userBubble}>
                         <Text selectable style={styles.userText}>
-                          {turn.text}
+                          {shownUserText}
                         </Text>
+                        {isLongUser ? (
+                          <Pressable
+                            testID={`hive-fold-toggle-${turn.key}`}
+                            accessibilityRole="button"
+                            onPress={() => setExpandedLong(prev => ({ ...prev, [turn.key]: !userExpanded }))}
+                            style={({ pressed }) => [styles.userFoldBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.userFoldText}>
+                              {userExpanded ? t('收起') : t('展开全部')}
+                            </Text>
+                          </Pressable>
+                        ) : null}
                       </View>
                     </View>
                   );
@@ -2597,6 +2871,13 @@ export function HiveScreen() {
                   : progressItems.length > 0
                     ? progressItems[progressItems.length - 1]
                     : '';
+                const isLongAssistant = Boolean(
+                  hasFinal && displayText && (displayText.length > 900 || displayText.split('\n').length > 20),
+                );
+                const assistantExpanded = expandedLong[turn.key] ?? (turn.key === lastAssistantTurnKey);
+                const shownAssistantText = isLongAssistant && !assistantExpanded
+                  ? `${displayText.slice(0, 420).trimEnd()}…`
+                  : displayText;
                 const collapsedProgress = hasFinal
                   ? progressItems
                   : progressItems.slice(0, Math.max(0, progressItems.length - 1));
@@ -2604,7 +2885,11 @@ export function HiveScreen() {
                 const toolsOpen = Boolean(expandedTools[index]);
 
                 return (
-                  <View key={turn.key} style={styles.assistantBlock}>
+                  <View
+                    key={turn.key}
+                    onLayout={ev => { turnYMapRef.current[turn.key] = ev.nativeEvent.layout.y; }}
+                    style={styles.assistantBlock}
+                  >
                     <View style={styles.assistantTurnHead}>
                       <AgentBrandBadge agentId={activeAgent.agentId} size={18} />
                       <Text style={styles.assistantTurnName}>{activeAgent.displayName}</Text>
@@ -2645,9 +2930,21 @@ export function HiveScreen() {
                       </View>
                     ) : null}
 
-                    {displayText ? (
+                    {shownAssistantText ? (
                       <View style={styles.assistantCard}>
-                        <MarkdownMessage text={displayText} users={bots} baseStyle={styles.assistantText} />
+                        <MarkdownMessage text={shownAssistantText} users={bots} baseStyle={styles.assistantText} />
+                        {isLongAssistant && !assistantExpanded ? (
+                          <Pressable
+                            testID={`hive-fold-toggle-${turn.key}`}
+                            accessibilityRole="button"
+                            onPress={() => setExpandedLong(prev => ({ ...prev, [turn.key]: true }))}
+                            style={({ pressed }) => [styles.longFoldPill, pressed && styles.pressed]}
+                          >
+                            <Text style={styles.longFoldPillText}>
+                              {t('展开全文 · {0} 字', { '0': String(displayText.length) })}
+                            </Text>
+                          </Pressable>
+                        ) : null}
                       </View>
                     ) : null}
 
@@ -2676,6 +2973,27 @@ export function HiveScreen() {
                               >
                                 <ExportIcon size={15} color={C.text2} />
                               </Pressable>
+                              {!isReadOnly ? (
+                                <Pressable
+                                  testID={`hive-branch-btn-${turn.key}`}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={t('分叉')}
+                                  onPress={() => handleBranchAtTurn(turn.key)}
+                                  style={({ pressed }) => [styles.toolSummaryBtn, pressed && styles.pressed]}
+                                >
+                                  <Text style={styles.toolSummaryText}>{t('分叉')}</Text>
+                                </Pressable>
+                              ) : null}
+                              {isLongAssistant && assistantExpanded ? (
+                                <Pressable
+                                  testID={`hive-fold-toggle-${turn.key}`}
+                                  accessibilityRole="button"
+                                  onPress={() => setExpandedLong(prev => ({ ...prev, [turn.key]: false }))}
+                                  style={({ pressed }) => [styles.toolSummaryBtn, pressed && styles.pressed]}
+                                >
+                                  <Text style={styles.toolSummaryText}>{t('收起')}</Text>
+                                </Pressable>
+                              ) : null}
                             </>
                           ) : null}
                         </View>
@@ -3012,6 +3330,19 @@ export function HiveScreen() {
                   </Pressable>
                 ) : null}
 
+                {!isWelcomeView && userTurnAnchors.length >= 2 ? (
+                  <Pressable
+                    testID="hive-composer-jump-pill"
+                    accessibilityRole="button"
+                    onPress={() => setOverviewOpen(true)}
+                    style={({ pressed }) => [styles.quickChip, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.quickChipText}>
+                      {t('历史提问 ({0})', { '0': String(userTurnAnchors.length) })}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
                 {!isWelcomeView && messages.length > 0 ? (
                   <Pressable
                     testID="hive-second-look-pill"
@@ -3035,6 +3366,23 @@ export function HiveScreen() {
                   </Pressable>
                 ) : null}
               </ScrollView>
+
+              {branchContext ? (
+                <View testID="hive-branch-context-banner" style={styles.branchBanner}>
+                  <Text numberOfLines={1} style={styles.branchBannerText}>
+                    {t('从历史消息分叉（含 {0} 轮上下文）', { '0': String(branchContext.turns.length) })}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('取消分叉')}
+                    onPress={() => setBranchContext(null)}
+                    hitSlop={6}
+                    style={({ pressed }) => [styles.pendingAttachRemove, pressed && styles.pressed]}
+                  >
+                    <CloseIcon size={10} color={C.text2} />
+                  </Pressable>
+                </View>
+              ) : null}
 
               {pendingAttachments.length > 0 ? (
                 <ScrollView
@@ -3280,6 +3628,8 @@ export function HiveScreen() {
             setNotice('');
           }}
           onDeleteSession={session => handleDeleteSession(activeAgentId, session)}
+          onRenameSession={handleRenameSession}
+          aliasRev={storeRev}
           onNewChat={handleStartNewChat}
           canNewChat
           workspaces={workspaces}
@@ -3322,6 +3672,7 @@ export function HiveScreen() {
           connecting={connecting}
           onConnectDirect={handleConnectDirect}
           onDisconnectDirect={handleDisconnectDirect}
+          onRefreshAgents={() => bootstrap(true).then(() => undefined)}
           error={error}
           notice={notice}
         />
@@ -3396,6 +3747,7 @@ export function HiveScreen() {
           onClose={() => setOverviewOpen(false)}
           agent={activeAgent}
           session={selectedSession}
+          displayTitle={resolveHiveSessionTitle(activeAgentId, selectedSession?.id, selectedSession?.title || t('新对话'))}
           hostName={hostName}
           model={currentModel}
           permissionMode={permissionMode}
@@ -3404,9 +3756,20 @@ export function HiveScreen() {
           messageCount={messages.length}
           tools={combinedTools}
           fileChanges={sessionFileChanges}
+          userTurns={userTurnAnchors}
+          offlineSnapshots={offlineSnapshots}
           onOpenDiff={openDiffViewer}
           onRefresh={() => void handlePullRefresh()}
           onNewChat={handleStartNewChat}
+          onRenameAlias={selectedSession?.id && selectedSession.id !== '__new__'
+            ? () => handleRenameSession(activeAgentId, selectedSession.id, selectedSession.title || selectedSession.id)
+            : undefined}
+          onSaveAlias={selectedSession?.id && selectedSession.id !== '__new__'
+            ? alias => handleSaveSessionAlias(activeAgentId, selectedSession.id, alias)
+            : undefined}
+          onJumpToTurn={jumpToTurn}
+          onSaveSnapshot={handleSaveOfflineSnapshot}
+          onDeleteSnapshot={id => deleteHiveOfflineSnapshot(id)}
         />
       ) : null}
 
@@ -4447,6 +4810,52 @@ const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
     fontSize: 12,
     fontWeight: '600',
     maxWidth: 220,
+  },
+  userFoldBtn: {
+    alignSelf: 'flex-end',
+    marginTop: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 99,
+    backgroundColor: C.field,
+  },
+  userFoldText: {
+    color: C.text2,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  longFoldPill: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  longFoldPillText: {
+    color: C.blue,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  branchBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.blue,
+  },
+  branchBannerText: {
+    flex: 1,
+    color: C.blue,
+    fontSize: 12,
+    fontWeight: '600',
   },
   forkBanner: {
     paddingHorizontal: 14,

@@ -21,6 +21,7 @@ import {
 import { createLivenessWatchdog, MUSE_CHAT_CAPABILITIES } from './store/helpers';
 import {
   buildPhonePilotStepPrompt,
+  checkPilotActionPermission,
   classifySensitivePilotAction,
   clearKnownPhonePilotSessions,
   clearPhonePilotStoredSessionId,
@@ -581,6 +582,7 @@ export async function runPhonePilotTask(opts: {
         }
       }
       let action = parsed.action;
+      const permCheck = checkPilotActionPermission(action, opts.config);
       const safety = classifySensitivePilotAction(action, parsed.thought);
 
       if (action.type === 'done') {
@@ -642,10 +644,16 @@ export async function runPhonePilotTask(opts: {
         return { status: 'error', summary: action.reason, steps: history };
       }
 
-      if (action.type === 'ask_user' || (opts.config.requireConfirmSensitive && safety.sensitive)) {
+      if (
+        action.type === 'ask_user' ||
+        !permCheck.allowed ||
+        (opts.config.requireConfirmSensitive && safety.sensitive)
+      ) {
         const pauseInfo: PhonePilotPauseInfo = {
           step,
-          reason: safety.reason || t('当前界面需要你本人处理'),
+          reason: !permCheck.allowed
+            ? (permCheck.reason || t('该动作已在操控权限中关闭'))
+            : (safety.reason || t('当前界面需要你本人处理')),
           isCaptcha: safety.isCaptcha,
           proposedAction: action,
           thought: parsed.thought,
@@ -726,7 +734,15 @@ export async function runPhonePilotTask(opts: {
             if (opts.signal.aborted) break;
             scrolledProbes = attempt;
             syncBubble(step, t('翻页查找「{0}」…', { '0': action.text.slice(0, 14) }), 'running');
-            await execFn(opts.config, { type: 'swipe', x1: 500, y1: 720, x2: 500, y2: 320, durationMs: 360 });
+            await execFn(opts.config, {
+              type: 'swipe',
+              x1: 500,
+              y1: 720,
+              x2: 500,
+              y2: 320,
+              durationMs: 360,
+              ...(frame.orientation ? { orientation: frame.orientation } : {}),
+            } as PhonePilotAction);
             await sleepFn(Math.min(700, opts.config.stepDelayMs), opts.signal);
             if (opts.signal.aborted) break;
             const probeFrame = await captureFn(opts.config);
@@ -743,7 +759,12 @@ export async function runPhonePilotTask(opts: {
           }
         }
         if (hit) {
-          const tapRes = await execFn(opts.config, { type: 'tap', x: hit.x, y: hit.y });
+          const tapRes = await execFn(opts.config, {
+            type: 'tap',
+            x: hit.x,
+            y: hit.y,
+            ...(frame.orientation ? { orientation: frame.orientation } : {}),
+          } as PhonePilotAction);
           execRes = {
             ...tapRes,
             detail: tapRes.ok
@@ -761,7 +782,10 @@ export async function runPhonePilotTask(opts: {
           };
         }
       } else {
-        execRes = await execFn(opts.config, action);
+        const execPayload = frame.orientation && action.type !== 'open_app' && action.type !== 'wait' && action.type !== 'type_text'
+          ? ({ ...action, orientation: frame.orientation } as unknown as PhonePilotAction)
+          : action;
+        execRes = await execFn(opts.config, execPayload);
       }
 
       let settleNote = '';

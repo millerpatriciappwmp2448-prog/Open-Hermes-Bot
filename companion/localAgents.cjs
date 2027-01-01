@@ -22,6 +22,12 @@ const CLI_MAX_RUNTIME_MS = Number(process.env.HERMES_AGENT_MAX_RUNTIME_MS) > 0
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const SESSION_SUMMARY_CACHE = new Map();
 const MAX_SUMMARY_CACHE_ENTRIES = 500;
+const CLI_BINARY_CACHE = new Map();
+const CLI_CACHE_TTL_MS = 15_000;
+
+function invalidateToolDiscoveryCache() {
+  CLI_BINARY_CACHE.clear();
+}
 
 function readCachedSummary(cacheKey, mtimeMs, size, compute) {
   const hit = SESSION_SUMMARY_CACHE.get(cacheKey);
@@ -124,12 +130,25 @@ function hostName() {
   return os.hostname() || 'local-host';
 }
 
-function resolveCliBinary(name) {
+function resolveCliBinary(name, opts = {}) {
+  const forceRefresh = opts.forceRefresh === true;
   const envKey = `HERMES_${name.toUpperCase()}_BIN`;
   if (process.env[envKey] && fs.existsSync(process.env[envKey])) return process.env[envKey];
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = CLI_BINARY_CACHE.get(name);
+    if (cached && now - cached.checkedAt < CLI_CACHE_TTL_MS) {
+      if (!cached.value || fs.existsSync(cached.value)) {
+        return cached.value;
+      }
+      CLI_BINARY_CACHE.delete(name);
+    }
+  }
   const candidates = [];
   if (process.platform === 'win32') {
     const home = os.homedir();
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
     const pathDirs = (process.env.PATH || '').split(';').filter(Boolean);
     if (name === 'claude') {
       // Prefer real npm / native Claude binaries over ~/.claude/bin zh-cn PowerShell wrappers
@@ -137,8 +156,10 @@ function resolveCliBinary(name) {
       candidates.push(
         path.join('D:\\npm-global', 'claude.ps1'),
         path.join('D:\\npm-global', 'claude.cmd'),
-        path.join(home, 'AppData', 'Roaming', 'npm', 'claude.ps1'),
-        path.join(home, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
+        path.join(appData, 'npm', 'claude.ps1'),
+        path.join(appData, 'npm', 'claude.cmd'),
+        path.join(localAppData, 'Programs', 'claude', 'claude.exe'),
+        path.join(home, '.local', 'bin', 'claude.exe'),
       );
       for (const dir of pathDirs) {
         if (dir.toLowerCase().includes('\\.claude\\bin')) continue;
@@ -152,20 +173,29 @@ function resolveCliBinary(name) {
       candidates.push(
         path.join('D:\\npm-global', 'dsh.ps1'),
         path.join('D:\\npm-global', 'dsh.cmd'),
-        path.join(home, 'AppData', 'Roaming', 'npm', 'dsh.ps1'),
+        path.join(appData, 'npm', 'dsh.ps1'),
+        path.join(appData, 'npm', 'dsh.cmd'),
+        path.join(home, '.dsh', 'bin', 'dsh.exe'),
+        path.join(localAppData, 'Programs', 'dsh', 'dsh.exe'),
       );
       for (const dir of pathDirs) {
         candidates.push(path.join(dir, `${name}.ps1`), path.join(dir, `${name}.exe`), path.join(dir, `${name}.cmd`));
       }
     } else if (name === 'agy') {
       candidates.push(
-        path.join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe'),
+        path.join(localAppData, 'agy', 'bin', 'agy.exe'),
+        path.join(localAppData, 'Programs', 'agy', 'agy.exe'),
         path.join(home, '.local', 'bin', 'agy.exe'),
       );
       for (const dir of pathDirs) {
         candidates.push(path.join(dir, 'agy.exe'), path.join(dir, 'agy.cmd'), path.join(dir, 'agy.ps1'));
       }
     } else {
+      candidates.push(
+        path.join(appData, 'npm', `${name}.ps1`),
+        path.join(appData, 'npm', `${name}.cmd`),
+        path.join(home, '.local', 'bin', `${name}.exe`),
+      );
       for (const dir of pathDirs) {
         candidates.push(path.join(dir, `${name}.ps1`), path.join(dir, `${name}.exe`), path.join(dir, `${name}.cmd`));
       }
@@ -174,18 +204,25 @@ function resolveCliBinary(name) {
     const home = os.homedir();
     if (name === 'agy') {
       candidates.push(path.join(home, '.local', 'bin', 'agy'));
+    } else {
+      candidates.push(path.join(home, '.local', 'bin', name));
     }
     const pathDirs = (process.env.PATH || '').split(':').filter(Boolean);
     for (const dir of pathDirs) candidates.push(path.join(dir, name));
   }
+  let resolved = null;
   for (const candidate of candidates) {
     try {
-      if (candidate && fs.existsSync(candidate)) return candidate;
+      if (candidate && fs.existsSync(candidate)) {
+        resolved = candidate;
+        break;
+      }
     } catch {
       // Ignore inaccessible path entries.
     }
   }
-  return null;
+  CLI_BINARY_CACHE.set(name, { value: resolved, checkedAt: now });
+  return resolved;
 }
 
 function killProcessTree(child) {
@@ -3604,11 +3641,13 @@ function discoverLocalAgents(opts = {}) {
     claudeCli,
     dshCli,
     agyCli,
+    forceRefresh = false,
   } = opts;
-  const claudeBin = claudeCli === undefined ? resolveCliBinary('claude') : claudeCli;
-  const dshBin = dshCli === undefined ? resolveCliBinary('dsh') : dshCli;
-  const agyBin = resolveAgyCli(agyCli);
-  const codexBin = resolveCliBinary('codex');
+  if (forceRefresh) invalidateToolDiscoveryCache();
+  const claudeBin = claudeCli === undefined ? resolveCliBinary('claude', { forceRefresh }) : claudeCli;
+  const dshBin = dshCli === undefined ? resolveCliBinary('dsh', { forceRefresh }) : dshCli;
+  const agyBin = agyCli === undefined ? resolveCliBinary('agy', { forceRefresh }) : agyCli;
+  const codexBin = resolveCliBinary('codex', { forceRefresh });
   const claudeSessions = listClaudeSessions({ claudeDir, claudeCli: claudeBin, limit: 50 });
   const dshSessions = listDshSessions({ dshDir, dshCli: dshBin, limit: 50 });
   const agySessions = listAntigravitySessions({ antigravityDir, agyCli: agyBin, limit: 40 });
@@ -3673,7 +3712,7 @@ function discoverLocalAgents(opts = {}) {
         : ['listSessions', 'observeTask'],
     },
   ];
-  return { hostName: hostName(), agents };
+  return { hostName: hostName(), refreshedAt: Date.now(), agents };
 }
 
 function listAgentSessions(agentId, opts = {}) {
@@ -3864,6 +3903,7 @@ async function runSecondLook({ selfAgent = 'codex', reviewers = [], contextSumma
 
 module.exports = {
   hostName,
+  invalidateToolDiscoveryCache,
   resolveCliBinary,
   listClaudeSessions,
   readClaudeSession,

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { CodexFileChange } from '../../codexSupervisor';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
-import { CheckIcon, CloseIcon, CopyIcon } from '../Icons';
+import { BackIcon, CheckIcon, CopyIcon } from '../Icons';
+import { ThemeBackdrop } from '../ThemeBackdrop';
 
 const KIND_LABELS: Record<string, string> = {
   add: '新增',
@@ -34,6 +35,7 @@ export function DiffViewerModal({
   onRevertFile?: (filePath: string) => Promise<void>;
 }) {
   const { styles, C, scheme } = useStyles();
+  const insets = useSafeAreaInsets();
   const [activeIndex, setActiveIndex] = useState(0);
   const [copied, setCopied] = useState(false);
   const [reverting, setReverting] = useState(false);
@@ -91,11 +93,22 @@ export function DiffViewerModal({
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      presentationStyle="fullScreen"
       onRequestClose={onClose}
     >
-      <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+      <View style={[styles.root, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 6) }]}>
+        <ThemeBackdrop />
         <View style={styles.header}>
+          <Pressable
+            testID="diff-viewer-back-btn"
+            accessibilityRole="button"
+            accessibilityLabel={t('返回')}
+            onPress={onClose}
+            hitSlop={8}
+            style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
+          >
+            <BackIcon size={17} color={C.text} />
+          </Pressable>
           <View style={styles.headerTitleWrap}>
             <Text style={styles.headerTitle}>{t('文件改动')}</Text>
             <View style={styles.totalBadge}>
@@ -104,14 +117,7 @@ export function DiffViewerModal({
               {totalRemoved > 0 ? <Text style={styles.removed}>-{totalRemoved}</Text> : null}
             </View>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('关闭')}
-            onPress={onClose}
-            style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
-          >
-            <CloseIcon size={14} color={C.text} />
-          </Pressable>
+          <View style={styles.headerSpacer} />
         </View>
 
         {changes.length > 1 ? (
@@ -217,36 +223,42 @@ export function DiffViewerModal({
             </ScrollView>
           </>
         ) : null}
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
 
 const MONO = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
-const useStyles = themedStyles(({ C }) => ({
+const useStyles = themedStyles(({ C, atmosphere }) => ({
   root: {
     flex: 1,
     backgroundColor: C.bg,
   },
   header: {
+    minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   headerTitleWrap: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    justifyContent: 'center',
+    gap: 8,
   },
   headerTitle: {
     color: C.text,
-    fontSize: 16,
+    fontSize: 16.5,
     fontWeight: '700',
+    letterSpacing: -0.25,
   },
   totalBadge: {
     flexDirection: 'row',
@@ -273,17 +285,23 @@ const useStyles = themedStyles(({ C }) => ({
     fontWeight: '600',
   },
   closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: C.field,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerSpacer: {
+    width: 38,
   },
   tabsBar: {
     maxHeight: 48,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   tabs: {
     paddingHorizontal: 14,
@@ -332,7 +350,7 @@ const useStyles = themedStyles(({ C }) => ({
     justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    backgroundColor: C.sheet2,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.sheet2,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
     gap: 10,

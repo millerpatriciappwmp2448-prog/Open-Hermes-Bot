@@ -10,12 +10,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HostAgentInfo } from '../../codexSupervisor';
 import type { HiveStatus } from '../../hive';
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
-import { CloseIcon, MonitorIcon } from '../Icons';
+import { BackIcon, MonitorIcon } from '../Icons';
+import { ThemeBackdrop } from '../ThemeBackdrop';
 import { hiveStatusColors } from './HiveVisuals';
 
 export function HiveConnectionModal({
@@ -32,6 +33,7 @@ export function HiveConnectionModal({
   connecting,
   onConnectDirect,
   onDisconnectDirect,
+  onRefreshAgents,
   error,
   notice,
 }: {
@@ -48,12 +50,15 @@ export function HiveConnectionModal({
   connecting: boolean;
   onConnectDirect: () => Promise<void>;
   onDisconnectDirect: () => Promise<void>;
+  onRefreshAgents?: () => Promise<void>;
   error: string;
   notice: string;
 }) {
   const { styles, C, INK, scheme } = useStyles();
+  const insets = useSafeAreaInsets();
   const statusPalette = hiveStatusColors(scheme);
   const [showToken, setShowToken] = useState(false);
+  const [refreshingAgents, setRefreshingAgents] = useState(false);
 
   const directConnected = directStatus?.connected === true;
   const connected = directConnected || bridgeConnected;
@@ -65,20 +70,24 @@ export function HiveConnectionModal({
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      presentationStyle="fullScreen"
       onRequestClose={onClose}
     >
-      <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+      <View style={[styles.root, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 6) }]}>
+        <ThemeBackdrop />
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>{t('电脑连接设置')}</Text>
           <Pressable
+            testID="hive-connection-back-btn"
             accessibilityRole="button"
-            accessibilityLabel={t('关闭')}
+            accessibilityLabel={t('返回')}
             onPress={onClose}
+            hitSlop={8}
             style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
           >
-            <CloseIcon size={14} color={C.text} />
+            <BackIcon size={17} color={C.text} />
           </Pressable>
+          <Text numberOfLines={1} style={styles.headerTitle}>{t('电脑连接设置')}</Text>
+          <View style={styles.headerSpacer} />
         </View>
 
         <KeyboardAvoidingView
@@ -118,25 +127,46 @@ export function HiveConnectionModal({
               </View>
 
               {agents.length ? (
-                <View style={styles.agentGrid}>
-                  {agents.map(agent => (
-                    <View key={agent.agentId} style={styles.agentChip}>
-                      <View
-                        style={[
-                          styles.statusDot,
-                          { backgroundColor: agent.online ? statusPalette.online : C.text3 },
-                        ]}
-                      />
-                      <Text style={styles.agentChipName}>{agent.displayName}</Text>
-                      <Text style={styles.agentChipMeta}>
-                        {!agent.online
-                          ? t('离线')
-                          : agent.readOnly
-                            ? t('只读')
-                            : t('可交互')}
-                      </Text>
+                <View style={styles.agentGridWrap}>
+                  {connected && onRefreshAgents ? (
+                    <View style={styles.agentGridHead}>
+                      <Text style={styles.agentGridLabel}>{t('电脑端 Agent')}</Text>
+                      <Pressable
+                        testID="hive-connection-refresh-agents"
+                        accessibilityRole="button"
+                        disabled={refreshingAgents}
+                        onPress={() => {
+                          setRefreshingAgents(true);
+                          void Promise.resolve(onRefreshAgents()).finally(() => setRefreshingAgents(false));
+                        }}
+                        style={({ pressed }) => [styles.refreshAgentsPill, refreshingAgents && { opacity: 0.5 }, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.refreshAgentsText}>
+                          {refreshingAgents ? t('刷新中…') : t('刷新成员')}
+                        </Text>
+                      </Pressable>
                     </View>
-                  ))}
+                  ) : null}
+                  <View style={styles.agentGrid}>
+                    {agents.map(agent => (
+                      <View key={agent.agentId} style={styles.agentChip}>
+                        <View
+                          style={[
+                            styles.statusDot,
+                            { backgroundColor: agent.online ? statusPalette.online : C.text3 },
+                          ]}
+                        />
+                        <Text style={styles.agentChipName}>{agent.displayName}</Text>
+                        <Text style={styles.agentChipMeta}>
+                          {!agent.online
+                            ? t('离线')
+                            : agent.readOnly
+                              ? t('只读')
+                              : t('可交互')}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
                 </View>
               ) : null}
             </View>
@@ -250,12 +280,12 @@ export function HiveConnectionModal({
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
 
-const useStyles = themedStyles(({ C, INK, T }) => ({
+const useStyles = themedStyles(({ C, INK, T, atmosphere }) => ({
   root: {
     flex: 1,
     backgroundColor: C.bg,
@@ -264,26 +294,37 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     flex: 1,
   },
   header: {
+    minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   headerTitle: {
+    flex: 1,
+    textAlign: 'center',
     color: C.text,
-    fontSize: 17,
+    fontSize: 16.5,
     fontWeight: '700',
+    letterSpacing: -0.25,
   },
   closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: C.field,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerSpacer: {
+    width: 38,
   },
   body: {
     padding: 18,
@@ -291,11 +332,11 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     gap: 14,
   },
   heroCard: {
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     gap: 14,
     ...T.shadow.card,
   },
@@ -349,13 +390,39 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     fontSize: 11.5,
     fontWeight: '600',
   },
-  agentGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  agentGridWrap: {
     gap: 8,
     paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: C.hairline,
+  },
+  agentGridHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  agentGridLabel: {
+    color: C.text2,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  refreshAgentsPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: C.field,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  refreshAgentsText: {
+    color: C.blue,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  agentGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
   },
   agentChip: {
     flexDirection: 'row',
@@ -383,10 +450,10 @@ const useStyles = themedStyles(({ C, INK, T }) => ({
     marginTop: 4,
   },
   formCard: {
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     overflow: 'hidden',
   },
   fieldGroup: {

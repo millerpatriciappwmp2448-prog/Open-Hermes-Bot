@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, ActivityIndicator, Modal, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { HiveFileReadResult, HiveWorkspaceEntry } from '../../codexSupervisor';
@@ -18,7 +18,8 @@ function workspaceEntryIcon(entry: HiveWorkspaceEntry): string {
 }
 import { t } from '../../i18n';
 import { themedStyles } from '../../theme';
-import { BackIcon, CheckIcon, CloseIcon, CopyIcon } from '../Icons';
+import { BackIcon, CheckIcon, CopyIcon } from '../Icons';
+import { ThemeBackdrop } from '../ThemeBackdrop';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
@@ -47,6 +48,7 @@ export function WorkspaceFilesModal({
   onOpenDeliverableFile?: (cwd: string, entry: HiveWorkspaceEntry) => Promise<void> | void;
 }) {
   const { styles, C } = useStyles();
+  const insets = useSafeAreaInsets();
   const [relPath, setRelPath] = useState('');
   const [parentRelPath, setParentRelPath] = useState('');
   const [entries, setEntries] = useState<HiveWorkspaceEntry[]>([]);
@@ -152,24 +154,29 @@ export function WorkspaceFilesModal({
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      presentationStyle="fullScreen"
       onRequestClose={onClose}
     >
-      <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+      <View style={[styles.root, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 6) }]}>
+        <ThemeBackdrop />
         <View style={styles.header}>
-          {activeFile ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('返回')}
-              onPress={() => {
+          <Pressable
+            testID="workspace-files-back-btn"
+            accessibilityRole="button"
+            accessibilityLabel={t('返回')}
+            onPress={() => {
+              if (activeFile) {
                 setActiveFile(null);
                 setActiveEntryMeta(null);
-              }}
-              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-            >
-              <BackIcon size={16} />
-            </Pressable>
-          ) : null}
+              } else {
+                onClose();
+              }
+            }}
+            hitSlop={8}
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+          >
+            <BackIcon size={17} color={C.text} />
+          </Pressable>
           <View style={styles.headerCopy}>
             <Text numberOfLines={1} style={styles.headerTitle}>
               {activeFile ? activeFile.name : t('工作区文件')}
@@ -212,14 +219,6 @@ export function WorkspaceFilesModal({
               </Pressable>
             </>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('关闭')}
-            onPress={onClose}
-            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-          >
-            <CloseIcon size={14} color={C.text} />
-          </Pressable>
         </View>
 
         {!activeFile ? (
@@ -328,31 +327,35 @@ export function WorkspaceFilesModal({
             )}
           </ScrollView>
         )}
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
 
-const useStyles = themedStyles(({ C }) => ({
+const useStyles = themedStyles(({ C, atmosphere }) => ({
   root: { flex: 1, backgroundColor: C.bg },
   flex: { flex: 1 },
   header: {
+    minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
+    backgroundColor: atmosphere ? 'transparent' : C.bg,
   },
   headerCopy: { flex: 1, gap: 2 },
-  headerTitle: { color: C.text, fontSize: 15, fontWeight: '700' },
+  headerTitle: { color: C.text, fontSize: 15.5, fontWeight: '700' },
   headerSub: { color: C.text3, fontSize: 10.5, fontFamily: MONO },
   iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: C.field,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -360,30 +363,32 @@ const useStyles = themedStyles(({ C }) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: C.cardRaised,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
   },
   copyText: { color: C.text2, fontSize: 11.5, fontWeight: '600' },
   crumbBar: {
-    maxHeight: 42,
+    maxHeight: 44,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
   },
   crumbContent: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
     gap: 6,
     alignItems: 'center',
   },
   crumbChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    backgroundColor: C.field,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.field,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
   },
   crumbText: { color: C.text2, fontSize: 11, fontWeight: '600' },
   filterWrap: {
@@ -393,10 +398,12 @@ const useStyles = themedStyles(({ C }) => ({
     borderBottomColor: C.hairline,
   },
   filterInput: {
-    height: 36,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    backgroundColor: C.field,
+    height: 40,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.field,
+    borderWidth: 1,
+    borderColor: atmosphere ? atmosphere.glassBorder : C.border,
     color: C.text,
     fontSize: 12.5,
   },
@@ -433,10 +440,10 @@ const useStyles = themedStyles(({ C }) => ({
     paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: C.hairline,
-    backgroundColor: C.cardRaised,
+    backgroundColor: atmosphere ? atmosphere.glassSurface : C.cardRaised,
   },
   transferText: { flex: 1, color: C.text, fontSize: 12, fontWeight: '600' },
-  errorBox: { margin: 12, padding: 10, borderRadius: 10, backgroundColor: C.field },
+  errorBox: { margin: 12, padding: 12, borderRadius: 12, backgroundColor: `${C.red}14`, borderWidth: 1, borderColor: `${C.red}44` },
   errorText: { color: C.red, fontSize: 12 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 },
   emptyText: { color: C.text2, fontSize: 12.5 },

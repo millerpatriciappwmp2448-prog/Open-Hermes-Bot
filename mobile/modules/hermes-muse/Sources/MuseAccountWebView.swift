@@ -619,7 +619,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
               try {
                 if (!appliedFrame && !errorNotified && document.body) {
                   var bodyTxt = String(document.body.innerText || '').trim();
-                  if (bodyTxt.length > 0 && bodyTxt.length < 900 && /(?:not shared with you|未与你共享|space not found|找不到此空间|doesn't exist|unable to load space|failed to load space)/i.test(bodyTxt)) {
+                  if (bodyTxt.length > 0 && bodyTxt.length < 900 && /(?:not shared with you|未与你共享|你还没有访问权限|you don't have access|explicit_unavailable|access denied|space not found|找不到此空间|doesn't exist|unable to load space|failed to load space)/i.test(bodyTxt)) {
                     errorNotified = true;
                     postBridge({ type: 'space_page_error', message: bodyTxt.slice(0, 180) });
                     return true;
@@ -758,6 +758,16 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
               }
               var mountedSent = false;
               var loadedSent = false;
+              var fallbackTimer = null;
+              var pollTimer = null;
+              var pollCount = 0;
+              function markInnerLoaded(isFallback){
+                if (loadedSent) return;
+                loadedSent = true;
+                if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+                if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+                postBridge(isFallback ? { type: 'space_cvm_inner_loaded', fallback: true } : { type: 'space_cvm_inner_loaded' });
+              }
               function enableInnerIframeScroll(){
                 var frames = document.querySelectorAll('iframe');
                 for (var i = 0; i < frames.length; i++) {
@@ -776,19 +786,40 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
                     if (!fr.__hermesLoadHooked) {
                       fr.__hermesLoadHooked = true;
                       fr.addEventListener('load', function(){
-                        if (!loadedSent) {
-                          loadedSent = true;
-                          postBridge({ type: 'space_cvm_inner_loaded' });
-                        }
+                        markInnerLoaded(false);
                       }, { once: true });
+                    }
+                    if (mountedSent && !loadedSent && !fallbackTimer) {
+                      try {
+                        var rect = fr.getBoundingClientRect ? fr.getBoundingClientRect() : null;
+                        if (rect && rect.height > 40) {
+                          fallbackTimer = setTimeout(function(){
+                            fallbackTimer = null;
+                            markInnerLoaded(true);
+                          }, 650);
+                        }
+                      } catch (_) {}
                     }
                   }
                 }
               }
               enableInnerIframeScroll();
               if (document.documentElement) {
-                new MutationObserver(enableInnerIframeScroll).observe(document.documentElement, { childList: true, subtree: true });
+                new MutationObserver(enableInnerIframeScroll).observe(document.documentElement, {
+                  childList: true,
+                  subtree: true,
+                  attributes: true,
+                  attributeFilter: ['src', 'srcdoc']
+                });
               }
+              pollTimer = setInterval(function(){
+                pollCount += 1;
+                enableInnerIframeScroll();
+                if (loadedSent || pollCount >= 45) {
+                  clearInterval(pollTimer);
+                  pollTimer = null;
+                }
+              }, 300);
               return;
             }
             if (!document.getElementById('__hermes_space_inner_scroll')) {
@@ -796,7 +827,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
               innerStyle.id = '__hermes_space_inner_scroll';
               innerStyle.textContent =
                 'html{min-height:100%!important;height:auto!important;width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;-webkit-text-size-adjust:100%!important;}' +
-                'body{min-height:100%!important;width:100%!important;max-width:100%!important;overflow-x:hidden!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y pinch-zoom!important;box-sizing:border-box!important;}' +
+                'body{min-height:100%!important;width:100%!important;max-width:100%!important;--bottom-padding:env(safe-area-inset-bottom,0px);overflow-x:hidden!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y pinch-zoom!important;box-sizing:border-box!important;}' +
                 'main,[role="main"]{-webkit-overflow-scrolling:touch;}' +
                 'canvas{touch-action:auto;}';
               (document.head || document.documentElement).appendChild(innerStyle);
@@ -934,7 +965,7 @@ final class MuseAccountWebView: ExpoView, WKNavigationDelegate, WKUIDelegate {
       next.customUserAgent = Self.safariUserAgent()
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       next.scrollView.keyboardDismissMode = .interactive
-      next.scrollView.contentInsetAdjustmentBehavior = (spaceMode && !isLocalLoopbackSpace) ? .never : .automatic
+      next.scrollView.contentInsetAdjustmentBehavior = spaceMode ? .never : .automatic
       next.scrollView.bounces = isLocalLoopbackSpace || !spaceMode
       next.scrollView.isScrollEnabled = true
       next.scrollView.alwaysBounceVertical = false

@@ -67,6 +67,31 @@ function MuseChatImageTile({
   const [loading, setLoading] = useState(!syncUri && Boolean(source));
   const [failed, setFailed] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+  const [measuredRatio, setMeasuredRatio] = useState<number | null>(() => (
+    artifact.width && artifact.height && artifact.height > 0
+      ? Math.max(0.68, Math.min(1.85, artifact.width / artifact.height))
+      : null
+  ));
+
+  useEffect(() => {
+    if (!single || !resolvedUri) return;
+    if (artifact.width && artifact.height && artifact.height > 0) {
+      setMeasuredRatio(Math.max(0.68, Math.min(1.85, artifact.width / artifact.height)));
+      return;
+    }
+    if (typeof Image?.getSize !== 'function') return;
+    let alive = true;
+    Image.getSize(
+      resolvedUri,
+      (w, h) => {
+        if (alive && w > 0 && h > 0) {
+          setMeasuredRatio(Math.max(0.68, Math.min(1.85, w / h)));
+        }
+      },
+      () => undefined,
+    );
+    return () => { alive = false; };
+  }, [artifact.height, artifact.width, resolvedUri, single]);
 
   useEffect(() => {
     let active = true;
@@ -109,11 +134,16 @@ function MuseChatImageTile({
   const optionNumber = artifact.optionIndex !== undefined ? artifact.optionIndex + 1 : undefined;
   const hasOptionBadge = Boolean(artifact.widgetId && optionNumber !== undefined);
 
+  const singleDims = single && measuredRatio
+    ? { width: 256, height: Math.round(256 / measuredRatio) }
+    : undefined;
+
   return (
     <View
       testID={`muse-chat-image-tile-${artifact.optionIndex ?? artifact.id}`}
       style={[
         single ? styles.singleImageTile : styles.gridImageTile,
+        singleDims,
         artifact.selected && styles.tileSelected,
       ]}
     >
@@ -134,7 +164,7 @@ function MuseChatImageTile({
           <NativeImage
             source={{ uri: resolvedUri }}
             style={styles.tileImage}
-            resizeMode={single ? 'contain' : 'cover'}
+            resizeMode="cover"
           />
         ) : (
           <View style={styles.tilePlaceholder}>
@@ -166,7 +196,7 @@ function MuseChatImageTile({
         >
           {artifact.selected ? <CheckIcon size={10} color="#ffffff" /> : null}
           <Text style={[styles.optionSelectText, artifact.selected && styles.optionSelectTextActive]}>
-            {artifact.selected ? `${optionNumber} · ${t('已选')}` : `${optionNumber} · ${t('选择')}`}
+            {artifact.selected ? t('已选') : String(optionNumber)}
           </Text>
         </Pressable>
       ) : null}
@@ -685,18 +715,19 @@ const useStyles = themedStyles(({ C, INK }) => ({
   root: { gap: 6, marginTop: 4, alignSelf: 'flex-start', maxWidth: '100%' },
   rootMine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
   singleCard: {
-    borderRadius: 20,
+    borderRadius: 22,
     overflow: 'hidden',
     backgroundColor: C.field,
     borderWidth: 0.5,
     borderColor: C.line,
   },
   gridCard: {
-    width: 280,
-    padding: 8,
-    borderRadius: 20,
+    width: 316,
+    maxWidth: '100%',
+    padding: 11,
+    borderRadius: 22,
     backgroundColor: C.cardRaised,
-    borderWidth: 1,
+    borderWidth: 0.5,
     borderColor: C.line,
   },
   gridWrap: {
@@ -707,13 +738,13 @@ const useStyles = themedStyles(({ C, INK }) => ({
   singleImageTile: {
     width: 220,
     height: 220,
-    borderRadius: 20,
+    borderRadius: 22,
     overflow: 'hidden',
     position: 'relative',
   },
   gridImageTile: {
-    width: 126,
-    height: 126,
+    width: '48.2%',
+    aspectRatio: 1,
     borderRadius: 12,
     overflow: 'hidden',
     backgroundColor: C.field,
@@ -749,15 +780,15 @@ const useStyles = themedStyles(({ C, INK }) => ({
   },
   optionSelectPill: {
     position: 'absolute',
-    right: 6,
-    bottom: 6,
+    right: 7,
+    bottom: 7,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    paddingHorizontal: 7,
-    paddingVertical: 3.5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
     borderRadius: 999,
-    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
   },
   optionSelectPillActive: {
     backgroundColor: C.blue,

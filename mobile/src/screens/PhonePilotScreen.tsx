@@ -277,6 +277,79 @@ export function PhonePilotScreen() {
             </View>
           </View>
 
+          {/* Unified Persistent Control Permissions */}
+          <View testID="phone-pilot-permissions-card" style={styles.card}>
+            <View style={styles.cardHeader}>
+              <View style={styles.cardTitleRow}>
+                <ShieldIcon size={16} color={C.blue} />
+                <Text style={styles.cardTitle}>{t('操控权限')}</Text>
+              </View>
+              <View style={[styles.headerPill, { backgroundColor: '#2563eb14' }]}>
+                <Text style={[styles.headerPillText, { color: C.blue }]}>{t('停止后保留')}</Text>
+              </View>
+            </View>
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCopy}>
+                <Text style={styles.switchTitle}>{t('触控点击与滑动')}</Text>
+                <Text style={styles.switchSub}>{t('允许点击、双击、长按与滑动屏幕')}</Text>
+              </View>
+              <Toggle
+                on={pilot.config.allowTouch}
+                onChange={() => void updatePhonePilotConfig({ allowTouch: !pilot.config.allowTouch })}
+                label={t('触控点击与滑动')}
+              />
+            </View>
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCopy}>
+                <Text style={styles.switchTitle}>{t('文本输入与粘贴')}</Text>
+                <Text style={styles.switchSub}>{t('允许向输入框粘贴并提交文字')}</Text>
+              </View>
+              <Toggle
+                on={pilot.config.allowTypeText}
+                onChange={() => void updatePhonePilotConfig({ allowTypeText: !pilot.config.allowTypeText })}
+                label={t('文本输入与粘贴')}
+              />
+            </View>
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCopy}>
+                <Text style={styles.switchTitle}>{t('打开与切换应用')}</Text>
+                <Text style={styles.switchSub}>{t('允许跳转到其他 App 或返回桌面')}</Text>
+              </View>
+              <Toggle
+                on={pilot.config.allowOpenApp}
+                onChange={() => void updatePhonePilotConfig({ allowOpenApp: !pilot.config.allowOpenApp })}
+                label={t('打开与切换应用')}
+              />
+            </View>
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCopy}>
+                <Text style={styles.switchTitle}>{t('允许操作 Hermes Bot 自身')}</Text>
+                <Text style={styles.switchSub}>{t('允许在当前应用内点击按钮（含紧急停止）')}</Text>
+              </View>
+              <Toggle
+                on={pilot.config.allowSelfControl}
+                onChange={() => void updatePhonePilotConfig({ allowSelfControl: !pilot.config.allowSelfControl })}
+                label={t('允许操作 Hermes Bot 自身')}
+              />
+            </View>
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCopy}>
+                <Text style={styles.switchTitle}>{t('支付 / 密码 / 验证码自动暂停')}</Text>
+                <Text style={styles.switchSub}>{t('遇到高危操作或人机校验时自动停下交由你本人确认')}</Text>
+              </View>
+              <Toggle
+                on={pilot.config.requireConfirmSensitive}
+                onChange={() => void updatePhonePilotConfig({ requireConfirmSensitive: !pilot.config.requireConfirmSensitive })}
+                label={t('支付 / 密码 / 验证码自动暂停')}
+              />
+            </View>
+          </View>
+
           {/* Safety Pause Banner when waiting for user confirmation */}
           {pilot.status === 'waiting_user' && pilot.pauseInfo ? (
             <View testID="phone-pilot-pause-card" style={styles.pauseCard}>
@@ -634,18 +707,6 @@ export function PhonePilotScreen() {
                       style={styles.fieldInput}
                     />
                   </View>
-                </View>
-
-                <View style={styles.switchRow}>
-                  <View style={styles.switchCopy}>
-                    <Text style={styles.switchTitle}>{t('支付 / 密码 / 验证码自动暂停')}</Text>
-                    <Text style={styles.switchSub}>{t('遇到高危操作或人机校验时自动停下交由你本人确认')}</Text>
-                  </View>
-                  <Toggle
-                    on={pilot.config.requireConfirmSensitive}
-                    onChange={() => void updatePhonePilotConfig({ requireConfirmSensitive: !pilot.config.requireConfirmSensitive })}
-                    label={t('支付 / 密码 / 验证码自动暂停')}
-                  />
                 </View>
 
                 <View style={styles.switchRow}>

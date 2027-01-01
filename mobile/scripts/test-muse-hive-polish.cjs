@@ -147,9 +147,9 @@ vm.runInNewContext(fsScriptMatch[1], {
 });
 assert.equal(mockWin.__hermesPickActiveSpaceFrame(), realCvmFrame, 'pickActiveSpaceFrame must skip hidden empty iframes[0] and pick active cvm iframe');
 
-// Static Space CSS must be injected at end of </head> with !important root scroll rules
+// Static Space CSS must be injected right after <head> (before page styles) with !important root scroll rules
 const spaceWebModalSrc = read('mobile/src/components/MuseSpaceWebModal.tsx');
-assert.ok(spaceWebModalSrc.includes("replace(/<\\/head>/i, `${mobileCss}</head>`)"), 'MuseSpaceWebModal must inject mobileCss at end of </head>');
+assert.ok(spaceWebModalSrc.includes('<head$1>${viewportMeta}${mobileCss}'), 'MuseSpaceWebModal must inject mobileCss right after <head> before page styles');
 assert.ok(spaceWebModalSrc.includes('overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;'), 'MuseSpaceWebModal must force vertical scroll on static Space html');
 
 // 8. Wave 3: remove Files pill, official 3D Idea color icons, Muse-blue Podcasts hero & chat cards, native controlAudioFile
@@ -480,6 +480,32 @@ assert.ok(museNativeSrc.includes('closeLocalSpaceSession?'), 'museNative must de
 assert.ok(spaceWebModalSrc.includes("renderMode === 'local'"), 'MuseSpaceWebModal must render local loopback Space mode');
 assert.ok(spaceWebModalSrc.includes('space_local_needs_compat'), 'MuseSpaceWebModal must auto-fallback on space_local_needs_compat');
 assert.ok(spaceWebModalSrc.includes('testID="muse-space-mode-toggle"'), 'MuseSpaceWebModal must offer 1-tap mode toggle pill');
+assert.ok(spaceWebModalSrc.includes('styles.loadingCard'), 'MuseSpaceWebModal must render centered loadingCard inside loadingVeil');
+
+// 17b. Space display reliability regressions (TCP FIN, listenerReady, cookie fallback, CVM observer, CSS order, 403 guard)
+assert.ok(localServerSwift.includes('contentContext: .finalMessage'), 'MuseSpaceLocalServer must send responses with .finalMessage to avoid TCP RST');
+assert.ok(localServerSwift.includes('isComplete: true'), 'MuseSpaceLocalServer must mark HTTP response send as complete');
+assert.ok(localServerSwift.includes('private var listenerReady = false'), 'MuseSpaceLocalServer must track listenerReady across .waiting transitions');
+assert.ok(localServerSwift.includes('extractTokenFromCookie') && localServerSwift.includes('hermes_space_tok='), 'MuseSpaceLocalServer must support cookie-based session fallback');
+assert.ok(localServerSwift.includes('isUncompiledSourceHtml'), 'MuseSpaceLocalServer must reject uncompiled Vite/TSX source HTML');
+assert.ok(localServerSwift.includes('--bottom-padding:env(safe-area-inset-bottom,0px)'), 'MuseSpaceLocalServer must provide --bottom-padding CSS variable');
+
+assert.ok(spaceWv.includes("attributeFilter: ['src', 'srcdoc']"), 'MuseAccountWebView CVM observer must watch src/srcdoc attribute changes');
+assert.ok(spaceWv.includes('你还没有访问权限'), 'MuseAccountWebView must detect explicit access-denied message');
+assert.ok(spaceWv.includes('--bottom-padding:env(safe-area-inset-bottom,0px)'), 'MuseAccountWebView inner scroll style must provide --bottom-padding CSS variable');
+assert.ok(spaceWv.includes('contentInsetAdjustmentBehavior = spaceMode ? .never : .automatic'), 'MuseAccountWebView must disable automatic insets for all spaceMode views');
+
+assert.ok(spaceWebModalSrc.includes("useState<'static' | 'local' | 'live'>(() =>"), 'MuseSpaceWebModal must lazily initialize renderMode to avoid live flash');
+assert.ok(spaceWebModalSrc.includes('--bottom-padding:env(safe-area-inset-bottom,0px)'), 'MuseSpaceWebModal static HTML must provide --bottom-padding CSS variable');
+assert.ok(spaceWebModalSrc.includes('<head$1>${viewportMeta}${mobileCss}'), 'MuseSpaceWebModal static HTML must inject mobileCss right after <head> before page styles');
+
+const museOpsSwift = read('mobile/modules/hermes-muse/Sources/MuseModuleOperations.swift');
+assert.ok(
+  museOpsSwift.includes('isNonAuthForbiddenPath')
+    && museOpsSwift.includes('path.hasPrefix("/spaces/")')
+    && museOpsSwift.includes('path.hasPrefix("/peer-spaces/")'),
+  'MuseModuleOperations must not disconnect active Noise gateway on 403 from /spaces/ or /peer-spaces/ probes',
+);
 
 // 18. Muse Ideas v2 nested schema, iconPalette=color query param, /idea-cards/media/ normalization & SvgXml icon rendering
 assert.ok(museNativeSrc.includes('function extractMuseMediaVariantUrl'), 'museNative must extract media variants from Muse v2 icon/previewImage objects');

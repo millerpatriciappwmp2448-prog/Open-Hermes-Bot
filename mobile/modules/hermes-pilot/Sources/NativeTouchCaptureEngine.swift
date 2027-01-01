@@ -57,6 +57,7 @@ final class NativeTouchCaptureEngine {
   private var hidClient: UnsafeMutableRawPointer?
   private var loadedSymbols = false
   private var cachedScreenPixels: (width: Int, height: Int)?
+  private var cachedOrientation: UIInterfaceOrientation = .portrait
 
   private let defaultSenderID: UInt64 = 0x8000000817319372
 
@@ -174,6 +175,135 @@ final class NativeTouchCaptureEngine {
       return resolved
     }
     return (1179, 2556)
+  }
+
+  static func parseOrientationHint(_ raw: Any?) -> UIInterfaceOrientation? {
+    guard let s = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else {
+      return nil
+    }
+    switch s {
+    case "portrait": return .portrait
+    case "portraitupsidedown", "portrait_upside_down", "upsidedown": return .portraitUpsideDown
+    case "landscapeleft", "landscape_left": return .landscapeLeft
+    case "landscaperight", "landscape_right", "landscape": return .landscapeRight
+    default: return nil
+    }
+  }
+
+  static func orientationLabel(_ orientation: UIInterfaceOrientation) -> String {
+    switch orientation {
+    case .portraitUpsideDown: return "portraitUpsideDown"
+    case .landscapeLeft: return "landscapeLeft"
+    case .landscapeRight: return "landscapeRight"
+    default: return "portrait"
+    }
+  }
+
+  static func mapNormalizedTouchPoint(
+    x: Double,
+    y: Double,
+    orientation: UIInterfaceOrientation
+  ) -> (x: Double, y: Double) {
+    let vx = max(0.0, min(1.0, x))
+    let vy = max(0.0, min(1.0, y))
+    switch orientation {
+    case .portraitUpsideDown:
+      return (1.0 - vx, 1.0 - vy)
+    case .landscapeRight:
+      return (1.0 - vy, vx)
+    case .landscapeLeft:
+      return (vy, 1.0 - vx)
+    default:
+      return (vx, vy)
+    }
+  }
+
+  private func currentInterfaceOrientation() -> UIInterfaceOrientation {
+    let readMain: @MainActor () -> UIInterfaceOrientation = {
+      let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+      return active?.interfaceOrientation ?? .portrait
+    }
+    if Thread.isMainThread {
+      let resolved = MainActor.assumeIsolated { readMain() }
+      lock.lock()
+      cachedOrientation = resolved
+      lock.unlock()
+      return resolved
+    }
+    var resolved: UIInterfaceOrientation?
+    let sem = DispatchSemaphore(value: 0)
+    DispatchQueue.main.async {
+      resolved = MainActor.assumeIsolated { readMain() }
+      sem.signal()
+    }
+    if sem.wait(timeout: .now() + 0.2) == .success, let resolved {
+      lock.lock()
+      cachedOrientation = resolved
+      lock.unlock()
+      return resolved
+    }
+    lock.lock()
+    let fallback = cachedOrientation
+    lock.unlock()
+    return fallback
+  }
+
+  private func rotateBgraBuffer(
+    _ pixels: [UInt8],
+    width: Int,
+    height: Int,
+    orientation: UIInterfaceOrientation
+  ) -> (pixels: [UInt8], width: Int, height: Int) {
+    guard width > 0, height > 0, pixels.count >= width * height * 4 else {
+      return (pixels, width, height)
+    }
+    guard orientation == .portraitUpsideDown || orientation == .landscapeRight || orientation == .landscapeLeft else {
+      return (pixels, width, height)
+    }
+    let outW = orientation == .portraitUpsideDown ? width : height
+    let outH = orientation == .portraitUpsideDown ? height : width
+    var out = [UInt8](repeating: 0, count: outW * outH * 4)
+    pixels.withUnsafeBytes { rawSrc in
+      out.withUnsafeMutableBytes { rawDst in
+        guard let srcBase = rawSrc.baseAddress, let dstBase = rawDst.baseAddress else { return }
+        switch orientation {
+        case .portraitUpsideDown:
+          for y in 0..<height {
+            let srcRow = y * width
+            let dstRow = (height - 1 - y) * width
+            for x in 0..<width {
+              let srcByte = (srcRow + x) * 4
+              let dstByte = (dstRow + (width - 1 - x)) * 4
+              memcpy(dstBase.advanced(by: dstByte), srcBase.advanced(by: srcByte), 4)
+            }
+          }
+        case .landscapeRight:
+          for vy in 0..<outH {
+            let px = width - 1 - vy
+            let dstRow = vy * outW
+            for vx in 0..<outW {
+              let srcByte = (vx * width + px) * 4
+              let dstByte = (dstRow + vx) * 4
+              memcpy(dstBase.advanced(by: dstByte), srcBase.advanced(by: srcByte), 4)
+            }
+          }
+        case .landscapeLeft:
+          for vy in 0..<outH {
+            let dstRow = vy * outW
+            for vx in 0..<outW {
+              let py = height - 1 - vx
+              let srcByte = (py * width + vy) * 4
+              let dstByte = (dstRow + vx) * 4
+              memcpy(dstBase.advanced(by: dstByte), srcBase.advanced(by: srcByte), 4)
+            }
+          }
+        default:
+          break
+        }
+      }
+    }
+    return (out, outW, outH)
   }
 
   private func createPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
@@ -331,21 +461,24 @@ final class NativeTouchCaptureEngine {
         throw NativePilotError.captureDenied("Native screen capture returned a blank frame; switch to TrollVNC engine on iOS 17.0.")
       }
 
+      let orientation = currentInterfaceOrientation()
+      let rotated = rotateBgraBuffer(packed, width: dims.width, height: dims.height, orientation: orientation)
       let encoded = try TrollVncClient.encodeBgraJpeg(
-        pixels: packed,
-        width: dims.width,
-        height: dims.height,
+        pixels: rotated.pixels,
+        width: rotated.width,
+        height: rotated.height,
         maxLongEdge: maxLongEdge,
         quality: quality
       )
       let latencyMs = Int(Date().timeIntervalSince(started) * 1000)
       return [
         "ok": true,
-        "width": dims.width,
-        "height": dims.height,
+        "width": rotated.width,
+        "height": rotated.height,
         "imageWidth": encoded.imageWidth,
         "imageHeight": encoded.imageHeight,
         "jpegBase64": encoded.base64,
+        "orientation": Self.orientationLabel(orientation),
         "latencyMs": latencyMs,
         "engine": "native",
       ]
@@ -359,6 +492,7 @@ final class NativeTouchCaptureEngine {
       return try openApp(target: target)
     }
 
+    let orientation = Self.parseOrientationHint(action["orientation"]) ?? currentInterfaceOrientation()
     return try queue.sync {
       ensureSymbolsLoaded()
       guard let client = ensureHidClient(),
@@ -373,9 +507,9 @@ final class NativeTouchCaptureEngine {
       case "tap":
         let nx = normalizedRatio(action["x"], fallback: 500)
         let ny = normalizedRatio(action["y"], fallback: 500)
-        try dispatchTouch(client: client, x: nx, y: ny, touch: true, inRange: true, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+        try dispatchTouch(client: client, x: nx, y: ny, touch: true, inRange: true, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
         Thread.sleep(forTimeInterval: 0.055)
-        try dispatchTouch(client: client, x: nx, y: ny, touch: false, inRange: false, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+        try dispatchTouch(client: client, x: nx, y: ny, touch: false, inRange: false, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
         return "native tapped (\(Int(round(nx * 1000))), \(Int(round(ny * 1000))))"
 
       case "double_tap":
@@ -383,9 +517,9 @@ final class NativeTouchCaptureEngine {
         let ny = normalizedRatio(action["y"], fallback: 500)
         for idx in 0..<2 {
           if idx > 0 { Thread.sleep(forTimeInterval: 0.085) }
-          try dispatchTouch(client: client, x: nx, y: ny, touch: true, inRange: true, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+          try dispatchTouch(client: client, x: nx, y: ny, touch: true, inRange: true, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
           Thread.sleep(forTimeInterval: 0.045)
-          try dispatchTouch(client: client, x: nx, y: ny, touch: false, inRange: false, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+          try dispatchTouch(client: client, x: nx, y: ny, touch: false, inRange: false, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
         }
         return "native double-tapped (\(Int(round(nx * 1000))), \(Int(round(ny * 1000))))"
 
@@ -393,9 +527,9 @@ final class NativeTouchCaptureEngine {
         let nx = normalizedRatio(action["x"], fallback: 500)
         let ny = normalizedRatio(action["y"], fallback: 500)
         let dur = max(0.3, min(3.0, numberValue(action["durationMs"], fallback: 750) / 1000.0))
-        try dispatchTouch(client: client, x: nx, y: ny, touch: true, inRange: true, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+        try dispatchTouch(client: client, x: nx, y: ny, touch: true, inRange: true, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
         Thread.sleep(forTimeInterval: dur)
-        try dispatchTouch(client: client, x: nx, y: ny, touch: false, inRange: false, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+        try dispatchTouch(client: client, x: nx, y: ny, touch: false, inRange: false, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
         return "native long-pressed (\(Int(round(nx * 1000))), \(Int(round(ny * 1000))))"
 
       case "swipe":
@@ -406,7 +540,7 @@ final class NativeTouchCaptureEngine {
         let durMs = max(160.0, min(2000.0, numberValue(action["durationMs"], fallback: 360)))
         let steps = 16
         let stepPause = (durMs / 1000.0) / Double(steps)
-        try dispatchTouch(client: client, x: x1, y: y1, touch: true, inRange: true, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+        try dispatchTouch(client: client, x: x1, y: y1, touch: true, inRange: true, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
         for i in 1...steps {
           let t = Double(i) / Double(steps)
           let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
@@ -417,6 +551,7 @@ final class NativeTouchCaptureEngine {
             y: y1 + (y2 - y1) * eased,
             touch: true,
             inRange: true,
+            orientation: orientation,
             createDigitizer: createDigitizer,
             createFinger: createFinger,
             appendEvent: appendEvent,
@@ -424,7 +559,7 @@ final class NativeTouchCaptureEngine {
           )
         }
         Thread.sleep(forTimeInterval: 0.04)
-        try dispatchTouch(client: client, x: x2, y: y2, touch: false, inRange: false, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+        try dispatchTouch(client: client, x: x2, y: y2, touch: false, inRange: false, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
         return "native swiped"
 
       case "type_text":
@@ -460,13 +595,13 @@ final class NativeTouchCaptureEngine {
       case "press_key":
         let key = (action["key"] as? String ?? "home").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if key == "app_switcher" {
-          try dispatchTouch(client: client, x: 0.5, y: 0.985, touch: true, inRange: true, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+          try dispatchTouch(client: client, x: 0.5, y: 0.985, touch: true, inRange: true, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
           for i in 1...12 {
             Thread.sleep(forTimeInterval: 0.025)
-            try dispatchTouch(client: client, x: 0.5, y: 0.985 - 0.365 * (Double(i) / 12.0), touch: true, inRange: true, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+            try dispatchTouch(client: client, x: 0.5, y: 0.985 - 0.365 * (Double(i) / 12.0), touch: true, inRange: true, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
           }
           Thread.sleep(forTimeInterval: 0.22)
-          try dispatchTouch(client: client, x: 0.5, y: 0.62, touch: false, inRange: false, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
+          try dispatchTouch(client: client, x: 0.5, y: 0.62, touch: false, inRange: false, orientation: orientation, createDigitizer: createDigitizer, createFinger: createFinger, appendEvent: appendEvent, dispatchEvent: dispatchEvent)
           return "native app switcher"
         }
         guard let createKbd = hidCreateKeyboardFn else {
@@ -568,11 +703,15 @@ final class NativeTouchCaptureEngine {
     y: Double,
     touch: Bool,
     inRange: Bool,
+    orientation: UIInterfaceOrientation = .portrait,
     createDigitizer: IOHIDEventCreateDigitizerEventFn,
     createFinger: IOHIDEventCreateDigitizerFingerEventFn,
     appendEvent: IOHIDEventAppendEventFn,
     dispatchEvent: IOHIDEventSystemClientDispatchEventFn
   ) throws {
+    let mapped = Self.mapNormalizedTouchPoint(x: x, y: y, orientation: orientation)
+    let tx = mapped.x
+    let ty = mapped.y
     let ts = mach_absolute_time()
     // Digitizer eventMask: range(1) | touch(2) | position(4)
     let eventMask: UInt32 = touch ? 7 : 6
@@ -586,8 +725,8 @@ final class NativeTouchCaptureEngine {
       0,
       eventMask,
       0,
-      x,
-      y,
+      tx,
+      ty,
       0.0,
       touch ? 1.0 : 0.0,
       0.0,
@@ -604,8 +743,8 @@ final class NativeTouchCaptureEngine {
       2,
       1,
       eventMask,
-      x,
-      y,
+      tx,
+      ty,
       0.0,
       touch ? 1.0 : 0.0,
       0.0,
