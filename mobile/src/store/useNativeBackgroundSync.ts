@@ -134,6 +134,7 @@ export function useNativeBackgroundSync(opts: {
   const threadBgSyncAtRef = useRef<Record<string, number>>({});
   const museTaskSyncAtRef = useRef<Record<string, number>>({});
   const museTaskBaselineRef = useRef<Record<string, number>>({});
+  const cueBackoffUntilRef = useRef<Record<string, number>>({});
   const pendingSyncTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const warmPoolSnapshotRef = useRef<{ limit: number; warmAccountIds: string[]; fetchedAt: number }>({
     limit: 2,
@@ -141,13 +142,13 @@ export function useNativeBackgroundSync(opts: {
     fetchedAt: 0,
   });
 
-  const refreshWarmPoolSnapshot = useCallback((force = false) => {
+  const refreshWarmPoolSnapshot = useCallback((force = false): Promise<void> => {
     const getStatus = museNative?.getWarmPoolStatus;
-    if (typeof getStatus !== 'function') return;
+    if (typeof getStatus !== 'function') return Promise.resolve();
     const now = Date.now();
-    if (!force && now - warmPoolSnapshotRef.current.fetchedAt < 2500) return;
+    if (!force && now - warmPoolSnapshotRef.current.fetchedAt < 2500) return Promise.resolve();
     warmPoolSnapshotRef.current.fetchedAt = now;
-    void getStatus()
+    return getStatus()
       .then(status => {
         if (!status || typeof status !== 'object') return;
         const nextLimit = typeof status.limit === 'number' && Number.isFinite(status.limit)
@@ -251,16 +252,35 @@ export function useNativeBackgroundSync(opts: {
 
     if (cueBots.length) {
       const seenCue = new Set<string>();
-      cueBots.forEach((bot, index) => {
+      const cueTargets: Array<{ bot: Bot; accId: string; sid: string }> = [];
+      const activeCueBotId = activeBinding?.provider === 'cue' ? activeThread?.botId : '';
+      const pendingCueAccounts = new Set(Object.keys(nativePendingRef.current).map(k => k.split(':')[0] || '').filter(Boolean));
+      const orderedCueBots = [...cueBots].sort((a, b) => {
+        const aPrio = a.id === activeCueBotId || pendingCueAccounts.has(a.nativeBinding!.accountId) ? 0 : 1;
+        const bPrio = b.id === activeCueBotId || pendingCueAccounts.has(b.nativeBinding!.accountId) ? 0 : 1;
+        return aPrio - bPrio;
+      });
+      for (const bot of orderedCueBots) {
         const accId = bot.nativeBinding!.accountId;
         const sid = bot.nativeBinding!.sessionId!;
         const key = `${accId}:${sid}`;
-        if (seenCue.has(key)) return;
+        if (seenCue.has(key)) continue;
+        const isPriority = bot.id === activeCueBotId || pendingCueAccounts.has(accId);
+        if (!isPriority && (cueBackoffUntilRef.current[accId] || 0) > now) continue;
+        if (allowBackground && !isPriority && cueTargets.length >= 2) continue;
         seenCue.add(key);
-        const delayMs = 200 + index * 400;
+        cueTargets.push({ bot, accId, sid });
+      }
+      cueTargets.forEach(({ accId, sid }, index) => {
+        const delayMs = 200 + index * 500;
         scheduleSyncTimer(() => {
           if (!allowBackground && AppState.currentState && AppState.currentState !== 'active') return;
-          void startCueSocket(accId, sid).catch(() => undefined);
+          void startCueSocket(accId, sid).catch(err => {
+            const msg = err instanceof Error ? err.message : String(err || '');
+            if (/403|429|rate.?limit|forbidden|blocked/i.test(msg)) {
+              cueBackoffUntilRef.current[accId] = Date.now() + 5 * 60_000;
+            }
+          });
         }, delayMs);
       });
     }
@@ -384,7 +404,13 @@ export function useNativeBackgroundSync(opts: {
     if (!syncedBotSignature) return;
     const initTimer = setTimeout(() => {
       if (AppState.currentState && AppState.currentState !== 'active') return;
-      syncAllNativeBotsInBackground(false);
+      void Promise.race([
+        refreshWarmPoolSnapshot(true),
+        new Promise<void>(resolve => setTimeout(resolve, 600)),
+      ]).then(() => {
+        if (AppState.currentState && AppState.currentState !== 'active') return;
+        syncAllNativeBotsInBackground(false);
+      });
     }, 900);
     const pollInterval = setInterval(() => {
       if (AppState.currentState && AppState.currentState !== 'active') return;

@@ -215,6 +215,36 @@ export function canonicalizeNativeBindings(bindings: readonly NativeBinding[]): 
 }
 
 const inFlightJsonReads = new Map<string, Promise<unknown>>();
+const SECURE_WRITE_OPTIONS = typeof (SecureStore as { AFTER_FIRST_UNLOCK?: unknown }).AFTER_FIRST_UNLOCK === 'number'
+  ? { keychainAccessible: (SecureStore as { AFTER_FIRST_UNLOCK: number }).AFTER_FIRST_UNLOCK }
+  : undefined;
+
+function setSecureItem(key: string, value: string): Promise<void> {
+  return SECURE_WRITE_OPTIONS
+    ? SecureStore.setItemAsync(key, value, SECURE_WRITE_OPTIONS)
+    : SecureStore.setItemAsync(key, value);
+}
+
+async function readJsonStrict<T>(key: string, fallback: T): Promise<{ ok: boolean; value: T }> {
+  try {
+    const raw = await SecureStore.getItemAsync(key);
+    if (!raw) return { ok: true, value: fallback };
+    return { ok: true, value: JSON.parse(raw) as T };
+  } catch {
+    return { ok: false, value: fallback };
+  }
+}
+
+async function readNativeBindingsStrict(): Promise<{ ok: boolean; rows: NativeBinding[] }> {
+  const res = await readJsonStrict<unknown[]>(BINDINGS_KEY, []);
+  if (!res.ok || !Array.isArray(res.value)) return { ok: false, rows: [] };
+  const rows = res.value.filter((row): row is NativeBinding => {
+    if (!row || typeof row !== 'object') return false;
+    const value = row as Partial<NativeBinding>;
+    return !!value.id && (value.provider === 'cue' || value.provider === 'muse') && !!value.accountId && typeof value.agentId === 'string' && !!value.name;
+  });
+  return { ok: true, rows };
+}
 
 async function readJson<T>(key: string, fallback: T): Promise<T> {
   const existing = inFlightJsonReads.get(key);
@@ -254,12 +284,14 @@ export async function readNativeBindings(): Promise<NativeBinding[]> {
 }
 
 export async function writeNativeBindings(rows: NativeBinding[]): Promise<void> {
-  await SecureStore.setItemAsync(BINDINGS_KEY, JSON.stringify(rows));
+  await setSecureItem(BINDINGS_KEY, JSON.stringify(rows));
 }
 
 export async function persistNativeBinding(binding: NativeBinding): Promise<NativeBinding> {
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) throw new Error('无法读取本地 Bot 绑定（设备可能处于锁定状态），已中止写入以避免覆盖。');
+    const rows = strictRows.rows;
     const bindingKey = nativeBindingKey(binding);
     const existing = rows.find(row => row.id === binding.id)
       || canonicalizeNativeBindings(rows).find(row => nativeBindingKey(row) === bindingKey);
@@ -303,7 +335,9 @@ export async function persistNativeBinding(binding: NativeBinding): Promise<Nati
 
 async function syncNativePresentation(binding: NativeBinding, syncMuseDisplayName = false): Promise<void> {
   const key = binding.provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
-  const accounts = await readJson<NativeAccountSnapshot[]>(key, []);
+  const strictAccounts = await readJsonStrict<NativeAccountSnapshot[]>(key, []);
+  if (!strictAccounts.ok || !Array.isArray(strictAccounts.value)) return;
+  const accounts = strictAccounts.value;
   const nextAccounts = accounts.map(account => account.accountId !== binding.accountId ? account : {
     ...account,
     ...(binding.provider === 'cue' ? {
@@ -327,25 +361,33 @@ async function syncNativePresentation(binding: NativeBinding, syncMuseDisplayNam
     }),
   });
   if (nextAccounts.some((account, index) => account !== accounts[index])) {
-    await SecureStore.setItemAsync(key, JSON.stringify(nextAccounts));
+    await setSecureItem(key, JSON.stringify(nextAccounts));
     const active = await readNativeAccount(binding.provider);
     if (active?.accountId === binding.accountId) {
-      await SecureStore.setItemAsync(binding.provider === 'cue' ? CUE_KEY : MUSE_KEY, JSON.stringify(nextAccounts.find(account => account.accountId === binding.accountId)));
+      const updatedActive = nextAccounts.find(account => account.accountId === binding.accountId);
+      if (updatedActive) {
+        await setSecureItem(binding.provider === 'cue' ? CUE_KEY : MUSE_KEY, JSON.stringify(updatedActive));
+      }
     }
   }
 }
 
 export async function removeNativeBinding(bindingId: string): Promise<NativeBinding[]> {
   return serializeBindingMutation(async () => {
-    const existing = await readNativeBindings();
+    const strictExisting = await readNativeBindingsStrict();
+    if (!strictExisting.ok) throw new Error('无法读取本地 Bot 绑定（设备可能处于锁定状态），已中止写入以避免覆盖。');
+    const existing = strictExisting.rows;
     const removed = existing.find(binding => binding.id === bindingId);
     const rows = existing.filter(binding => binding.id !== bindingId);
     await writeNativeBindings(rows);
     if (removed) {
-      const dismissed = await readJson<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
-      const key = nativeBindingKey(removed);
-      if (!dismissed.includes(key)) {
-        await SecureStore.setItemAsync(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify([...dismissed, key])).catch(() => undefined);
+      const strictDismissed = await readJsonStrict<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
+      if (strictDismissed.ok && Array.isArray(strictDismissed.value)) {
+        const dismissed = strictDismissed.value;
+        const key = nativeBindingKey(removed);
+        if (!dismissed.includes(key)) {
+          await setSecureItem(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify([...dismissed, key])).catch(() => undefined);
+        }
       }
     }
     return rows;
@@ -368,9 +410,12 @@ export async function ensureNativeBindingsForAccount(
   }
   if (!targetsToEnsure.length) return [];
   return serializeBindingMutation(async () => {
-    let dismissed = await readJson<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
+    const strictDismissed = await readJsonStrict<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictDismissed.ok || !strictRows.ok) return [];
+    let dismissed = Array.isArray(strictDismissed.value) ? strictDismissed.value : [];
     let dismissedChanged = false;
-    let rows = await readNativeBindings();
+    let rows = strictRows.rows;
     let rowsChanged = false;
     const rawQuota = account.quota && typeof account.quota === 'object' ? account.quota as Record<string, any> : undefined;
     const normalizedQuota: NativeQuota | undefined = rawQuota ? {
@@ -451,7 +496,7 @@ export async function ensureNativeBindingsForAccount(
     }
 
     if (dismissedChanged) {
-      await SecureStore.setItemAsync(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify(dismissed)).catch(() => undefined);
+      await setSecureItem(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify(dismissed)).catch(() => undefined);
     }
     if (rowsChanged) {
       await writeNativeBindings(rows);
@@ -494,7 +539,9 @@ export async function autoEnsureBindingsForConnectedAccounts(): Promise<void> {
 }
 
 async function cacheMuseSessions(accountId: string, discovered: NonNullable<NativeAccountSnapshot['sessions']>) {
-  const [active, accounts] = await Promise.all([readNativeAccount('muse'), readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, [])]);
+  const [active, strictAccounts] = await Promise.all([readNativeAccount('muse'), readJsonStrict<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, [])]);
+  if (!strictAccounts.ok || !Array.isArray(strictAccounts.value)) return;
+  const accounts = strictAccounts.value;
   const saved = accounts.find(row => row.accountId === accountId) || (active?.accountId === accountId ? active : null);
   if (!saved) return;
   const additions = preserveMuseSessionPresentation(discovered, saved.sessions);
@@ -507,13 +554,15 @@ async function cacheMuseSessions(accountId: string, discovered: NonNullable<Nati
     ...merged.filter(row => !isMainSession(row) && row.pinned !== true),
   ];
   const next = { ...saved, sessions };
-  await SecureStore.setItemAsync(MUSE_ACCOUNTS_KEY, JSON.stringify([...accounts.filter(row => row.accountId !== accountId), next]));
-  if (active?.accountId === accountId) await SecureStore.setItemAsync(MUSE_KEY, JSON.stringify(next));
+  await setSecureItem(MUSE_ACCOUNTS_KEY, JSON.stringify([...accounts.filter(row => row.accountId !== accountId), next]));
+  if (active?.accountId === accountId) await setSecureItem(MUSE_KEY, JSON.stringify(next));
 }
 
 export async function updateNativeBindingTarget(bindingId: string, targetId: string): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) return null;
+    const rows = strictRows.rows;
     const binding = rows.find(row => row.id === bindingId);
     if (!binding) return null;
     const account = await readNativeAccount(binding.provider);
@@ -540,7 +589,9 @@ export async function updateNativeBindingTarget(bindingId: string, targetId: str
 
 export async function createMuseBindingSession(bindingId: string): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) return null;
+    const rows = strictRows.rows;
     const binding = rows.find(row => row.id === bindingId && row.provider === 'muse');
     if (!binding) return null;
     const { createMuseAccountSession, isMuseLazySessionId, MUSE_LAZY_SESSION_ID, museNative } = await import('./museNative');
@@ -566,19 +617,23 @@ export async function deleteMuseBindingSession(bindingId: string, sessionId: str
   const cleanId = sessionId.trim();
   if (!cleanId) return null;
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) return null;
+    const rows = strictRows.rows;
     const binding = rows.find(row => row.id === bindingId && row.provider === 'muse');
     if (!binding) return null;
     const { deleteMuseAccountSession, MUSE_LAZY_SESSION_ID, museNative } = await import('./museNative');
     await deleteMuseAccountSession(binding.accountId, cleanId, museNative.gatewayRequest);
-    const [active, accounts] = await Promise.all([readNativeAccount('muse'), readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, [])]);
+    const [active, strictAccounts] = await Promise.all([readNativeAccount('muse'), readJsonStrict<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, [])]);
+    if (!strictAccounts.ok || !Array.isArray(strictAccounts.value)) return binding;
+    const accounts = strictAccounts.value;
     const saved = accounts.find(row => row.accountId === binding.accountId) || (active?.accountId === binding.accountId ? active : null);
     let remainingSessions: NonNullable<NativeAccountSnapshot['sessions']> = [];
     if (saved) {
       remainingSessions = (saved.sessions || []).filter(row => row.id !== cleanId);
       const nextSaved = { ...saved, sessions: remainingSessions };
-      await SecureStore.setItemAsync(MUSE_ACCOUNTS_KEY, JSON.stringify([...accounts.filter(row => row.accountId !== binding.accountId), nextSaved]));
-      if (active?.accountId === binding.accountId) await SecureStore.setItemAsync(MUSE_KEY, JSON.stringify(nextSaved));
+      await setSecureItem(MUSE_ACCOUNTS_KEY, JSON.stringify([...accounts.filter(row => row.accountId !== binding.accountId), nextSaved]));
+      if (active?.accountId === binding.accountId) await setSecureItem(MUSE_KEY, JSON.stringify(nextSaved));
     }
     if (binding.sessionId !== cleanId && binding.agentId !== cleanId) {
       return binding;
@@ -608,7 +663,9 @@ export async function attachMuseBindingSession(bindingId: string, sessionId: str
   const trimmed = sessionId.trim();
   if (!trimmed || trimmed === 'muse:auto') return null;
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) return null;
+    const rows = strictRows.rows;
     const binding = rows.find(row => row.id === bindingId && row.provider === 'muse');
     if (!binding || trimmed === binding.accountId) return null;
     await cacheMuseSessions(binding.accountId, [{ id: trimmed, title }]);
@@ -703,7 +760,9 @@ export async function readNativeGroupCandidates(): Promise<NativeBinding[]> {
 
 export async function ensureNativeAccountSession(provider: NativeProvider, accountId: string): Promise<NativeBinding> {
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) throw new Error('无法读取本地 Bot 绑定（设备可能处于锁定状态）。');
+    const rows = strictRows.rows;
     const binding = canonicalizeNativeBindings(rows).find(row => row.provider === provider && row.accountId === accountId);
     if (!binding) throw new Error('该账号尚未创建 Bot。');
     if (hasNativeSession(binding) && (provider !== 'muse' || binding.sessionId !== 'muse:auto')) return binding;
@@ -734,7 +793,9 @@ export async function updateNativeBindingsForAccount(
   patch: { accountName?: string; accountEmail?: string; quota?: NativeQuota | Record<string, any>; sessions?: NativeAccountSnapshot['sessions']; agents?: NativeAccountSnapshot['agents'] },
 ): Promise<void> {
   return serializeBindingMutation(async () => {
-  const rows = await readNativeBindings();
+  const strictRows = await readNativeBindingsStrict();
+  if (!strictRows.ok) return;
+  const rows = strictRows.rows;
   const agents = new Map((patch.agents || []).map(agent => [agent.id, agent]));
   const rawQuota = patch.quota && typeof patch.quota === 'object' ? patch.quota as Record<string, any> : undefined;
   const quota: NativeQuota | undefined = normalizeNativeQuota(rawQuota);
@@ -780,7 +841,9 @@ export async function updateNativeAgentPresentation(
   patch: Partial<Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape' | 'avatarStyle'>>,
 ): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
-  const rows = await readNativeBindings();
+  const strictRows = await readNativeBindingsStrict();
+  if (!strictRows.ok) return null;
+  const rows = strictRows.rows;
   const existing = rows.filter(row => row.provider === provider && row.accountId === accountId);
   const canonical = (provider === 'cue' ? existing.find(row => row.agentId === agentId) : undefined)
     || existing.find(row => row.id === canonicalNativeBindingId(provider, accountId, provider === 'cue' ? agentId : undefined))
@@ -790,7 +853,9 @@ export async function updateNativeAgentPresentation(
   if (nextBinding) await writeNativeBindings(rows.map(row => row.id === canonical!.id ? nextBinding : row));
 
   const key = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
-  const accounts = await readJson<NativeAccountSnapshot[]>(key, []);
+  const strictAccounts = await readJsonStrict<NativeAccountSnapshot[]>(key, []);
+  if (!strictAccounts.ok || !Array.isArray(strictAccounts.value)) return nextBinding;
+  const accounts = strictAccounts.value;
   const nextAccounts = accounts.map(account => account.accountId !== accountId ? account : {
     ...account,
     ...(provider === 'cue' ? {
@@ -813,7 +878,7 @@ export async function updateNativeAgentPresentation(
       }),
     }),
   });
-  await SecureStore.setItemAsync(key, JSON.stringify(nextAccounts));
+  await setSecureItem(key, JSON.stringify(nextAccounts));
   return nextBinding;
   });
 }
@@ -823,14 +888,18 @@ export async function updateNativeBotPresentation(
   patch: Partial<Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape' | 'avatarStyle'>>,
 ): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) return null;
+    const rows = strictRows.rows;
     const binding = rows.find(row => row.id === bindingId);
     if (!binding) return null;
     const next = { ...binding, ...patch };
     await writeNativeBindings(rows.map(row => row.id === bindingId ? next : row));
     const key = binding.provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
     const activeKey = binding.provider === 'cue' ? CUE_KEY : MUSE_KEY;
-    const accounts = await readJson<NativeAccountSnapshot[]>(key, []);
+    const strictAccounts = await readJsonStrict<NativeAccountSnapshot[]>(key, []);
+    if (!strictAccounts.ok || !Array.isArray(strictAccounts.value)) return next;
+    const accounts = strictAccounts.value;
     const updateTargets = (account: NativeAccountSnapshot) => binding.provider === 'cue'
       ? { ...account, agents: (account.agents || []).map(agent => agent.id !== binding.agentId ? agent : {
           ...agent,
@@ -848,9 +917,9 @@ export async function updateNativeBotPresentation(
           ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
         }) };
     const nextAccounts = accounts.map(account => account.accountId === binding.accountId ? updateTargets(account) : account);
-    await SecureStore.setItemAsync(key, JSON.stringify(nextAccounts));
-    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-    if (active?.accountId === binding.accountId) await SecureStore.setItemAsync(activeKey, JSON.stringify(updateTargets(active)));
+    await setSecureItem(key, JSON.stringify(nextAccounts));
+    const active = await readJsonStrict<NativeAccountSnapshot | null>(activeKey, null);
+    if (active.ok && active.value?.accountId === binding.accountId) await setSecureItem(activeKey, JSON.stringify(updateTargets(active.value)));
     return next;
   });
 }
@@ -860,7 +929,9 @@ export async function updateNativeBindingPresentation(
   patch: Pick<NativeBinding, 'name' | 'section' | 'avatarColor' | 'avatarShape' | 'avatarStyle'>,
 ): Promise<NativeBinding | null> {
   return serializeBindingMutation(async () => {
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) return null;
+    const rows = strictRows.rows;
     const binding = rows.find(row => row.id === bindingId);
     if (!binding) return null;
     const next = { ...binding, ...patch };
@@ -874,7 +945,9 @@ export async function updateNativeBindingPresentations(
 ): Promise<void> {
   return serializeBindingMutation(async () => {
     const pending = new Map(patches.map(row => [row.bindingId, row.presentation]));
-    const rows = await readNativeBindings();
+    const strictRows = await readNativeBindingsStrict();
+    if (!strictRows.ok) return;
+    const rows = strictRows.rows;
     let changed = false;
     const next = rows.map(binding => {
       const presentation = pending.get(binding.id);
@@ -899,16 +972,18 @@ export async function persistNativeAccountQuota(
   const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
   const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
   await serializeBindingMutation(async () => {
-    const latestAccounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
+    const strictAccounts = await readJsonStrict<NativeAccountSnapshot[]>(accountKey, []);
+    if (!strictAccounts.ok || !Array.isArray(strictAccounts.value)) return;
+    const latestAccounts = strictAccounts.value;
     const existing = latestAccounts.find(account => account.accountId === accountId);
     if (existing) {
       const nextAccount = { ...existing, quota };
       const nextAccounts = [...latestAccounts.filter(account => account.accountId !== accountId), nextAccount];
-      await SecureStore.setItemAsync(accountKey, JSON.stringify(nextAccounts));
+      await setSecureItem(accountKey, JSON.stringify(nextAccounts));
     }
-    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-    if (active?.accountId === accountId) {
-      await SecureStore.setItemAsync(activeKey, JSON.stringify({ ...active, quota }));
+    const active = await readJsonStrict<NativeAccountSnapshot | null>(activeKey, null);
+    if (active.ok && active.value?.accountId === accountId) {
+      await setSecureItem(activeKey, JSON.stringify({ ...active.value, quota }));
     }
   });
   await updateNativeBindingsForAccount(provider, accountId, { quota });
@@ -918,7 +993,7 @@ export async function refreshNativeAccountQuota(provider: NativeProvider, accoun
   const key = `${provider}:${accountId}`;
   const inFlight = quotaRefreshes.get(key);
   if (inFlight) return inFlight;
-  if (!opts.force && Date.now() - (quotaRefreshAt.get(key) || 0) < 120_000) return false;
+  if (!opts.force && Date.now() - (quotaRefreshAt.get(key) || 0) < 600_000) return false;
   quotaRefreshAt.set(key, Date.now());
   const refresh = (async () => {
     const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
@@ -971,16 +1046,18 @@ export async function persistMuseAccountVoiceCapability(
         ...(nextVmType !== undefined ? { vmType: nextVmType } : {}),
       };
     };
-    const latestAccounts = await readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+    const strictLatest = await readJsonStrict<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+    if (!strictLatest.ok || !Array.isArray(strictLatest.value)) return false;
+    const latestAccounts = strictLatest.value;
     const nextAccounts = latestAccounts.map(acc => (acc.accountId === cleanId ? patchAccount(acc) : acc));
     if (changed) {
-      await SecureStore.setItemAsync(MUSE_ACCOUNTS_KEY, JSON.stringify(nextAccounts));
+      await setSecureItem(MUSE_ACCOUNTS_KEY, JSON.stringify(nextAccounts));
     }
-    const active = await readJson<NativeAccountSnapshot | null>(MUSE_KEY, null);
-    if (active?.accountId === cleanId) {
-      const nextActive = patchAccount(active);
-      if (nextActive !== active) {
-        await SecureStore.setItemAsync(MUSE_KEY, JSON.stringify(nextActive));
+    const active = await readJsonStrict<NativeAccountSnapshot | null>(MUSE_KEY, null);
+    if (active.ok && active.value?.accountId === cleanId) {
+      const nextActive = patchAccount(active.value);
+      if (nextActive !== active.value) {
+        await setSecureItem(MUSE_KEY, JSON.stringify(nextActive));
       }
     }
     return changed;
@@ -1154,10 +1231,12 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
     const agents = preserveCueAgentPresentation(parsedAgents, accountId, saved.accountId, saved.agents as any);
     const next: NativeAccountSnapshot = { ...saved, displayName: syncedName || saved.displayName, email: syncedEmail, signedOut: false, signedInAt: Date.now(), agents, quota: hasQuota ? (parsedQuota as NativeQuota) : saved.quota };
     await serializeBindingMutation(async () => {
-      const latest = await readJson<NativeAccountSnapshot[]>(accountKey, []);
-      await SecureStore.setItemAsync(accountKey, JSON.stringify([...latest.filter(row => row.accountId !== accountId), next]));
-      const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-      if (active?.accountId === accountId) await SecureStore.setItemAsync(activeKey, JSON.stringify(next));
+      const strictLatest = await readJsonStrict<NativeAccountSnapshot[]>(accountKey, []);
+      if (!strictLatest.ok || !Array.isArray(strictLatest.value)) return;
+      const latest = strictLatest.value;
+      await setSecureItem(accountKey, JSON.stringify([...latest.filter(row => row.accountId !== accountId), next]));
+      const active = await readJsonStrict<NativeAccountSnapshot | null>(activeKey, null);
+      if (active.ok && active.value?.accountId === accountId) await setSecureItem(activeKey, JSON.stringify(next));
     });
     await updateNativeBindingsForAccount('cue', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, agents: next.agents });
     await ensureNativeBindingForAccount('cue', next, { force: true }).catch(() => undefined);
@@ -1230,10 +1309,12 @@ export async function syncNativeAccountDirectoryItem(provider: NativeProvider, a
     ...(voiceCap.vmType !== undefined ? { vmType: voiceCap.vmType } : {}),
   };
   await serializeBindingMutation(async () => {
-    const latest = await readJson<NativeAccountSnapshot[]>(accountKey, []);
-    await SecureStore.setItemAsync(accountKey, JSON.stringify([...latest.filter(row => row.accountId !== accountId), next]));
-    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-    if (active?.accountId === accountId) await SecureStore.setItemAsync(activeKey, JSON.stringify(next));
+    const strictLatest = await readJsonStrict<NativeAccountSnapshot[]>(accountKey, []);
+    if (!strictLatest.ok || !Array.isArray(strictLatest.value)) return;
+    const latest = strictLatest.value;
+    await setSecureItem(accountKey, JSON.stringify([...latest.filter(row => row.accountId !== accountId), next]));
+    const active = await readJsonStrict<NativeAccountSnapshot | null>(activeKey, null);
+    if (active.ok && active.value?.accountId === accountId) await setSecureItem(activeKey, JSON.stringify(next));
   });
   await updateNativeBindingsForAccount('muse', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, sessions: next.sessions });
   await ensureNativeBindingForAccount('muse', next, { force: true }).catch(() => undefined);
@@ -1244,11 +1325,13 @@ async function markNativeAccountSignedOut(provider: NativeProvider, accountId: s
   const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
   const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
   await serializeBindingMutation(async () => {
-    const latest = await readJson<NativeAccountSnapshot[]>(accountKey, []);
+    const strictLatest = await readJsonStrict<NativeAccountSnapshot[]>(accountKey, []);
+    if (!strictLatest.ok || !Array.isArray(strictLatest.value)) return;
+    const latest = strictLatest.value;
     const next = latest.map(row => row.accountId === accountId ? { ...row, sessionStoreId: undefined, signedOut: true } : row);
-    await SecureStore.setItemAsync(accountKey, JSON.stringify(next));
-    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-    if (active?.accountId === accountId) await SecureStore.deleteItemAsync(activeKey).catch(() => undefined);
+    await setSecureItem(accountKey, JSON.stringify(next));
+    const active = await readJsonStrict<NativeAccountSnapshot | null>(activeKey, null);
+    if (active.ok && active.value?.accountId === accountId) await SecureStore.deleteItemAsync(activeKey).catch(() => undefined);
   });
 }
 
@@ -1286,41 +1369,51 @@ export async function deleteNativeAccountDirectoryItem(
   return serializeBindingMutation(async () => {
     const accountKey = provider === 'cue' ? CUE_ACCOUNTS_KEY : MUSE_ACCOUNTS_KEY;
     const activeKey = provider === 'cue' ? CUE_KEY : MUSE_KEY;
-    const latestAccounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
+    const strictLatest = await readJsonStrict<NativeAccountSnapshot[]>(accountKey, []);
+    if (!strictLatest.ok || !Array.isArray(strictLatest.value)) return { removedBindingIds: [] };
+    const latestAccounts = strictLatest.value;
     const nextAccounts = latestAccounts.filter(row => row.accountId !== accountId);
-    await SecureStore.setItemAsync(accountKey, JSON.stringify(nextAccounts));
+    await setSecureItem(accountKey, JSON.stringify(nextAccounts));
 
-    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-    if (active?.accountId === accountId) {
+    const active = await readJsonStrict<NativeAccountSnapshot | null>(activeKey, null);
+    if (active.ok && active.value?.accountId === accountId) {
       const replacement = nextAccounts.find(isNativeAccountConnected) || nextAccounts[0];
       if (replacement) {
-        await SecureStore.setItemAsync(activeKey, JSON.stringify(replacement));
+        await setSecureItem(activeKey, JSON.stringify(replacement));
       } else {
         await SecureStore.deleteItemAsync(activeKey).catch(() => undefined);
       }
     }
 
-    const bindings = await readNativeBindings();
-    const removedBindingIds = bindings
-      .filter(row => row.provider === provider && row.accountId === accountId)
-      .map(row => row.id);
-    const remainingBindings = bindings.filter(row => !(row.provider === provider && row.accountId === accountId));
-    if (remainingBindings.length !== bindings.length) {
-      await writeNativeBindings(remainingBindings);
+    const strictBindings = await readNativeBindingsStrict();
+    const removedBindingIds: string[] = [];
+    if (strictBindings.ok) {
+      const bindings = strictBindings.rows;
+      removedBindingIds.push(...bindings
+        .filter(row => row.provider === provider && row.accountId === accountId)
+        .map(row => row.id));
+      const remainingBindings = bindings.filter(row => !(row.provider === provider && row.accountId === accountId));
+      if (remainingBindings.length !== bindings.length) {
+        await writeNativeBindings(remainingBindings);
+      }
     }
 
-    const dismissed = await readJson<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
-    const accountPrefix = `${provider}:${accountId}:`;
-    const filteredDismissed = dismissed.filter(entry => entry !== `${provider}:${accountId}` && !entry.startsWith(accountPrefix));
-    if (filteredDismissed.length !== dismissed.length) {
-      await SecureStore.setItemAsync(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify(filteredDismissed)).catch(() => undefined);
+    const strictDismissed = await readJsonStrict<string[]>(DISMISSED_AUTO_BINDINGS_KEY, []);
+    if (strictDismissed.ok && Array.isArray(strictDismissed.value)) {
+      const dismissed = strictDismissed.value;
+      const accountPrefix = `${provider}:${accountId}:`;
+      const filteredDismissed = dismissed.filter(entry => entry !== `${provider}:${accountId}` && !entry.startsWith(accountPrefix));
+      if (filteredDismissed.length !== dismissed.length) {
+        await setSecureItem(DISMISSED_AUTO_BINDINGS_KEY, JSON.stringify(filteredDismissed)).catch(() => undefined);
+      }
     }
 
     if (provider === 'muse') {
-      const crossSpace = await readJson<Record<string, string>>(CROSS_SPACE_MUSE_SESSIONS_KEY, {});
-      if (Object.prototype.hasOwnProperty.call(crossSpace, accountId)) {
+      const strictCrossSpace = await readJsonStrict<Record<string, string>>(CROSS_SPACE_MUSE_SESSIONS_KEY, {});
+      if (strictCrossSpace.ok && strictCrossSpace.value && Object.prototype.hasOwnProperty.call(strictCrossSpace.value, accountId)) {
+        const crossSpace = strictCrossSpace.value;
         delete crossSpace[accountId];
-        await SecureStore.setItemAsync(CROSS_SPACE_MUSE_SESSIONS_KEY, JSON.stringify(crossSpace)).catch(() => undefined);
+        await setSecureItem(CROSS_SPACE_MUSE_SESSIONS_KEY, JSON.stringify(crossSpace)).catch(() => undefined);
       }
     }
 
@@ -1349,9 +1442,11 @@ export async function saveCrossSpaceMuseSessionId(accountId: string, sessionId: 
   const trimmed = sessionId.trim();
   if (!trimmed) return;
   await serializeBindingMutation(async () => {
-    const map = await readJson<Record<string, string>>(CROSS_SPACE_MUSE_SESSIONS_KEY, {});
+    const strictMap = await readJsonStrict<Record<string, string>>(CROSS_SPACE_MUSE_SESSIONS_KEY, {});
+    if (!strictMap.ok || !strictMap.value || typeof strictMap.value !== 'object') return;
+    const map = strictMap.value;
     map[accountId] = trimmed;
-    await SecureStore.setItemAsync(CROSS_SPACE_MUSE_SESSIONS_KEY, JSON.stringify(map));
+    await setSecureItem(CROSS_SPACE_MUSE_SESSIONS_KEY, JSON.stringify(map));
   });
 }
 
@@ -1470,7 +1565,9 @@ export async function backfillMuseAccountEmail(accountId: string): Promise<strin
     if (nextEmail === saved.email && nextDisplayName === saved.displayName) return saved.email;
 
     await serializeBindingMutation(async () => {
-      const latest = await readJson<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+      const strictLatest = await readJsonStrict<NativeAccountSnapshot[]>(MUSE_ACCOUNTS_KEY, []);
+      if (!strictLatest.ok || !Array.isArray(strictLatest.value)) return;
+      const latest = strictLatest.value;
       const target = latest.find(row => row.accountId === cleanId);
       if (!target || target.signedOut) return;
       const updated: NativeAccountSnapshot = {
@@ -1478,13 +1575,13 @@ export async function backfillMuseAccountEmail(accountId: string): Promise<strin
         ...(nextEmail ? { email: nextEmail } : {}),
         ...(nextDisplayName ? { displayName: nextDisplayName } : {}),
       };
-      await SecureStore.setItemAsync(
+      await setSecureItem(
         MUSE_ACCOUNTS_KEY,
         JSON.stringify([...latest.filter(row => row.accountId !== cleanId), updated]),
       );
-      const active = await readJson<NativeAccountSnapshot | null>(MUSE_KEY, null);
-      if (active?.accountId === cleanId) {
-        await SecureStore.setItemAsync(MUSE_KEY, JSON.stringify(updated));
+      const active = await readJsonStrict<NativeAccountSnapshot | null>(MUSE_KEY, null);
+      if (active.ok && active.value?.accountId === cleanId) {
+        await setSecureItem(MUSE_KEY, JSON.stringify(updated));
       }
     });
     await updateNativeBindingsForAccount('muse', cleanId, {
@@ -1518,7 +1615,9 @@ export async function updateNativeAccountNote(
   let upgradedDisplayName: string | undefined;
 
   await serializeBindingMutation(async () => {
-    const accounts = await readJson<NativeAccountSnapshot[]>(accountKey, []);
+    const strictAccounts = await readJsonStrict<NativeAccountSnapshot[]>(accountKey, []);
+    if (!strictAccounts.ok || !Array.isArray(strictAccounts.value)) return;
+    const accounts = strictAccounts.value;
     const target = accounts.find(row => row.accountId === cleanId);
     if (!target) return;
     const nextEmail = noteIsEmail ? trimmed : target.email;
@@ -1537,13 +1636,13 @@ export async function updateNativeAccountNote(
     if (!trimmed) {
       delete updated.note;
     }
-    await SecureStore.setItemAsync(
+    await setSecureItem(
       accountKey,
       JSON.stringify([...accounts.filter(row => row.accountId !== cleanId), updated]),
     );
-    const active = await readJson<NativeAccountSnapshot | null>(activeKey, null);
-    if (active?.accountId === cleanId) {
-      await SecureStore.setItemAsync(activeKey, JSON.stringify(updated));
+    const active = await readJsonStrict<NativeAccountSnapshot | null>(activeKey, null);
+    if (active.ok && active.value?.accountId === cleanId) {
+      await setSecureItem(activeKey, JSON.stringify(updated));
     }
   });
 

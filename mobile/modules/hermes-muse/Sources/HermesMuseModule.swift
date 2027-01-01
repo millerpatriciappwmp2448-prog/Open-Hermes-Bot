@@ -447,8 +447,9 @@ public final class HermesMuseModule: Module {
       guard !cookiesToSet.isEmpty else { throw self.error("No valid Muse session cookie found.", 400) }
       await self.cookieMutationGate.withLock {
         self.setActiveLoginStoreId(storeId)
+        let existing = await self.cookies(storeId: storeId)
         for cookie in cookiesToSet {
-          await self.setCookie(cookie, storeId: storeId)
+          await self.setCookieReplacingDomainDuplicates(cookie, storeId: storeId, existingCookies: existing)
         }
         self.invalidateCookieCache(storeId: storeId)
       }
@@ -580,8 +581,9 @@ public final class HermesMuseModule: Module {
             } else {
               consecutiveHandshakeRejections = 0
             }
+            let isWafBlocked = (nsError.userInfo["museWafBlocked"] as? Bool) == true
             let fatalAuthFailure = nsError.code == 412
-              || ((nsError.code == 401 || nsError.code == 403) && (!handshakeRejected || consecutiveHandshakeRejections >= 2))
+              || (!isWafBlocked && nsError.code == 401 && (!handshakeRejected || consecutiveHandshakeRejections >= 2))
             if fatalAuthFailure {
               if !hadSubscribed {
                 await readyGate.fail(error)
@@ -980,6 +982,7 @@ public final class HermesMuseModule: Module {
         }
         guard let stagedData = staged.data(using: .utf8) else { throw self.error("Invalid staged Muse session", 500) }
         let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
+        self.recordCommittedSessionCookies(accountId: accountId, rawCookieJson: staged)
         try self.save(accountId, data: stagedData, staged: false)
         self.deleteStaged(accountId)
         self.clearGatewayTicket(for: accountId)
@@ -1068,6 +1071,7 @@ public final class HermesMuseModule: Module {
         self.invalidateCookieCache(storeId: storeId, accountId: accountId)
         Self.clearAccountAvatarCache(accountId: accountId)
         UserDefaults.standard.removeObject(forKey: self.accountAvatarOverrideKey(accountId))
+        self.clearSupersededSessions(for: accountId)
         self.clearClientProfile(for: accountId)
         self.resetAccountSessions(for: accountId)
         await self.evictSpaceStore(for: accountId, clearCookies: true)

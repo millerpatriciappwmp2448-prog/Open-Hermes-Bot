@@ -81,6 +81,11 @@ type BotDraft = {
   note?: string;
 };
 
+const ACCOUNT_QUOTA_AUTO_REFRESH_AT = new Map<string, number>();
+const ACCOUNT_VOICE_CAP_AUTO_REFRESH_AT = new Map<string, number>();
+const ACCOUNT_QUOTA_AUTO_REFRESH_TTL_MS = 10 * 60_000;
+const ACCOUNT_VOICE_CAP_AUTO_REFRESH_TTL_MS = 30 * 60_000;
+
 const PROXY_PRESETS: Array<{ label: string; scheme: NativeProxyScheme; value: string }> = [
   { label: 'Shadowrocket (1082)', scheme: 'http', value: 'http://127.0.0.1:1082' },
   { label: 'Clash / Stash (7890)', scheme: 'http', value: 'http://127.0.0.1:7890' },
@@ -144,8 +149,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
   const codexChatsPending = useRef<symbol | null>(null);
   const codexStatusPending = useRef<symbol | null>(null);
   const museEmailBackfillAttemptedRef = useRef<Set<string>>(new Set());
-  const quotaRefreshAttemptedRef = useRef<Set<string>>(new Set());
-  const voiceCapRefreshAttemptedRef = useRef<Set<string>>(new Set());
   const hasLoadedOnceRef = useRef(false);
 
   const surface = C.cardRaised;
@@ -295,10 +298,6 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
 
   useEffect(() => {
     if (focused) void refresh();
-    else {
-      quotaRefreshAttemptedRef.current.clear();
-      voiceCapRefreshAttemptedRef.current.clear();
-    }
   }, [focused, refresh]);
 
   const accountsRef = useRef<AccountRow[]>(accounts);
@@ -330,21 +329,22 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
       let quotaChanged = false;
       let directoryChanged = false;
 
-      // 1) Sequential quota refresh (concurrency = 1) to avoid memory & IPC storms.
+      // 1) Sequential quota refresh (concurrency = 1) with 10-min per-account cooldown.
       if (typeof refreshNativeAccountQuota === 'function') {
         for (const row of snapshot) {
           if (!active) return;
           if (!isNativeAccountConnected(row)) continue;
           const key = `${row.provider}:${row.accountId}`;
-          if (quotaRefreshAttemptedRef.current.has(key)) continue;
-          quotaRefreshAttemptedRef.current.add(key);
+          const lastAt = ACCOUNT_QUOTA_AUTO_REFRESH_AT.get(key) || 0;
+          if (Date.now() - lastAt < ACCOUNT_QUOTA_AUTO_REFRESH_TTL_MS) continue;
+          ACCOUNT_QUOTA_AUTO_REFRESH_AT.set(key, Date.now());
           const changed = await refreshNativeAccountQuota(row.provider, row.accountId).catch(() => false);
           if (changed) {
             quotaChanged = true;
             directoryChanged = true;
           }
           if (!active) return;
-          await sleep(350);
+          await sleep(700);
         }
       }
 
@@ -354,12 +354,13 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
           if (!active) return;
           if (row.provider !== 'muse' || !isNativeAccountConnected(row)) continue;
           if (typeof row.voiceCallEnabled === 'boolean') continue;
-          if (voiceCapRefreshAttemptedRef.current.has(row.accountId)) continue;
-          voiceCapRefreshAttemptedRef.current.add(row.accountId);
+          const lastAt = ACCOUNT_VOICE_CAP_AUTO_REFRESH_AT.get(row.accountId) || 0;
+          if (Date.now() - lastAt < ACCOUNT_VOICE_CAP_AUTO_REFRESH_TTL_MS) continue;
+          ACCOUNT_VOICE_CAP_AUTO_REFRESH_AT.set(row.accountId, Date.now());
           const changed = await refreshMuseAccountVoiceCapability(row.accountId).catch(() => false);
           if (changed) directoryChanged = true;
           if (!active) return;
-          await sleep(350);
+          await sleep(700);
         }
       }
 
@@ -375,7 +376,7 @@ export function NativeAccountsScreen({ route }: NativeStackScreenProps<RootStack
         const result = await backfillMuseAccountEmail(row.accountId).catch(() => undefined);
         if (result) directoryChanged = true;
         if (!active) return;
-        await sleep(350);
+        await sleep(700);
       }
 
       if (!active) return;

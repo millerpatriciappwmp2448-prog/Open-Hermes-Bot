@@ -3456,4 +3456,6 @@ export const english: Readonly<Record<string, string>> = {
   "Cookie 仍已保留，请切换代理节点后重新诊断。": "Cookies are still preserved; switch proxy node and run diagnostics again.",
   "已保留现有凭据，请切换代理节点后重试。": "Existing credentials were preserved; switch proxy node and retry.",
   "当前代理节点或网络暂时受限，已保留现有会话，请切换节点后重试。": "Current proxy node or network is temporarily restricted. Your session was kept; switch proxy node and retry.",
+  "无法读取本地 Bot 绑定（设备可能处于锁定状态），已中止写入以避免覆盖。": "Unable to read local bot bindings (device may be locked); write aborted to prevent overwriting.",
+  "无法读取本地 Bot 绑定（设备可能处于锁定状态）。": "Unable to read local bot bindings (device may be locked).",
 };

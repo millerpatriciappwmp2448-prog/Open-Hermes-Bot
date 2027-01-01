@@ -94,6 +94,9 @@ function isRawMuseCallMarkerText(text?: string): boolean {
 
 function isNativeAuthFailure(text?: string): boolean {
   if (!text) return false;
+  if (/已保留登录|已保留.*cookie|已保留.*会话|代理节点.*拦截|waf_blocked|proxy.*blocked/i.test(text)) {
+    return false;
+  }
   return /401|403|sign in|unauthorized|session not found|no cue website session|no active muse|credential|cookie|过期|重新登录|重新授权|未登录|muse vm is unavailable|don't have access yet|access is currently limited|explicit_unavailable|lease_rejected|hatch_vm_auth/i.test(text);
 }
 

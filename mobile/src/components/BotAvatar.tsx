@@ -461,11 +461,13 @@ export function GroupAvatar({
   size = 40,
   active = false,
   ringColor,
+  deferCloudResolve = true,
 }: {
   members: GroupAvatarMember[];
   size?: number;
   active?: boolean;
   ringColor?: string;
+  deferCloudResolve?: boolean;
 }) {
   const visible = members.slice(0, 3);
   const extra = members.length - visible.length;
@@ -484,6 +486,7 @@ export function GroupAvatar({
         animated={false}
         active={active}
         ringColor={ringColor}
+        deferCloudResolve={deferCloudResolve}
       />
     );
   }
@@ -518,6 +521,7 @@ export function GroupAvatar({
               animated={false}
               active={active}
               ringColor={ringColor}
+              deferCloudResolve={deferCloudResolve}
             />
           </View>
         );

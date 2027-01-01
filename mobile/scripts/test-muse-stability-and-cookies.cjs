@@ -287,3 +287,87 @@ test('syncNativeAccountDirectoryItem keeps session on 403 WAF block and marks si
     else harness.savedPreferences.set('hermes.muse.accounts', origSaved);
   }
 });
+
+test('Build 121 forensic contracts: cookie dedup, status<400 rotation guard, space sync-back, Mobile Safari UA, and WAF separation', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const keychainSrc = readSwiftFile('hermes-core', 'HermesKeychainVault.swift');
+  const opsSrc = readSwiftFile('hermes-muse', 'MuseModuleOperations.swift');
+  const museModSrc = readSwiftFile('hermes-muse', 'HermesMuseModule.swift');
+  const cueModSrc = readSwiftFile('hermes-cue', 'HermesCueModule.swift');
+  const voiceSrc = readSwiftFile('hermes-muse', 'MuseOfficialVoiceEngine.swift');
+
+  // 1. HermesCore cookie dedup & superseded token ring-buffer
+  assert.match(keychainSrc, /public static func normalizedCookieDomain\(/);
+  assert.match(keychainSrc, /public static func deduplicatedCookies\(/);
+  assert.match(keychainSrc, /public static func recordSupersededToken\(/);
+  assert.match(keychainSrc, /public static func isSupersededToken\(/);
+  assert.match(keychainSrc, /"httpOnly": cookie\.isHTTPOnly/);
+  assert.match(keychainSrc, /var selectedByName: \[String: HTTPCookie\] = \[:\]/);
+
+  // 2. persistResponseCookies ignores 401/403/5xx responses and syncs space store back on both Muse & Cue
+  const musePersist = opsSrc.slice(opsSrc.indexOf('func persistResponseCookies('), opsSrc.indexOf('func cookies(storeId:'));
+  assert.match(musePersist, /guard response\.statusCode >= 200 && response\.statusCode < 400 else \{ return \}/);
+  assert.match(musePersist, /normalizedCookieDomain/);
+  assert.match(musePersist, /recordSupersededToken/);
+  assert.doesNotMatch(musePersist, /else if !staged \{ return \}/);
+
+  const cuePersist = cueModSrc.slice(cueModSrc.indexOf('private func persistResponseCookies('), cueModSrc.indexOf('private func stagedHttp('));
+  assert.match(cuePersist, /guard response\.statusCode >= 200 && response\.statusCode < 400 else \{ return \}/);
+  assert.match(cuePersist, /normalizedCookieDomain/);
+  assert.match(cuePersist, /recordSupersededToken/);
+
+  assert.match(opsSrc, /func syncSpaceStoreCookiesToPrimaryLocked\(/);
+  assert.match(opsSrc, /await self\.syncSpaceStoreCookiesToPrimaryLocked\(accountId: cleanId\)/);
+  assert.match(opsSrc, /await syncSpaceStoreCookiesToPrimary\(accountId: cleanId\)/);
+  assert.match(voiceSrc, /HermesKeychainVault\.normalizedCookieDomain\(cookie\.domain\)/);
+
+  // 3. Authentic iOS Mobile Safari UA (no fake Windows/macOS Chrome Client Hints) & cookie-free static chunks
+  assert.match(opsSrc, /iPhone; CPU iPhone OS/);
+  assert.doesNotMatch(opsSrc, /Windows NT|Chrome\/13|Sec-Ch-Ua/);
+  const quotaBody = opsSrc.slice(opsSrc.indexOf('func quotaAction('), opsSrc.indexOf('func inviteAction('));
+  assert.doesNotMatch(quotaBody, /scriptRequest\.setValue\(cookie, forHTTPHeaderField: "Cookie"\)/);
+
+  // 4. recoverAccountSession preserves client profile & does not force reauth on WAF/network errors
+  const recoverBody = opsSrc.slice(opsSrc.indexOf('func recoverAccountSession('), opsSrc.indexOf('func exportCookiesForAccount('));
+  assert.doesNotMatch(recoverBody, /clearClientProfile/);
+  assert.match(recoverBody, /"requiresReauth": \(ns\.code == 401 \|\| isAccessOrAuth\)/);
+  assert.match(opsSrc, /func authOrWafError\(status: Int, body: String\) -> NSError\?/);
+  assert.match(museModSrc, /let isWafBlocked = \(nsError\.userInfo\["museWafBlocked"\] as\? Bool\) == true/);
+
+  // 5. GroupAvatar defers cloud resolve & ChatScreen excludes WAF preserved-cookie errors from auth checkpoint
+  const botAvatarSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'BotAvatar.tsx'), 'utf8');
+  const groupAvatarSrc = botAvatarSrc.slice(botAvatarSrc.indexOf('export function GroupAvatar('));
+  assert.match(groupAvatarSrc, /deferCloudResolve = true/);
+  assert.equal((groupAvatarSrc.match(/deferCloudResolve=\{deferCloudResolve\}/g) || []).length, 2);
+
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ChatScreen.tsx'), 'utf8');
+  const authFn = chatSrc.slice(chatSrc.indexOf('function isNativeAuthFailure('), chatSrc.indexOf('function isMuseVmAccessFailure('));
+  assert.match(authFn, /已保留登录/);
+  assert.match(authFn, /waf_blocked/);
+});
+
+test('SecureStore read failure during lock does not clobber hermes.muse.accounts', async () => {
+  const SecureStore = require('expo-secure-store');
+  const { persistNativeAccountQuota } = require('../src/nativeAgents.ts');
+  const origGet = SecureStore.getItemAsync;
+  const origSaved = harness.savedPreferences.get('hermes.muse.accounts');
+  const seed = JSON.stringify([
+    { accountId: 'muse-lock-1', displayName: 'Muse Lock', sessionStoreId: 'store-lock-1', signedOut: false },
+  ]);
+  harness.savedPreferences.set('hermes.muse.accounts', seed);
+  try {
+    SecureStore.getItemAsync = async () => {
+      throw new Error('errSecInteractionNotAllowed');
+    };
+    await persistNativeAccountQuota('muse', 'muse-lock-1', { usedPercent: 50 });
+  } finally {
+    SecureStore.getItemAsync = origGet;
+  }
+  try {
+    assert.equal(harness.savedPreferences.get('hermes.muse.accounts'), seed, 'locked-screen read failure must not overwrite account registry');
+  } finally {
+    if (origSaved === undefined) harness.savedPreferences.delete('hermes.muse.accounts');
+    else harness.savedPreferences.set('hermes.muse.accounts', origSaved);
+  }
+});

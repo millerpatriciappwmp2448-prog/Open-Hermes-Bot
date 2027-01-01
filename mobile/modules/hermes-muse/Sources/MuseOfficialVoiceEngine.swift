@@ -2051,20 +2051,33 @@ final class MuseOfficialVoiceEngine: NSObject, WKNavigationDelegate, WKUIDelegat
       if lowerName == "hatch_sess" && existingSessValue.isEmpty {
         existingSessValue = val
       }
-      existingValuesByKey["\(lowerName)|\(cookie.domain.lowercased())|\(cookie.path)"] = val
+      let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+      let normPath = cookie.path.isEmpty ? "/" : cookie.path
+      existingValuesByKey["\(lowerName)|\(normDomain)|\(normPath)"] = val
     }
     let incomingSessValue = cookies.first { $0.name.lowercased() == "hatch_sess" }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let existingHasValidSess = !existingSessValue.isEmpty
     let sessValueChanged = !incomingSessValue.isEmpty && existingSessValue != incomingSessValue
-    for cookie in cookies {
+    for cookie in HermesKeychainVault.deduplicatedCookies(cookies) {
       let lowerName = cookie.name.lowercased()
       if existingHasValidSess && !sessValueChanged && (lowerName == "hatch_gw" || lowerName == "hatch_vml") {
         continue
       }
-      let key = "\(lowerName)|\(cookie.domain.lowercased())|\(cookie.path)"
+      let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+      let normPath = cookie.path.isEmpty ? "/" : cookie.path
+      let key = "\(lowerName)|\(normDomain)|\(normPath)"
       let nextVal = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
       if let existingVal = existingValuesByKey[key], existingVal == nextVal {
         continue
+      }
+      for old in existingCookies {
+        let oldPath = old.path.isEmpty ? "/" : old.path
+        if old.name == cookie.name
+          && HermesKeychainVault.normalizedCookieDomain(old.domain) == normDomain
+          && oldPath == normPath
+          && old.domain != cookie.domain {
+          await dataStore.httpCookieStore.delete(old)
+        }
       }
       await dataStore.httpCookieStore.setCookie(cookie)
     }

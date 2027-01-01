@@ -280,6 +280,14 @@ public final class HermesCueModule: Module {
           throw self.error("Staged Cue account session not found. Sign in again.", code: 404)
         }
         let previousStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(accountId))
+        let oldTok = self.loadCookieData(accountId: accountId, staged: false)
+          .flatMap { HermesKeychainVault.decodeCookies(from: $0) }
+          .flatMap { Self.sessionToken(in: $0) }
+        let newTok = HermesKeychainVault.decodeCookies(from: staged)
+          .flatMap { Self.sessionToken(in: $0) }
+        if oldTok != newTok || (newTok?.isEmpty == false) {
+          HermesKeychainVault.recordSupersededToken(defaultsKey: self.supersededSessionKey(accountId), oldValue: oldTok, currentValue: newTok)
+        }
         try self.saveCookieData(accountId: accountId, value: staged, staged: false)
         self.deleteCookieHeader(accountId: accountId, staged: true)
         self.invalidateCookieCache(storeId: storeId, accountId: accountId)
@@ -503,8 +511,9 @@ public final class HermesCueModule: Module {
             self.directSessionTokens[storeId] = token
           }
         }
+        let existing = await self.cookies(storeId: storeId)
         for cookie in cookiesToSet {
-          await self.setCookie(cookie, storeId: storeId)
+          await self.setCookieReplacingDomainDuplicates(cookie, storeId: storeId, existingCookies: existing)
         }
         self.invalidateCookieCache(storeId: storeId)
       }
@@ -659,6 +668,7 @@ public final class HermesCueModule: Module {
           }
         }
         UserDefaults.standard.removeObject(forKey: self.accountStoreKey(accountId))
+        HermesKeychainVault.clearSupersededTokens(defaultsKey: self.supersededSessionKey(accountId))
       }
       self.deleteCookieHeader(accountId: accountId)
     }
@@ -1095,6 +1105,31 @@ public final class HermesCueModule: Module {
       .joined(separator: "\n")
   }
 
+  private static let cueAuthCookieNames: Set<String> = ["session_id", "cue_session_id", "manus_session", "auth_token", "access_token"]
+
+  private func supersededSessionKey(_ accountId: String) -> String { "hermes.cue.superseded-sess.\(accountId)" }
+
+  private func setCookieReplacingDomainDuplicates(_ cookie: HTTPCookie, storeId: String, existingCookies: [HTTPCookie]? = nil) async {
+    let current: [HTTPCookie]
+    if let existingCookies {
+      current = existingCookies
+    } else {
+      current = await cookies(storeId: storeId)
+    }
+    let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+    let targetPath = cookie.path.isEmpty ? "/" : cookie.path
+    for old in current {
+      let oldPath = old.path.isEmpty ? "/" : old.path
+      if old.name == cookie.name
+        && HermesKeychainVault.normalizedCookieDomain(old.domain) == normDomain
+        && oldPath == targetPath
+        && old.domain != cookie.domain {
+        await deleteCookie(old, storeId: storeId)
+      }
+    }
+    await setCookie(cookie, storeId: storeId)
+  }
+
   private func accountCookieHeader(accountId: String, host: String, path: String) async -> String? {
     if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
       let now = Date()
@@ -1106,6 +1141,32 @@ public final class HermesCueModule: Module {
       }
       let values = await cookies(storeId: storeId)
       if !values.isEmpty, let header = Self.apiCookieHeader(values, host: host, path: path) {
+        let kcCookies = loadCookieData(accountId: accountId).flatMap { HermesKeychainVault.decodeCookies(from: $0) }
+        let webTok = Self.sessionToken(in: values)
+        let kcTok = kcCookies.flatMap { Self.sessionToken(in: $0) }
+        if let kcTok, !kcTok.isEmpty {
+          let webIsStale = (webTok == nil)
+            || HermesKeychainVault.isSupersededToken(defaultsKey: supersededSessionKey(accountId), value: webTok ?? "")
+          if webIsStale {
+            if let kcCookies {
+              let dedupedKc = HermesKeychainVault.deduplicatedCookies(kcCookies)
+              lock.withLock {
+                cookieCache[storeId] = (cookies: dedupedKc, fetchedAt: Date())
+              }
+              let authToRestore = dedupedKc.filter { Self.cueAuthCookieNames.contains($0.name.lowercased()) }
+              Task { [weak self] in
+                for cookie in authToRestore {
+                  await self?.setCookieReplacingDomainDuplicates(cookie, storeId: storeId)
+                }
+              }
+            }
+            if let kcHeader = loadCookieHeader(accountId: accountId, host: host, path: path) {
+              return kcHeader
+            }
+          } else if let webTok, webTok != kcTok {
+            HermesKeychainVault.recordSupersededToken(defaultsKey: supersededSessionKey(accountId), oldValue: kcTok, currentValue: webTok)
+          }
+        }
         let sig = Self.cookieSnapshotSignature(values)
         let shouldSave = lock.withLock {
           cookieCache[storeId] = (cookies: values, fetchedAt: Date())
@@ -1124,13 +1185,10 @@ public final class HermesCueModule: Module {
 
   private func persistResponseCookies(_ response: HTTPURLResponse, accountId: String, staged: Bool = false) async {
     guard !accountId.isEmpty else { return }
+    guard response.statusCode >= 200 && response.statusCode < 400 else { return }
     await cookieMutationGate.withLock {
       let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId))
-      if staged {
-        guard loadCookieData(accountId: accountId, staged: true) != nil else { return }
-      } else {
-        guard storeId != nil else { return }
-      }
+      guard let currentRows = loadCookieData(accountId: accountId, staged: staged) else { return }
       guard let url = response.url, let host = url.host?.lowercased(), host == "api.manus.im" || host == "manus.im" || host.hasSuffix(".manus.im") else {
         return
       }
@@ -1140,31 +1198,47 @@ public final class HermesCueModule: Module {
       for (key, value) in response.allHeaderFields {
         fields[String(describing: key)] = String(describing: value)
       }
+      let now = Date()
       let updates = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).filter { cookie in
-        let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return domain == "manus.im" || domain.hasSuffix(".manus.im") || domain == "cue.im" || domain.hasSuffix(".cue.im")
+        let domain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+        guard domain == "manus.im" || domain.hasSuffix(".manus.im") || domain == "cue.im" || domain.hasSuffix(".cue.im") else {
+          return false
+        }
+        if Self.cueAuthCookieNames.contains(cookie.name.lowercased()) {
+          let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+          if val.isEmpty { return false }
+          if cookie.expiresDate.map({ $0 <= now }) == true { return false }
+        }
+        return true
       }
       guard !updates.isEmpty else { return }
-      if staged {
-        guard loadCookieData(accountId: accountId, staged: true) != nil else { return }
-      } else {
-        guard UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId else { return }
-      }
       if !staged, let storeId {
+        guard UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId else { return }
         let currentCookies = await cookies(storeId: storeId)
         for cookie in updates {
-          let existing = currentCookies.first { $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path }
-          if cookie.expiresDate.map({ $0 <= Date() }) != true && existing?.value != cookie.value {
+          let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+          let targetPath = cookie.path.isEmpty ? "/" : cookie.path
+          let existing = currentCookies.first {
+            $0.name == cookie.name
+              && HermesKeychainVault.normalizedCookieDomain($0.domain) == normDomain
+              && ($0.path.isEmpty ? "/" : $0.path) == targetPath
+          }
+          if cookie.expiresDate.map({ $0 <= now }) != true && (existing?.value != cookie.value || existing?.domain != cookie.domain) {
+            for old in currentCookies where old.name == cookie.name
+              && HermesKeychainVault.normalizedCookieDomain(old.domain) == normDomain
+              && (old.path.isEmpty ? "/" : old.path) == targetPath
+              && old.domain != cookie.domain {
+              await deleteCookie(old, storeId: storeId)
+            }
             await setCookie(cookie, storeId: storeId)
-          } else if cookie.expiresDate.map({ $0 <= Date() }) == true && existing != nil {
+          } else if cookie.expiresDate.map({ $0 <= now }) == true && existing != nil {
             await deleteCookie(cookie, storeId: storeId)
           }
         }
       }
-      let currentRows = loadCookieData(accountId: accountId, staged: staged)
       let rowHost = staged ? "api.manus.im" : accountHost
       let path = staged ? "/" : accountPath
-      let currentHeader = currentRows.flatMap { stored -> String? in
+      let currentHeader = Optional(currentRows).flatMap { stored -> String? in
         if let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
           return Self.cookieHeader(saved.compactMap { row -> HTTPCookie? in
             guard let name = row["name"] as? String, let value = row["value"] as? String, let domain = row["domain"] as? String else { return nil }
@@ -1176,18 +1250,25 @@ public final class HermesCueModule: Module {
         }
         return stored
       }
-      guard staged || UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId,
+      guard staged || storeId == nil || UserDefaults.standard.string(forKey: accountStoreKey(accountId)) == storeId,
             loadCookieData(accountId: accountId, staged: staged) != nil else {
         return
       }
       var rows: [[String: Any]] = []
-      if let stored = currentRows, let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+      if let data = currentRows.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
         rows = saved
       }
+      let previousToken = HermesKeychainVault.decodeCookies(from: currentRows).flatMap { Self.sessionToken(in: $0) }
       for cookie in updates {
-        rows.removeAll { ($0["name"] as? String) == cookie.name && ($0["domain"] as? String) == cookie.domain && ($0["path"] as? String ?? "/") == cookie.path }
-        if cookie.expiresDate.map({ $0 > Date() }) ?? true, cookie.domain.lowercased().contains("manus.im") || cookie.domain.lowercased().contains("cue.im") {
-          var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure]
+        let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+        let targetPath = cookie.path.isEmpty ? "/" : cookie.path
+        rows.removeAll {
+          ($0["name"] as? String) == cookie.name
+            && HermesKeychainVault.normalizedCookieDomain($0["domain"] as? String ?? "") == normDomain
+            && ($0["path"] as? String ?? "/") == targetPath
+        }
+        if cookie.expiresDate.map({ $0 > now }) ?? true, cookie.domain.lowercased().contains("manus.im") || cookie.domain.lowercased().contains("cue.im") {
+          var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure, "httpOnly": cookie.isHTTPOnly]
           if let expires = cookie.expiresDate { row["expires"] = expires.timeIntervalSince1970 }
           rows.append(row)
         }
@@ -1206,6 +1287,9 @@ public final class HermesCueModule: Module {
         return Self.cookieHeader(cookies, host: rowHost, path: path)
       }
       if let data = encoded, let value = String(data: data, encoding: .utf8), staged || nextHeader != nil || headerBefore == nil {
+        if !staged, let nextTok = HermesKeychainVault.decodeCookies(from: value).flatMap({ Self.sessionToken(in: $0) }), nextTok != previousToken {
+          HermesKeychainVault.recordSupersededToken(defaultsKey: supersededSessionKey(accountId), oldValue: previousToken, currentValue: nextTok)
+        }
         try? saveCookieData(accountId: accountId, value: value, staged: staged)
       }
       invalidateCookieCache(storeId: storeId, accountId: accountId)

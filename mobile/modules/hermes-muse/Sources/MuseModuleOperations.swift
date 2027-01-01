@@ -56,8 +56,6 @@ private final class MuseQuickLookCoordinator: NSObject, QLPreviewControllerDataS
 
 struct MuseClientProfile: Sendable {
   let userAgent: String
-  let secChUa: String
-  let secChUaPlatform: String
   let acceptLanguage: String
 }
 
@@ -103,45 +101,21 @@ extension HermesMuseModule {
   func stopAllSubscriptions() {
     Task { await self.subscriptionRegistry.removeAll() }
   }
+  static let museSafariUserAgent: String = {
+    let v = ProcessInfo.processInfo.operatingSystemVersion
+    let major = v.majorVersion > 0 ? v.majorVersion : 18
+    let minor = max(0, v.minorVersion)
+    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(major)_\(minor) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(major).\(minor) Mobile/15E148 Safari/604.1"
+  }()
   static let museClientProfiles: [MuseClientProfile] = [
-    MuseClientProfile(
-      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
-      secChUa: "\"Chromium\";v=\"134\", \"Google Chrome\";v=\"134\", \"Not:A-Brand\";v=\"24\"",
-      secChUaPlatform: "\"macOS\"",
-      acceptLanguage: "en-US,en;q=0.9"
-    ),
-    MuseClientProfile(
-      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
-      secChUa: "\"Google Chrome\";v=\"135\", \"Not-A.Brand\";v=\"8\", \"Chromium\";v=\"135\"",
-      secChUaPlatform: "\"macOS\"",
-      acceptLanguage: "en-US,en;q=0.9,zh-CN;q=0.8"
-    ),
-    MuseClientProfile(
-      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-      secChUa: "\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"",
-      secChUaPlatform: "\"macOS\"",
-      acceptLanguage: "zh-CN,zh;q=0.9,en;q=0.8"
-    ),
-    MuseClientProfile(
-      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
-      secChUa: "\"Chromium\";v=\"134\", \"Google Chrome\";v=\"134\", \"Not:A-Brand\";v=\"24\"",
-      secChUaPlatform: "\"Windows\"",
-      acceptLanguage: "en-US,en;q=0.9"
-    ),
-    MuseClientProfile(
-      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
-      secChUa: "\"Google Chrome\";v=\"135\", \"Not-A.Brand\";v=\"8\", \"Chromium\";v=\"135\"",
-      secChUaPlatform: "\"Windows\"",
-      acceptLanguage: "en-GB,en;q=0.9,en-US;q=0.8"
-    ),
-    MuseClientProfile(
-      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-      secChUa: "\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"",
-      secChUaPlatform: "\"Windows\"",
-      acceptLanguage: "en-US,en;q=0.9,zh-CN;q=0.8"
-    ),
+    MuseClientProfile(userAgent: museSafariUserAgent, acceptLanguage: "en-US,en;q=0.9"),
+    MuseClientProfile(userAgent: museSafariUserAgent, acceptLanguage: "zh-CN,zh-Hans;q=0.9,en;q=0.8"),
+    MuseClientProfile(userAgent: museSafariUserAgent, acceptLanguage: "en-US,en;q=0.9,zh-Hans;q=0.8"),
+    MuseClientProfile(userAgent: museSafariUserAgent, acceptLanguage: "en-GB,en;q=0.9,en-US;q=0.8"),
+    MuseClientProfile(userAgent: museSafariUserAgent, acceptLanguage: "zh-Hans-CN,zh-Hans;q=0.9,en;q=0.8"),
+    MuseClientProfile(userAgent: museSafariUserAgent, acceptLanguage: "en-US,en;q=0.8"),
   ]
-  static let museUserAgent = museClientProfiles[2].userAgent
+  static let museUserAgent = museSafariUserAgent
   func clientProfileKey(_ accountId: String) -> String { "hermes.muse.client-profile.\(accountId)" }
   func clearClientProfile(for accountId: String) {
     let clean = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,9 +173,6 @@ extension HermesMuseModule {
     if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
     request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
     request.setValue("https://muse.ai\(refererPath)", forHTTPHeaderField: "Referer")
-    request.setValue(profile.secChUa, forHTTPHeaderField: "Sec-Ch-Ua")
-    request.setValue("?0", forHTTPHeaderField: "Sec-Ch-Ua-Mobile")
-    request.setValue(profile.secChUaPlatform, forHTTPHeaderField: "Sec-Ch-Ua-Platform")
     request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
     request.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
     request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
@@ -491,7 +462,6 @@ extension HermesMuseModule {
             group.addTask {
               var scriptRequest = URLRequest(url: source)
               if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
-              scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
               scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
               scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
               scriptRequest.timeoutInterval = 8
@@ -546,7 +516,6 @@ extension HermesMuseModule {
               group.addTask {
                 var scriptRequest = URLRequest(url: source)
                 if #available(iOS 14.5, *) { scriptRequest.assumesHTTP3Capable = false }
-                scriptRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
                 scriptRequest.setValue(profile.acceptLanguage, forHTTPHeaderField: "Accept-Language")
                 scriptRequest.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                 scriptRequest.timeoutInterval = 8
@@ -749,11 +718,99 @@ extension HermesMuseModule {
     }
   }
 
+  func supersededSessionKey(_ accountId: String) -> String {
+    "hermes.muse.superseded-sess.\(accountId)"
+  }
+
+  static func sessionCookie(in cookies: [HTTPCookie]) -> HTTPCookie? {
+    let now = Date()
+    return HermesKeychainVault.deduplicatedCookies(cookies).first { cookie in
+      cookie.name == "hatch_sess"
+        && !cookie.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        && (cookie.expiresDate.map { $0 > now } ?? true)
+    }
+  }
+
+  func setCookieReplacingDomainDuplicates(_ cookie: HTTPCookie, storeId: String, existingCookies: [HTTPCookie]? = nil) async {
+    let current: [HTTPCookie]
+    if let existingCookies {
+      current = existingCookies
+    } else {
+      current = await cookies(storeId: storeId)
+    }
+    let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+    let targetPath = cookie.path.isEmpty ? "/" : cookie.path
+    for old in current {
+      let oldPath = old.path.isEmpty ? "/" : old.path
+      if old.name == cookie.name
+        && HermesKeychainVault.normalizedCookieDomain(old.domain) == normDomain
+        && oldPath == targetPath
+        && old.domain != cookie.domain {
+        await deleteCookie(old, storeId: storeId)
+      }
+    }
+    await setCookie(cookie, storeId: storeId)
+  }
+
+  func recordCommittedSessionCookies(accountId: String, rawCookieJson: String) {
+    let oldSess = loadCookieData(accountId, staged: false)
+      .flatMap { HermesKeychainVault.decodeCookies(from: $0) }
+      .flatMap { Self.sessionCookie(in: $0)?.value }
+    let newSess = HermesKeychainVault.decodeCookies(from: rawCookieJson)
+      .flatMap { Self.sessionCookie(in: $0)?.value }
+    if oldSess != newSess || (newSess?.isEmpty == false) {
+      HermesKeychainVault.recordSupersededToken(defaultsKey: supersededSessionKey(accountId), oldValue: oldSess, currentValue: newSess)
+    }
+  }
+
+  func clearSupersededSessions(for accountId: String) {
+    HermesKeychainVault.clearSupersededTokens(defaultsKey: supersededSessionKey(accountId))
+  }
+
+  func syncSpaceStoreCookiesToPrimaryLocked(accountId: String) async {
+    let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty,
+          let spaceStoreId = UserDefaults.standard.string(forKey: spaceStoreKey(cleanId)),
+          UUID(uuidString: spaceStoreId) != nil else { return }
+    let spaceCookies = await cookies(storeId: spaceStoreId)
+    guard let spaceSess = Self.sessionCookie(in: spaceCookies),
+          !HermesKeychainVault.isSupersededToken(defaultsKey: supersededSessionKey(cleanId), value: spaceSess.value) else {
+      return
+    }
+    let kcCookies = loadCookieData(cleanId, staged: false).flatMap { HermesKeychainVault.decodeCookies(from: $0) } ?? []
+    let primaryStoreId = UserDefaults.standard.string(forKey: accountStoreKey(cleanId))
+    let currentSess = Self.sessionCookie(in: kcCookies)
+    if let currentSess, currentSess.value == spaceSess.value {
+      return
+    }
+    let currentExp = currentSess?.expiresDate?.timeIntervalSince1970 ?? 0
+    let spaceExp = spaceSess.expiresDate?.timeIntervalSince1970 ?? 0
+    guard spaceExp >= currentExp else { return }
+    let merged = HermesKeychainVault.deduplicatedCookies(kcCookies + [spaceSess])
+    if let currentSess {
+      HermesKeychainVault.recordSupersededToken(defaultsKey: supersededSessionKey(cleanId), oldValue: currentSess.value, currentValue: spaceSess.value)
+    }
+    try? save(cleanId, merged, staged: false)
+    if let primaryStoreId, UUID(uuidString: primaryStoreId) != nil {
+      await setCookieReplacingDomainDuplicates(spaceSess, storeId: primaryStoreId)
+      invalidateCookieCache(storeId: primaryStoreId, accountId: cleanId)
+    } else {
+      invalidateCookieCache(accountId: cleanId)
+    }
+  }
+
+  func syncSpaceStoreCookiesToPrimary(accountId: String) async {
+    await cookieMutationGate.withLock {
+      await self.syncSpaceStoreCookiesToPrimaryLocked(accountId: accountId)
+    }
+  }
+
   func prepareSpaceAccountStore(accountId: String) async throws -> String {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanId.isEmpty else { throw self.error("Missing Muse account id", 400) }
     let volatileVmCookies: Set<String> = ["hatch_gw", "hatch_vml"]
     return await self.cookieMutationGate.withLock {
+      await self.syncSpaceStoreCookiesToPrimaryLocked(accountId: cleanId)
       let primaryStoreId = UserDefaults.standard.string(forKey: self.accountStoreKey(cleanId))
       let storedSpace = UserDefaults.standard.string(forKey: self.spaceStoreKey(cleanId))
       let spaceStoreId: String
@@ -764,23 +821,34 @@ extension HermesMuseModule {
         UserDefaults.standard.set(spaceStoreId, forKey: self.spaceStoreKey(cleanId))
       }
 
-      var sourceCookies: [HTTPCookie] = []
+      var primaryCookies: [HTTPCookie] = []
       if let primaryStoreId, UUID(uuidString: primaryStoreId) != nil {
-        let primaryCookies = await self.cookies(storeId: primaryStoreId)
-        if Self.hasValidSessionCookie(primaryCookies) {
-          sourceCookies = primaryCookies
+        primaryCookies = await self.cookies(storeId: primaryStoreId)
+      }
+      let kcCookies = self.loadCookieData(cleanId).flatMap { HermesKeychainVault.decodeCookies(from: $0) } ?? []
+      let primarySess = Self.sessionCookie(in: primaryCookies)
+      let kcSess = Self.sessionCookie(in: kcCookies)
+      var sourceCookies: [HTTPCookie]
+      if let kcSess {
+        let primaryIsStale: Bool
+        if let primarySess {
+          let primarySuperseded = HermesKeychainVault.isSupersededToken(defaultsKey: self.supersededSessionKey(cleanId), value: primarySess.value)
+          let primaryExp = primarySess.expiresDate?.timeIntervalSince1970 ?? 0
+          let kcExp = kcSess.expiresDate?.timeIntervalSince1970 ?? 0
+          primaryIsStale = primarySuperseded || (primarySess.value != kcSess.value && kcExp > primaryExp)
+        } else {
+          primaryIsStale = true
         }
+        sourceCookies = primaryIsStale ? kcCookies : primaryCookies
+      } else {
+        sourceCookies = Self.hasValidSessionCookie(primaryCookies) ? primaryCookies : kcCookies
       }
-      if !Self.hasValidSessionCookie(sourceCookies),
-         let saved = self.loadCookieData(cleanId),
-         let savedCookies = HermesKeychainVault.decodeCookies(from: saved) {
-        sourceCookies = savedCookies
-      }
+      sourceCookies = HermesKeychainVault.deduplicatedCookies(sourceCookies)
 
       let filteredSource = sourceCookies.filter { !volatileVmCookies.contains($0.name.lowercased()) }
       let spaceExisting = await self.cookies(storeId: spaceStoreId)
-      let existingSess = spaceExisting.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      let sourceSess = filteredSource.first(where: { $0.name == "hatch_sess" })?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let existingSess = Self.sessionCookie(in: spaceExisting)?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let sourceSess = Self.sessionCookie(in: filteredSource)?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       let spaceHasVolatile = spaceExisting.contains { volatileVmCookies.contains($0.name.lowercased()) }
 
       if !sourceSess.isEmpty && (existingSess.isEmpty || existingSess != sourceSess || spaceHasVolatile) {
@@ -796,6 +864,9 @@ extension HermesMuseModule {
 
   func recoverAfterSpaceExit(accountId: String) async {
     let cleanId = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !cleanId.isEmpty {
+      await syncSpaceStoreCookiesToPrimary(accountId: cleanId)
+    }
     await MainActor.run {
       MuseSpaceWebPool.shared.evictAll()
     }
@@ -1027,6 +1098,23 @@ extension HermesMuseModule {
       return (false, wakingStatuses.contains(status) && !vmId.isEmpty)
     }
 
+    func authOrWafError(status: Int, body: String) -> NSError? {
+      if Self.isProxyOrWafBlock(status: status, body: body) {
+        return NSError(
+          domain: "HermesMuse",
+          code: 503,
+          userInfo: [
+            NSLocalizedDescriptionKey: "当前代理节点或网络被拦截（HTTP 403），已保留登录 Cookie，请切换节点后重试。",
+            "museWafBlocked": true,
+          ]
+        )
+      }
+      if Self.isExplicitAuthRejection(status: status, body: body) {
+        return error("Muse 登录已过期（HTTP \(status)），请重新登录账号。", 401)
+      }
+      return nil
+    }
+
     func requestTokenForAddresses(addresses: [String], vmNameHint: String, attemptForceRefresh: Bool, timeoutInterval: TimeInterval = 10) async throws -> (response: [String: Any], status: Int, usedAddress: String) {
       var lastRes: [String: Any] = [:]
       var lastStatus = 0
@@ -1039,11 +1127,11 @@ extension HermesMuseModule {
         lastStatus = res["status"] as? Int ?? 0
         used = addr
         if lastStatus == 401 || lastStatus == 403 {
-          let rawTokenBody = (res["body"] as? String ?? "").lowercased()
-          if lastStatus == 401 && rawTokenBody.contains("hatch_vm_auth_no_match") {
+          let rawTokenBody = res["body"] as? String ?? ""
+          if lastStatus == 401 && rawTokenBody.lowercased().contains("hatch_vm_auth_no_match") {
             return (lastRes, lastStatus, used)
           }
-          throw error("Muse 登录已过期（HTTP \(lastStatus)），请重新登录账号。", lastStatus)
+          if let err = authOrWafError(status: lastStatus, body: rawTokenBody) { throw err }
         }
         if lastStatus >= 200 && lastStatus < 300 {
           return (lastRes, lastStatus, used)
@@ -1106,7 +1194,7 @@ extension HermesMuseModule {
         }
       } catch {
         let ns = error as NSError
-        if ns.code == 401 || ns.code == 403 { throw error }
+        if ns.code == 401 || ns.code == 403 || (ns.userInfo["museWafBlocked"] as? Bool) == true { throw error }
       }
     }
 
@@ -1121,7 +1209,7 @@ extension HermesMuseModule {
         let statusCode = sessionRes["status"] as? Int ?? 0
         let rawBody = sessionRes["body"] as? String ?? "{}"
         if statusCode == 401 || statusCode == 403 {
-          throw error("Muse 登录已过期（HTTP \(statusCode)），请重新登录账号。", statusCode)
+          if let err = authOrWafError(status: statusCode, body: rawBody) { throw err }
         }
         if statusCode >= 200 && statusCode < 300 {
           let outcome = try applyVmDiscoveryPayload(rawBody, sourceLabel: sessionPath)
@@ -1135,7 +1223,7 @@ extension HermesMuseModule {
         }
       } catch {
         let ns = error as NSError
-        if ns.code == 401 || ns.code == 403 || !explicitUnavailableMessage.isEmpty || (ns.domain == "HermesMuse" && ns.code == 503 && ns.localizedDescription.contains("explicitly")) { throw error }
+        if ns.code == 401 || ns.code == 403 || (ns.userInfo["museWafBlocked"] as? Bool) == true || !explicitUnavailableMessage.isEmpty || (ns.domain == "HermesMuse" && ns.code == 503 && ns.localizedDescription.contains("explicitly")) { throw error }
         if ns.domain == "HermesMuse", !ns.localizedDescription.isEmpty, leaseError == nil {
           leaseError = error
         }
@@ -1170,8 +1258,9 @@ extension HermesMuseModule {
       if vmId.isEmpty && sessionRetryableUnavailable {
         if let authRes = try? await http(accountId: accountId, path: "/api/auth/check", method: "POST", body: "{}", timeoutInterval: 8) {
           let authStatus = authRes["status"] as? Int ?? 0
+          let authBody = authRes["body"] as? String ?? "{}"
           if authStatus == 401 || authStatus == 403 {
-            throw error("Muse 登录已过期（HTTP \(authStatus)），请重新登录账号。", authStatus)
+            if let err = authOrWafError(status: authStatus, body: authBody) { throw err }
           }
         }
         try? await Task.sleep(nanoseconds: 900_000_000)
@@ -1218,7 +1307,7 @@ extension HermesMuseModule {
             let statusCode = lease["status"] as? Int ?? 0
             let rawBody = lease["body"] as? String ?? "{}"
             if statusCode == 401 || statusCode == 403 {
-              throw error("Muse 登录已过期（HTTP \(statusCode)），请重新登录账号。", statusCode)
+              if let err = authOrWafError(status: statusCode, body: rawBody) { throw err }
             }
             guard statusCode >= 200, statusCode < 300 else {
               let snippet = rawBody.replacingOccurrences(of: "\n", with: " ").prefix(120)
@@ -1260,7 +1349,7 @@ extension HermesMuseModule {
             }
           } catch {
             let ns = error as NSError
-            if ns.code == 401 || ns.code == 403 { throw error }
+            if ns.code == 401 || ns.code == 403 || (ns.userInfo["museWafBlocked"] as? Bool) == true { throw error }
             leaseAttempts.append("\(entry.label): \(error.localizedDescription)")
             if leaseError == nil { leaseError = error }
           }
@@ -1305,11 +1394,11 @@ extension HermesMuseModule {
       await deleteStaleVmCookies(accountId: accountId)
       if let freshSess = try? await http(accountId: accountId, path: "/api/session?vm_state=live", method: "GET", body: nil, timeoutInterval: 10) {
         let freshCode = freshSess["status"] as? Int ?? 0
+        let freshBody = freshSess["body"] as? String ?? "{}"
         if freshCode == 401 || freshCode == 403 {
-          throw error("Muse 登录已过期（HTTP \(freshCode)），请重新登录账号。", freshCode)
+          if let err = authOrWafError(status: freshCode, body: freshBody) { throw err }
         }
-        if freshCode >= 200 && freshCode < 300,
-           let freshBody = freshSess["body"] as? String {
+        if freshCode >= 200 && freshCode < 300 {
           _ = try? applyVmDiscoveryPayload(freshBody, sourceLabel: "/api/session?auth_no_match")
           if !vmId.isEmpty && !gatewayUrl.isEmpty {
             storeKnownVm(for: accountId, vmId: vmId, vmName: vmName, gatewayUrl: gatewayUrl, vmType: discoveredVmType)
@@ -1621,7 +1710,6 @@ extension HermesMuseModule {
     }
     await recoverAccountConnectionState(for: cleanId)
     await gatewayPool.reset(accountId: cleanId)
-    clearClientProfile(for: cleanId)
     var webIdentityRejected = false
     await cookieMutationGate.withLock {
       if let storeId = UserDefaults.standard.string(forKey: accountStoreKey(cleanId)),
@@ -1722,6 +1810,14 @@ extension HermesMuseModule {
     } catch {
       let ns = error as NSError
       let msg = error.localizedDescription
+      if (ns.userInfo["museWafBlocked"] as? Bool) == true {
+        return [
+          "ok": false,
+          "requiresReauth": false,
+          "reason": "waf_blocked",
+          "message": msg,
+        ]
+      }
       let lower = msg.lowercased()
       let isAccessOrAuth = ns.code == 401 || ns.code == 403 || ns.code == 412
         || lower.contains("don't have access")
@@ -1730,7 +1826,7 @@ extension HermesMuseModule {
         || lower.contains("cvm_")
       return [
         "ok": false,
-        "requiresReauth": true,
+        "requiresReauth": (ns.code == 401 || isAccessOrAuth),
         "reason": ns.code == 401 ? "auth_expired" : (isAccessOrAuth ? "vm_unavailable" : "vm_error"),
         "message": msg,
       ]
@@ -3303,6 +3399,34 @@ extension HermesMuseModule {
         return header
       }
       let values = await cookies(storeId: storeId)
+      let kcCookies = loadCookieData(accountId, staged: false).flatMap { HermesKeychainVault.decodeCookies(from: $0) }
+      let webSess = Self.sessionCookie(in: values)
+      let kcSess = kcCookies.flatMap { Self.sessionCookie(in: $0) }
+      if let kcCookies, let kcSess {
+        let webIsStale: Bool
+        if let webSess {
+          let webSuperseded = HermesKeychainVault.isSupersededToken(defaultsKey: supersededSessionKey(accountId), value: webSess.value)
+          let kcExp = kcSess.expiresDate?.timeIntervalSince1970 ?? 0
+          let webExp = webSess.expiresDate?.timeIntervalSince1970 ?? 0
+          webIsStale = webSuperseded || (webSess.value != kcSess.value && kcExp > webExp)
+        } else {
+          webIsStale = true
+        }
+        if webIsStale {
+          let dedupedKc = HermesKeychainVault.deduplicatedCookies(kcCookies)
+          ticketLock.lock()
+          cookieCache[storeId] = (cookies: dedupedKc, fetchedAt: Date())
+          ticketLock.unlock()
+          Task { [weak self] in
+            await self?.setCookieReplacingDomainDuplicates(kcSess, storeId: storeId)
+          }
+          if let kcHeader = Self.cookieHeader(dedupedKc, host: host, path: path) {
+            return kcHeader
+          }
+        } else if let webSess, webSess.value != kcSess.value {
+          HermesKeychainVault.recordSupersededToken(defaultsKey: supersededSessionKey(accountId), oldValue: kcSess.value, currentValue: webSess.value)
+        }
+      }
       if Self.hasValidSessionCookie(values), let header = Self.cookieHeader(values, host: host, path: path) {
         let sig = Self.cookieSnapshotSignature(values)
         ticketLock.lock()
@@ -3319,39 +3443,73 @@ extension HermesMuseModule {
     return loadCookieHeader(accountId, host: host, path: path, staged: false)
   }
   func persistResponseCookies(_ response: HTTPURLResponse, accountId: String, staged: Bool = false) async {
+    guard response.statusCode >= 200 && response.statusCode < 400 else { return }
     guard let url = response.url else { return }
     var fields: [String: String] = [:]
     for (key, value) in response.allHeaderFields {
       fields[String(describing: key)] = String(describing: value)
     }
-    let updates = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+    let now = Date()
+    let updates = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).filter { cookie in
+      if cookie.name.lowercased() == "hatch_sess" {
+        let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if val.isEmpty { return false }
+        if cookie.expiresDate.map({ $0 <= now }) == true { return false }
+      }
+      return true
+    }
     guard !updates.isEmpty else { return }
     await cookieMutationGate.withLock {
-      if staged {
-        guard loadCookieData(accountId, staged: true) != nil else { return }
-      }
+      guard let storedBefore = loadCookieData(accountId, staged: staged) else { return }
       if !staged, let storeId = UserDefaults.standard.string(forKey: accountStoreKey(accountId)) {
+        let existing = await cookies(storeId: storeId)
         for cookie in updates {
-          if cookie.expiresDate.map({ $0 <= Date() }) == true {
+          if cookie.expiresDate.map({ $0 <= now }) == true {
             await deleteCookie(cookie, storeId: storeId)
           } else {
+            let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+            let targetPath = cookie.path.isEmpty ? "/" : cookie.path
+            for old in existing {
+              let oldPath = old.path.isEmpty ? "/" : old.path
+              if old.name == cookie.name
+                && HermesKeychainVault.normalizedCookieDomain(old.domain) == normDomain
+                && oldPath == targetPath
+                && old.domain != cookie.domain {
+                await deleteCookie(old, storeId: storeId)
+              }
+            }
             await setCookie(cookie, storeId: storeId)
           }
         }
-      } else if !staged {
-        return
       }
       var rows: [[String: Any]] = []
-      if let stored = loadCookieData(accountId, staged: staged), let data = stored.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+      if let data = storedBefore.data(using: .utf8), let saved = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
         rows = saved
       }
+      let previousSess = rows
+        .first { ($0["name"] as? String) == "hatch_sess" }
+        .flatMap { ($0["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      var nextSess: String?
       for cookie in updates {
-        rows.removeAll { ($0["name"] as? String) == cookie.name && ($0["domain"] as? String) == cookie.domain && ($0["path"] as? String ?? "/") == cookie.path }
-        if cookie.expiresDate.map({ $0 > Date() }) ?? true {
-          var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure]
+        let normDomain = HermesKeychainVault.normalizedCookieDomain(cookie.domain)
+        let targetPath = cookie.path.isEmpty ? "/" : cookie.path
+        rows.removeAll {
+          ($0["name"] as? String) == cookie.name
+            && HermesKeychainVault.normalizedCookieDomain($0["domain"] as? String ?? "") == normDomain
+            && ($0["path"] as? String ?? "/") == targetPath
+        }
+        if cookie.expiresDate.map({ $0 > now }) ?? true {
+          var row: [String: Any] = ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path, "secure": cookie.isSecure, "httpOnly": cookie.isHTTPOnly]
           if let expires = cookie.expiresDate { row["expires"] = expires.timeIntervalSince1970 }
           rows.append(row)
+          if cookie.name == "hatch_sess" {
+            let trimmed = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { nextSess = trimmed }
+          }
         }
+      }
+      if !staged, let newSess = nextSess, newSess != previousSess {
+        HermesKeychainVault.recordSupersededToken(defaultsKey: supersededSessionKey(accountId), oldValue: previousSess, currentValue: newSess)
       }
       if let data = try? JSONSerialization.data(withJSONObject: rows) {
         try? save(accountId, data: data, staged: staged)

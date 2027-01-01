@@ -31,6 +31,14 @@ import { normalizeDepartmentName, registerDepartment } from '../departments';
 const CUE_ACCOUNT_KEY = 'hermes.cue.account.v1';
 const CUE_ACCOUNTS_KEY = 'hermes.cue.accounts';
 const CUE_SYNC_CHECKPOINT_KEY = 'hermes.cue.sync-checkpoint';
+const SECURE_WRITE_OPTIONS = typeof (SecureStore as { AFTER_FIRST_UNLOCK?: unknown }).AFTER_FIRST_UNLOCK === 'number'
+  ? { keychainAccessible: (SecureStore as { AFTER_FIRST_UNLOCK: number }).AFTER_FIRST_UNLOCK }
+  : undefined;
+function setSecureItem(key: string, value: string): Promise<void> {
+  return SECURE_WRITE_OPTIONS
+    ? SecureStore.setItemAsync(key, value, SECURE_WRITE_OPTIONS)
+    : SecureStore.setItemAsync(key, value);
+}
 const CUE_ORIGINS = new Set(['cue.im', 'www.cue.im', 'app.cue.im', 'manus.im', 'www.manus.im', 'api.manus.im']);
 const CUE_IDENTITY_ENDPOINTS: Array<[string, string]> = [
   ['/user.v1.UserService/UserInfo', 'POST'],
@@ -214,7 +222,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           recoveryStoreId = storeId;
           const nextRegistry = [...registry.filter(row => row.accountId !== saved.accountId), saved];
           if (selected.sessionStoreId !== storeId || !registry.some(row => row.accountId === saved.accountId)) {
-            await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
+            await setSecureItem(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
             setAccounts(nextRegistry);
           }
           await cueNative.selectLoginSession(storeId, saved.accountId);
@@ -244,7 +252,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           const authState = classifyNativeLoginAuth(authStatuses, Boolean(identity && !confirmedMismatch), confirmedMismatch);
           if (authState !== 'rejected') {
             if (authState === 'inconclusive') setError(t('暂时无法验证账号登录状态，已保留现有登录会话。请检查网络后重试。'));
-            await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(saved));
+            await setSecureItem(CUE_ACCOUNT_KEY, JSON.stringify(saved));
             setAccount(saved);
             setLoginStoreId(storeId);
             setSessionAuthorized(authState === 'authorized');
@@ -252,12 +260,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
             await cueNative.clearLoginSession(storeId);
             const reauthorizedStoreId = createNativeLoginStoreId();
             await cueNative.selectLoginSession(reauthorizedStoreId, '');
-            const retained = { ...saved, sessionStoreId: reauthorizedStoreId };
-            const refreshedRegistry = registry.map(row => row.accountId === saved.accountId ? retained : row);
-            await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(refreshedRegistry));
-            await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(retained));
-            setAccounts(refreshedRegistry);
-            setAccount(retained);
+            setAccount(saved);
             setLoginStoreId(reauthorizedStoreId);
             setSessionAuthorized(false);
           }
@@ -275,7 +278,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         if (recoveryAccount) {
           setAccount(recoveryAccount);
           setSessionAuthorized(false);
-          await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(recoveryAccount)).catch(() => undefined);
+          await setSecureItem(CUE_ACCOUNT_KEY, JSON.stringify(recoveryAccount)).catch(() => undefined);
         }
         setLoginStoreId(storeId);
       } finally {
@@ -432,8 +435,8 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
           signedInAt: Date.now(),
         };
         const verifiedRegistry = [...registry.filter(row => row.accountId !== currentAccountId), verifiedAccount];
-        await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(verifiedRegistry));
-        await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(verifiedAccount));
+        await setSecureItem(CUE_ACCOUNTS_KEY, JSON.stringify(verifiedRegistry));
+        await setSecureItem(CUE_ACCOUNT_KEY, JSON.stringify(verifiedAccount));
         setAccounts(verifiedRegistry); setAccount(verifiedAccount);
         await markSyncCheckpoint('同步 Agent 与额度');
         const [agentsRaw, membership, credits, orchestratorRaw] = await Promise.all([
@@ -449,8 +452,8 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         const agents = preserveCueAgentPresentation(parsedAgents, accountId, savedForAccount?.accountId, savedForAccount?.agents);
         const next: CueAccount = { accountId, displayName: resolvedName, email: resolvedEmail, sessionStoreId: loginStoreId, signedOut: false, agents, quota: parseCueQuota(membership, credits), signedInAt: Date.now() };
         const nextRegistry = [...registry.filter(row => row.accountId !== accountId), next];
-        await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
-        await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(next));
+        await setSecureItem(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
+        await setSecureItem(CUE_ACCOUNT_KEY, JSON.stringify(next));
         setAccounts(nextRegistry); setAccount(next); setError('');
         await markSyncCheckpoint('更新账号 Bot 绑定');
         await updateNativeBindingsForAccount('cue', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, agents: next.agents });
@@ -595,7 +598,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
       const parsedQuota = parseCueQuota(membership, credits);
       const hasQuota = Object.values(parsedQuota).some(value => value != null);
       const user = identity.user || identity.viewer || identity.data || identity;
-      const registryRaw = await SecureStore.getItemAsync(CUE_ACCOUNTS_KEY).catch(() => null);
+      const registryRaw = await SecureStore.getItemAsync(CUE_ACCOUNTS_KEY);
       const registry = registryRaw ? JSON.parse(registryRaw) as CueAccount[] : [];
       const latestActive = accountRef.current?.accountId === saved.accountId ? accountRef.current : undefined;
       const latestSaved = registry.find(row => row.accountId === saved.accountId) || latestActive || saved;
@@ -612,9 +615,9 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
         signedInAt: Date.now(),
       };
       const nextRegistry = [...registry.filter(row => row.accountId !== next.accountId), next];
-      await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
+      await setSecureItem(CUE_ACCOUNTS_KEY, JSON.stringify(nextRegistry));
       if (accountRef.current?.accountId === next.accountId) {
-        await SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(next));
+        await setSecureItem(CUE_ACCOUNT_KEY, JSON.stringify(next));
         setAccount(next);
         setAccounts(nextRegistry);
       }
@@ -648,7 +651,7 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
     setAccount(current => {
       if (!current) return current;
       const next = { ...current, agents: current.agents.map(agent => agent.id === agentId ? { ...agent, ...patch } : agent) };
-      accountSaveQueue.current = accountSaveQueue.current.then(() => SecureStore.setItemAsync(CUE_ACCOUNT_KEY, JSON.stringify(next))).catch(() => setError(t('设置未保存，请重试。')));
+      accountSaveQueue.current = accountSaveQueue.current.then(() => setSecureItem(CUE_ACCOUNT_KEY, JSON.stringify(next))).catch(() => setError(t('设置未保存，请重试。')));
       const agent = next.agents.find(row => row.id === agentId);
       if (agent) {
         const cleanSection = normalizeDepartmentName(agent.section) || undefined;
@@ -687,9 +690,10 @@ export function CueAgentsScreen({ route }: NativeStackScreenProps<RootStackParam
     try {
       setAccount(null); setSessionAuthorized(false); setError('');
       await cueNative.signOut(accountId, loginStoreId).catch(error => setError(error instanceof Error ? error.message : String(error)));
-      const nextAccounts = accounts;
-      const preservedAccounts = nextAccounts.map(row => row.accountId === accountId ? { ...row, sessionStoreId: undefined, signedOut: true } : row);
-      await SecureStore.setItemAsync(CUE_ACCOUNTS_KEY, JSON.stringify(preservedAccounts));
+      const latestRegistryRaw = await SecureStore.getItemAsync(CUE_ACCOUNTS_KEY);
+      const latestRegistry = latestRegistryRaw ? JSON.parse(latestRegistryRaw) as CueAccount[] : accounts;
+      const preservedAccounts = latestRegistry.map(row => row.accountId === accountId ? { ...row, sessionStoreId: undefined, signedOut: true } : row);
+      await setSecureItem(CUE_ACCOUNTS_KEY, JSON.stringify(preservedAccounts));
       setWebSessionReady(false);
       await cueNative.clearLoginSession(loginStoreId).catch(() => undefined);
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));

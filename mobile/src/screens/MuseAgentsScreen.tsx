@@ -27,6 +27,14 @@ import type { RootStackParamList } from '../nav';
 const KEY = 'hermes.muse.account.v1';
 const ACCOUNTS_KEY = 'hermes.muse.accounts';
 const MUSE_SYNC_CHECKPOINT_KEY = 'hermes.muse.sync-checkpoint';
+const SECURE_WRITE_OPTIONS = typeof (SecureStore as { AFTER_FIRST_UNLOCK?: unknown }).AFTER_FIRST_UNLOCK === 'number'
+  ? { keychainAccessible: (SecureStore as { AFTER_FIRST_UNLOCK: number }).AFTER_FIRST_UNLOCK }
+  : undefined;
+function setSecureItem(key: string, value: string): Promise<void> {
+  return SECURE_WRITE_OPTIONS
+    ? SecureStore.setItemAsync(key, value, SECURE_WRITE_OPTIONS)
+    : SecureStore.setItemAsync(key, value);
+}
 function displayHostFor(rawUrl: string, fallback: string): string {
   try {
     return new URL(rawUrl).host || fallback;
@@ -139,7 +147,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         recoveryStoreId = storeId;
         const nextRegistry = [...registry.filter(row => row.accountId !== saved.accountId), saved];
         if (selected.sessionStoreId !== storeId || !registry.some(row => row.accountId === saved.accountId)) {
-          await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(nextRegistry));
+          await setSecureItem(ACCOUNTS_KEY, JSON.stringify(nextRegistry));
           setAccounts(nextRegistry);
         }
         const authStatuses: number[] = [];
@@ -166,13 +174,8 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
           await museNative.clearLoginSession(storeId);
           const reauthorizedStoreId = createNativeLoginStoreId();
           await museNative.selectLoginSession(reauthorizedStoreId, '');
-          const retained = { ...saved, sessionStoreId: reauthorizedStoreId };
-          const refreshedRegistry = registry.map(row => row.accountId === saved.accountId ? retained : row);
-          await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(refreshedRegistry));
-          await SecureStore.setItemAsync(KEY, JSON.stringify(retained));
-          setAccounts(refreshedRegistry);
           if (!active) return;
-          setAccount(retained);
+          setAccount(saved);
           setLoginStoreId(reauthorizedStoreId);
           setSessionAuthorized(false);
           setError(t('Muse 登录已过期，请重新登录并检查账号。'));
@@ -186,7 +189,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         } else if (authState === 'inconclusive') {
           setError(t('暂时无法验证账号登录状态，已保留现有登录会话。请检查网络后重试。'));
         }
-        await SecureStore.setItemAsync(KEY, JSON.stringify(saved));
+        await setSecureItem(KEY, JSON.stringify(saved));
         setLoginStoreId(storeId);
       } else {
         const storeId = createNativeLoginStoreId();
@@ -202,7 +205,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         if (recoveryAccount) {
           setAccount(recoveryAccount);
           setSessionAuthorized(false);
-          await SecureStore.setItemAsync(KEY, JSON.stringify(recoveryAccount)).catch(() => undefined);
+          await setSecureItem(KEY, JSON.stringify(recoveryAccount)).catch(() => undefined);
         }
         setLoginStoreId(storeId);
       }
@@ -323,7 +326,9 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         discard: museNative.discardStagedAccount,
       });
       if (!capturedIdentity) throw new Error(t('暂未能确认账号身份，未替换已保存的授权。请重试。'));
-      const previous = accounts.find(row => row.accountId === accountId);
+      const latestRegistryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY);
+      const latestRegistry = latestRegistryRaw ? JSON.parse(latestRegistryRaw) as Account[] : accounts;
+      const previous = latestRegistry.find(row => row.accountId === accountId) || accounts.find(row => row.accountId === accountId);
       const hintEmail = pickPreferredAccountEmail([
         nativeAccountEmail(capturedIdentity),
         nativeAccountEmail(auth),
@@ -344,10 +349,10 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         sessions: previous?.sessions || [],
         quota: previous?.quota,
       };
-      const verifiedRegistry = [...accounts.filter(row => row.accountId !== accountId), verifiedAccount];
+      const verifiedRegistry = [...latestRegistry.filter(row => row.accountId !== accountId), verifiedAccount];
       await markSyncCheckpoint('保存已验证账号');
-      await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(verifiedRegistry));
-      await SecureStore.setItemAsync(KEY, JSON.stringify(verifiedAccount));
+      await setSecureItem(ACCOUNTS_KEY, JSON.stringify(verifiedRegistry));
+      await setSecureItem(KEY, JSON.stringify(verifiedAccount));
       setAccount(verifiedAccount); setAccounts(verifiedRegistry);
       await markSyncCheckpoint('同步会话与额度');
       const { createMuseAccountSession, listMuseAccountSessions } = await import('../museNative');
@@ -416,8 +421,10 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         quota,
         quotaError: quotaError || sessionSyncNote || undefined,
       };
-      const registry = [...accounts.filter(row => row.accountId !== accountId), next];
-      await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(registry)); await SecureStore.setItemAsync(KEY, JSON.stringify(next));
+      const finalRegistryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY);
+      const finalRegistry = finalRegistryRaw ? JSON.parse(finalRegistryRaw) as Account[] : accounts;
+      const registry = [...finalRegistry.filter(row => row.accountId !== accountId), next];
+      await setSecureItem(ACCOUNTS_KEY, JSON.stringify(registry)); await setSecureItem(KEY, JSON.stringify(next));
       setAccount(next); setAccounts(registry);
       await markSyncCheckpoint('更新账号 Bot 绑定');
       await updateNativeBindingsForAccount('muse', accountId, { accountName: next.displayName, accountEmail: next.email, quota: next.quota, sessions: nextSessions });
@@ -523,7 +530,7 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       ]);
       const parsedQuota = quotaResult.status >= 200 && quotaResult.status < 300 ? parseMuseQuota(quotaResult.body) : null;
       const resolvedRefreshedEmail = pickPreferredAccountEmail([refreshedEmail, nativeAccountEmail(parsedQuota || undefined)]);
-      const registryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY).catch(() => null);
+      const registryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY);
       const registry = registryRaw ? JSON.parse(registryRaw) as Account[] : [];
       const latestSaved = registry.find(row => row.accountId === saved.accountId) || (accountRef.current?.accountId === saved.accountId ? accountRef.current : undefined) || saved;
       const rawAuthName = String(auth.name || auth.displayName || auth.display_name || '').trim();
@@ -538,9 +545,9 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
         quota: parsedQuota || latestSaved.quota,
       };
       const nextRegistry = [...registry.filter(row => row.accountId !== next.accountId), next];
-      await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(nextRegistry));
+      await setSecureItem(ACCOUNTS_KEY, JSON.stringify(nextRegistry));
       if (accountRef.current?.accountId === next.accountId) {
-        await SecureStore.setItemAsync(KEY, JSON.stringify(next));
+        await setSecureItem(KEY, JSON.stringify(next));
         setAccount(next);
         setAccounts(nextRegistry);
       }
@@ -573,9 +580,11 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       }
       const nextSessions = [{ id: sessionId, title: 'Muse session' }, ...account.sessions.filter(row => row.id !== sessionId)];
       const next: Account = { ...account, sessions: nextSessions };
-      const registry = [...accounts.filter(row => row.accountId !== next.accountId), next];
-      await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(registry));
-      await SecureStore.setItemAsync(KEY, JSON.stringify(next));
+      const latestRegistryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY);
+      const latestRegistry = latestRegistryRaw ? JSON.parse(latestRegistryRaw) as Account[] : accounts;
+      const registry = [...latestRegistry.filter(row => row.accountId !== next.accountId), next];
+      await setSecureItem(ACCOUNTS_KEY, JSON.stringify(registry));
+      await setSecureItem(KEY, JSON.stringify(next));
       setAccount(next); setAccounts(registry);
       await updateNativeBindingsForAccount('muse', next.accountId, { sessions: nextSessions });
       await reloadNativeBindings();
@@ -599,9 +608,11 @@ export function MuseAgentsScreen({ route }: NativeStackScreenProps<RootStackPara
       await museNative.selectLoginSession(nextStoreId, '');
       setLoginStoreId(nextStoreId);
       setAccount(null); setSessionAuthorized(false);
-      const nextAccounts = accounts.map(row => row.accountId === account?.accountId ? { ...row, sessionStoreId: undefined, signedOut: true } : row);
+      const latestRegistryRaw = await SecureStore.getItemAsync(ACCOUNTS_KEY);
+      const latestRegistry = latestRegistryRaw ? JSON.parse(latestRegistryRaw) as Account[] : accounts;
+      const nextAccounts = latestRegistry.map(row => row.accountId === account?.accountId ? { ...row, sessionStoreId: undefined, signedOut: true } : row);
       setAccounts(nextAccounts);
-      await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(nextAccounts));
+      await setSecureItem(ACCOUNTS_KEY, JSON.stringify(nextAccounts));
       await SecureStore.deleteItemAsync(KEY);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { accountOperationInFlight.current = false; setWebSessionReady(true); setBusy(false); }
